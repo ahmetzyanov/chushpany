@@ -17,6 +17,7 @@
 cargo run              # отладочная сборка, зависимости собираются с оптимизацией
 cargo run --release    # для игры
 cargo run -- --help    # все ключи командной строки
+cargo run -- --game palych --rounds 1 --bots 3   # одна мини-игра отдельно
 ```
 
 Первая сборка Bevy занимает 5–15 минут, дальше пересборка игры идёт секунды.
@@ -89,8 +90,8 @@ src/
     <key>.rs       по файлу на мини-игру, функция plugin(app)
     stub.rs        заглушка для новой мини-игры
 assets/fonts/      unifont.otf (подмножество: латиница, кириллица, символы) + лицензия
-README_MINIGAMES.md  контракт мини-игры: как написать новую
-HANDOFF.md         состояние проекта, известные проблемы, что дальше
+docs/MINIGAMES.md  контракт мини-игры: как написать новую
+docs/HANDOFF.md    состояние проекта, известные проблемы, что дальше
 ```
 
 Главная идея: мини-игры не читают клавиатуру. Каждый кадр у каждого игрока есть
@@ -104,11 +105,14 @@ HANDOFF.md         состояние проекта, известные про�
 Все игроки становятся ботами, меню проходятся сами, шаг времени фиксирован (1/60 × speed):
 
 ```sh
-cargo build
-./target/debug/chushpany --autoplay --rounds 3 --bots 7 --exit-after-match
-./target/debug/chushpany --autoplay --game luzha --rounds 2 --bots 3 --speed 2 \
+cargo run -- --autoplay --rounds 3 --bots 7 --exit-after-match
+cargo run -- --autoplay --game luzha --rounds 2 --bots 3 --speed 2 \
     --exit-after-match --screenshots /tmp/shots --screenshot-every 1.5
+cargo run -- --monkey --game palych --rounds 2 --bots 3 --speed 4 --exit-after-match
 ```
+
+`--monkey` — та же автоигра, но игрок 0 остаётся «человеком» и жмёт кнопки наугад:
+так проверяется путь человека в мини-играх (HUD «ты», стрелка, бездействие человека).
 
 В логе ищите строки `Раунд N (...) места [...]`, итог `MATCH_RESULT ...` и отсутствие
 `panic` и `не закончилась вовремя` (так пишет страховка, если мини-игра не прислала

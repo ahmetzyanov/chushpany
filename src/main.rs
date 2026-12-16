@@ -28,6 +28,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
         screenshot_every: 2.0,
         exit_after_match: false,
         matches: 1,
+        monkey: false,
     };
     let mut mute = false;
     let mut speed = 1.0;
@@ -38,6 +39,10 @@ fn parse_args() -> (Config, bool, f32, bool) {
     while i < args.len() {
         match args[i].as_str() {
             "--autoplay" => cfg.autoplay = true,
+            "--monkey" => {
+                cfg.autoplay = true;
+                cfg.monkey = true;
+            }
             "--exit-after-match" => cfg.exit_after_match = true,
             "--mute" => mute = true,
             "--fullscreen" => fullscreen = true,
@@ -76,7 +81,8 @@ fn parse_args() -> (Config, bool, f32, bool) {
             "--help" | "-h" => {
                 println!(
                     "chushpany [--fullscreen] [--mute]\n\
-                     Для проверок: --autoplay (все боты, меню сами) --exit-after-match --matches N\n\
+                     Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
+                     --exit-after-match --matches N\n\
                      --game KEY (только эта мини-игра) --rounds N --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
                      Мини-игры: {}",

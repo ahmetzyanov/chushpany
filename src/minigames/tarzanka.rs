@@ -722,7 +722,8 @@ fn logic(
                 }
             }
             St::Impaled { t } => {
-                let nt = t + dt;
+                // жми действие — слезаешь с арматуры быстрее
+                let nt = t + dt + if it.action { 0.6 } else { 0.0 };
                 tz.ps[i].st = if nt > IMPALE_MAX { St::Return { t: 0.0 } } else { St::Impaled { t: nt } };
             }
             St::Finish { t } => {
@@ -975,7 +976,8 @@ fn sync(
             }
             St::Hang { .. } => "отпускай на зелёном",
             St::Fly { .. } => "летишь!",
-            St::Fall { .. } | St::Impaled { .. } => "на арматуре",
+            St::Fall { .. } => "падаешь!",
+            St::Impaled { .. } => "на арматуре: жми Пробел",
             St::Finish { .. } | St::Return { .. } => "обратно в очередь",
         };
         let s = if tz.banner > 0.0 { format!("СМЕНА РОЛЕЙ! {} очк.", p.score) } else { format!("{} очк. · {}", p.score, role) };

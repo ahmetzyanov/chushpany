@@ -36,6 +36,8 @@ pub struct Config {
     pub screenshot_every: f32,
     pub exit_after_match: bool,
     pub matches: usize,
+    /// Автоигра, но игрок 0 — «человек», который жмёт кнопки наугад: проверка пути человека.
+    pub monkey: bool,
 }
 
 #[derive(Resource, Clone, Debug)]
@@ -143,6 +145,10 @@ pub struct MenuInput {
 }
 
 fn read_input(
+    cfg: Res<Config>,
+    mut rng: ResMut<GameRng>,
+    mut monkey: Local<(Intent, f32)>,
+    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     roster: Res<Roster>,
@@ -213,6 +219,18 @@ fn read_input(
         back: kj(&[KeyCode::Escape, KeyCode::Backspace]) || pad_back,
     };
     *prev_stick = stick;
+    if cfg.monkey {
+        // ponytail: случайное нажатие кнопок вместо клавиатуры, только для проверок
+        monkey.1 -= time.delta_secs();
+        if monkey.1 <= 0.0 {
+            monkey.1 = rng.range(0.2, 1.0);
+            let a = rng.range(0.0, std::f32::consts::TAU);
+            monkey.0.mv = if rng.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
+            monkey.0.action_held = rng.chance(0.3);
+            monkey.0.alt_held = rng.chance(0.1);
+        }
+        it = Intent { action: rng.chance(0.05), alt: rng.chance(0.01), ..monkey.0 };
+    }
     for (i, p) in roster.players.iter().enumerate() {
         if !p.is_bot {
             intents.set(i, it);
@@ -261,7 +279,7 @@ impl Plugin for FlowPlugin {
             .init_resource::<Paused>()
             .init_resource::<ShopUi>()
             .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art))
-            .add_systems(Update, read_input.in_set(GameSet::Input))
+            .add_systems(Update, (read_input.in_set(GameSet::Input), pixel_perfect))
             .add_systems(Update, boot.run_if(in_state(AppState::Boot)))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.run_if(in_state(AppState::Menu)))
@@ -284,14 +302,20 @@ impl Plugin for FlowPlugin {
 }
 
 fn setup_camera(mut commands: Commands) {
-    commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: bevy::camera::ScalingMode::AutoMin { min_width: W, min_height: H },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+    commands.spawn(Camera2d);
     scenery::spawn_letterbox(&mut commands);
+}
+
+/// Пиксель-перфект: 1 пиксель игры = целое число физических пикселей экрана.
+fn pixel_perfect(windows: Query<&Window, (With<bevy::window::PrimaryWindow>, Changed<Window>)>, mut cams: Query<&mut Projection, With<Camera2d>>) {
+    let Ok(w) = windows.single() else { return };
+    let k = (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).floor().max(1.0);
+    for mut p in &mut cams {
+        if let Projection::Orthographic(o) = &mut *p {
+            o.scaling_mode = bevy::camera::ScalingMode::WindowSize;
+            o.scale = w.scale_factor() / k;
+        }
+    }
 }
 
 fn tick_state_timers(time: Res<Time>, mut q: Query<&mut StateTimer>) {
@@ -343,15 +367,18 @@ fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<GameRng>) {
     commands
         .spawn((root_center(), scope.clone()))
         .with_children(|p| {
-            p.spawn(Node { height: Val::Px(30.0), ..default() });
-            p.spawn(text_center("ЧУШПАНЫ", 96.0, UI_ACCENT));
-            p.spawn(text_center("ночные игрища двора № 14", 32.0, UI_TEXT));
-            p.spawn(Node { height: Val::Px(30.0), ..default() });
-            for (i, s) in MENU_ITEMS.iter().enumerate() {
-                p.spawn((text_center(*s, 32.0, UI_TEXT), MenuItemText(i)));
-            }
-            p.spawn(Node { height: Val::Px(40.0), ..default() });
-            p.spawn(text_center("Стрелки/WASD — выбор, Enter/Пробел — ок, Esc — назад", 16.0, UI_DIM));
+            // на панели: поверх окон панельки заголовок не читается
+            p.spawn(panel(640.0)).with_children(|p| {
+                p.spawn(text_center("ЧУШПАНЫ", 96.0, UI_ACCENT));
+                // «№» нет в подмножестве Unifont
+                p.spawn(text_center("ночные игрища двора дома 14", 32.0, UI_TEXT));
+                p.spawn(Node { height: Val::Px(16.0), ..default() });
+                for (i, s) in MENU_ITEMS.iter().enumerate() {
+                    p.spawn((text_center(*s, 32.0, UI_TEXT), MenuItemText(i)));
+                }
+                p.spawn(Node { height: Val::Px(16.0), ..default() });
+                p.spawn(text_center("Стрелки/WASD — выбор, Enter/Пробел — ок, Esc — назад", 16.0, UI_DIM));
+            });
         });
     commands.spawn((MenuSel(0), scope));
 }
@@ -607,7 +634,7 @@ impl StartMatch<'_> {
             name: CHARACTERS[lobby.character].name.to_string(),
             character: lobby.character,
             hat: lobby.hat,
-            is_bot: self.cfg.autoplay,
+            is_bot: self.cfg.autoplay && !self.cfg.monkey,
             caps: 0,
             mess: 0,
             color: palette::PLAYER_COLORS[0],
@@ -1027,9 +1054,9 @@ fn enter_shop(
     let e = spawn_critter_look(&mut commands, &art, 2, 1, 0, None, scenery::screen_to_world(240.0, 86.0));
     commands.entity(e).insert(scope.clone()).remove::<YSort>();
     commands.entity(e).entry::<Transform>().and_modify(|mut t| t.translation.z = 1.22);
-    // покупатели
+    // покупатели — у ларька, справа от панели
     for i in 0..n {
-        let x = -140.0 + i as f32 * 20.0;
+        let x = 4.0 + i as f32 * 20.0;
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, -50.0 - (i % 2) as f32 * 10.0));
         commands.entity(e).insert(scope.clone());
     }
@@ -1045,9 +1072,10 @@ fn enter_shop(
         }
         let affordable: Vec<ShopItem> = ShopItem::ALL.iter().copied().filter(|it| it.price() <= caps).collect();
         let Some(item) = rng.pick(&affordable) else { continue };
-        let target = lead.iter().copied().find(|&t| t != b).unwrap_or(b);
-        let target = if rng.chance(0.3) { rng.int(0, n as i32) as usize } else { target };
-        let target = if target == b { lead.iter().copied().find(|&t| t != b).unwrap_or(b) } else { target };
+        // цель — лидер (кроме себя); иногда случайный, но красть у бедного нет смысла
+        let leader = lead.iter().copied().find(|&t| t != b).unwrap_or(b);
+        let target = if item != ShopItem::Steal && rng.chance(0.3) { rng.int(0, n as i32) as usize } else { leader };
+        let target = if target == b { leader } else { target };
         roster.players[b].caps -= item.price();
         let line = apply_purchase(&mut roster, &mut pranks, b, item, target);
         ui.bought.push(line);
@@ -1071,7 +1099,12 @@ fn apply_purchase(roster: &mut Roster, pranks: &mut PendingPranks, buyer: usize,
         let take = roster.players[target].caps.min(2);
         roster.players[target].caps -= take;
         roster.players[buyer].caps += take;
-        format!("{bn} стырил {take} крышечки у {tn}")
+        let w = match take {
+            1 => "крышечку",
+            2..=4 => "крышечки",
+            _ => "крышечек",
+        };
+        format!("{bn} стырил {take} {w} у {tn}")
     } else {
         pranks.0.push((buyer, item, target));
         if item.targeted() { format!("{bn} купил «{}» для {tn}", item.name()) } else { format!("{bn} купил «{}»", item.name()) }
@@ -1199,7 +1232,8 @@ fn enter_podium(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut 
         let (pos, anim) = if k < 3 {
             (scenery::screen_to_world(spots[k].0, spots[k].1), Anim::Win)
         } else {
-            (scenery::screen_to_world(20.0 + (k - 3) as f32 * 18.0, 168.0), Anim::Sleep)
+            // справа внизу: слева панель итогов
+            (scenery::screen_to_world(300.0 - (k - 3) as f32 * 24.0, 168.0), Anim::Sleep)
         };
         let e = spawn_critter(&mut commands, &art, &roster, i, pos);
         commands.entity(e).insert(scope.clone()).remove::<YSort>();

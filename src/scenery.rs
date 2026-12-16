@@ -130,18 +130,22 @@ pub fn spawn_yard_backdrop(commands: &mut Commands, scope: impl Bundle + Clone) 
         let y = 104.0 + (r2.next() * 74.0).floor();
         rect(commands, s.clone(), x, y, 2.0, 1.0, ASPHALT_DARK, 1.41);
     }
-    // свет фонаря на асфальте
-    for yy in 102..140 {
-        let sp = ((yy - 102) as f32 * 0.6) as i32;
-        for xx in (161 - sp)..=(161 + sp) {
-            if (xx + yy) % 3 == 0 {
+    // свет фонаря на асфальте: овальное пятно у основания (дизеринг)
+    for yy in 102..122 {
+        for xx in 125..=197 {
+            let (dx, dy) = ((xx - 161) as f32 / 36.0, (yy - 108) as f32 / 12.0);
+            if dx * dx + dy * dy <= 1.0 && (xx + yy) % 3 == 0 {
                 rect(commands, s.clone(), xx as f32, yy as f32, 1.0, 1.0, Color::srgba(1.0, 0.88, 0.54, 0.25), 1.42);
             }
         }
     }
 }
 
-/// Тёмный фон за краями экрана 320×180, чтобы при другом соотношении сторон не было пустоты.
+/// Тёмные шторки за краями экрана 320×180 поверх всего мира: при окне не 16:9
+/// и целочисленном масштабе не видно, что творится за кадром.
 pub fn spawn_letterbox(commands: &mut Commands) {
-    commands.spawn((Sprite::from_color(Color::srgb(0.07, 0.06, 0.09), Vec2::new(4000.0, 4000.0)), Transform::from_xyz(0.0, 0.0, -100.0)));
+    let c = Color::srgb(0.07, 0.06, 0.09);
+    for (x, y, w, h) in [(-1160.0, 0.0, 2000.0, 4000.0), (1160.0, 0.0, 2000.0, 4000.0), (0.0, 1090.0, 320.0, 2000.0), (0.0, -1090.0, 320.0, 2000.0)] {
+        commands.spawn((Sprite::from_color(c, Vec2::new(w, h)), Transform::from_xyz(x, y, 900.0)));
+    }
 }
