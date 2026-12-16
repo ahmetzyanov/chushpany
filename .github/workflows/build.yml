@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,10 +32,67 @@ jobs:
         with:
           tool: trunk@0.22.2
       - run: trunk build --release
+      - name: Validate browser bundle
+        working-directory: dist
+        run: |
+          node --input-type=module --check < chushpany-*.js
+          node <<'JS'
+          const fs = require('node:fs'), assert = require('node:assert/strict');
+          const crypto = require('node:crypto');
+          const html = fs.readFileSync('index.html', 'utf8');
+          for (const suffix of ['.js', '.wasm']) {
+            const files = fs.readdirSync('.').filter(name => name.endsWith(suffix));
+            assert.equal(files.length, 1);
+            const [name] = files, data = fs.readFileSync(name);
+            assert(html.includes('/' + name));
+            assert(html.includes('sha384-' + crypto.createHash('sha384').update(data).digest('base64')));
+            if (suffix === '.wasm') assert(WebAssembly.validate(data));
+          }
+          JS
       - uses: actions/upload-artifact@v7
         with:
           name: chushpany-web
           path: dist/
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: web
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chushpany-web
+          path: dist
+      - name: Publish verified web build
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${DEPLOY_HOST:?}" "${DEPLOY_PORT:?}" "${DEPLOY_USER:?}" "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$tmp/hosts"
+          unset DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS
+          cd dist
+          tar -cf - -- * | ssh -F /dev/null -T -i "$tmp/key" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o HostKeyAlias=release-host -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$tmp/hosts" -o LogLevel=QUIET \
+            "$DEPLOY_USER@$DEPLOY_HOST" publish || { echo 'Publication failed' >&2; exit 1; }
 
   # Нативные сборки только по тегу v* или вручную (Actions → build → Run workflow):
   # на приватном репо минуты macOS идут ×10, Windows ×2.
