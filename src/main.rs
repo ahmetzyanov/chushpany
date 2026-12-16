@@ -1,0 +1,150 @@
+//! «Чушпаны» — пиксельная пати-игра про ночные игрища двора № 14.
+#![allow(clippy::type_complexity, dead_code)]
+
+mod art;
+mod art_data;
+mod audio;
+mod common;
+mod flow;
+mod minigames;
+mod palette;
+mod scenery;
+mod ui;
+
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::window::{PresentMode, WindowResolution};
+
+use flow::{AppState, Config};
+use minigames::Game;
+
+fn parse_args() -> (Config, bool, f32, bool) {
+    let mut cfg = Config {
+        autoplay: false,
+        only_game: None,
+        rounds: None,
+        bots: None,
+        screenshots: None,
+        screenshot_every: 2.0,
+        exit_after_match: false,
+        matches: 1,
+    };
+    let mut mute = false;
+    let mut speed = 1.0;
+    let mut fullscreen = false;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let val = |i: usize| args.get(i + 1).cloned().unwrap_or_default();
+    while i < args.len() {
+        match args[i].as_str() {
+            "--autoplay" => cfg.autoplay = true,
+            "--exit-after-match" => cfg.exit_after_match = true,
+            "--mute" => mute = true,
+            "--fullscreen" => fullscreen = true,
+            "--game" => {
+                cfg.only_game = Game::from_key(&val(i));
+                if cfg.only_game.is_none() {
+                    eprintln!("Неизвестная мини-игра {:?}. Есть: {:?}", val(i), Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>());
+                    std::process::exit(2);
+                }
+                i += 1;
+            }
+            "--rounds" => {
+                cfg.rounds = val(i).parse().ok();
+                i += 1;
+            }
+            "--bots" => {
+                cfg.bots = val(i).parse().ok();
+                i += 1;
+            }
+            "--matches" => {
+                cfg.matches = val(i).parse().unwrap_or(1);
+                i += 1;
+            }
+            "--speed" => {
+                speed = val(i).parse().unwrap_or(1.0);
+                i += 1;
+            }
+            "--screenshots" => {
+                cfg.screenshots = Some(val(i));
+                i += 1;
+            }
+            "--screenshot-every" => {
+                cfg.screenshot_every = val(i).parse().unwrap_or(2.0);
+                i += 1;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "chushpany [--fullscreen] [--mute]\n\
+                     Для проверок: --autoplay (все боты, меню сами) --exit-after-match --matches N\n\
+                     --game KEY (только эта мини-игра) --rounds N --bots N --speed X\n\
+                     --screenshots DIR --screenshot-every SECS\n\
+                     Мини-игры: {}",
+                    Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
+                );
+                std::process::exit(0);
+            }
+            other => eprintln!("Непонятный аргумент: {other}"),
+        }
+        i += 1;
+    }
+    (cfg, mute, speed, fullscreen)
+}
+
+fn main() {
+    let (cfg, mute, speed, fullscreen) = parse_args();
+    let autoplay = cfg.autoplay;
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(ImagePlugin::default_nearest())
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Чушпаны".into(),
+                    resolution: WindowResolution::new(1280, 720),
+                    present_mode: PresentMode::AutoVsync,
+                    mode: if fullscreen {
+                        bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+                    } else {
+                        bevy::window::WindowMode::Windowed
+                    },
+                    ..default()
+                }),
+                ..default()
+            }),
+    )
+    .insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
+    .insert_resource(cfg.clone())
+    .add_plugins((common::CommonPlugin, audio::SfxPlugin { enabled: !mute && !autoplay }, flow::FlowPlugin, minigames::MiniGamesPlugin));
+    if autoplay {
+        // ровный шаг времени: результат не зависит от скорости машины
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(speed / 60.0)));
+    } else if speed != 1.0 {
+        app.add_systems(Startup, move |mut t: ResMut<Time<Virtual>>| t.set_relative_speed(speed));
+    }
+    if cfg.screenshots.is_some() {
+        app.add_systems(Update, screenshots);
+    }
+    app.run();
+}
+
+fn screenshots(
+    mut commands: Commands,
+    cfg: Res<Config>,
+    time: Res<Time>,
+    state: Res<State<AppState>>,
+    game: Res<State<Game>>,
+    mut acc: Local<f32>,
+    mut n: Local<u32>,
+) {
+    let Some(dir) = &cfg.screenshots else { return };
+    *acc += time.delta_secs();
+    if *acc < cfg.screenshot_every {
+        return;
+    }
+    *acc = 0.0;
+    *n += 1;
+    let _ = std::fs::create_dir_all(dir);
+    let path = format!("{}/{:04}_{:?}_{:?}.png", dir, *n, state.get(), game.get());
+    commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+}

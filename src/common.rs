@@ -1,0 +1,689 @@
+//! Общие штуки для всех мини-игр: игроки, намерения (ввод), подлянки-эффекты,
+//! зверёк с анимациями и шапкой, частицы, сортировка по глубине, случайность.
+use bevy::prelude::*;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
+use crate::art::{hat_offset, Art};
+use crate::audio::Sfx;
+use crate::palette;
+
+/// Размер «экрана» игры в мировых единицах (пикселях).
+pub const W: f32 = 320.0;
+pub const H: f32 = 180.0;
+pub const HALF_W: f32 = W / 2.0;
+pub const HALF_H: f32 = H / 2.0;
+
+// ---------------------------------------------------------------- игроки
+
+#[derive(Clone, Debug)]
+pub struct PlayerInfo {
+    pub name: String,
+    pub character: usize,
+    pub hat: usize,
+    pub is_bot: bool,
+    /// Крышечки.
+    pub caps: i32,
+    /// Сколько раз был последним: от этого он всё грязнее.
+    pub mess: u32,
+    pub color: Color,
+}
+
+/// Состав матча. Игрок 0 всегда человек (если не автоигра).
+#[derive(Resource, Clone, Default)]
+pub struct Roster {
+    pub players: Vec<PlayerInfo>,
+}
+
+impl Roster {
+    pub fn len(&self) -> usize {
+        self.players.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+    pub fn ids(&self) -> std::ops::Range<usize> {
+        0..self.players.len()
+    }
+}
+
+/// Сила ботов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+#[derive(Resource, Clone, Default)]
+pub struct BotSkill {
+    /// 0.0..1.0 на каждого игрока: точность, реакция. Для человека не используется.
+    pub skill: Vec<f32>,
+}
+
+impl BotSkill {
+    pub fn get(&self, i: usize) -> f32 {
+        self.skill.get(i).copied().unwrap_or(0.6)
+    }
+}
+
+// ---------------------------------------------------------------- ввод
+
+/// Что игрок хочет сделать в этом кадре. Заполняется вводом с клавиатуры для людей
+/// и ИИ мини-игры для ботов. Мини-игры читают ТОЛЬКО это, никогда клавиатуру напрямую,
+/// так что ботов и (потом) сеть можно подключать без правок мини-игр.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Intent {
+    /// Направление движения. Длина обычно 0..1, после эффектов до 1.3. Не нормализуйте.
+    pub mv: Vec2,
+    /// Основное действие (Пробел / J): нажато в этом кадре.
+    pub action: bool,
+    /// Основное действие удерживается.
+    pub action_held: bool,
+    /// Второе действие (Shift / K): нажато в этом кадре.
+    pub alt: bool,
+    pub alt_held: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct Intents(pub Vec<Intent>);
+
+impl Intents {
+    pub fn get(&self, i: usize) -> Intent {
+        self.0.get(i).copied().unwrap_or_default()
+    }
+    pub fn set(&mut self, i: usize, it: Intent) {
+        if i >= self.0.len() {
+            self.0.resize(i + 1, Intent::default());
+        }
+        self.0[i] = it;
+    }
+}
+
+// ---------------------------------------------------------------- эффекты подлянок
+
+/// Подлянки из ларька, действуют на следующий раунд.
+#[derive(Clone, Debug, Default)]
+pub struct PlayerEffects {
+    /// Оглушён (подскользнулся) ещё столько секунд: движение и действия выключены.
+    pub stun: f32,
+    /// Ведро на голове ещё столько секунд: управление перевёрнуто.
+    pub bucket: f32,
+    /// Множитель скорости на весь раунд (энергетик).
+    pub speed: f32,
+    /// Банановая кожура сработает в этот момент раунда (секунды от старта).
+    pub banana_at: Option<f32>,
+}
+
+#[derive(Resource, Default)]
+pub struct Effects(pub Vec<PlayerEffects>);
+
+impl Effects {
+    pub fn stunned(&self, i: usize) -> bool {
+        self.0.get(i).map(|e| e.stun > 0.0).unwrap_or(false)
+    }
+    /// Оглушить игрока из мини-игры (удар, падение).
+    pub fn stun(&mut self, i: usize, secs: f32) {
+        if let Some(e) = self.0.get_mut(i) {
+            e.stun = e.stun.max(secs);
+        }
+    }
+}
+
+/// Купленные в ларьке подлянки, ждущие следующего раунда.
+#[derive(Resource, Default, Clone)]
+pub struct PendingPranks(pub Vec<(usize, crate::flow::ShopItem, usize)>); // (покупатель, что, цель)
+
+// ---------------------------------------------------------------- часы раунда
+
+/// Часы текущего раунда. `elapsed` идёт только в состоянии MiniGame.
+#[derive(Resource, Default, Clone)]
+pub struct RoundClock {
+    pub elapsed: f32,
+    pub limit: f32,
+    /// Номер раунда с 0 и всего раундов.
+    pub round: usize,
+    pub total_rounds: usize,
+    pub is_final: bool,
+}
+
+impl RoundClock {
+    pub fn left(&self) -> f32 {
+        (self.limit - self.elapsed).max(0.0)
+    }
+    pub fn time_up(&self) -> bool {
+        self.elapsed >= self.limit
+    }
+}
+
+/// Мини-игра заканчивает раунд, отправляя это сообщение.
+/// `places[i]` = место игрока i, 0 лучшее. Ничьи разрешены. Длина = число игроков.
+/// `bonus` = дополнительные крышечки (например, за предательство в кооп-играх).
+#[derive(Message, Clone, Debug, Default)]
+pub struct RoundOver {
+    pub places: Vec<u32>,
+    pub bonus: Vec<(usize, i32)>,
+    /// Короткая подпись к итогам («Шнырь сбросил диван!»), можно None.
+    pub note: Option<String>,
+}
+
+impl RoundOver {
+    /// Места из списка «от лучшего к худшему» без ничьих.
+    pub fn from_order(order: &[usize], n: usize) -> Self {
+        let mut places = vec![(n.saturating_sub(1)) as u32; n];
+        for (pos, &p) in order.iter().enumerate() {
+            if p < n {
+                places[p] = pos as u32;
+            }
+        }
+        RoundOver { places, ..default() }
+    }
+    /// Места по очкам (больше лучше), равные очки делят место.
+    pub fn from_scores(scores: &[f32]) -> Self {
+        let n = scores.len();
+        let mut places = vec![0u32; n];
+        for i in 0..n {
+            places[i] = scores.iter().filter(|&&s| s > scores[i] + 1e-4).count() as u32;
+        }
+        RoundOver { places, ..default() }
+    }
+}
+
+// ---------------------------------------------------------------- случайность
+
+#[derive(Resource)]
+pub struct GameRng(pub StdRng);
+
+impl Default for GameRng {
+    fn default() -> Self {
+        GameRng(StdRng::from_os_rng())
+    }
+}
+
+impl GameRng {
+    pub fn f(&mut self) -> f32 {
+        self.0.random::<f32>()
+    }
+    pub fn range(&mut self, a: f32, b: f32) -> f32 {
+        if b <= a {
+            return a;
+        }
+        self.0.random_range(a..b)
+    }
+    pub fn int(&mut self, a: i32, b_excl: i32) -> i32 {
+        if b_excl <= a {
+            return a;
+        }
+        self.0.random_range(a..b_excl)
+    }
+    pub fn chance(&mut self, p: f32) -> bool {
+        self.f() < p
+    }
+    pub fn pick<T: Copy>(&mut self, v: &[T]) -> Option<T> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(v[self.0.random_range(0..v.len())])
+        }
+    }
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        use rand::seq::SliceRandom;
+        v.shuffle(&mut self.0);
+    }
+}
+
+// ---------------------------------------------------------------- зверёк
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Anim {
+    #[default]
+    Idle,
+    Run,
+    /// Тащит ящик над головой (`Critter::carry_prop`).
+    Carry,
+    /// Беда: шлёпнулся, звёздочки, шапка улетела.
+    Fail,
+    Win,
+    Sleep,
+    /// Спрятан (невидим), например уехал в мусоровозе.
+    Hidden,
+}
+
+/// Зверёк игрока. Transform этой сущности = точка НОГ (низ спрайта, центр по x).
+/// Мини-игра двигает Transform и выставляет `anim` и `facing_left`, остальное делает
+/// система анимации. Можно добавлять свои компоненты на эту же сущность.
+#[derive(Component)]
+pub struct Critter {
+    pub player: usize,
+    pub anim: Anim,
+    pub facing_left: bool,
+    /// Показывать ящик над головой в Anim::Carry.
+    pub carry_prop: bool,
+    /// Время в текущей анимации.
+    pub t: f32,
+    pub last_anim: Anim,
+    pub character: usize,
+    pub hat: usize,
+}
+
+/// Повесьте на сущность, чтобы z считался из y (вид сверху). spawn_critter вешает сам.
+#[derive(Component)]
+pub struct YSort {
+    /// Базовый слой. Итоговый z = base + (100 - y) * 0.01.
+    pub base: f32,
+}
+
+#[derive(Component)]
+pub(crate) struct CritterBody;
+#[derive(Component)]
+pub(crate) struct CritterHat;
+#[derive(Component)]
+pub(crate) struct CritterProp;
+#[derive(Component)]
+pub(crate) struct CritterShadow;
+#[derive(Component)]
+pub(crate) struct CritterMud(u32);
+#[derive(Component)]
+pub(crate) struct CritterMarker;
+#[derive(Component)]
+pub(crate) struct CritterBucket;
+
+/// Создаёт зверька игрока `player` в точке `feet`. Возвращает id.
+/// Не забудьте повесить `DespawnOnExit(...)` на возвращённую сущность.
+pub fn spawn_critter(commands: &mut Commands, art: &Art, roster: &Roster, player: usize, feet: Vec2) -> Entity {
+    let info = &roster.players[player];
+    spawn_critter_look(commands, art, info.character, info.hat, info.mess, Some((player, info.color)), feet)
+}
+
+/// То же, но для «витринных» зверьков (меню, лобби): без привязки к игроку.
+pub fn spawn_critter_look(
+    commands: &mut Commands,
+    art: &Art,
+    character: usize,
+    hat: usize,
+    mess: u32,
+    player: Option<(usize, Color)>,
+    feet: Vec2,
+) -> Entity {
+    let pid = player.map(|p| p.0).unwrap_or(usize::MAX);
+    let mut e = commands.spawn((
+        Critter {
+            player: pid,
+            anim: Anim::Idle,
+            facing_left: false,
+            carry_prop: false,
+            t: 0.0,
+            last_anim: Anim::Idle,
+            character,
+            hat,
+        },
+        YSort { base: 10.0 },
+        Transform::from_xyz(feet.x, feet.y, 10.0),
+        Visibility::default(),
+    ));
+    e.with_children(|p| {
+        p.spawn((CritterShadow, Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
+        if let Some((_, col)) = player {
+            p.spawn((CritterMarker, Sprite { image: art.ring.clone(), color: col, ..default() }, Transform::from_xyz(0.0, 0.0, -0.1)));
+        }
+        p.spawn((CritterBody, Sprite { image: art.chars[character].clone(), ..default() }, Transform::from_xyz(0.0, 8.0, 0.0)));
+        if let Some(h) = &art.hats[hat] {
+            p.spawn((CritterHat, Sprite { image: h.clone(), ..default() }, Transform::from_translation(hat_offset(character, hat, false).extend(0.2))));
+        }
+        for k in 0..mess.min(4) {
+            let off = [Vec2::new(-3., 5.), Vec2::new(3., 3.), Vec2::new(0., 9.), Vec2::new(-4., 11.)][k as usize];
+            p.spawn((CritterMud(k), Sprite { image: art.mud.clone(), ..default() }, Transform::from_translation(off.extend(0.1))));
+        }
+        p.spawn((CritterProp, Sprite { image: art.crate_box.clone(), ..default() }, Transform::from_xyz(0.0, 22.0, 0.3), Visibility::Hidden));
+        p.spawn((CritterBucket, Sprite { image: art.bucket.clone(), ..default() }, Transform::from_xyz(0.0, 13.0, 0.35), Visibility::Hidden));
+    });
+    e.id()
+}
+
+/// Маркер «это ты»: стрелка над человеком.
+#[derive(Component)]
+pub struct YouArrow;
+
+fn animate_critters(
+    time: Res<Time>,
+    effects: Res<Effects>,
+    mut critters: Query<(&mut Critter, &Children, &mut Visibility)>,
+    mut parts: Query<
+        (
+            &mut Transform,
+            &mut Sprite,
+            Option<&CritterBody>,
+            Option<&CritterHat>,
+            Option<&CritterProp>,
+            Option<&CritterMud>,
+            Option<&CritterBucket>,
+            &mut Visibility,
+        ),
+        Without<Critter>,
+    >,
+) {
+    let dt = time.delta_secs();
+    for (mut c, children, mut vis) in &mut critters {
+        if c.anim != c.last_anim {
+            c.t = 0.0;
+            c.last_anim = c.anim;
+        }
+        c.t += dt;
+        let t = c.t;
+        let frame = (t / 0.13) as i32;
+        *vis = if c.anim == Anim::Hidden { Visibility::Hidden } else { Visibility::Inherited };
+        let flip = c.facing_left;
+        let bucket_on = c.player != usize::MAX
+            && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
+        let lying = matches!(c.anim, Anim::Fail | Anim::Sleep) && !(c.anim == Anim::Fail && t < 0.5);
+
+        // смещение тела
+        let (mut body, mut rot) = (Vec2::new(0.0, 8.0), 0.0f32);
+        match c.anim {
+            Anim::Idle => body.y += if frame % 8 < 4 { 0.0 } else { -1.0 },
+            Anim::Run => body.y += (frame % 2) as f32,
+            Anim::Carry => body.y += if frame % 4 < 2 { 0.0 } else { -1.0 },
+            Anim::Fail => {
+                if t < 0.5 {
+                    body.x += if frame % 2 == 0 { 1.0 } else { -1.0 };
+                } else {
+                    rot = if flip { -1.0 } else { 1.0 } * std::f32::consts::FRAC_PI_2;
+                    body.y = 7.0;
+                }
+            }
+            Anim::Win => {
+                let hop = [0., 3., 5., 6., 6., 5., 3., 0., 0., 0.];
+                body.y += hop[(frame.rem_euclid(10)) as usize];
+            }
+            Anim::Sleep => {
+                rot = std::f32::consts::FRAC_PI_2;
+                body.y = 7.0;
+            }
+            Anim::Hidden => {}
+        }
+
+        for child in children.iter() {
+            let Ok((mut tf, mut sprite, is_body, is_hat, is_prop, is_mud, is_bucket, mut cvis)) = parts.get_mut(child) else { continue };
+            if is_body.is_some() {
+                sprite.flip_x = flip;
+                tf.translation.x = body.x;
+                tf.translation.y = body.y;
+                tf.rotation = Quat::from_rotation_z(rot);
+            } else if is_hat.is_some() {
+                let base = hat_offset(c.character, c.hat, flip);
+                sprite.flip_x = flip;
+                if c.anim == Anim::Fail && t >= 0.5 {
+                    // шапка слетела и лежит рядом
+                    let q = ((t - 0.5) * 8.0).min(4.0);
+                    let side = if flip { -1.0 } else { 1.0 };
+                    tf.translation.x = side * (8.0 + q * 2.0);
+                    tf.translation.y = (base.y - 4.0 - q * 4.0).max(2.0);
+                    tf.rotation = Quat::from_rotation_z(side * -0.4);
+                } else if c.anim == Anim::Sleep {
+                    tf.translation.x = -10.0;
+                    tf.translation.y = 3.0;
+                    tf.rotation = Quat::IDENTITY;
+                } else {
+                    tf.translation.x = base.x + body.x;
+                    tf.translation.y = base.y + (body.y - 8.0);
+                    tf.rotation = Quat::IDENTITY;
+                }
+                *cvis = if bucket_on { Visibility::Hidden } else { Visibility::Inherited };
+            } else if is_prop.is_some() {
+                *cvis = if c.anim == Anim::Carry && c.carry_prop { Visibility::Inherited } else { Visibility::Hidden };
+                tf.translation.y = 22.0 + (body.y - 8.0);
+            } else if let Some(m) = is_mud {
+                let offs = [Vec2::new(-3., 5.), Vec2::new(3., 3.), Vec2::new(0., 9.), Vec2::new(-4., 11.)];
+                let o = offs[(m.0 as usize).min(3)];
+                *cvis = if lying { Visibility::Hidden } else { Visibility::Inherited };
+                tf.translation.x = if flip { -o.x } else { o.x } + body.x;
+                tf.translation.y = o.y + (body.y - 8.0);
+            } else if is_bucket.is_some() {
+                *cvis = if bucket_on && !lying { Visibility::Inherited } else { Visibility::Hidden };
+                tf.translation.y = 13.0 + (body.y - 8.0);
+            }
+        }
+    }
+}
+
+/// Частицы-украшения у анимаций: пыль при беге, звёзды при беде, Z при сне, конфетти при победе.
+fn critter_fx(
+    mut commands: Commands,
+    time: Res<Time>,
+    art: Res<Art>,
+    mut rng: ResMut<GameRng>,
+    critters: Query<(&Critter, &GlobalTransform, &InheritedVisibility)>,
+    mut acc: Local<f32>,
+) {
+    *acc += time.delta_secs();
+    if *acc < 0.13 {
+        return;
+    }
+    *acc = 0.0;
+    for (c, gt, vis) in &critters {
+        if !vis.get() {
+            continue;
+        }
+        let p = gt.translation().truncate();
+        let z = gt.translation().z + 0.5;
+        match c.anim {
+            Anim::Run if rng.chance(0.35) => {
+                let dir = if c.facing_left { 1.0 } else { -1.0 };
+                spawn_particle(&mut commands, p + Vec2::new(dir * 5.0, 1.0), Vec2::new(dir * 10.0, 6.0), palette::CURB, 0.35, 0.0, z - 1.0, 1.0);
+            }
+            Anim::Fail if c.t > 0.5 => {
+                // кружащие звёздочки рисуем как короткоживущие частицы по кругу
+                for n in 0..3 {
+                    let g = c.t * 6.0 + n as f32 * 2.09;
+                    let pos = p + Vec2::new(6.0 * g.cos(), 12.0 + 2.5 * g.sin());
+                    commands.spawn((
+                        Particle { vel: Vec2::ZERO, life: 0.13, gravity: 0.0 },
+                        Sprite { image: art.star.clone(), ..default() },
+                        Transform::from_translation(pos.extend(z)),
+                    ));
+                }
+            }
+            Anim::Sleep if rng.chance(0.25) => {
+                commands.spawn((
+                    Particle { vel: Vec2::new(4.0, 10.0), life: 1.2, gravity: 0.0 },
+                    Sprite { image: art.zzz.clone(), ..default() },
+                    Transform::from_translation((p + Vec2::new(6.0, 10.0)).extend(z)),
+                ));
+            }
+            Anim::Win => {
+                for _ in 0..2 {
+                    let col = *[palette::LAMP, palette::RED, palette::SKY_BLUE].get(rng.int(0, 3) as usize).unwrap();
+                    let v = Vec2::new(rng.range(-30.0, 30.0), rng.range(30.0, 70.0));
+                    spawn_particle(&mut commands, p + Vec2::new(0.0, 14.0), v, col, 1.2, 90.0, z, 1.0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Простая частица: квадратик, который летит и исчезает.
+#[derive(Component)]
+pub struct Particle {
+    pub vel: Vec2,
+    pub life: f32,
+    pub gravity: f32,
+}
+
+pub fn spawn_particle(commands: &mut Commands, pos: Vec2, vel: Vec2, color: Color, life: f32, gravity: f32, z: f32, size: f32) {
+    commands.spawn((
+        Particle { vel, life, gravity },
+        Sprite::from_color(color, Vec2::splat(size)),
+        Transform::from_translation(pos.extend(z)),
+    ));
+}
+
+/// Брызги/осколки во все стороны.
+pub fn burst(commands: &mut Commands, rng: &mut GameRng, pos: Vec2, color: Color, n: usize, speed: f32, z: f32) {
+    for _ in 0..n {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let s = rng.range(speed * 0.4, speed);
+        spawn_particle(commands, pos, Vec2::new(a.cos(), a.sin().abs() + 0.3) * s, color, rng.range(0.3, 0.8), 160.0, z, 1.0);
+    }
+}
+
+fn update_particles(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Particle, &mut Transform)>) {
+    let dt = time.delta_secs();
+    for (e, mut p, mut tf) in &mut q {
+        p.life -= dt;
+        if p.life <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        p.vel.y -= p.gravity * dt;
+        tf.translation.x += p.vel.x * dt;
+        tf.translation.y += p.vel.y * dt;
+    }
+}
+
+fn ysort(mut q: Query<(&mut Transform, &YSort)>) {
+    for (mut tf, ys) in &mut q {
+        tf.translation.z = ys.base + (100.0 - tf.translation.y) * 0.01;
+    }
+}
+
+/// Частицы и украшения общего пользования удаляются при выходе из мини-игры.
+fn clear_particles(mut commands: Commands, q: Query<Entity, With<Particle>>) {
+    for e in &q {
+        commands.entity(e).despawn();
+    }
+}
+
+// ---------------------------------------------------------------- помощники для мини-игр
+
+/// Ограничить точку прямоугольником.
+pub fn clamp_rect(p: Vec2, min: Vec2, max: Vec2) -> Vec2 {
+    p.clamp(min, max)
+}
+
+/// Расталкивает круги (позиции, радиусы) друг от друга. Удобно для толкотни в видах сверху.
+pub fn separate(points: &mut [(Vec2, f32)]) {
+    let n = points.len();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let d = points[j].0 - points[i].0;
+            let min = points[i].1 + points[j].1;
+            let len = d.length();
+            if len < min && len > 0.0001 {
+                let push = d / len * (min - len) * 0.5;
+                points[i].0 -= push;
+                points[j].0 += push;
+            } else if len <= 0.0001 {
+                points[j].0.x += 0.5;
+            }
+        }
+    }
+}
+
+/// Бот: направление на цель с учётом умения (чем ниже skill, тем больше «шатания»).
+pub fn bot_steer(rng: &mut GameRng, from: Vec2, to: Vec2, skill: f32) -> Vec2 {
+    let d = to - from;
+    if d.length() < 2.0 {
+        return Vec2::ZERO;
+    }
+    let wobble = (1.0 - skill) * 0.9;
+    let jitter = Vec2::new(rng.range(-wobble, wobble), rng.range(-wobble, wobble));
+    (d.normalize() + jitter).clamp_length_max(1.0)
+}
+
+// ---------------------------------------------------------------- набор систем
+
+/// Порядок систем в Update. Мини-игры кладут ИИ ботов в Bots, логику в Logic.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GameSet {
+    /// Клавиатура → Intents (людей). Сюда же сбрасывается всё.
+    Input,
+    /// ИИ ботов мини-игры пишет в Intents.
+    Bots,
+    /// Подлянки меняют Intents (оглушение, ведро, энергетик).
+    Effects,
+    /// Логика мини-игры.
+    Logic,
+    /// Анимация, частицы, сортировка.
+    Visual,
+}
+
+pub struct CommonPlugin;
+
+impl Plugin for CommonPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Roster>()
+            .init_resource::<Intents>()
+            .init_resource::<Effects>()
+            .init_resource::<PendingPranks>()
+            .init_resource::<RoundClock>()
+            .init_resource::<GameRng>()
+            .init_resource::<BotSkill>()
+            .add_message::<RoundOver>()
+            .configure_sets(Update, (GameSet::Input, GameSet::Bots, GameSet::Effects, GameSet::Logic, GameSet::Visual).chain())
+            .add_systems(Update, (animate_critters, critter_fx, update_particles, ysort, you_arrow).in_set(GameSet::Visual))
+            .add_systems(OnEnter(crate::flow::AppState::Results), clear_particles)
+            .add_systems(Update, apply_effects.in_set(GameSet::Effects));
+    }
+}
+
+fn you_arrow(
+    roster: Res<Roster>,
+    time: Res<Time>,
+    critters: Query<(&Critter, &Transform), Without<YouArrow>>,
+    mut arrows: Query<(&mut Transform, &mut Visibility), With<YouArrow>>,
+) {
+    let Ok((mut atf, mut avis)) = arrows.single_mut() else { return };
+    let human = roster.players.iter().position(|p| !p.is_bot);
+    let mut found = false;
+    if let Some(h) = human {
+        for (c, tf) in &critters {
+            if c.player == h && c.anim != Anim::Hidden {
+                let bob = ((time.elapsed_secs() * 4.0).sin() * 1.5).round();
+                atf.translation = Vec3::new(tf.translation.x.round(), tf.translation.y.round() + 26.0 + bob, 60.0);
+                found = true;
+            }
+        }
+    }
+    *avis = if found { Visibility::Visible } else { Visibility::Hidden };
+}
+
+/// Применяет подлянки к намерениям и тикает их таймеры.
+fn apply_effects(
+    time: Res<Time>,
+    clock: Res<RoundClock>,
+    state: Res<State<crate::flow::AppState>>,
+    mut effects: ResMut<Effects>,
+    mut intents: ResMut<Intents>,
+    mut sfx: MessageWriter<Sfx>,
+) {
+    let playing = *state.get() == crate::flow::AppState::MiniGame;
+    let dt = if playing { time.delta_secs() } else { 0.0 };
+    for (i, e) in effects.0.iter_mut().enumerate() {
+        if let Some(at) = e.banana_at {
+            if playing && clock.elapsed >= at {
+                e.banana_at = None;
+                e.stun = e.stun.max(2.0);
+                sfx.write(Sfx::Slip);
+            }
+        }
+        let mut it = intents.get(i);
+        if e.stun > 0.0 {
+            e.stun -= dt;
+            it = Intent::default();
+        } else {
+            if e.bucket > 0.0 {
+                e.bucket -= dt;
+                it.mv = -it.mv;
+            }
+            if e.speed > 0.0 {
+                it.mv *= e.speed;
+            }
+        }
+        if !playing {
+            it = Intent::default();
+        }
+        intents.set(i, it);
+    }
+}
