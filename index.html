@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Чушпаны</title>
+  <!-- trunk: собрать крейт в WASM профилем web (Cargo.toml) и сжать wasm-opt -Oz -->
+  <link data-trunk rel="rust" data-bin="chushpany" data-cargo-profile="web" data-wasm-opt="z" />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #120f17; }
+    canvas { display: block; outline: none; }
+    #start {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: #120f17; color: #ffd66b; font: 24px monospace; cursor: pointer; user-select: none;
+    }
+  </style>
+  <script>
+    // Браузер не даёт играть звук до первого нажатия: запоминаем все AudioContext
+    // и будим их по клику или клавише.
+    (() => {
+      const ctxs = [];
+      window.AudioContext = new Proxy(window.AudioContext, {
+        construct(target, args) { const c = new target(...args); ctxs.push(c); return c; },
+      });
+      const wake = () => ctxs.forEach((c) => c.state !== "running" && c.resume());
+      for (const ev of ["pointerdown", "keydown", "touchend"]) addEventListener(ev, wake, { capture: true });
+    })();
+  </script>
+</head>
+<body>
+  <div id="start">Загрузка…</div>
+  <script>
+    // Заставка: ждём, пока игра создаст canvas, потом по клику отдаём ему фокус
+    // (иначе клавиатура не дойдёт до игры) и заодно будим звук.
+    (() => {
+      const start = document.getElementById("start");
+      let ready = false;
+      const poll = setInterval(() => {
+        if (!document.querySelector("canvas")) return;
+        clearInterval(poll);
+        ready = true;
+        start.textContent = "Нажми, чтобы начать";
+      }, 200);
+      const go = () => {
+        if (!ready) return;
+        start.remove();
+        document.querySelector("canvas").focus();
+      };
+      start.addEventListener("click", go);
+      addEventListener("keydown", go);
+    })();
+  </script>
+</body>
+</html>

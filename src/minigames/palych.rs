@@ -444,15 +444,6 @@ fn draw_scene(commands: &mut Commands, s: DespawnOnExit<Game>) {
     scenery::rect(commands, s.clone(), 262.0, 128.0, 22.0, 6.0, PUDDLE, 0.83);
     scenery::rect(commands, s.clone(), 266.0, 127.0, 14.0, 8.0, PUDDLE, 0.83);
     scenery::rect(commands, s.clone(), 268.0, 129.0, 6.0, 1.0, PUDDLE_LIGHT, 0.84);
-    // классики мелом
-    let chalk = Color::srgba(0.95, 0.94, 0.88, 0.45);
-    for (i, (cx, cy)) in [(30.0, 140.0), (30.0, 130.0), (24.0, 120.0), (36.0, 120.0), (30.0, 110.0)].iter().enumerate() {
-        let _ = i;
-        scenery::rect(commands, s.clone(), *cx, *cy, 10.0, 1.0, chalk, 0.85);
-        scenery::rect(commands, s.clone(), *cx, *cy + 9.0, 10.0, 1.0, chalk, 0.85);
-        scenery::rect(commands, s.clone(), *cx, *cy, 1.0, 10.0, chalk, 0.85);
-        scenery::rect(commands, s.clone(), *cx + 9.0, *cy, 1.0, 10.0, chalk, 0.85);
-    }
     // финиш (у крыльца) и старт — меловые линии
     let fy = 90.0 - FINISH_Y;
     let sy = 90.0 - START_Y + 1.0;

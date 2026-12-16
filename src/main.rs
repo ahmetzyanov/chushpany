@@ -1,5 +1,7 @@
 //! «Чушпаны» — пиксельная пати-игра про ночные игрища двора № 14.
 #![allow(clippy::type_complexity, dead_code)]
+// в релизе на Windows без чёрного окна консоли рядом с игрой
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
 mod art_data;
@@ -108,6 +110,9 @@ fn main() {
                 primary_window: Some(Window {
                     title: "Чушпаны".into(),
                     resolution: WindowResolution::new(1280, 720),
+                    // в браузере: canvas на всю страницу, стрелки и пробел не листают её
+                    fit_canvas_to_parent: true,
+                    prevent_default_event_handling: true,
                     present_mode: PresentMode::AutoVsync,
                     mode: if fullscreen {
                         bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)

@@ -307,8 +307,14 @@ fn setup_camera(mut commands: Commands) {
 }
 
 /// Пиксель-перфект: 1 пиксель игры = целое число физических пикселей экрана.
-fn pixel_perfect(windows: Query<&Window, (With<bevy::window::PrimaryWindow>, Changed<Window>)>, mut cams: Query<&mut Projection, With<Camera2d>>) {
+/// Интерфейс свёрстан под окно 1280×720 и масштабируется вместе с окном (важно в браузере).
+fn pixel_perfect(
+    windows: Query<&Window, (With<bevy::window::PrimaryWindow>, Changed<Window>)>,
+    mut cams: Query<&mut Projection, With<Camera2d>>,
+    mut ui_scale: ResMut<UiScale>,
+) {
     let Ok(w) = windows.single() else { return };
+    ui_scale.0 = (w.width() / 1280.0).min(w.height() / 720.0).max(0.25);
     let k = (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).floor().max(1.0);
     for mut p in &mut cams {
         if let Projection::Orthographic(o) = &mut *p {
@@ -344,7 +350,9 @@ fn boot(mut next: ResMut<NextState<AppState>>, cfg: Res<Config>, mut lobby: ResM
 
 // ================================================================= меню
 
-const MENU_ITEMS: [&str; 3] = ["Играть", "Как играть", "Выход"];
+/// В браузере выходить некуда: «Выход» убран, Esc в меню ничего не закрывает.
+const WEB: bool = cfg!(target_arch = "wasm32");
+const MENU_ITEMS: &[&str] = if WEB { &["Играть", "Как играть"] } else { &["Играть", "Как играть", "Выход"] };
 
 fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<GameRng>) {
     let scope = DespawnOnExit(AppState::Menu);
@@ -437,7 +445,7 @@ fn menu_update(
             }
         }
     }
-    if input.back {
+    if input.back && !WEB {
         exit.write(AppExit::Success);
     }
 }
@@ -472,7 +480,7 @@ fn enter_lobby(mut commands: Commands, art: Res<Art>, lobby: Res<LobbySettings>,
         scenery::rect(&mut commands, scope.clone(), 60.0 - s, 46.0 + s * 3.0, 1.0 + s * 2.0, 1.0, Color::srgba(1.0, 0.85, 0.4, 0.06), 0.25);
     }
     // большой зверёк-превью
-    let e = spawn_critter_look(&mut commands, &art, lobby.character, lobby.hat, 0, None, Vec2::new(-100.0, -60.0));
+    let e = spawn_critter_look(&mut commands, &art, lobby.character, lobby.hat, 0, None, Vec2::new(-100.0, -80.0));
     commands.entity(e).insert((LobbyPreview, scope.clone())).remove::<YSort>();
     commands.entity(e).entry::<Transform>().and_modify(|mut t| {
         t.scale = Vec3::splat(4.0);
@@ -495,7 +503,8 @@ fn enter_lobby(mut commands: Commands, art: Res<Art>, lobby: Res<LobbySettings>,
             p.spawn(Node { width: Val::Percent(42.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
                 p.spawn(text("ПОДВАЛ", 32.0, UI_ACCENT));
                 p.spawn(text("Выбирай зверька и шапку. Умений нет,\nвсе в равных условиях.", 16.0, UI_DIM));
-                p.spawn(Node { height: Val::Px(300.0), ..default() });
+                // описание сразу под заголовком: ниже стоит большое превью зверька
+                p.spawn(Node { height: Val::Px(12.0), ..default() });
                 p.spawn((text("", 16.0, UI_TEXT), LobbyInfoText));
             });
             p.spawn(panel(520.0)).with_children(|p| {
@@ -580,7 +589,7 @@ fn lobby_update(
         for e in &preview {
             commands.entity(e).despawn();
         }
-        let e = spawn_critter_look(&mut commands, &art, lobby.character, lobby.hat, 0, None, Vec2::new(-100.0, -60.0));
+        let e = spawn_critter_look(&mut commands, &art, lobby.character, lobby.hat, 0, None, Vec2::new(-100.0, -80.0));
         commands.entity(e).insert((LobbyPreview, DespawnOnExit(AppState::Lobby))).remove::<YSort>();
         commands.entity(e).entry::<Transform>().and_modify(|mut t| {
             t.scale = Vec3::splat(4.0);

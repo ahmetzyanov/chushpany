@@ -7,7 +7,7 @@
 
 Сейчас это локальная игра: один человек и 1–7 ботов. Сети пока нет.
 
-Стек: Rust (edition 2024) + Bevy 0.20. Десктоп: Linux, macOS, Windows.
+Стек: Rust (edition 2024) + Bevy 0.20. Десктоп: Linux, macOS, Windows; браузер (WebAssembly).
 
 ## Запуск
 
@@ -28,6 +28,33 @@ cargo run -- --game palych --rounds 1 --bots 3   # одна мини-игра о
 * **Linux (Debian/Ubuntu):** `sudo apt install pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`.
 
 Ключи: `--fullscreen`, `--mute`, `--speed X` (ускорение времени).
+
+### Веб-версия (WebAssembly)
+
+Та же игра в браузере, рисует через WebGL2. Собирается [trunk](https://trunkrs.dev):
+он сам скачивает нужные wasm-bindgen и wasm-opt.
+
+```sh
+rustup target add wasm32-unknown-unknown
+brew install trunk          # или cargo install trunk
+trunk serve --release       # http://127.0.0.1:8080, пересборка при правках
+trunk build --release       # готовый сайт в dist/: index.html, .js, .wasm
+```
+
+Страница — `index.html` в корне (заставка «Нажми, чтобы начать»: браузеру нужен клик,
+чтобы отдать игре клавиатуру и включить звук). Профиль `web` в `Cargo.toml` собирает
+под размер: `.wasm` около 34 МБ, в gzip около 10 МБ, в brotli около 6 МБ. В браузере
+нет ключей командной строки и пункта «Выход».
+
+## Сборка в CI
+
+`.github/workflows/build.yml` (GitHub Actions):
+* **web** — на каждый пуш в `main` и PR: `trunk build --release`, артефакт `chushpany-web` (папка `dist/`).
+* **native** — Linux, Windows, macOS (arm64), только по тегу `v*` или вручную
+  (Actions → build → Run workflow): на приватном репо минуты macOS считаются ×10, Windows ×2.
+  Артефакты `chushpany-<платформа>` с бинарником.
+
+Стадии деплоя нет: артефакт `chushpany-web` готов к выкладке на любой статический хостинг.
 
 ## Управление
 
