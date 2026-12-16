@@ -11,6 +11,7 @@ mod flow;
 mod minigames;
 mod palette;
 mod scenery;
+mod settings;
 mod ui;
 
 use bevy::prelude::*;
@@ -25,6 +26,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
         autoplay: false,
         only_game: None,
         rounds: None,
+        repeats: None,
         bots: None,
         screenshots: None,
         screenshot_every: 2.0,
@@ -60,6 +62,10 @@ fn parse_args() -> (Config, bool, f32, bool) {
                 cfg.rounds = val(i).parse().ok();
                 i += 1;
             }
+            "--repeats" => {
+                cfg.repeats = val(i).parse().ok();
+                i += 1;
+            }
             "--bots" => {
                 cfg.bots = val(i).parse().ok();
                 i += 1;
@@ -85,7 +91,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
                     "chushpany [--fullscreen] [--mute]\n\
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N\n\
-                     --game KEY (только эта мини-игра) --rounds N --bots N --speed X\n\
+                     --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
                      Мини-игры: {}",
                     Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
@@ -126,7 +132,7 @@ fn main() {
     )
     .insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
-    .add_plugins((common::CommonPlugin, audio::SfxPlugin { enabled: !mute && !autoplay }, flow::FlowPlugin, minigames::MiniGamesPlugin));
+    .add_plugins((common::CommonPlugin, audio::SfxPlugin { enabled: !mute && !autoplay }, settings::SettingsPlugin { persist: !autoplay }, flow::FlowPlugin, minigames::MiniGamesPlugin));
     if autoplay {
         // ровный шаг времени: результат не зависит от скорости машины
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(speed / 60.0)));

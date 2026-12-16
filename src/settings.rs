@@ -1,0 +1,505 @@
+//! Настройки: громкость, счётчики FPS и пинга, клавиши.
+//! Хранятся текстом «ключ=значение»: на компьютере в файле, в браузере в localStorage.
+use bevy::prelude::*;
+
+use crate::audio::{AudioSettings, Sfx};
+use crate::flow::MenuInput;
+use crate::ui::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bind {
+    Up,
+    Down,
+    Left,
+    Right,
+    Action,
+    Alt,
+    Pause,
+}
+
+impl Bind {
+    pub const ALL: [Bind; 7] = [Bind::Up, Bind::Down, Bind::Left, Bind::Right, Bind::Action, Bind::Alt, Bind::Pause];
+    pub fn label(self) -> &'static str {
+        match self {
+            Bind::Up => "Вверх",
+            Bind::Down => "Вниз",
+            Bind::Left => "Влево",
+            Bind::Right => "Вправо",
+            Bind::Action => "Действие",
+            Bind::Alt => "Второе действие",
+            Bind::Pause => "Пауза",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Bind::Up => "up",
+            Bind::Down => "down",
+            Bind::Left => "left",
+            Bind::Right => "right",
+            Bind::Action => "action",
+            Bind::Alt => "alt",
+            Bind::Pause => "pause",
+        }
+    }
+}
+
+/// Кнопка в подсказках мини-игр: имя берётся из текущих клавиш.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ctl {
+    Move,
+    Action,
+    Alt,
+}
+
+type Keys = [[Option<KeyCode>; 2]; 7];
+
+const DEFAULT_KEYS: Keys = [
+    [Some(KeyCode::KeyW), Some(KeyCode::ArrowUp)],
+    [Some(KeyCode::KeyS), Some(KeyCode::ArrowDown)],
+    [Some(KeyCode::KeyA), Some(KeyCode::ArrowLeft)],
+    [Some(KeyCode::KeyD), Some(KeyCode::ArrowRight)],
+    [Some(KeyCode::Space), Some(KeyCode::KeyJ)],
+    [Some(KeyCode::ShiftLeft), Some(KeyCode::KeyK)],
+    [Some(KeyCode::Escape), Some(KeyCode::KeyP)],
+];
+
+/// Клавиши, которые можно назначить, и как они подписаны.
+const KEY_NAMES: &[(KeyCode, &str)] = {
+    use KeyCode::*;
+    &[
+        (KeyA, "A"), (KeyB, "B"), (KeyC, "C"), (KeyD, "D"), (KeyE, "E"), (KeyF, "F"), (KeyG, "G"), (KeyH, "H"),
+        (KeyI, "I"), (KeyJ, "J"), (KeyK, "K"), (KeyL, "L"), (KeyM, "M"), (KeyN, "N"), (KeyO, "O"), (KeyP, "P"),
+        (KeyQ, "Q"), (KeyR, "R"), (KeyS, "S"), (KeyT, "T"), (KeyU, "U"), (KeyV, "V"), (KeyW, "W"), (KeyX, "X"),
+        (KeyY, "Y"), (KeyZ, "Z"), (Digit0, "0"), (Digit1, "1"), (Digit2, "2"), (Digit3, "3"), (Digit4, "4"),
+        (Digit5, "5"), (Digit6, "6"), (Digit7, "7"), (Digit8, "8"), (Digit9, "9"),
+        (ArrowUp, "↑"), (ArrowDown, "↓"), (ArrowLeft, "←"), (ArrowRight, "→"),
+        (Space, "Пробел"), (ShiftLeft, "Shift"), (ShiftRight, "П.Shift"), (ControlLeft, "Ctrl"), (ControlRight, "П.Ctrl"),
+        (AltLeft, "Alt"), (AltRight, "П.Alt"), (Enter, "Enter"), (Tab, "Tab"), (Escape, "Esc"), (Backspace, "Backspace"),
+        (Comma, ","), (Period, "."), (Slash, "/"), (Semicolon, ";"), (Quote, "'"), (BracketLeft, "["), (BracketRight, "]"),
+        (Minus, "-"), (Equal, "="), (Backquote, "`"), (Backslash, "\\"),
+        (Numpad0, "Num0"), (Numpad1, "Num1"), (Numpad2, "Num2"), (Numpad3, "Num3"), (Numpad4, "Num4"),
+        (Numpad5, "Num5"), (Numpad6, "Num6"), (Numpad7, "Num7"), (Numpad8, "Num8"), (Numpad9, "Num9"),
+    ]
+};
+
+pub fn key_name(k: KeyCode) -> &'static str {
+    KEY_NAMES.iter().find(|(c, _)| *c == k).map(|(_, n)| *n).unwrap_or("?")
+}
+
+#[derive(Resource, Clone, PartialEq, Debug)]
+pub struct Settings {
+    /// Громкость 0..1.
+    pub volume: f32,
+    pub show_fps: bool,
+    pub show_ping: bool,
+    /// По две клавиши на действие, в порядке `Bind::ALL`.
+    pub keys: Keys,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { volume: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS }
+    }
+}
+
+impl Settings {
+    pub fn bound(&self, b: Bind) -> impl Iterator<Item = KeyCode> + '_ {
+        self.keys[b as usize].iter().flatten().copied()
+    }
+    pub fn pressed(&self, input: &ButtonInput<KeyCode>, b: Bind) -> bool {
+        self.bound(b).any(|k| input.pressed(k))
+    }
+    pub fn just(&self, input: &ButtonInput<KeyCode>, b: Bind) -> bool {
+        self.bound(b).any(|k| input.just_pressed(k))
+    }
+    /// Подпись главной клавиши действия.
+    pub fn name(&self, b: Bind) -> String {
+        self.bound(b).next().map(key_name).unwrap_or("—").to_string()
+    }
+    /// Подпись кнопки для подсказок: «WASD», «Пробел», «Shift».
+    pub fn ctl(&self, c: Ctl) -> String {
+        match c {
+            Ctl::Action => self.name(Bind::Action),
+            Ctl::Alt => self.name(Bind::Alt),
+            Ctl::Move => {
+                let n: Vec<String> = [Bind::Up, Bind::Left, Bind::Down, Bind::Right].iter().map(|&b| self.name(b)).collect();
+                if n.iter().all(|s| s.chars().count() == 1) { n.concat() } else { n.join(" ") }
+            }
+        }
+    }
+
+    fn to_text(&self) -> String {
+        let mut s = format!("volume={}\nfps={}\nping={}\n", self.volume, self.show_fps as u8, self.show_ping as u8);
+        for b in Bind::ALL {
+            let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(|k| format!("{k:?}")).unwrap_or_default()).collect();
+            s.push_str(&format!("{}={}\n", b.key(), ks.join(",")));
+        }
+        s
+    }
+
+    fn from_text(text: &str) -> Settings {
+        let mut s = Settings::default();
+        let parse_key = |v: &str| KEY_NAMES.iter().map(|(k, _)| *k).find(|k| format!("{k:?}") == v);
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "volume" => s.volume = v.parse::<f32>().unwrap_or(s.volume).clamp(0.0, 1.0),
+                "fps" => s.show_fps = v == "1",
+                "ping" => s.show_ping = v == "1",
+                _ => {
+                    if let Some(b) = Bind::ALL.iter().find(|b| b.key() == k) {
+                        let mut slots = v.split(',');
+                        for slot in &mut s.keys[*b as usize] {
+                            *slot = slots.next().and_then(parse_key);
+                        }
+                    }
+                }
+            }
+        }
+        s
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn settings_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("chushpany").join("settings.txt"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load() -> Settings {
+    settings_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Settings::from_text(&t)).unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn store(s: &Settings) {
+    let Some(p) = settings_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&p, s.to_text()) {
+        warn!("Не сохранил настройки в {}: {e}", p.display());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const STORAGE_KEY: &str = "chushpany.settings";
+
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load() -> Settings {
+    storage().and_then(|s| s.get_item(STORAGE_KEY).ok()?).map(|t| Settings::from_text(&t)).unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn store(s: &Settings) {
+    if let Some(st) = storage() {
+        let _ = st.set_item(STORAGE_KEY, &s.to_text());
+    }
+}
+
+/// Сетевые замеры. Пока игра локальная, пинг ноль; сеть потом пропишет сюда настоящий.
+#[derive(Resource, Default)]
+pub struct NetStats {
+    pub ping_ms: f32,
+}
+
+pub struct SettingsPlugin {
+    /// Автоигра не читает и не пишет файл настроек: прогоны не зависят от машины.
+    pub persist: bool,
+}
+
+impl Plugin for SettingsPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(if self.persist { load() } else { Settings::default() })
+            .init_resource::<NetStats>()
+            .init_resource::<SettingsUi>()
+            .add_systems(Startup, spawn_stats)
+            .add_systems(Update, (apply_volume.run_if(resource_changed::<Settings>), update_stats));
+        if self.persist {
+            app.add_systems(Update, save.run_if(resource_changed::<Settings>));
+        }
+    }
+}
+
+fn apply_volume(s: Res<Settings>, mut audio: ResMut<AudioSettings>) {
+    audio.volume = 0.75 * s.volume;
+}
+
+fn save(s: Res<Settings>) {
+    store(&s);
+}
+
+// ---------------------------------------------------------------- счётчики FPS и пинга
+
+#[derive(Component)]
+struct StatsText;
+
+fn spawn_stats(mut commands: Commands) {
+    commands.spawn((
+        hud_text("", 16.0, HUD_TEXT),
+        Node { position_type: PositionType::Absolute, right: Val::Px(12.0), bottom: Val::Px(8.0), ..default() },
+        GlobalZIndex(50),
+        StatsText,
+    ));
+}
+
+fn update_stats(time: Res<Time<Real>>, s: Res<Settings>, net: Res<NetStats>, mut q: Query<&mut Text, With<StatsText>>, mut fps: Local<f32>, mut acc: Local<f32>) {
+    let dt = time.delta_secs();
+    if dt > 0.0 {
+        // сглаживаем, иначе цифры прыгают каждый кадр
+        *fps = if *fps == 0.0 { 1.0 / dt } else { *fps * 0.95 + 0.05 / dt };
+    }
+    *acc += dt;
+    if *acc < 0.25 && !s.is_changed() {
+        return;
+    }
+    *acc = 0.0;
+    let mut parts = vec![];
+    if s.show_fps {
+        parts.push(format!("{:.0} FPS", *fps));
+    }
+    if s.show_ping {
+        parts.push(format!("пинг {:.0} мс", net.ping_ms));
+    }
+    if let Ok(mut t) = q.single_mut() {
+        t.0 = parts.join("  ·  ");
+    }
+}
+
+// ---------------------------------------------------------------- окно настроек
+
+/// Окно настроек открыто поверх меню или паузы. Строки — с номера `ROW0`, чтобы не путаться со строками под окном.
+#[derive(Resource, Default)]
+pub struct SettingsUi {
+    pub open: bool,
+    /// Ждём клавишу для (действие, ячейка).
+    capture: Option<(usize, usize)>,
+    /// Выбранная ячейка в строке клавиш.
+    col: usize,
+    /// Какая строка была выбрана под окном.
+    prev_sel: usize,
+    /// Первый кадр после открытия: то же нажатие, что открыло окно, не считается.
+    armed: bool,
+}
+
+const ROW0: usize = 100;
+const R_VOLUME: usize = ROW0;
+const R_FPS: usize = ROW0 + 1;
+const R_PING: usize = ROW0 + 2;
+const R_KEYS: usize = ROW0 + 3;
+const R_RESET: usize = R_KEYS + 7;
+const R_DONE: usize = R_RESET + 1;
+
+#[derive(Component)]
+pub struct SettingsRoot;
+#[derive(Component)]
+pub struct SetValue(usize);
+#[derive(Component)]
+pub struct SlotBox(usize, usize);
+#[derive(Component)]
+pub struct SlotText(usize, usize);
+#[derive(Component)]
+pub struct SetHint;
+
+pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel) {
+    ui.open = true;
+    ui.capture = None;
+    ui.col = 0;
+    ui.prev_sel = sel.0;
+    ui.armed = false;
+    sel.0 = R_VOLUME;
+    commands
+        .spawn((root_center(), SettingsRoot, Modal(30), GlobalZIndex(30), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6))))
+        .with_children(|p| {
+            p.spawn(panel(760.0)).with_children(|p| {
+                tape(p);
+                p.spawn(title("Настройки", 48.0));
+                value_row(p, R_VOLUME, "Громкость");
+                value_row(p, R_FPS, "Счётчик FPS");
+                value_row(p, R_PING, "Пинг");
+                p.spawn(rule());
+                p.spawn(text_center("Клавиши: Enter или клик по ячейке — и жми новую", 16.0, INK_SOFT));
+                for (i, b) in Bind::ALL.iter().enumerate() {
+                    let row = R_KEYS + i;
+                    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(8.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
+                        p.spawn((text(b.label(), 16.0, INK), RowText(row, false)));
+                        p.spawn(grow());
+                        for col in 0..2 {
+                            p.spawn((
+                                Node {
+                                    width: Val::Px(120.0),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
+                                    ..default()
+                                },
+                                BackgroundColor(KEY),
+                                BorderColor::all(INK),
+                                SlotBox(i, col),
+                                Hot(row, Act::Pick(col)),
+                            ))
+                            .with_child((text_center("", 16.0, INK), SlotText(i, col)));
+                        }
+                    });
+                }
+                p.spawn(rule());
+                row_button(p, R_RESET, "Вернуть клавиши как было", 16.0, Color::NONE);
+                row_button(p, R_DONE, "Готово", 32.0, INK);
+                p.spawn((text_center("", 16.0, INK_SOFT), SetHint));
+            });
+        });
+}
+
+/// Строка «Название   ◀ значение ▶».
+fn value_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
+    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
+        p.spawn((text(label, 16.0, INK), RowText(row, false)));
+        p.spawn(grow());
+        p.spawn((text_center("◀", 16.0, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("", 16.0, INK), RowText(row, false), SetValue(row), Hot(row, Act::Right), Node { width: Val::Px(200.0), ..default() }));
+        p.spawn((text_center("▶", 16.0, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn settings_update(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    input: Res<MenuInput>,
+    mut ui: ResMut<SettingsUi>,
+    mut sel: ResMut<Sel>,
+    mut s: ResMut<Settings>,
+    roots: Query<Entity, With<SettingsRoot>>,
+    mut texts: Query<(&mut Text, Option<&SetValue>, Option<&SlotText>, Option<&SetHint>)>,
+    mut slots: Query<(&SlotBox, &mut BackgroundColor)>,
+    mut sfx: MessageWriter<Sfx>,
+) {
+    if !ui.open {
+        return;
+    }
+    let rows = R_DONE - ROW0 + 1;
+    if !ui.armed {
+        ui.armed = true;
+    } else if let Some((b, col)) = ui.capture {
+        // ждём клавишу: Esc — отмена, Backspace — убрать
+        if keys.just_pressed(KeyCode::Escape) {
+            ui.capture = None;
+        } else if keys.just_pressed(KeyCode::Backspace) {
+            s.keys[b][col] = None;
+            ui.capture = None;
+        } else if let Some(k) = keys.get_just_pressed().copied().find(|k| KEY_NAMES.iter().any(|(c, _)| c == k)) {
+            // клавиша уходит из других мест, чтобы одна кнопка не делала два дела
+            for slot in s.keys.iter_mut().flatten() {
+                if *slot == Some(k) {
+                    *slot = None;
+                }
+            }
+            s.keys[b][col] = Some(k);
+            ui.capture = None;
+            sfx.write(Sfx::Coin);
+        }
+    } else {
+        if !(ROW0..=R_DONE).contains(&sel.0) {
+            sel.0 = R_VOLUME;
+        }
+        let i = sel.0 - ROW0;
+        if input.up {
+            sel.0 = ROW0 + (i + rows - 1) % rows;
+            sfx.write(Sfx::Click);
+        }
+        if input.down {
+            sel.0 = ROW0 + (i + 1) % rows;
+            sfx.write(Sfx::Click);
+        }
+        let d = input.right as i32 - input.left as i32;
+        let key_row = (R_KEYS..R_RESET).contains(&sel.0);
+        if d != 0 {
+            match sel.0 {
+                R_VOLUME => {
+                    s.volume = ((s.volume * 10.0).round() + d as f32).clamp(0.0, 10.0) / 10.0;
+                    sfx.write(Sfx::Beep);
+                }
+                R_FPS => s.show_fps = !s.show_fps,
+                R_PING => s.show_ping = !s.show_ping,
+                _ if key_row => ui.col = if d > 0 { 1 } else { 0 },
+                _ => {}
+            }
+            sfx.write(Sfx::Click);
+        }
+        if let Some(col) = input.pick {
+            if key_row {
+                ui.col = col.min(1);
+                ui.capture = Some((sel.0 - R_KEYS, ui.col));
+            }
+        } else if input.confirm {
+            match sel.0 {
+                R_FPS => s.show_fps = !s.show_fps,
+                R_PING => s.show_ping = !s.show_ping,
+                R_RESET => s.keys = DEFAULT_KEYS,
+                R_DONE => close(&mut commands, &mut ui, &mut sel, &roots),
+                _ if key_row => ui.capture = Some((sel.0 - R_KEYS, ui.col)),
+                _ => {}
+            }
+            sfx.write(Sfx::Click);
+        } else if input.back {
+            close(&mut commands, &mut ui, &mut sel, &roots);
+        }
+    }
+    if !ui.open {
+        return;
+    }
+    let onoff = |b: bool| if b { "вкл" } else { "выкл" };
+    for (mut t, value, slot, hint) in &mut texts {
+        let v = if let Some(v) = value {
+            match v.0 {
+                R_VOLUME => format!("{}%  {}", (s.volume * 100.0).round(), "█".repeat((s.volume * 10.0).round() as usize)),
+                R_FPS => onoff(s.show_fps).to_string(),
+                _ => format!("{}  (пока локально)", onoff(s.show_ping)),
+            }
+        } else if let Some(sl) = slot {
+            if ui.capture == Some((sl.0, sl.1)) { "жми…".to_string() } else { s.keys[sl.0][sl.1].map(key_name).unwrap_or("—").to_string() }
+        } else if hint.is_some() {
+            if ui.capture.is_some() { "Жми клавишу. Esc — отмена, Backspace — убрать".into() } else { "Esc — закрыть".into() }
+        } else {
+            continue;
+        };
+        if t.0 != v {
+            t.0 = v;
+        }
+    }
+    for (b, mut bg) in &mut slots {
+        bg.0 = if ui.capture == Some((b.0, b.1)) {
+            STAMP
+        } else if sel.0 == R_KEYS + b.0 && ui.col == b.1 {
+            MARKER
+        } else {
+            KEY
+        };
+    }
+}
+
+fn close(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel, roots: &Query<Entity, With<SettingsRoot>>) {
+    ui.open = false;
+    sel.0 = ui.prev_sel;
+    for e in roots {
+        commands.entity(e).despawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        let mut s = Settings { volume: 0.3, show_fps: true, ..default() };
+        s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
+        assert_eq!(Settings::from_text(&s.to_text()), s);
+        assert_eq!(s.ctl(Ctl::Move), "WASD");
+        assert_eq!(s.ctl(Ctl::Action), "L");
+    }
+}

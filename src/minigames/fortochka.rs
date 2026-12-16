@@ -347,7 +347,7 @@ fn setup(
         Prompt,
         Text::new(""),
         ui::font(16.0),
-        TextColor(ui::UI_ACCENT),
+        TextColor(ui::HUD_ACCENT),
         TextLayout::justify(Justify::Center),
         Node { position_type: PositionType::Absolute, bottom: Val::Px(28.0), width: Val::Percent(100.0), ..default() },
         s.clone(),
