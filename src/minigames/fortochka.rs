@@ -856,7 +856,7 @@ fn logic(
 
     // --- HUD
     let cur = (st.taken + 1).min(st.total);
-    let human = roster.players.iter().position(|p| !p.is_bot).filter(|&h| h < n);
+    let human = roster.me().filter(|&h| h < n);
     hud.0 = match human {
         Some(h) => format!("Колбаса {cur}/{} · Ты: {}", st.total, st.ps[h].score),
         None => {
@@ -985,7 +985,7 @@ fn visuals(
     }
     // подсказка человеку
     if let Ok(mut text) = prompt.single_mut() {
-        let human = roster.players.iter().position(|p| !p.is_bot);
+        let human = roster.me();
         let mut s = String::new();
         if let Some(h) = human {
             if st.phase == Phase::Grab && st.top == Some(h) && !ending {

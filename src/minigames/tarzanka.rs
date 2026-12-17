@@ -438,7 +438,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         // столько смен, чтобы все ловили примерно поровну
         shifts,
         shift_len: 75.0 / shifts as f32,
-        human: roster.players.iter().position(|p| !p.is_bot),
+        human: roster.me(),
         ..default()
     };
     assign_shift(&mut tz, 0);

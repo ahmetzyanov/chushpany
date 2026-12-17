@@ -637,7 +637,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
             team_of[i] = t;
         }
     }
-    sh.human_team = roster.players.iter().position(|p| !p.is_bot).and_then(|h| team_of.get(h).copied());
+    sh.human_team = roster.me().and_then(|h| team_of.get(h).copied());
     for i in 0..n {
         let t = team_of[i];
         let k = teams[t].iter().position(|&m| m == i).unwrap_or(0) as f32;
@@ -1445,18 +1445,18 @@ fn digit_layout(sh: Option<Res<Sh>>, mut digits: Query<(&BowlDigit, &mut Transfo
 }
 
 /// Дым над мангалом.
-fn smoke(mut commands: Commands, time: Res<Time>, sh: Option<Res<Sh>>, mut rng: ResMut<GameRng>, mut acc: Local<f32>) {
+fn smoke(mut commands: Commands, time: Res<Time>, sh: Option<Res<Sh>>, mut rng: ResMut<FxRng>, mut acc: Local<f32>) {
     let Some(sh) = sh else { return };
     *acc += time.delta_secs();
     if *acc < 0.09 {
         return;
     }
     *acc = 0.0;
-    let m = sh.mangal + Vec2::new(rng.range(-12.0, 12.0), 18.0);
-    let col = if rng.chance(0.5) { palette::CURB } else { palette::PANEL };
-    spawn_particle(&mut commands, m, Vec2::new(rng.range(-4.0, 10.0), rng.range(14.0, 24.0)), col, rng.range(0.8, 1.6), -2.0, 40.0, if rng.chance(0.3) { 2.0 } else { 1.0 });
-    if rng.chance(0.2) {
-        spawn_particle(&mut commands, m + Vec2::new(0.0, -2.0), Vec2::new(rng.range(-8.0, 8.0), rng.range(20.0, 40.0)), palette::AMBER, 0.4, 0.0, 41.0, 1.0);
+    let m = sh.mangal + Vec2::new(rng.0.range(-12.0, 12.0), 18.0);
+    let col = if rng.0.chance(0.5) { palette::CURB } else { palette::PANEL };
+    spawn_particle(&mut commands, m, Vec2::new(rng.0.range(-4.0, 10.0), rng.0.range(14.0, 24.0)), col, rng.0.range(0.8, 1.6), -2.0, 40.0, if rng.0.chance(0.3) { 2.0 } else { 1.0 });
+    if rng.0.chance(0.2) {
+        spawn_particle(&mut commands, m + Vec2::new(0.0, -2.0), Vec2::new(rng.0.range(-8.0, 8.0), rng.0.range(20.0, 40.0)), palette::AMBER, 0.4, 0.0, 41.0, 1.0);
     }
 }
 

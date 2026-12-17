@@ -1,4 +1,4 @@
-//! Настройки: громкость, счётчики FPS и пинга, клавиши.
+//! Настройки: громкость, счётчики FPS и пинга, клавиши, имя и сервер для игры по сети.
 //! Хранятся текстом «ключ=значение»: на компьютере в файле, в браузере в localStorage.
 use bevy::prelude::*;
 
@@ -94,11 +94,17 @@ pub struct Settings {
     pub show_ping: bool,
     /// По две клавиши на действие, в порядке `Bind::ALL`.
     pub keys: Keys,
+    /// Имя в игре по сети (пусто — имя зверька).
+    pub name: String,
+    /// Случайный id этого игрока: сервер по нему пускает только в один подвал.
+    pub id: String,
+    /// Адрес сервера (пусто — по умолчанию).
+    pub server: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS }
+        Settings { volume: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), server: String::new() }
     }
 }
 
@@ -129,7 +135,7 @@ impl Settings {
     }
 
     fn to_text(&self) -> String {
-        let mut s = format!("volume={}\nfps={}\nping={}\n", self.volume, self.show_fps as u8, self.show_ping as u8);
+        let mut s = format!("volume={}\nfps={}\nping={}\nname={}\nid={}\nserver={}\n", self.volume, self.show_fps as u8, self.show_ping as u8, self.name, self.id, self.server);
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(|k| format!("{k:?}")).unwrap_or_default()).collect();
             s.push_str(&format!("{}={}\n", b.key(), ks.join(",")));
@@ -146,6 +152,9 @@ impl Settings {
                 "volume" => s.volume = v.parse::<f32>().unwrap_or(s.volume).clamp(0.0, 1.0),
                 "fps" => s.show_fps = v == "1",
                 "ping" => s.show_ping = v == "1",
+                "name" => s.name = v.chars().take(12).collect(),
+                "id" if v.bytes().all(|b| b.is_ascii_hexdigit()) => s.id = v.to_string(),
+                "server" => s.server = v.trim().to_string(),
                 _ => {
                     if let Some(b) = Bind::ALL.iter().find(|b| b.key() == k) {
                         let mut slots = v.split(',');
@@ -202,10 +211,10 @@ fn store(s: &Settings) {
     }
 }
 
-/// Сетевые замеры. Пока игра локальная, пинг ноль; сеть потом пропишет сюда настоящий.
+/// Сетевые замеры: пинг до сервера (туда и обратно), пока есть соединение; без сети — None.
 #[derive(Resource, Default)]
 pub struct NetStats {
-    pub ping_ms: f32,
+    pub ping_ms: Option<f32>,
 }
 
 pub struct SettingsPlugin {
@@ -215,7 +224,11 @@ pub struct SettingsPlugin {
 
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(if self.persist { load() } else { Settings::default() })
+        let mut s = if self.persist { load() } else { Settings::default() };
+        if s.id.is_empty() {
+            s.id = format!("{:016x}", rand::random::<u64>());
+        }
+        app.insert_resource(s)
             .init_resource::<NetStats>()
             .init_resource::<SettingsUi>()
             .add_systems(Startup, spawn_stats)
@@ -248,7 +261,15 @@ fn spawn_stats(mut commands: Commands) {
     ));
 }
 
-fn update_stats(time: Res<Time<Real>>, s: Res<Settings>, net: Res<NetStats>, mut q: Query<&mut Text, With<StatsText>>, mut fps: Local<f32>, mut acc: Local<f32>) {
+fn update_stats(
+    time: Res<Time<Real>>,
+    s: Res<Settings>,
+    net: Res<NetStats>,
+    game: Res<crate::net::Net>,
+    mut q: Query<&mut Text, With<StatsText>>,
+    mut fps: Local<f32>,
+    mut acc: Local<f32>,
+) {
     let dt = time.delta_secs();
     if dt > 0.0 {
         // сглаживаем, иначе цифры прыгают каждый кадр
@@ -264,7 +285,13 @@ fn update_stats(time: Res<Time<Real>>, s: Res<Settings>, net: Res<NetStats>, mut
         parts.push(format!("{:.0} FPS", *fps));
     }
     if s.show_ping {
-        parts.push(format!("пинг {:.0} мс", net.ping_ms));
+        parts.push(match net.ping_ms {
+            Some(ms) => format!("пинг {ms:.0} мс"),
+            None => "пинг — нет сети".into(),
+        });
+    }
+    if game.desync {
+        parts.push("игра у игроков разошлась: выйдите в меню и зайдите снова".into());
     }
     if let Ok(mut t) = q.single_mut() {
         t.0 = parts.join("  ·  ");
@@ -458,7 +485,7 @@ pub fn settings_update(
             match v.0 {
                 R_VOLUME => format!("{}%  {}", (s.volume * 100.0).round(), "█".repeat((s.volume * 10.0).round() as usize)),
                 R_FPS => onoff(s.show_fps).to_string(),
-                _ => format!("{}  (пока локально)", onoff(s.show_ping)),
+                _ => onoff(s.show_ping).to_string(),
             }
         } else if let Some(sl) = slot {
             if ui.capture == Some((sl.0, sl.1)) { "жми…".to_string() } else { s.keys[sl.0][sl.1].map(key_name).unwrap_or("—").to_string() }
@@ -496,7 +523,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings { volume: 0.3, show_fps: true, ..default() };
+        let mut s = Settings { volume: 0.3, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), server: "ws://x:1".into(), ..default() };
         s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(s.ctl(Ctl::Move), "WASD");

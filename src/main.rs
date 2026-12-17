@@ -8,7 +8,9 @@ mod art_data;
 mod audio;
 mod common;
 mod flow;
+mod lobby;
 mod minigames;
+mod net;
 mod palette;
 mod scenery;
 mod settings;
@@ -33,6 +35,11 @@ fn parse_args() -> (Config, bool, f32, bool) {
         exit_after_match: false,
         matches: 1,
         monkey: false,
+        server: std::env::var("CHUSHPANY_SERVER").ok(),
+        name: None,
+        net_create: false,
+        net_join: None,
+        net_players: 1,
     };
     let mut mute = false;
     let mut speed = 1.0;
@@ -82,17 +89,35 @@ fn parse_args() -> (Config, bool, f32, bool) {
                 cfg.screenshots = Some(val(i));
                 i += 1;
             }
+            "--server" => {
+                cfg.server = Some(val(i));
+                i += 1;
+            }
+            "--name" => {
+                cfg.name = Some(val(i));
+                i += 1;
+            }
+            "--net-create" => cfg.net_create = true,
+            "--net-join" => {
+                cfg.net_join = Some(val(i));
+                i += 1;
+            }
+            "--net-players" => {
+                cfg.net_players = val(i).parse().unwrap_or(1);
+                i += 1;
+            }
             "--screenshot-every" => {
                 cfg.screenshot_every = val(i).parse().unwrap_or(2.0);
                 i += 1;
             }
             "--help" | "-h" => {
                 println!(
-                    "chushpany [--fullscreen] [--mute]\n\
+                    "chushpany [--fullscreen] [--mute] [--server ws://адрес:7714] [--name ИМЯ]\n\
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
+                     По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
                      Мини-игры: {}",
                     Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
                 );
@@ -132,7 +157,20 @@ fn main() {
     )
     .insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
-    .add_plugins((common::CommonPlugin, audio::SfxPlugin { enabled: !mute && !autoplay }, settings::SettingsPlugin { persist: !autoplay }, flow::FlowPlugin, minigames::MiniGamesPlugin));
+    .add_plugins((
+        common::CommonPlugin,
+        audio::SfxPlugin { enabled: !mute && !autoplay },
+        settings::SettingsPlugin { persist: !autoplay },
+        flow::FlowPlugin,
+        lobby::LobbyPlugin,
+        minigames::MiniGamesPlugin,
+        net::NetPlugin,
+    ));
+    // Системы игры — в одном потоке в одном и том же порядке: по сети у всех должна выйти одна игра.
+    // ponytail: всё в одном потоке, игре 320×180 хватает; вернуть многопоточность рендеру, если упрёмся
+    for (_, s) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
+        s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    }
     if autoplay {
         // ровный шаг времени: результат не зависит от скорости машины
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(speed / 60.0)));

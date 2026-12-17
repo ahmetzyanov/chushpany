@@ -27,9 +27,13 @@ pub struct PlayerInfo {
     /// Сколько раз был последним: от этого он всё грязнее.
     pub mess: u32,
     pub color: Color,
+    /// Слот игрока в подвале (люди); у ботов None.
+    pub slot: Option<u8>,
+    /// Это игрок за этим экраном: подсветка, стрелка «это ты», подписи в HUD. На игру не влияет.
+    pub you: bool,
 }
 
-/// Состав матча. Игрок 0 всегда человек (если не автоигра).
+/// Состав матча: сначала люди из подвала, потом боты.
 #[derive(Resource, Clone, Default)]
 pub struct Roster {
     pub players: Vec<PlayerInfo>,
@@ -44,6 +48,14 @@ impl Roster {
     }
     pub fn ids(&self) -> std::ops::Range<usize> {
         0..self.players.len()
+    }
+    /// Номер игрока за этим экраном (для подписей «ты»).
+    pub fn me(&self) -> Option<usize> {
+        self.players.iter().position(|p| p.you)
+    }
+    /// Номер в составе по слоту из подвала.
+    pub fn index_of(&self, slot: u8) -> Option<usize> {
+        self.players.iter().position(|p| p.slot == Some(slot))
     }
 }
 
@@ -233,6 +245,11 @@ impl GameRng {
     }
 }
 
+/// Случайность для красоты (частицы, дым): у каждого своя, на игру не влияет.
+/// Общую `GameRng` трогать из таких систем нельзя — по сети игра у игроков разойдётся.
+#[derive(Resource, Default)]
+pub struct FxRng(pub GameRng);
+
 // ---------------------------------------------------------------- зверёк
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -345,6 +362,10 @@ pub fn spawn_critter_look(
 #[derive(Component)]
 pub struct YouArrow;
 
+/// Зверёк игрока за этим экраном вне матча (в подвале): над ним стрелка.
+#[derive(Component)]
+pub struct YouMarker;
+
 fn animate_critters(
     time: Res<Time>,
     effects: Res<Effects>,
@@ -452,7 +473,7 @@ fn critter_fx(
     mut commands: Commands,
     time: Res<Time>,
     art: Res<Art>,
-    mut rng: ResMut<GameRng>,
+    mut rng: ResMut<FxRng>,
     critters: Query<(&Critter, &GlobalTransform, &InheritedVisibility)>,
     mut acc: Local<f32>,
 ) {
@@ -468,7 +489,7 @@ fn critter_fx(
         let p = gt.translation().truncate();
         let z = gt.translation().z + 0.5;
         match c.anim {
-            Anim::Run if rng.chance(0.35) => {
+            Anim::Run if rng.0.chance(0.35) => {
                 let dir = if c.facing_left { 1.0 } else { -1.0 };
                 spawn_particle(&mut commands, p + Vec2::new(dir * 5.0, 1.0), Vec2::new(dir * 10.0, 6.0), palette::CURB, 0.35, 0.0, z - 1.0, 1.0);
             }
@@ -484,7 +505,7 @@ fn critter_fx(
                     ));
                 }
             }
-            Anim::Sleep if rng.chance(0.25) => {
+            Anim::Sleep if rng.0.chance(0.25) => {
                 commands.spawn((
                     Particle { vel: Vec2::new(4.0, 10.0), life: 1.2, gravity: 0.0 },
                     Sprite { image: art.zzz.clone(), ..default() },
@@ -493,8 +514,8 @@ fn critter_fx(
             }
             Anim::Win => {
                 for _ in 0..2 {
-                    let col = *[palette::LAMP, palette::RED, palette::SKY_BLUE].get(rng.int(0, 3) as usize).unwrap();
-                    let v = Vec2::new(rng.range(-30.0, 30.0), rng.range(30.0, 70.0));
+                    let col = *[palette::LAMP, palette::RED, palette::SKY_BLUE].get(rng.0.int(0, 3) as usize).unwrap();
+                    let v = Vec2::new(rng.0.range(-30.0, 30.0), rng.0.range(30.0, 70.0));
                     spawn_particle(&mut commands, p + Vec2::new(0.0, 14.0), v, col, 1.2, 90.0, z, 1.0);
                 }
             }
@@ -619,6 +640,7 @@ impl Plugin for CommonPlugin {
             .init_resource::<PendingPranks>()
             .init_resource::<RoundClock>()
             .init_resource::<GameRng>()
+            .init_resource::<FxRng>()
             .init_resource::<BotSkill>()
             .add_message::<RoundOver>()
             .configure_sets(Update, (GameSet::Input, GameSet::Bots, GameSet::Effects, GameSet::Logic, GameSet::Visual).chain())
@@ -631,15 +653,19 @@ impl Plugin for CommonPlugin {
 fn you_arrow(
     roster: Res<Roster>,
     time: Res<Time>,
-    critters: Query<(&Critter, &Transform), Without<YouArrow>>,
+    state: Res<State<crate::flow::AppState>>,
+    critters: Query<(&Critter, &Transform, Has<YouMarker>), Without<YouArrow>>,
     mut arrows: Query<(&mut Transform, &mut Visibility), With<YouArrow>>,
 ) {
     let Ok((mut atf, mut avis)) = arrows.single_mut() else { return };
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    // в подвале состав старый: стрелка над своим зверьком из подвала
+    let lobby = *state.get() == crate::flow::AppState::Lobby;
+    let human = if lobby { None } else { roster.me() };
     let mut found = false;
-    if let Some(h) = human {
-        for (c, tf) in &critters {
-            if c.player == h && c.anim != Anim::Hidden {
+    {
+        for (c, tf, marked) in &critters {
+            let mine = if lobby { marked } else { Some(c.player) == human };
+            if mine && c.anim != Anim::Hidden {
                 let bob = ((time.elapsed_secs() * 4.0).sin() * 1.5).round();
                 atf.translation = Vec3::new(tf.translation.x.round(), tf.translation.y.round() + 26.0 + bob, 60.0);
                 found = true;

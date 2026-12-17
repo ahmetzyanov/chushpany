@@ -641,7 +641,7 @@ fn logic(
     }
 
     // HUD
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    let human = roster.me();
     let f0 = floor_of(st.teams[0].prog);
     let f1 = floor_of(st.teams[1].prog);
     hud.0 = match human {

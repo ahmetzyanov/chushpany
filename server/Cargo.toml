@@ -1,0 +1,11 @@
+[package]
+name = "chushpany-server"
+version = "0.1.0"
+edition = "2024"
+description = "Сервер подвалов «Чушпанов»: общий такт для игры по сети"
+
+[dependencies]
+# сокеты без async: игроков мало, хватает одного цикла
+tungstenite = "0.30"
+# учёт подвалов и игроков; bundled — SQLite собирается вместе с сервером, на машине ничего ставить не надо
+rusqlite = { version = "0.44", features = ["bundled"] }

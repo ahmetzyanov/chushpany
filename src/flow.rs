@@ -1,12 +1,20 @@
-//! Ход ночи: меню → подвал (лобби) → испытания (серии раундов) → итоги/беда → ларёк → … → рассвет → пьедестал.
+//! Ход ночи: меню → подвал (лобби-локация, `lobby.rs`) → испытания (серии раундов) → итоги/беда → ларёк → … → рассвет → пьедестал.
+//!
+//! Решения игроков, которые меняют общую игру («готов», покупка), идут командами (`Outbox` → `TickIn`):
+//! без сети они применяются в следующем кадре, по сети — у всех в одном такте.
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::PrimaryWindow;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 use crate::art::{Art, CHARACTERS, HATS};
 use crate::audio::Sfx;
 use crate::common::*;
+use crate::lobby::{BoardUi, Night};
 use crate::minigames::{Game, GameInfo, Mode};
+use crate::net::proto::Cmd;
+use crate::net::{LocalInput, Net, Outbox, TickIn};
 use crate::palette;
 use crate::scenery;
 use crate::settings::{open_settings, settings_update, Bind, Settings, SettingsUi};
@@ -17,6 +25,9 @@ pub enum AppState {
     #[default]
     Boot,
     Menu,
+    /// Экран «Игра по сети»: создать подвал или войти по коду.
+    Net,
+    /// Подвал: локация, где ждут друзей.
     Lobby,
     /// Сцена мини-игры уже на экране, поверх карточка с правилами (или счёт серии между раундами).
     Intro,
@@ -43,23 +54,26 @@ pub struct Config {
     pub matches: usize,
     /// Автоигра, но игрок 0 — «человек», который жмёт кнопки наугад: проверка пути человека.
     pub monkey: bool,
+    /// Адрес сервера вместо настроек.
+    pub server: Option<String>,
+    pub name: Option<String>,
+    /// Для проверок по сети: сразу создать подвал / войти по коду; хозяин стартует, когда людей столько.
+    pub net_create: bool,
+    pub net_join: Option<String>,
+    pub net_players: usize,
 }
 
+/// Что выбрал этот игрок: вид (меняется у зеркала в подвале) и настройки ночи для нового подвала.
 #[derive(Resource, Clone, Debug)]
 pub struct LobbySettings {
     pub character: usize,
     pub hat: usize,
-    pub bots: usize,
-    pub difficulty: Difficulty,
-    /// Испытаний (мини-игр) за ночь.
-    pub rounds: usize,
-    /// Раундов в каждом испытании: итог по сумме, меньше решает случай.
-    pub repeats: usize,
+    pub night: Night,
 }
 
 impl Default for LobbySettings {
     fn default() -> Self {
-        LobbySettings { character: 0, hat: 2, bots: 5, difficulty: Difficulty::Normal, rounds: 5, repeats: 3 }
+        LobbySettings { character: 0, hat: 2, night: Night::default() }
     }
 }
 
@@ -177,19 +191,28 @@ pub struct MenuInput {
     pub back: bool,
     /// Мышью выбран элемент строки (цель в ларьке, ячейка клавиши).
     pub pick: Option<usize>,
+    /// Клик мышью по кнопке (Enter или клик, но не Пробел: в полях ввода он печатает).
+    pub click: bool,
+    /// Клавиша паузы и Q («выйти» в паузе).
+    pub pause: bool,
+    pub quit: bool,
 }
 
+/// Клавиатура и геймпад раз в кадр экрана. Нажатия копятся, пока их не заберёт такт игры:
+/// по сети такт может случиться и реже, и чаще кадра (см. `net`).
 #[allow(clippy::too_many_arguments)]
 fn read_input(
     cfg: Res<Config>,
     settings: Res<Settings>,
-    mut rng: ResMut<GameRng>,
+    mut rng: ResMut<FxRng>,
     mut monkey: Local<(Intent, f32)>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    roster: Res<Roster>,
-    mut intents: ResMut<Intents>,
+    board: Res<BoardUi>,
+    sui: Res<SettingsUi>,
+    paused: Res<Paused>,
+    mut local: ResMut<LocalInput>,
     mut menu: ResMut<MenuInput>,
     mut prev_stick: Local<Vec2>,
 ) {
@@ -212,6 +235,7 @@ fn read_input(
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
+    let mut pad_pause = false;
     for pad in &pads {
         let s = pad.left_stick();
         let d = pad.dpad();
@@ -236,38 +260,39 @@ fn read_input(
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
         }
+        pad_pause |= pad.just_pressed(GamepadButton::Start);
     }
     let ps = *prev_stick;
     let edge = |now: f32, before: f32| now > 0.5 && before <= 0.5;
     // стрелки, Enter и Esc в меню работают всегда, как бы ни переназначили клавиши
     let kjc = |c: KeyCode| keys.just_pressed(c);
-    *menu = MenuInput {
-        up: kj(Bind::Up) || kjc(KeyCode::ArrowUp) || edge(stick.y, ps.y),
-        down: kj(Bind::Down) || kjc(KeyCode::ArrowDown) || edge(-stick.y, -ps.y),
-        left: kj(Bind::Left) || kjc(KeyCode::ArrowLeft) || edge(-stick.x, -ps.x),
-        right: kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x),
-        confirm: kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm,
-        back: kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back,
-        pick: None,
-    };
+    let m = &mut *menu;
+    m.up |= kj(Bind::Up) || kjc(KeyCode::ArrowUp) || edge(stick.y, ps.y);
+    m.down |= kj(Bind::Down) || kjc(KeyCode::ArrowDown) || edge(-stick.y, -ps.y);
+    m.left |= kj(Bind::Left) || kjc(KeyCode::ArrowLeft) || edge(-stick.x, -ps.x);
+    m.right |= kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x);
+    m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm;
+    m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
+    m.pause |= kj(Bind::Pause) || pad_pause;
+    m.quit |= kjc(KeyCode::KeyQ);
     *prev_stick = stick;
     if cfg.monkey {
         // ponytail: случайное нажатие кнопок вместо клавиатуры, только для проверок
         monkey.1 -= time.delta_secs();
         if monkey.1 <= 0.0 {
-            monkey.1 = rng.range(0.2, 1.0);
-            let a = rng.range(0.0, std::f32::consts::TAU);
-            monkey.0.mv = if rng.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
-            monkey.0.action_held = rng.chance(0.3);
-            monkey.0.alt_held = rng.chance(0.1);
+            monkey.1 = rng.0.range(0.2, 1.0);
+            let a = rng.0.range(0.0, std::f32::consts::TAU);
+            monkey.0.mv = if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
+            monkey.0.action_held = rng.0.chance(0.3);
+            monkey.0.alt_held = rng.0.chance(0.1);
         }
-        it = Intent { action: rng.chance(0.05), alt: rng.chance(0.01), ..monkey.0 };
+        it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
     }
-    for (i, p) in roster.players.iter().enumerate() {
-        if !p.is_bot {
-            intents.set(i, it);
-        }
+    // открыто окно поверх игры — зверёк стоит
+    if board.open || sui.open || paused.0 {
+        it = Intent::default();
     }
+    local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
 }
 
 /// Мышь и касания в меню: наведение выбирает строку, клик — действие кнопки.
@@ -308,7 +333,10 @@ fn mouse_ui(
         if click {
             match h.1 {
                 Act::Select => {}
-                Act::Ok => menu.confirm = true,
+                Act::Ok => {
+                    menu.confirm = true;
+                    menu.click = true;
+                }
                 Act::Left => menu.left = true,
                 Act::Right => menu.right = true,
                 Act::Back => menu.back = true,
@@ -322,16 +350,6 @@ fn mouse_ui(
 
 pub struct FlowPlugin;
 
-#[derive(Component)]
-struct LobbyValue(usize);
-#[derive(Component)]
-struct LobbyName;
-#[derive(Component)]
-struct LobbyPreview;
-#[derive(Component)]
-struct LobbyInfoText;
-#[derive(Component)]
-struct LobbyEstimate;
 #[derive(Component)]
 struct IntroButton;
 #[derive(Component)]
@@ -349,8 +367,9 @@ struct HudRight;
 struct PauseRoot;
 #[derive(Component)]
 struct ResultsButton;
+/// Таймер экрана: тикает временем игры (по сети — у всех одинаково).
 #[derive(Component)]
-struct StateTimer(f32);
+pub struct StateTimer(pub f32);
 
 impl Plugin for FlowPlugin {
     fn build(&self, app: &mut App) {
@@ -362,19 +381,19 @@ impl Plugin for FlowPlugin {
             .init_resource::<HudLine>()
             .init_resource::<Paused>()
             .init_resource::<ShopUi>()
+            .init_resource::<Ready>()
             .init_resource::<Sel>()
-            .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art))
-            .add_systems(Update, ((read_input, mouse_ui).chain().in_set(GameSet::Input), pixel_perfect, paint_rows.in_set(GameSet::Visual)))
+            .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art, crate::lobby::setup_art))
+            .add_systems(PreUpdate, (read_input, mouse_ui).chain().after(bevy::ui::UiSystems::Focus))
+            .add_systems(Update, (pixel_perfect, paint_rows.in_set(GameSet::Visual)))
             .add_systems(Update, boot.run_if(in_state(AppState::Boot)))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
-            .add_systems(OnEnter(AppState::Lobby), enter_lobby)
-            .add_systems(Update, lobby_update.after(after_input()).run_if(in_state(AppState::Lobby)))
             .add_systems(OnEnter(AppState::Intro), enter_intro)
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
-            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro))))
+            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby))))
             // окно настроек после экранов: нажатие, что его закрыло, экран под ним уже не увидит
             .add_systems(Update, settings_update.after(menu_update).after(pause_update).before(GameSet::Visual))
             .add_systems(OnExit(AppState::MiniGame), exit_minigame)
@@ -424,18 +443,39 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.spawn((YouArrow, Sprite { image: arrow, ..default() }, Transform::from_xyz(0.0, 0.0, 60.0), Visibility::Hidden));
 }
 
-fn boot(mut next: ResMut<NextState<AppState>>, cfg: Res<Config>, mut lobby: ResMut<LobbySettings>, mut rng: ResMut<GameRng>) {
+#[allow(clippy::too_many_arguments)]
+fn boot(
+    mut commands: Commands,
+    mut next: ResMut<NextState<AppState>>,
+    cfg: Res<Config>,
+    mut lobby: ResMut<LobbySettings>,
+    mut settings: ResMut<Settings>,
+    mut net: ResMut<Net>,
+    mut rng: ResMut<GameRng>,
+) {
     lobby.character = rng.int(0, CHARACTERS.len() as i32) as usize;
     if let Some(b) = cfg.bots {
-        lobby.bots = b.clamp(1, 7);
+        lobby.night.bots = b.clamp(0, 7) as u8;
     }
     if let Some(r) = cfg.rounds {
-        lobby.rounds = r.max(1);
+        lobby.night.rounds = r.clamp(1, 20) as u8;
     }
     if let Some(r) = cfg.repeats {
-        lobby.repeats = r.clamp(1, 9);
+        lobby.night.repeats = r.clamp(1, 9) as u8;
     }
-    next.set(if cfg.autoplay { AppState::Lobby } else { AppState::Menu });
+    if let Some(n) = &cfg.name {
+        settings.name = n.clone();
+    }
+    if cfg.net_create || cfg.net_join.is_some() {
+        let url = crate::net::server_url(&settings, &cfg);
+        net.connect(url, crate::net::hello(&settings, &lobby, cfg.net_join.clone()));
+        next.set(AppState::Net);
+    } else if cfg.autoplay {
+        commands.insert_resource(crate::lobby::solo(&lobby, &settings));
+        next.set(AppState::Lobby);
+    } else {
+        next.set(AppState::Menu);
+    }
 }
 
 // ================================================================= общие кусочки экранов
@@ -470,7 +510,7 @@ fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
 /// Строка таблицы игроков на бумаге: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
 /// Своя строка выделена жёлтым маркером.
 fn player_row(p: &mut ChildSpawnerCommands, art: &Art, pl: &PlayerInfo, place: usize, tags: &[(&str, Color)], right: impl FnOnce(&mut ChildSpawnerCommands)) {
-    let bg = if !pl.is_bot { MARKER } else { Color::NONE };
+    let bg = if pl.you { MARKER } else { Color::NONE };
     p.spawn((
         Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(1.0)), border: UiRect::bottom(Val::Px(2.0)), ..hbox(10.0) },
         BackgroundColor(bg),
@@ -481,7 +521,7 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, pl: &PlayerInfo, place: u
         p.spawn(icon(art.chars[pl.character].clone(), 32.0, 32.0));
         p.spawn(swatch(pl.color));
         p.spawn(text(pl.name.clone(), 16.0, INK));
-        if !pl.is_bot {
+        if pl.you {
             stamp(p, "ты", INK);
         }
         for (t, c) in tags {
@@ -500,7 +540,7 @@ fn caps_label(p: &mut ChildSpawnerCommands, art: &Art, caps: i32) {
     });
 }
 
-fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     match (n % 10, n % 100) {
         (1, x) if x != 11 => one,
         (2..=4, x) if !(12..=14).contains(&x) => few,
@@ -512,24 +552,22 @@ fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str) ->
 
 /// В браузере выходить некуда: «Выход» убран, Esc в меню ничего не закрывает.
 const WEB: bool = cfg!(target_arch = "wasm32");
-const MENU_ITEMS: &[&str] = if WEB { &["Одиночная игра", "Мультиплеер", "Как играть", "Настройки"] } else { &["Одиночная игра", "Мультиплеер", "Как играть", "Настройки", "Выход"] };
-/// Строка сетевой игры: видна, но пока недоступна.
-const MENU_MULTI: usize = 1;
+const MENU_ITEMS: &[&str] = if WEB { &["Одиночная игра", "Игра по сети", "Как играть", "Настройки"] } else { &["Одиночная игра", "Игра по сети", "Как играть", "Настройки", "Выход"] };
 
 #[derive(Component)]
 struct MenuToast;
 
-fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<GameRng>, mut sel: ResMut<Sel>) {
+fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<FxRng>, mut sel: ResMut<Sel>, net: Res<Net>) {
     sel.0 = 0;
     let scope = DespawnOnExit(AppState::Menu);
     scenery::spawn_yard_backdrop(&mut commands, scope.clone());
     // зверьё во дворе
     let mut picks: Vec<usize> = (0..CHARACTERS.len()).collect();
-    rng.shuffle(&mut picks);
+    rng.0.shuffle(&mut picks);
     for (n, &c) in picks.iter().take(6).enumerate() {
-        let x = -130.0 + n as f32 * 52.0 + rng.range(-6.0, 6.0);
-        let y = -30.0 - rng.range(0.0, 40.0);
-        let hat = rng.int(0, HATS.len() as i32) as usize;
+        let x = -130.0 + n as f32 * 52.0 + rng.0.range(-6.0, 6.0);
+        let y = -30.0 - rng.0.range(0.0, 40.0);
+        let hat = rng.0.int(0, HATS.len() as i32) as usize;
         let e = spawn_critter_look(&mut commands, &art, c, hat, 0, None, Vec2::new(x, y));
         let anim = [Anim::Idle, Anim::Sleep, Anim::Idle, Anim::Win, Anim::Idle, Anim::Sleep][n];
         commands.entity(e).insert(scope.clone());
@@ -547,23 +585,11 @@ fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<GameRng>, m
             p.spawn(text_center("ночные игрища двора дома 14", 16.0, INK_SOFT));
             p.spawn(rule());
             for (i, s) in MENU_ITEMS.iter().enumerate() {
-                if i == MENU_MULTI {
-                    p.spawn((
-                        Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(2.0)), justify_content: JustifyContent::Center, border: UiRect::all(Val::Px(2.0)), ..hbox(12.0) },
-                        BackgroundColor(Color::NONE),
-                        BorderColor::all(Color::NONE),
-                        Row(i),
-                        Hot(i, Act::Ok),
-                    ))
-                    .with_children(|p| {
-                        p.spawn((text(*s, 32.0, INK_SOFT), RowText(i, true)));
-                        stamp(p, "скоро", STAMP);
-                    });
-                } else {
-                    row_button(p, i, *s, 32.0, Color::NONE);
-                }
+                row_button(p, i, *s, 32.0, Color::NONE);
             }
-            p.spawn((text_center("", 16.0, STAMP), MenuToast));
+            // почему выкинуло из игры по сети
+            let why = if let crate::net::Phase::Failed(s) = &net.phase { s.clone() } else { String::new() };
+            p.spawn((text_center(why, 16.0, STAMP), MenuToast));
             p.spawn(rule());
             hints(p, &keys(&[("↑↓", "выбор"), ("Enter", "ок")]));
         });
@@ -581,7 +607,7 @@ fn menu_update(
     mut sui: ResMut<SettingsUi>,
     mut sel: ResMut<Sel>,
     help: Query<Entity, With<HelpOverlay>>,
-    mut toast: Query<&mut Text, With<MenuToast>>,
+    lobby: Res<LobbySettings>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sfx: MessageWriter<Sfx>,
@@ -607,16 +633,13 @@ fn menu_update(
         sfx.write(Sfx::Click);
     }
     if input.confirm {
-        sfx.write(if sel.0 == MENU_MULTI { Sfx::Hit } else { Sfx::Go });
+        sfx.write(Sfx::Go);
         match sel.0 {
             0 => {
+                commands.insert_resource(crate::lobby::solo(&lobby, &settings));
                 next.set(AppState::Lobby);
             }
-            MENU_MULTI => {
-                if let Ok(mut t) = toast.single_mut() {
-                    t.0 = "Игра по сети скоро. Пока — ты против ботов.".into();
-                }
-            }
+            1 => next.set(AppState::Net),
             2 => spawn_help(&mut commands, &settings),
             3 => open_settings(&mut commands, &mut sui, &mut sel),
             _ => {
@@ -667,198 +690,17 @@ fn spawn_help(commands: &mut Commands, s: &Settings) {
         });
 }
 
-// ================================================================= лобби (подвал)
+// ================================================================= старт ночи
 
-const LOBBY_ROWS: usize = 7;
-const LOBBY_LABELS: [&str; LOBBY_ROWS - 1] = ["Зверёк", "Шапка", "Соседи-боты", "Боты", "Испытаний", "Раундов в каждом"];
-const ROUND_OPTS: [usize; 3] = [3, 5, 8];
-const REPEAT_OPTS: [usize; 4] = [1, 2, 3, 5];
-
-/// Строка-переключатель «Название   ◀ значение ▶».
-fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
-    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, 16.0, INK), RowText(row, false), Node { width: Val::Px(160.0), flex_shrink: 0.0, ..default() }));
-        p.spawn(grow());
-        p.spawn((text_center("◀", 16.0, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
-        p.spawn((text_center("", 16.0, INK), RowText(row, false), LobbyValue(row), Hot(row, Act::Right), Node { width: Val::Px(220.0), ..default() }));
-        p.spawn((text_center("▶", 16.0, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
-    });
+/// Человек из подвала, который идёт в ночь.
+pub struct Human {
+    pub slot: u8,
+    pub name: String,
+    pub character: usize,
+    pub hat: usize,
 }
 
-fn spawn_lobby_preview(commands: &mut Commands, art: &Art, lobby: &LobbySettings) {
-    let e = spawn_critter_look(commands, art, lobby.character, lobby.hat, 0, None, Vec2::new(-100.0, -50.0));
-    commands.entity(e).insert((LobbyPreview, DespawnOnExit(AppState::Lobby))).remove::<YSort>();
-    commands.entity(e).entry::<Transform>().and_modify(|mut t| {
-        t.scale = Vec3::splat(4.0);
-        t.translation.z = 10.0;
-    });
-}
-
-fn enter_lobby(mut commands: Commands, art: Res<Art>, lobby: Res<LobbySettings>, cfg: Res<Config>, mut sel: ResMut<Sel>) {
-    sel.0 = LOBBY_ROWS - 1;
-    let scope = DespawnOnExit(AppState::Lobby);
-    // подвал: тёмные трубы и лампочка
-    scenery::rect(&mut commands, scope.clone(), 0.0, 0.0, 320.0, 180.0, Color::srgb(0.16, 0.13, 0.18), 0.0);
-    scenery::rect(&mut commands, scope.clone(), 0.0, 140.0, 320.0, 40.0, Color::srgb(0.24, 0.2, 0.24), 0.1);
-    scenery::rect(&mut commands, scope.clone(), 0.0, 20.0, 320.0, 4.0, palette::RUST, 0.2);
-    scenery::rect(&mut commands, scope.clone(), 0.0, 30.0, 320.0, 3.0, palette::STEEL_BLUE, 0.2);
-    scenery::rect(&mut commands, scope.clone(), 60.0, 0.0, 1.0, 40.0, palette::INK, 0.3);
-    scenery::rect(&mut commands, scope.clone(), 57.0, 40.0, 7.0, 6.0, palette::LAMP, 0.3);
-    for i in 0..30 {
-        let s = i as f32;
-        scenery::rect(&mut commands, scope.clone(), 60.0 - s, 46.0 + s * 3.0, 1.0 + s * 2.0, 1.0, Color::srgba(1.0, 0.85, 0.4, 0.06), 0.25);
-    }
-    spawn_lobby_preview(&mut commands, &art, &lobby);
-    commands
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                position_type: PositionType::Absolute,
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::FlexStart,
-                padding: UiRect::all(Val::Px(30.0)),
-                ..default()
-            },
-            scope.clone(),
-        ))
-        .with_children(|p| {
-            // слева карточка зверька, под ней стоит большое превью
-            p.spawn(Node { width: Val::Px(470.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
-                p.spawn(hud_text("ПОДВАЛ", 48.0, HUD_TEXT));
-                p.spawn(hud_text("Зверёк и шапка только для вида: умений нет.", 16.0, HUD_DIM));
-                p.spawn(panel(470.0)).with_children(|p| {
-                    tape(p);
-                    p.spawn((text("", 32.0, INK), shadow(32.0, TITLE_SHADOW), LobbyName));
-                    p.spawn((text("", 16.0, INK), LobbyInfoText));
-                });
-            });
-            p.spawn(panel(600.0)).with_children(|p| {
-                tape(p);
-                p.spawn(title("Настройки ночи", 32.0));
-                for (i, l) in LOBBY_LABELS.iter().enumerate() {
-                    spinner_row(p, i, l);
-                }
-                p.spawn((text_center("", 16.0, INK_SOFT), LobbyEstimate));
-                row_button(p, LOBBY_ROWS - 1, "Начать ночь ▶", 32.0, INK);
-                p.spawn(rule());
-                hints(p, &keys(&[("↑↓", "строка"), ("←→", "менять"), ("Enter", "начать"), ("Esc", "назад")]));
-            });
-        });
-    if cfg.autoplay {
-        commands.spawn((StateTimer(0.3), scope));
-    }
-}
-
-fn diff_name(d: Difficulty) -> &'static str {
-    match d {
-        Difficulty::Easy => "сонные",
-        Difficulty::Normal => "бодрые",
-        Difficulty::Hard => "злые",
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn lobby_update(
-    mut commands: Commands,
-    input: Res<MenuInput>,
-    cfg: Res<Config>,
-    art: Res<Art>,
-    mut lobby: ResMut<LobbySettings>,
-    mut sel: ResMut<Sel>,
-    mut texts: Query<(&mut Text, Option<&LobbyValue>, Option<&LobbyName>, Option<&LobbyInfoText>, Option<&LobbyEstimate>)>,
-    preview: Query<Entity, With<LobbyPreview>>,
-    timer: Query<&StateTimer>,
-    mut sfx: MessageWriter<Sfx>,
-    mut start: StartMatch,
-) {
-    let auto_go = cfg.autoplay && timer.iter().any(|t| t.0 <= 0.0);
-    if input.back && !cfg.autoplay {
-        start.next.set(AppState::Menu);
-        return;
-    }
-    sel.0 = sel.0.min(LOBBY_ROWS - 1);
-    if input.up {
-        sel.0 = (sel.0 + LOBBY_ROWS - 1) % LOBBY_ROWS;
-        sfx.write(Sfx::Click);
-    }
-    if input.down {
-        sel.0 = (sel.0 + 1) % LOBBY_ROWS;
-        sfx.write(Sfx::Click);
-    }
-    let d = input.right as i32 - input.left as i32;
-    let step = |opts: &[usize], v: usize| {
-        let i = opts.iter().position(|x| *x == v).unwrap_or(1) as i32;
-        opts[(i + d).clamp(0, opts.len() as i32 - 1) as usize]
-    };
-    let mut look_changed = false;
-    if d != 0 {
-        sfx.write(Sfx::Click);
-        match sel.0 {
-            0 => {
-                lobby.character = (lobby.character as i32 + d).rem_euclid(CHARACTERS.len() as i32) as usize;
-                look_changed = true;
-            }
-            1 => {
-                lobby.hat = (lobby.hat as i32 + d).rem_euclid(HATS.len() as i32) as usize;
-                look_changed = true;
-            }
-            2 => lobby.bots = (lobby.bots as i32 + d).clamp(1, 7) as usize,
-            3 => {
-                let all = [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard];
-                let i = all.iter().position(|x| *x == lobby.difficulty).unwrap_or(1) as i32;
-                lobby.difficulty = all[(i + d).clamp(0, 2) as usize];
-            }
-            4 => lobby.rounds = step(&ROUND_OPTS, lobby.rounds),
-            5 => lobby.repeats = step(&REPEAT_OPTS, lobby.repeats),
-            _ => {}
-        }
-    }
-    if look_changed {
-        for e in &preview {
-            commands.entity(e).despawn();
-        }
-        spawn_lobby_preview(&mut commands, &art, &lobby);
-    }
-    let ch = &CHARACTERS[lobby.character];
-    let values = [
-        ch.name.to_string(),
-        HATS[lobby.hat].name.to_string(),
-        format!("{} (всего {} игроков)", lobby.bots, lobby.bots + 1),
-        diff_name(lobby.difficulty).to_string(),
-        format!("{} за ночь", lobby.rounds),
-        format!("{} {}", lobby.repeats, plural(lobby.repeats, "раунд", "раунда", "раундов")),
-    ];
-    // ponytail: прикидка длительности, раунд в среднем ~50 с, карточки и ларёк ~45 с на испытание
-    let minutes = (lobby.rounds * (lobby.repeats * 50 + 45)).div_ceil(60);
-    for (mut t, value, name, info, est) in &mut texts {
-        let s = if let Some(v) = value {
-            values[v.0].clone()
-        } else if name.is_some() {
-            ch.name.to_string()
-        } else if info.is_some() {
-            format!("{}\n\nПовадка: {}\nНеряшливость: {}\n\n{}", ch.kind, ch.manner, ch.mess, ch.phrase)
-        } else if est.is_some() {
-            format!("Ночь примерно на {minutes} мин")
-        } else {
-            continue;
-        };
-        if t.0 != s {
-            t.0 = s;
-        }
-    }
-    if input.confirm && sel.0 != LOBBY_ROWS - 1 && !auto_go {
-        // Enter на настройке переводит на «Начать ночь»: второй Enter — старт
-        sel.0 = LOBBY_ROWS - 1;
-        sfx.write(Sfx::Click);
-    } else if input.confirm || auto_go {
-        sfx.write(Sfx::Go);
-        start.start(&lobby);
-    }
-}
-
-/// Запуск матча из настроек лобби.
+/// Запуск матча из подвала.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct StartMatch<'w> {
     cfg: Res<'w, Config>,
@@ -873,22 +715,36 @@ pub struct StartMatch<'w> {
 }
 
 impl StartMatch<'_> {
-    pub fn start(&mut self, lobby: &LobbySettings) {
-        let lobby = lobby.clone();
-        let n = lobby.bots + 1;
-        let mut chars: Vec<usize> = (0..CHARACTERS.len()).filter(|&c| c != lobby.character).collect();
+    /// `me` — слот игрока за этим экраном; `seed` — по сети общий, чтобы у всех вышла одна ночь.
+    pub fn start(&mut self, humans: &[Human], night: &Night, me: u8, seed: Option<u64>) {
+        if let Some(seed) = seed {
+            self.rng.0 = StdRng::seed_from_u64(seed);
+        }
+        let human_is_bot = self.cfg.autoplay && !self.cfg.monkey;
+        let mut players: Vec<PlayerInfo> = humans
+            .iter()
+            .enumerate()
+            .map(|(i, h)| PlayerInfo {
+                name: h.name.clone(),
+                character: h.character,
+                hat: h.hat,
+                is_bot: human_is_bot,
+                caps: 0,
+                mess: 0,
+                color: palette::PLAYER_COLORS[i % 8],
+                slot: Some(h.slot),
+                you: h.slot == me && !human_is_bot,
+            })
+            .collect();
+        // боты — зверьки, которых не выбрали люди
+        let mut chars: Vec<usize> = (0..CHARACTERS.len()).filter(|c| !humans.iter().any(|h| h.character == *c)).collect();
+        if chars.is_empty() {
+            chars = (0..CHARACTERS.len()).collect();
+        }
         self.rng.shuffle(&mut chars);
-        let mut players = vec![PlayerInfo {
-            name: CHARACTERS[lobby.character].name.to_string(),
-            character: lobby.character,
-            hat: lobby.hat,
-            is_bot: self.cfg.autoplay && !self.cfg.monkey,
-            caps: 0,
-            mess: 0,
-            color: palette::PLAYER_COLORS[0],
-        }];
-        for i in 1..n {
-            let c = chars[(i - 1) % chars.len()];
+        for k in 0..night.bots_for(humans.len()) {
+            let i = players.len();
+            let c = chars[k % chars.len()];
             players.push(PlayerInfo {
                 name: CHARACTERS[c].name.to_string(),
                 character: c,
@@ -897,37 +753,88 @@ impl StartMatch<'_> {
                 caps: 0,
                 mess: 0,
                 color: palette::PLAYER_COLORS[i % 8],
+                slot: None,
+                you: false,
             });
         }
-        let base = match lobby.difficulty {
-            Difficulty::Easy => 0.35,
-            Difficulty::Normal => 0.6,
-            Difficulty::Hard => 0.85,
+        let n = players.len();
+        let base = match night.difficulty {
+            0 => 0.35,
+            2 => 0.85,
+            _ => 0.6,
         };
         self.skill.skill = (0..n).map(|_| (base + self.rng.range(-0.1, 0.1)).clamp(0.1, 1.0)).collect();
         self.roster.players = players;
         self.effects.0 = vec![PlayerEffects::default(); n];
         self.intents.0 = vec![Intent::default(); n];
         self.pranks.0.clear();
+        let rounds = night.rounds.max(1) as usize;
         let mut schedule: Vec<Game> = if let Some(g) = self.cfg.only_game {
-            vec![g; lobby.rounds]
+            vec![g; rounds]
         } else {
             let mut all = Game::ALL.to_vec();
             self.rng.shuffle(&mut all);
             let mut s = Vec::new();
-            while s.len() < lobby.rounds {
+            while s.len() < rounds {
                 s.extend(all.iter().copied());
             }
-            s.truncate(lobby.rounds);
+            s.truncate(rounds);
             s
         };
         if schedule.is_empty() {
             schedule.push(Game::Luzha);
         }
         let played = self.mstate.matches_played;
-        *self.mstate = MatchState { schedule, repeats: lobby.repeats.max(1), matches_played: played, ..default() };
-        info!("Новый матч: {} игроков, испытания: {:?} по {} раунда", n, self.mstate.schedule, self.mstate.repeats);
+        *self.mstate = MatchState { schedule, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
+        info!("Новый матч: {} игроков ({} людей), испытания: {:?} по {} раунда", n, humans.len(), self.mstate.schedule, self.mstate.repeats);
         self.next.set(AppState::Intro);
+    }
+}
+
+/// Кто из людей нажал «готов» на этом экране (карточка, итоги, ларёк, пьедестал).
+#[derive(Resource, Default)]
+pub struct Ready {
+    who: Vec<bool>,
+    /// Своё «готов» уже отправлено.
+    sent: bool,
+    /// Сколько экран открыт (своё время, только чтобы не нажать случайно сразу).
+    shown: f32,
+}
+
+impl Ready {
+    fn reset(&mut self, n: usize) {
+        *self = Ready { who: vec![false; n], ..default() };
+    }
+    /// «Готов» из такта.
+    fn collect(&mut self, tick: &TickIn, roster: &Roster) {
+        for (s, c) in &tick.cmds {
+            if *c == Cmd::Ready {
+                if let Some(i) = roster.index_of(*s) {
+                    if i < self.who.len() {
+                        self.who[i] = true;
+                    }
+                }
+            }
+        }
+    }
+    /// (готовы, всего людей)
+    fn count(&self, roster: &Roster) -> (usize, usize) {
+        let humans: Vec<usize> = roster.ids().filter(|&i| !roster.players[i].is_bot).collect();
+        (humans.iter().filter(|&&i| self.who.get(i).copied().unwrap_or(false)).count(), humans.len())
+    }
+    fn all(&self, roster: &Roster) -> bool {
+        let (r, n) = self.count(roster);
+        r == n
+    }
+    fn send(&mut self, out: &mut Outbox) {
+        if !self.sent {
+            self.sent = true;
+            out.0.push(Cmd::Ready);
+        }
+    }
+    fn waiting_line(&self, roster: &Roster) -> String {
+        let (r, n) = self.count(roster);
+        if self.sent && n > 1 { format!("ждём остальных: готовы {r} из {n}") } else { String::new() }
     }
 }
 
@@ -946,8 +853,9 @@ fn enter_intro(
     mut pending: ResMut<PendingPranks>,
     mut rng: ResMut<GameRng>,
     mut hud: ResMut<HudLine>,
-    cfg: Res<Config>,
+    mut ready: ResMut<Ready>,
 ) {
+    ready.reset(roster.len());
     let g = mstate.current();
     let info = g.info();
     let n = roster.len();
@@ -1042,14 +950,20 @@ fn enter_intro(
         });
     });
     // на правила — сколько хочешь (30 с — страховка от ушедшего за чаем); между раундами — 8 с
-    let wait = if cfg.autoplay { 1.0 } else if first { 30.0 } else { 8.0 };
-    commands.spawn((StateTimer(wait), IntroReady(cfg.autoplay), scope));
+    let wait = if first { 30.0 } else { 8.0 };
+    commands.spawn((StateTimer(wait), IntroReady(false), scope));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
     input: Res<MenuInput>,
     paused: Res<Paused>,
+    net: Res<Net>,
+    cfg: Res<Config>,
+    tick: Res<TickIn>,
+    roster: Res<Roster>,
+    mut ready: ResMut<Ready>,
+    mut out: ResMut<Outbox>,
     mut timer: Query<(&mut StateTimer, &mut IntroReady)>,
     mut btn: Query<&mut Text, (With<IntroButton>, Without<IntroAfk>)>,
     mut afk: Query<&mut Text, (With<IntroAfk>, Without<IntroButton>)>,
@@ -1057,18 +971,30 @@ fn intro_update(
     mut sfx: MessageWriter<Sfx>,
     mut last_sec: Local<i32>,
 ) {
-    if paused.0 {
+    // без сети пауза замораживает карточку; по сети игра идёт дальше
+    if paused.0 && !net.online {
         return;
     }
-    let Ok((mut t, mut ready)) = timer.single_mut() else { return };
-    if !ready.0 && (input.confirm || t.0 <= 0.0) {
-        ready.0 = true;
-        t.0 = 3.0;
+    ready.collect(&tick, &roster);
+    if input.confirm && !paused.0 {
+        ready.send(&mut out);
+    }
+    let Ok((mut t, mut counting)) = timer.single_mut() else { return };
+    if !counting.0 && (cfg.autoplay || ready.all(&roster) || t.0 <= 0.0) {
+        counting.0 = true;
+        t.0 = if cfg.autoplay { 1.0 } else { 3.0 };
         *last_sec = 0;
     }
-    if !ready.0 {
+    if !counting.0 {
         if let Ok(mut a) = afk.single_mut() {
-            let s = if t.0 < 10.0 { format!("само начнётся через {}", t.0.ceil() as i32) } else { "Пробел, Enter или клик — и поехали".to_string() };
+            let wait = ready.waiting_line(&roster);
+            let s = if !wait.is_empty() {
+                format!("{wait} · само начнётся через {}", t.0.ceil() as i32)
+            } else if t.0 < 10.0 {
+                format!("само начнётся через {}", t.0.ceil() as i32)
+            } else {
+                "Пробел, Enter или клик — и поехали".to_string()
+            };
             if a.0 != s {
                 a.0 = s;
             }
@@ -1265,16 +1191,18 @@ fn round_over(
     next.set(AppState::Results);
 }
 
+/// Пауза. Без сети время стоит; по сети паузы нет — это просто меню поверх игры.
 #[allow(clippy::too_many_arguments)]
 fn pause_update(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
     cfg: Res<Config>,
     input: Res<MenuInput>,
     settings: Res<Settings>,
     mut sui: ResMut<SettingsUi>,
+    board: Res<BoardUi>,
     mstate: Res<MatchState>,
+    state: Res<State<AppState>>,
+    mut net: ResMut<Net>,
     mut sel: ResMut<Sel>,
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
@@ -1283,29 +1211,41 @@ fn pause_update(
     mut game: ResMut<NextState<Game>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
-    if cfg.autoplay || sui.open {
+    if cfg.autoplay || sui.open || board.open {
         return;
     }
-    let toggle = settings.just(&keys, Bind::Pause) || pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
+    let online = net.online;
+    let toggle = input.pause;
     if !paused.0 {
         if toggle {
             paused.0 = true;
             sel.0 = 0;
-            time.pause();
+            if !online {
+                time.pause();
+            }
             sfx.write(Sfx::Click);
+            let lobby = *state.get() == AppState::Lobby;
             let info = mstate.current().info();
             commands.spawn((root_center(), PauseRoot, Modal(20), GlobalZIndex(20), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
                 p.spawn(panel(720.0)).with_children(|p| {
                     tape(p);
-                    p.spawn(title("Пауза", 48.0));
-                    p.spawn(text_center(info.title, 32.0, INK));
-                    p.spawn(text_center(info.rules, 16.0, INK_SOFT));
-                    controls_list(p, &info, &settings);
+                    p.spawn(title(if online { "Меню" } else { "Пауза" }, 48.0));
+                    if lobby {
+                        p.spawn(text_center("Подвал", 32.0, INK));
+                        p.spawn(text_center("Ночь начнётся, когда все встанут у двери во двор.", 16.0, INK_SOFT));
+                    } else {
+                        p.spawn(text_center(info.title, 32.0, INK));
+                        p.spawn(text_center(info.rules, 16.0, INK_SOFT));
+                        controls_list(p, &info, &settings);
+                    }
+                    if online {
+                        p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой зверёк стоит.", 16.0, STAMP));
+                    }
                     p.spawn(rule());
                     row_button(p, 0, "Продолжить", 32.0, INK);
                     row_button(p, 1, "Настройки", 16.0, Color::NONE);
-                    row_button(p, 2, "Выйти в меню", 16.0, Color::NONE);
-                    hints(p, &[(settings.name(Bind::Pause), "продолжить"), ("Q".into(), "выйти в меню")]);
+                    row_button(p, 2, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0, Color::NONE);
+                    hints(p, &[(settings.name(Bind::Pause), "продолжить"), ("Q".into(), "выйти")]);
                 });
             });
         }
@@ -1323,7 +1263,7 @@ fn pause_update(
         open_settings(&mut commands, &mut sui, &mut sel);
         return;
     }
-    let quit = keys.just_pressed(KeyCode::KeyQ) || (input.confirm && sel.0 == 2);
+    let quit = input.quit || (input.confirm && sel.0 == 2);
     let resume = toggle || (input.confirm && sel.0 == 0);
     if quit || resume {
         paused.0 = false;
@@ -1333,8 +1273,12 @@ fn pause_update(
         }
     }
     if quit {
-        game.set(Game::None);
-        next.set(AppState::Menu);
+        if online {
+            net.leave();
+        } else {
+            game.set(Game::None);
+            next.set(AppState::Menu);
+        }
     }
 }
 
@@ -1346,7 +1290,8 @@ fn standings(roster: &Roster) -> Vec<usize> {
     v
 }
 
-fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>) {
+fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut ready: ResMut<Ready>) {
+    ready.reset(roster.len());
     let scope = DespawnOnExit(AppState::Results);
     scenery::spawn_yard_backdrop(&mut commands, scope.clone());
     let Some(sum) = mstate.last.clone() else { return };
@@ -1417,29 +1362,38 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
     commands.spawn((StateTimer(if cfg.autoplay { 0.8 } else { 15.0 }), scope));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn results_update(
     input: Res<MenuInput>,
+    cfg: Res<Config>,
+    tick: Res<TickIn>,
+    roster: Res<Roster>,
+    mut ready: ResMut<Ready>,
+    mut out: ResMut<Outbox>,
     timer: Query<&StateTimer>,
     mut btn: Query<&mut Text, With<ResultsButton>>,
     mut mstate: ResMut<MatchState>,
     mut next: ResMut<NextState<AppState>>,
-    mut armed: Local<f32>,
-    time: Res<Time>,
+    real: Res<Time<Real>>,
 ) {
-    *armed += time.delta_secs();
+    ready.shown += real.delta_secs();
+    ready.collect(&tick, &roster);
+    if input.confirm && ready.shown > 1.0 {
+        ready.send(&mut out);
+    }
     let left = timer.iter().map(|t| t.0).next().unwrap_or(0.0);
     if let Ok(mut t) = btn.single_mut() {
         let base = if mstate.is_final() { "К пьедесталу ▶" } else { "В ларёк ▶" };
-        let s = format!("{base} {}", left.ceil().max(0.0) as i32);
+        let wait = ready.waiting_line(&roster);
+        let s = if wait.is_empty() { format!("{base} {}", left.ceil().max(0.0) as i32) } else { format!("{} · {wait}", left.ceil().max(0.0) as i32) };
         if t.0 != s {
             t.0 = s;
         }
     }
-    let done = left <= 0.0 || (input.confirm && *armed > 1.0);
+    let done = left <= 0.0 || (!cfg.autoplay && ready.all(&roster));
     if !done {
         return;
     }
-    *armed = 0.0;
     if mstate.is_final() {
         next.set(AppState::Podium);
     } else {
@@ -1501,11 +1455,13 @@ fn enter_shop(
     mstate: Res<MatchState>,
     mut ui: ResMut<ShopUi>,
     mut sel: ResMut<Sel>,
+    mut ready: ResMut<Ready>,
     cfg: Res<Config>,
 ) {
     let scope = DespawnOnExit(AppState::Shop);
     let n = roster.len();
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    ready.reset(n);
+    let human = roster.me();
     let losers = mstate.last.as_ref().map(|s| s.losers.clone()).unwrap_or_default();
     let free: Vec<bool> = (0..n).map(|i| losers.contains(&i)).collect();
     let lead = standings(&roster);
@@ -1638,12 +1594,33 @@ fn apply_purchase(roster: &mut Roster, pranks: &mut PendingPranks, buyer: usize,
     }
 }
 
+/// Покупка из такта: проверки те же у всех, ответ продавца — тому, кто покупал.
+fn try_buy(roster: &mut Roster, pranks: &mut PendingPranks, ui: &mut ShopUi, b: usize, item: u8, target: u8) -> Option<String> {
+    let item = *ShopItem::ALL.get(item as usize)?;
+    if ui.used.get(b).copied().unwrap_or(true) {
+        return Some("Сёма: «Одна штука в руки! Приходи после испытания»".into());
+    }
+    let price = ui.price(b, item);
+    if roster.players[b].caps < price {
+        return Some("Сёма: «Крышечек не хватает, дружок»".into());
+    }
+    let t = if item.targeted() { target as usize } else { b };
+    if t >= roster.len() || (item.targeted() && t == b) {
+        return Some("Сёма: «Кому-кому?»".into());
+    }
+    roster.players[b].caps -= price;
+    ui.used[b] = true;
+    Some(apply_purchase(roster, pranks, b, item, t))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shop_update(
-    input: Res<MenuInput>,
+    (input, cfg, tick): (Res<MenuInput>, Res<Config>, Res<TickIn>),
     mut roster: ResMut<Roster>,
     mut pranks: ResMut<PendingPranks>,
     mut ui: ResMut<ShopUi>,
+    mut ready: ResMut<Ready>,
+    mut out: ResMut<Outbox>,
     mut sel: ResMut<Sel>,
     timer: Query<&StateTimer>,
     mut texts: Query<(&mut Text, Option<&ShopCaps>, Option<&ShopPrice>, Option<&ShopChipText>, Option<&ShopLog>, Option<&ShopFooter>, Option<&ShopTargetLabel>)>,
@@ -1652,15 +1629,29 @@ fn shop_update(
     mut banner: Query<&mut Node, With<ShopBanner>>,
     mut next: ResMut<NextState<AppState>>,
     mut sfx: MessageWriter<Sfx>,
-    mut armed: Local<f32>,
-    time: Res<Time>,
+    real: Res<Time<Real>>,
 ) {
-    *armed += time.delta_secs();
+    ready.shown += real.delta_secs();
+    ready.collect(&tick, &roster);
     let n = roster.len();
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    let human = roster.me();
+    // покупки этого такта (свои и чужие)
+    for (s, c) in &tick.cmds {
+        let (&Cmd::Buy { item, target }, Some(b)) = (c, roster.index_of(*s)) else { continue };
+        let Some(msg) = try_buy(&mut roster, &mut pranks, &mut ui, b, item, target) else { continue };
+        if Some(b) == human {
+            let ok = ui.used[b] && !msg.starts_with("Сёма");
+            sfx.write(if ok { Sfx::Coin } else { Sfx::Hit });
+            if ok {
+                sel.0 = SHOP_LEAVE;
+            }
+            ui.msg = msg;
+        } else if !msg.starts_with("Сёма") {
+            ui.log.push(msg);
+        }
+    }
     let left = timer.iter().map(|t| t.0).next().unwrap_or(0.0);
     let rows = SHOP_LEAVE + 1;
-    let mut leave = left <= 0.0;
     if let Some(h) = human {
         sel.0 = sel.0.min(rows - 1);
         if input.up {
@@ -1686,34 +1677,19 @@ fn shop_update(
             ui.target = t;
             sfx.write(Sfx::Click);
         }
-        if input.confirm && *armed > 0.3 {
+        if input.confirm && ready.shown > 0.3 && !ready.sent {
             if sel.0 == SHOP_LEAVE {
-                leave = true;
+                ready.send(&mut out);
+                sfx.write(Sfx::Click);
             } else {
-                let item = ShopItem::ALL[sel.0];
-                let price = ui.price(h, item);
-                if ui.used[h] {
-                    ui.msg = "Сёма: «Одна штука в руки! Приходи после испытания»".into();
-                    sfx.write(Sfx::Hit);
-                } else if roster.players[h].caps < price {
-                    ui.msg = "Сёма: «Крышечек не хватает, дружок»".into();
-                    sfx.write(Sfx::Hit);
-                } else {
-                    roster.players[h].caps -= price;
-                    ui.used[h] = true;
-                    let t = if item.targeted() { ui.target } else { h };
-                    ui.msg = apply_purchase(&mut roster, &mut pranks, h, item, t);
-                    sel.0 = SHOP_LEAVE;
-                    sfx.write(Sfx::Coin);
-                }
+                out.0.push(Cmd::Buy { item: sel.0 as u8, target: ui.target as u8 });
             }
         }
         if input.back {
-            leave = true;
+            ready.send(&mut out);
         }
     }
-    if leave {
-        *armed = 0.0;
+    if left <= 0.0 || (!cfg.autoplay && ready.all(&roster)) {
         next.set(AppState::Intro);
         return;
     }
@@ -1754,7 +1730,8 @@ fn shop_update(
         } else if log_t.is_some() {
             log.clone()
         } else if footer.is_some() {
-            format!("Ларёк закроется через {}", left.ceil() as i32)
+            let wait = ready.waiting_line(&roster);
+            if wait.is_empty() { format!("Ларёк закроется через {}", left.ceil() as i32) } else { format!("Ты ушёл, {wait}. Ларёк закроется через {}", left.ceil() as i32) }
         } else if label.is_some() {
             if item.is_some_and(|it| !it.targeted()) { "Себе.".into() } else { "Кому:".into() }
         } else {
@@ -1768,8 +1745,20 @@ fn shop_update(
 
 // ================================================================= пьедестал
 
-fn enter_podium(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut mstate: ResMut<MatchState>, cfg: Res<Config>, mut sel: ResMut<Sel>, mut sfx: MessageWriter<Sfx>) {
+#[allow(clippy::too_many_arguments)]
+fn enter_podium(
+    mut commands: Commands,
+    art: Res<Art>,
+    roster: Res<Roster>,
+    mut mstate: ResMut<MatchState>,
+    cfg: Res<Config>,
+    net: Res<Net>,
+    mut ready: ResMut<Ready>,
+    mut sel: ResMut<Sel>,
+    mut sfx: MessageWriter<Sfx>,
+) {
     let scope = DespawnOnExit(AppState::Podium);
+    ready.reset(roster.len());
     sel.0 = 0;
     mstate.matches_played += 1;
     sfx.write(Sfx::Win);
@@ -1802,7 +1791,7 @@ fn enter_podium(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut 
     let mut table = String::new();
     for (k, &i) in order.iter().enumerate() {
         let p = &roster.players[i];
-        table.push_str(&format!("{}. {:<10} {} кр.{}\n", k + 1, p.name, p.caps, if !p.is_bot { "  ← ты" } else { "" }));
+        table.push_str(&format!("{}. {:<10} {} кр.{}\n", k + 1, p.name, p.caps, if p.you { "  ← ты" } else { "" }));
     }
     info!("ИТОГ МАТЧА:\n{}", table);
     if cfg.autoplay {
@@ -1817,7 +1806,7 @@ fn enter_podium(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut 
             p.spawn(panel(470.0)).with_children(|p| {
                 tape(p);
                 p.spawn(title("РАССВЕТ", 48.0));
-                p.spawn(text_center(if winner.is_bot { "Главный на районе" } else { "Главный на районе — ты!" }, 16.0, INK_SOFT));
+                p.spawn(text_center(if winner.you { "Главный на районе — ты!" } else { "Главный на районе" }, 16.0, INK_SOFT));
                 p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(12.0) }).with_children(|p| {
                     p.spawn(icon(art.chars[winner.character].clone(), 32.0, 32.0));
                     p.spawn(title(winner.name.clone(), 32.0));
@@ -1828,51 +1817,79 @@ fn enter_podium(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut 
                     player_row(p, &art, pl, k, &[], |p| caps_label(p, &art, pl.caps));
                 }
                 p.spawn(gap(4.0));
-                row_button(p, 0, "Ещё ночь", 32.0, INK);
-                row_button(p, 1, "В меню", 16.0, Color::NONE);
+                row_button(p, 0, "В подвал ▶", 32.0, INK);
+                row_button(p, 1, if net.online { "Выйти из подвала" } else { "В меню" }, 16.0, Color::NONE);
+                p.spawn((text_center("", 16.0, INK_SOFT), PodiumWait));
             });
         });
-    commands.spawn((StateTimer(if cfg.autoplay { 1.5 } else { 1.0e9 }), scope));
+    // по сети через минуту все сами возвращаются в подвал
+    commands.spawn((StateTimer(if cfg.autoplay { 1.5 } else if net.online { 60.0 } else { 1.0e9 }), scope));
 }
+
+#[derive(Component)]
+struct PodiumWait;
 
 #[allow(clippy::too_many_arguments)]
 fn podium_update(
     input: Res<MenuInput>,
     cfg: Res<Config>,
+    tick: Res<TickIn>,
+    roster: Res<Roster>,
+    mstate: Res<MatchState>,
+    mut net: ResMut<Net>,
+    mut ready: ResMut<Ready>,
+    mut out: ResMut<Outbox>,
     timer: Query<&StateTimer>,
-    lobby: Res<LobbySettings>,
+    mut wait: Query<&mut Text, With<PodiumWait>>,
     mut sel: ResMut<Sel>,
-    mut start: StartMatch,
+    mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sfx: MessageWriter<Sfx>,
-    mut armed: Local<f32>,
-    time: Res<Time>,
+    real: Res<Time<Real>>,
 ) {
-    *armed += time.delta_secs();
-    if cfg.autoplay {
-        if timer.iter().any(|t| t.0 <= 0.0) {
-            *armed = 0.0;
-            if cfg.exit_after_match && start.mstate.matches_played >= cfg.matches {
+    let left = timer.iter().map(|t| t.0).next().unwrap_or(0.0);
+    if cfg.autoplay && !net.online {
+        if left <= 0.0 {
+            if cfg.exit_after_match && mstate.matches_played >= cfg.matches {
                 exit.write(AppExit::Success);
             } else {
-                start.start(&lobby);
+                next.set(AppState::Lobby);
             }
         }
         return;
     }
+    ready.shown += real.delta_secs();
+    ready.collect(&tick, &roster);
     if input.up || input.down {
         sel.0 = 1 - sel.0.min(1);
         sfx.write(Sfx::Click);
     }
-    if *armed < 1.0 {
+    if ready.shown > 1.0 {
+        if input.confirm && sel.0 == 0 {
+            sfx.write(Sfx::Go);
+            ready.send(&mut out);
+        } else if input.back || input.confirm {
+            if net.online {
+                net.leave();
+            } else {
+                next.set(AppState::Menu);
+            }
+            return;
+        }
+    }
+    // проверка по сети: после ночи выходим
+    if cfg.autoplay && cfg.exit_after_match && mstate.matches_played >= cfg.matches {
+        exit.write(AppExit::Success);
         return;
     }
-    if input.confirm && sel.0 == 0 {
-        *armed = 0.0;
-        sfx.write(Sfx::Go);
-        start.start(&lobby);
-    } else if input.back || input.confirm {
-        *armed = 0.0;
-        start.next.set(AppState::Menu);
+    if let Ok(mut t) = wait.single_mut() {
+        let w = ready.waiting_line(&roster);
+        let s = if net.online && left < 1.0e8 { format!("{w}{}в подвал сами через {}", if w.is_empty() { "" } else { " · " }, left.ceil() as i32) } else { w };
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
+    if left <= 0.0 || ready.all(&roster) {
+        next.set(AppState::Lobby);
     }
 }

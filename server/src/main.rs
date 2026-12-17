@@ -1,0 +1,744 @@
+//! Сервер подвалов «Чушпанов».
+//!
+//! Игру не считает: собирает нажатия игроков и 60 раз в секунду рассылает всем в подвале
+//! один и тот же кадр (см. `src/net/proto.rs`). Новичку состояние подвала отдаёт старейший игрок.
+//!
+//! Учёт в SQLite: открыто не больше `--max-lobbies` подвалов (по умолчанию 2),
+//! один игрок — не больше одного подвала. Игрок узнаётся по случайному id, который игра
+//! хранит у себя в настройках: это не вход по паролю, а защита от случайных дублей.
+//!
+//! Запуск: `chushpany-server --listen 0.0.0.0:7714 --db chushpany.db --max-lobbies 2`.
+//! Для браузера по https нужен wss: прокиньте `/ws` на этот порт (nginx, caddy).
+
+#[path = "../../src/net/proto.rs"]
+#[allow(dead_code)]
+mod proto;
+
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use proto::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use tungstenite::{Message, WebSocket};
+
+/// Молчит дольше — отключаем.
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// Кадров в памяти подвала: новичок догоняет по ним после снимка (30 с).
+const HISTORY: usize = 30 * TICK_HZ as usize;
+const MAX_SNAPSHOT: usize = 64 * 1024;
+
+// ================================================================= база
+
+pub struct Db(Connection);
+
+fn now_s() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl Db {
+    pub fn open(path: &str) -> rusqlite::Result<Db> {
+        let c = Connection::open(path)?;
+        c.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS users (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS lobbies (
+                 id INTEGER PRIMARY KEY, code TEXT NOT NULL, owner TEXT NOT NULL, build TEXT NOT NULL,
+                 created_at INTEGER NOT NULL, closed_at INTEGER);
+             CREATE TABLE IF NOT EXISTS members (
+                 lobby INTEGER NOT NULL REFERENCES lobbies(id), user TEXT NOT NULL,
+                 joined_at INTEGER NOT NULL, left_at INTEGER);
+             CREATE INDEX IF NOT EXISTS lobbies_open ON lobbies(closed_at);
+             CREATE INDEX IF NOT EXISTS members_user ON members(user, left_at);",
+        )?;
+        // подвалы живут в памяти: после перезапуска все прежние закрыты
+        let t = now_s();
+        c.execute("UPDATE lobbies SET closed_at = ?1 WHERE closed_at IS NULL", [t])?;
+        c.execute("UPDATE members SET left_at = ?1 WHERE left_at IS NULL", [t])?;
+        Ok(Db(c))
+    }
+
+    pub fn touch_user(&self, id: &str, name: &str) -> rusqlite::Result<()> {
+        let t = now_s();
+        self.0.execute(
+            "INSERT INTO users (id, name, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = ?2, last_seen = ?3",
+            params![id, name, t],
+        )?;
+        Ok(())
+    }
+
+    pub fn open_lobbies(&self) -> rusqlite::Result<usize> {
+        self.0.query_row("SELECT COUNT(*) FROM lobbies WHERE closed_at IS NULL", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+
+    /// Код открытого подвала, где сейчас игрок.
+    pub fn lobby_of(&self, user: &str) -> rusqlite::Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT l.code FROM members m JOIN lobbies l ON l.id = m.lobby
+                 WHERE m.user = ?1 AND m.left_at IS NULL AND l.closed_at IS NULL LIMIT 1",
+                [user],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn create_lobby(&self, code: &str, owner: &str, build: &str) -> rusqlite::Result<i64> {
+        self.0.execute("INSERT INTO lobbies (code, owner, build, created_at) VALUES (?1, ?2, ?3, ?4)", params![code, owner, build, now_s()])?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    pub fn join(&self, lobby: i64, user: &str) -> rusqlite::Result<()> {
+        self.0.execute("INSERT INTO members (lobby, user, joined_at) VALUES (?1, ?2, ?3)", params![lobby, user, now_s()])?;
+        Ok(())
+    }
+
+    pub fn leave(&self, lobby: i64, user: &str) -> rusqlite::Result<()> {
+        self.0.execute("UPDATE members SET left_at = ?3 WHERE lobby = ?1 AND user = ?2 AND left_at IS NULL", params![lobby, user, now_s()])?;
+        Ok(())
+    }
+
+    pub fn close(&self, lobby: i64) -> rusqlite::Result<()> {
+        let t = now_s();
+        self.0.execute("UPDATE members SET left_at = ?2 WHERE lobby = ?1 AND left_at IS NULL", params![lobby, t])?;
+        self.0.execute("UPDATE lobbies SET closed_at = ?2 WHERE id = ?1", params![lobby, t])?;
+        Ok(())
+    }
+}
+
+/// Ошибку базы пишем в лог и считаем ответ «нельзя»: лимиты важнее удобства.
+fn db_ok<T>(r: rusqlite::Result<T>, what: &str) -> Option<T> {
+    r.map_err(|e| eprintln!("БД: {what}: {e}")).ok()
+}
+
+// ================================================================= подвалы
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum St {
+    /// Ждёт конца ночи: в игре его ещё нет.
+    Waiting,
+    /// Уже в игре (пришёл в кадре `join_tick`), ждёт снимок подвала.
+    Syncing { join_tick: u32 },
+    Live,
+}
+
+struct Member {
+    conn: u64,
+    slot: u8,
+    user: String,
+    name: String,
+    character: u8,
+    hat: u8,
+    input: NetInput,
+    rtt: u16,
+    /// Когда пришёл последний пинг: игра шлёт его раз в секунду, свёрнутая вкладка — нет.
+    pinged: Instant,
+    st: St,
+}
+
+impl Member {
+    /// Пинг для всех; `u16::MAX` — игра свёрнута (живы только сокетом).
+    fn rtt_now(&self) -> u16 {
+        if self.pinged.elapsed() > Duration::from_secs(3) { u16::MAX } else { self.rtt }
+    }
+}
+
+struct Lobby {
+    db_id: i64,
+    code: String,
+    seed: u64,
+    build: String,
+    tick: u32,
+    next_slot: u8,
+    in_game: bool,
+    /// Такт кадра со стартом ночи: «вернулся в подвал» раньше него — старое, не верим.
+    start_tick: Option<u32>,
+    /// Старт отложен, пока новичок не получит снимок: слот хозяина, что его прислал.
+    start_from: Option<u8>,
+    /// По возрастанию слота: первый не ждущий — хозяин.
+    members: Vec<Member>,
+    cmds: Vec<(u8, Cmd)>,
+    joins: Vec<Joined>,
+    leaves: Vec<u8>,
+    history: VecDeque<Frame>,
+    snap_asked: Option<Instant>,
+    sums: VecDeque<(u32, u64)>,
+    desynced: bool,
+}
+
+impl Lobby {
+    fn host(&self) -> Option<&Member> {
+        self.members.iter().find(|m| m.st != St::Waiting)
+    }
+    fn in_play(&self) -> impl Iterator<Item = &Member> {
+        self.members.iter().filter(|m| m.st != St::Waiting)
+    }
+}
+
+struct Client {
+    ws: WebSocket<TcpStream>,
+    seen: Instant,
+    user: Option<String>,
+    lobby: Option<String>,
+    dead: bool,
+}
+
+struct Server {
+    db: Db,
+    max_lobbies: usize,
+    clients: HashMap<u64, Client>,
+    lobbies: HashMap<String, Lobby>,
+    next_id: u64,
+    rand: RandomState,
+    start: Instant,
+}
+
+impl Server {
+    fn random(&mut self) -> u64 {
+        let mut h = self.rand.build_hasher();
+        h.write_u64(self.next_id);
+        h.write_u128(self.start.elapsed().as_nanos());
+        self.next_id += 1;
+        h.finish()
+    }
+
+    fn send(&mut self, id: u64, m: &ToClient) {
+        let Some(c) = self.clients.get_mut(&id) else { return };
+        if c.dead {
+            return;
+        }
+        match c.ws.send(Message::binary(m.encode())) {
+            Ok(()) => {}
+            // не влезло в сокет — допишем в flush
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => c.dead = true,
+        }
+    }
+
+    fn refuse(&mut self, id: u64, why: impl Into<String>) {
+        self.send(id, &ToClient::Refused(why.into()));
+        if let Some(c) = self.clients.get_mut(&id) {
+            // успеть дописать отказ, потом закрыть
+            let _ = c.ws.flush();
+            c.dead = true;
+        }
+    }
+
+    fn add_client(&mut self, ws: WebSocket<TcpStream>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.clients.insert(id, Client { ws, seen: Instant::now(), user: None, lobby: None, dead: false });
+    }
+
+    fn read_all(&mut self) {
+        let mut inbox = vec![];
+        for (&id, c) in &mut self.clients {
+            if c.dead {
+                continue;
+            }
+            loop {
+                match c.ws.read() {
+                    Ok(Message::Binary(b)) => {
+                        c.seen = Instant::now();
+                        inbox.push((id, b.to_vec()));
+                    }
+                    Ok(Message::Close(_)) => {
+                        c.dead = true;
+                        break;
+                    }
+                    Ok(_) => c.seen = Instant::now(),
+                    Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        c.dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (id, b) in inbox {
+            match ToServer::decode(&b) {
+                Some(m) => self.handle(id, m),
+                None => self.refuse(id, "Непонятное сообщение: обнови игру"),
+            }
+        }
+    }
+
+    fn handle(&mut self, id: u64, m: ToServer) {
+        let Some(c) = self.clients.get(&id) else { return };
+        if c.dead {
+            return;
+        }
+        let code = c.lobby.clone();
+        match m {
+            ToServer::Hello { version, build, user, name, character, hat, join } => {
+                if c.user.is_some() {
+                    return;
+                }
+                self.hello(id, version, build, user, clean_name(&name), character, hat, join);
+            }
+            ToServer::Ping { t, rtt } => {
+                self.send(id, &ToClient::Pong { t });
+                if let Some(m) = code.and_then(|k| self.lobbies.get_mut(&k)).and_then(|l| l.members.iter_mut().find(|m| m.conn == id)) {
+                    m.rtt = rtt;
+                    m.pinged = Instant::now();
+                }
+            }
+            other => {
+                let Some(code) = code else { return };
+                self.lobby_msg(id, &code, other);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hello(&mut self, id: u64, version: u16, build: String, user: String, name: String, character: u8, hat: u8, join: Option<String>) {
+        if version != VERSION {
+            return self.refuse(id, "Версия игры не совпадает с сервером: обнови страницу или игру");
+        }
+        if !(8..=32).contains(&user.len()) || !user.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return self.refuse(id, "Плохой id игрока");
+        }
+        db_ok(self.db.touch_user(&user, &name), "игрок");
+        // один игрок — один подвал (по базе)
+        let Some(mine) = db_ok(self.db.lobby_of(&user), "подвал игрока") else {
+            return self.refuse(id, "Сервер не смог проверить, где ты сейчас. Попробуй ещё раз");
+        };
+        if let Some(mine) = mine {
+            let same_lobby = join.as_deref() == Some(mine.as_str());
+            // тот же подвал — это переподключение: старое соединение выгоняем
+            let old = self.lobbies.get(&mine).and_then(|l| l.members.iter().find(|m| m.user == user)).map(|m| m.conn);
+            match (same_lobby, old) {
+                (true, Some(old)) => {
+                    self.refuse(old, "Ты зашёл в подвал с другого окна");
+                    self.drop_client(old);
+                }
+                _ => {
+                    return self.refuse(id, format!("Ты уже в подвале {mine}: можно только в одном. Вышел оттуда — подожди 10 секунд"));
+                }
+            }
+        }
+        let Some(c) = self.clients.get_mut(&id) else { return };
+        c.user = Some(user.clone());
+        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), rtt: 0, pinged: Instant::now(), st: St::Waiting };
+        let code = match join {
+            None => {
+                let Some(open) = db_ok(self.db.open_lobbies(), "счёт подвалов") else {
+                    return self.refuse(id, "Сервер не смог посчитать подвалы. Попробуй ещё раз");
+                };
+                if open >= self.max_lobbies {
+                    return self.refuse(id, format!("Все подвалы заняты ({open} из {}). Подожди или зайди к другу по коду", self.max_lobbies));
+                }
+                let code = loop {
+                    let c = format!("{:04}", self.random() % 10_000);
+                    if !self.lobbies.contains_key(&c) {
+                        break c;
+                    }
+                };
+                let Some(db_id) = db_ok(self.db.create_lobby(&code, &user, &build), "новый подвал") else {
+                    return self.refuse(id, "Сервер не смог открыть подвал. Попробуй ещё раз");
+                };
+                let seed = self.random();
+                self.lobbies.insert(
+                    code.clone(),
+                    Lobby {
+                        db_id,
+                        code: code.clone(),
+                        seed,
+                        build,
+                        tick: 0,
+                        next_slot: 0,
+                        in_game: false,
+                        start_tick: None,
+                        start_from: None,
+                        members: vec![],
+                        cmds: vec![],
+                        joins: vec![],
+                        leaves: vec![],
+                        history: VecDeque::new(),
+                        snap_asked: None,
+                        sums: VecDeque::new(),
+                        desynced: false,
+                    },
+                );
+                println!("подвал {code} открыт ({})", user);
+                code
+            }
+            Some(code) => {
+                let Some(l) = self.lobbies.get(&code) else {
+                    return self.refuse(id, format!("Подвала с кодом {code} нет. Проверь цифры"));
+                };
+                if l.build != build {
+                    return self.refuse(id, format!("У друга другая сборка игры ({}), у тебя {build}. Играть можно только в одной: обоим в браузере или обоим в одной версии", l.build));
+                }
+                if l.members.len() >= MAX_PLAYERS {
+                    return self.refuse(id, "Подвал полон: 8 из 8");
+                }
+                code
+            }
+        };
+        let l = self.lobbies.get_mut(&code).unwrap();
+        db_ok(self.db.join(l.db_id, &user), "вход в подвал");
+        l.members.push(member);
+        self.clients.get_mut(&id).unwrap().lobby = Some(code.clone());
+        if self.lobbies[&code].in_game {
+            self.send(id, &ToClient::Waiting("Ночь уже идёт. Пустим в подвал, как все вернутся с рассвета".into()));
+        } else {
+            self.admit(&code, id);
+        }
+    }
+
+    /// Впустить в игру: приход уходит в следующий кадр, новичку нужен снимок подвала.
+    fn admit(&mut self, code: &str, conn: u64) {
+        let Some(l) = self.lobbies.get_mut(code) else { return };
+        let has_live = l.members.iter().any(|m| m.st == St::Live);
+        if !has_live {
+            // подвал пуст: начинаем с чистого
+            l.history.clear();
+        }
+        let join_tick = l.tick + 1;
+        let slot = l.next_slot;
+        let Some(m) = l.members.iter_mut().find(|m| m.conn == conn) else { return };
+        l.next_slot = l.next_slot.wrapping_add(1);
+        m.slot = slot;
+        m.st = if has_live { St::Syncing { join_tick } } else { St::Live };
+        l.joins.push(Joined { slot, name: m.name.clone(), character: m.character, hat: m.hat });
+        println!("подвал {}: зашёл {} (слот {slot})", l.code, m.name);
+        // хозяин — первый по слоту
+        l.members.sort_by_key(|m| (m.st == St::Waiting, m.slot));
+        let w = ToClient::Welcome { slot, code: l.code.clone(), seed: l.seed, tick: l.tick, snapshot: has_live };
+        self.send(conn, &w);
+        if has_live {
+            self.ask_snapshot(code);
+        }
+    }
+
+    fn ask_snapshot(&mut self, code: &str) {
+        let Some(l) = self.lobbies.get_mut(code) else { return };
+        let need = l.members.iter().filter_map(|m| if let St::Syncing { join_tick } = m.st { Some(join_tick) } else { None }).max();
+        let Some(min_tick) = need else {
+            l.snap_asked = None;
+            return;
+        };
+        // снимок — у самого отзывчивого: свёрнутая вкладка отвечает раз в секунду
+        let Some(anchor) = l.members.iter().filter(|m| m.st == St::Live).min_by_key(|m| m.rtt_now()).map(|m| m.conn) else {
+            // старожилы ушли, пока новичок заходил: состояния взять негде
+            let late: Vec<u64> = l.members.iter().filter(|m| matches!(m.st, St::Syncing { .. })).map(|m| m.conn).collect();
+            for c in late {
+                self.refuse(c, "Подвал опустел, пока ты заходил. Создай свой");
+            }
+            return;
+        };
+        l.snap_asked = Some(Instant::now());
+        self.send(anchor, &ToClient::SnapshotReq { min_tick });
+    }
+
+    fn lobby_msg(&mut self, id: u64, code: &str, m: ToServer) {
+        let Some(l) = self.lobbies.get_mut(code) else { return };
+        let is_host = l.host().map(|h| h.conn) == Some(id);
+        let Some(me) = l.members.iter_mut().find(|m| m.conn == id) else { return };
+        if me.st == St::Waiting {
+            return;
+        }
+        let slot = me.slot;
+        match m {
+            ToServer::Input(i) => {
+                me.input.mx = i.mx;
+                me.input.my = i.my;
+                me.input.held = i.held;
+                me.input.pressed |= i.pressed;
+            }
+            ToServer::Cmd(c) => {
+                // ночь начинает и настраивает только хозяин: игра проверит то же самое
+                if matches!(c, Cmd::Start | Cmd::Night { .. }) && !is_host {
+                    return;
+                }
+                if c == Cmd::Start {
+                    if l.in_game {
+                        return;
+                    }
+                    // с этого момента новых не пускаем; если кто-то ещё грузит подвал — стартуем после
+                    l.in_game = true;
+                    l.start_from = Some(slot);
+                    return;
+                }
+                l.cmds.push((slot, c));
+            }
+            ToServer::Snapshot { tick, data } => {
+                if me.st != St::Live || data.len() > MAX_SNAPSHOT {
+                    return;
+                }
+                self.deliver_snapshot(code, tick, data);
+            }
+            ToServer::InLobby { tick } => {
+                if l.in_game && l.start_tick.is_some_and(|s| tick > s) {
+                    l.start_tick = None;
+                    l.in_game = false;
+                    println!("подвал {code}: все снова в подвале");
+                    let waiting: Vec<u64> = l.members.iter().filter(|m| m.st == St::Waiting).map(|m| m.conn).collect();
+                    for c in waiting {
+                        self.admit(code, c);
+                    }
+                }
+            }
+            ToServer::Checksum { tick, hash } => {
+                if let Some(&(_, h)) = l.sums.iter().find(|(t, _)| *t == tick) {
+                    if h != hash && !l.desynced {
+                        l.desynced = true;
+                        eprintln!("подвал {code}: РАССИНХРОН на такте {tick}");
+                        let live: Vec<u64> = l.members.iter().filter(|m| m.st == St::Live).map(|m| m.conn).collect();
+                        for c in live {
+                            self.send(c, &ToClient::Desync { tick });
+                        }
+                    }
+                } else {
+                    l.sums.push_back((tick, hash));
+                    if l.sums.len() > 32 {
+                        l.sums.pop_front();
+                    }
+                }
+            }
+            ToServer::Hello { .. } | ToServer::Ping { .. } => {}
+        }
+    }
+
+    fn deliver_snapshot(&mut self, code: &str, tick: u32, data: Vec<u8>) {
+        let Some(l) = self.lobbies.get_mut(code) else { return };
+        let ready: Vec<u64> = l.members.iter().filter(|m| matches!(m.st, St::Syncing { join_tick } if join_tick <= tick)).map(|m| m.conn).collect();
+        if ready.is_empty() {
+            return;
+        }
+        let first = l.history.front().map(|f| f.tick).unwrap_or(l.tick + 1);
+        let complete = first <= tick + 1;
+        let tail: Vec<Frame> = l.history.iter().filter(|f| f.tick > tick).cloned().collect();
+        for c in ready {
+            if !complete {
+                self.refuse(c, "Не успели передать подвал. Зайди ещё раз");
+                continue;
+            }
+            self.send(c, &ToClient::Snapshot { tick, data: data.clone() });
+            for f in &tail {
+                self.send(c, &ToClient::Frame(f.clone()));
+            }
+            if let Some(m) = self.lobbies.get_mut(code).and_then(|l| l.members.iter_mut().find(|m| m.conn == c)) {
+                m.st = St::Live;
+            }
+        }
+        self.ask_snapshot(code);
+    }
+
+    /// Такт: каждому подвалу — кадр с нажатиями, командами, приходами и уходами.
+    fn tick(&mut self) {
+        let mut out = vec![];
+        for l in self.lobbies.values_mut() {
+            if l.in_play().next().is_none() {
+                continue;
+            }
+            l.tick += 1;
+            let syncing = l.members.iter().any(|m| matches!(m.st, St::Syncing { .. }));
+            if let (Some(s), false) = (l.start_from, syncing) {
+                l.start_from = None;
+                l.start_tick = Some(l.tick);
+                l.cmds.push((s, Cmd::Start));
+                println!("подвал {}: ночь началась (такт {})", l.code, l.tick);
+            }
+            let inputs = l
+                .members
+                .iter_mut()
+                .filter(|m| m.st != St::Waiting)
+                .map(|m| {
+                    let i = m.input;
+                    m.input.pressed = 0;
+                    (m.slot, i)
+                })
+                .collect();
+            let f = Frame { tick: l.tick, inputs, cmds: std::mem::take(&mut l.cmds), joins: std::mem::take(&mut l.joins), leaves: std::mem::take(&mut l.leaves) };
+            l.history.push_back(f.clone());
+            if l.history.len() > HISTORY {
+                l.history.pop_front();
+            }
+            let msg = ToClient::Frame(f);
+            for m in l.members.iter().filter(|m| m.st == St::Live) {
+                out.push((m.conn, msg.clone()));
+            }
+        }
+        for (c, m) in out {
+            self.send(c, &m);
+        }
+    }
+
+    /// Раз в секунду: пинги всем, проверка молчунов и зависших снимков.
+    fn housekeeping(&mut self) {
+        let mut out = vec![];
+        let mut reask = vec![];
+        for l in self.lobbies.values() {
+            let pings = ToClient::Pings(l.in_play().map(|m| (m.slot, m.rtt_now())).collect());
+            // и заходящим: им видно, что все внутри свернули игру
+            for m in l.in_play() {
+                out.push((m.conn, pings.clone()));
+            }
+            if l.snap_asked.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+                reask.push(l.code.clone());
+            }
+        }
+        for (c, m) in out {
+            self.send(c, &m);
+        }
+        for code in reask {
+            self.ask_snapshot(&code);
+        }
+        let silent: Vec<u64> = self.clients.iter().filter(|(_, c)| c.seen.elapsed() > TIMEOUT).map(|(&id, _)| id).collect();
+        for id in silent {
+            if let Some(c) = self.clients.get_mut(&id) {
+                c.dead = true;
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        for c in self.clients.values_mut() {
+            match c.ws.flush() {
+                Ok(()) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => c.dead = true,
+            }
+        }
+    }
+
+    fn reap(&mut self) {
+        let dead: Vec<u64> = self.clients.iter().filter(|(_, c)| c.dead).map(|(&id, _)| id).collect();
+        for id in dead {
+            self.drop_client(id);
+        }
+    }
+
+    fn drop_client(&mut self, id: u64) {
+        let Some(c) = self.clients.remove(&id) else { return };
+        let Some(code) = c.lobby else { return };
+        let Some(l) = self.lobbies.get_mut(&code) else { return };
+        let Some(pos) = l.members.iter().position(|m| m.conn == id) else { return };
+        let m = l.members.remove(pos);
+        println!("подвал {code}: ушёл {}", m.name);
+        db_ok(self.db.leave(l.db_id, &m.user), "выход из подвала");
+        if m.st != St::Waiting {
+            l.leaves.push(m.slot);
+        }
+        if l.members.is_empty() {
+            let l = self.lobbies.remove(&code).unwrap();
+            db_ok(self.db.close(l.db_id), "закрытие подвала");
+            println!("подвал {code} закрыт");
+            return;
+        }
+        if l.in_play().next().is_none() {
+            // играть некому, остались ждущие: начинаем подвал заново с ними
+            l.in_game = false;
+            l.start_tick = None;
+            l.start_from = None;
+            let waiting: Vec<u64> = l.members.iter().map(|m| m.conn).collect();
+            for c in waiting {
+                self.admit(&code, c);
+            }
+        } else if matches!(m.st, St::Live) {
+            // мог уйти тот, у кого просили снимок
+            if self.lobbies[&code].snap_asked.is_some() {
+                self.ask_snapshot(&code);
+            }
+        }
+    }
+}
+
+fn handshake(stream: TcpStream, tx: mpsc::Sender<WebSocket<TcpStream>>) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok(ws) = tungstenite::accept(stream) else { return };
+    if ws.get_ref().set_nonblocking(true).is_ok() {
+        let _ = tx.send(ws);
+    }
+}
+
+fn main() {
+    let mut listen = format!("0.0.0.0:{DEFAULT_PORT}");
+    let mut db = "chushpany.db".to_string();
+    let mut max_lobbies = 2usize;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned().unwrap_or_default();
+        match args[i].as_str() {
+            "--listen" => listen = v,
+            "--db" => db = v,
+            "--max-lobbies" => max_lobbies = v.parse().unwrap_or(max_lobbies),
+            _ => {
+                println!("chushpany-server [--listen 0.0.0.0:{DEFAULT_PORT}] [--db chushpany.db] [--max-lobbies 2]");
+                return;
+            }
+        }
+        i += 2;
+    }
+    let db = Db::open(&db).unwrap_or_else(|e| panic!("не открыл базу {db}: {e}"));
+    let listener = TcpListener::bind(&listen).unwrap_or_else(|e| panic!("не открыл {listen}: {e}"));
+    println!("Сервер «Чушпанов» на {listen}, подвалов не больше {max_lobbies}");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || handshake(s, tx));
+        }
+    });
+    let mut srv = Server { db, max_lobbies, clients: HashMap::new(), lobbies: HashMap::new(), next_id: 1, rand: RandomState::new(), start: Instant::now() };
+    let step = Duration::from_secs_f64(1.0 / TICK_HZ as f64);
+    let mut next_tick = Instant::now() + step;
+    let mut next_house = Instant::now() + Duration::from_secs(1);
+    loop {
+        while let Ok(ws) = rx.try_recv() {
+            srv.add_client(ws);
+        }
+        srv.read_all();
+        let now = Instant::now();
+        if now >= next_tick {
+            srv.tick();
+            next_tick += step;
+            // проспали много (сервер подвис) — не догоняем пачкой
+            if now > next_tick + step * 10 {
+                next_tick = now + step;
+            }
+        }
+        if now >= next_house {
+            srv.housekeeping();
+            next_house = now + Duration::from_secs(1);
+        }
+        srv.flush();
+        srv.reap();
+        std::thread::sleep(Duration::from_millis(1).min(next_tick.saturating_duration_since(Instant::now())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_in_db() {
+        let db = Db::open(":memory:").unwrap();
+        db.touch_user("aaaaaaaa", "Шнырь").unwrap();
+        let a = db.create_lobby("0001", "aaaaaaaa", "web").unwrap();
+        db.join(a, "aaaaaaaa").unwrap();
+        assert_eq!(db.open_lobbies().unwrap(), 1);
+        assert_eq!(db.lobby_of("aaaaaaaa").unwrap().as_deref(), Some("0001"));
+        assert_eq!(db.lobby_of("bbbbbbbb").unwrap(), None);
+        let b = db.create_lobby("0002", "bbbbbbbb", "web").unwrap();
+        db.join(b, "bbbbbbbb").unwrap();
+        db.join(b, "cccccccc").unwrap();
+        assert_eq!(db.open_lobbies().unwrap(), 2);
+        db.leave(b, "cccccccc").unwrap();
+        assert_eq!(db.lobby_of("cccccccc").unwrap(), None);
+        db.close(a).unwrap();
+        assert_eq!(db.open_lobbies().unwrap(), 1);
+        assert_eq!(db.lobby_of("aaaaaaaa").unwrap(), None);
+    }
+}

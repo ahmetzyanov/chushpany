@@ -1073,7 +1073,7 @@ fn end_check(
 ) {
     let n = roster.len();
     let alive = players.iter().filter(|(m, _)| m.alive).count();
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    let human = roster.me();
     let human_out = human.map(|h| players.iter().any(|(m, _)| m.i == h && !m.alive)).unwrap_or(false);
     hud.0 = if human_out { format!("Ты в кузове. Во дворе: {alive}/{n}") } else { format!("Во дворе: {alive}/{n}") };
     if st.sent {

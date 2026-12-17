@@ -563,7 +563,7 @@ fn logic(
     }
     let alive = list.iter().filter(|x| !x.1.out).count();
     let total = roster.len();
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    let human = roster.me();
     let me = human.and_then(|h| list.iter().find(|x| x.1.i == h));
     hud.0 = match me {
         Some(x) if x.1.out => format!("На суше {alive}/{total} · ты мокрый"),

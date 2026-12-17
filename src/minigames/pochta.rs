@@ -723,7 +723,7 @@ fn logic(
         tf.translation.x = cl.x;
         tf.translation.y = cl.y;
     }
-    let human = roster.players.iter().position(|p| !p.is_bot);
+    let human = roster.me();
     let mine = human.and_then(|h| st.hits.get(h).copied());
     let banner = if st.carpet_banner > 0.0 { " · КОВРОВЫЙ НАЛЁТ!" } else { "" };
     hud.0 = match mine {
