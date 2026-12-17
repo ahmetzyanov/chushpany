@@ -1945,6 +1945,9 @@ fn shop_update(
 // ================================================================= пьедестал
 
 #[allow(clippy::too_many_arguments)]
+/// Сдвиг пьедестала вправо (экранные пиксели): слева таблица итогов шириной ~125.
+const PODIUM_DX: f32 = 70.0;
+
 fn enter_podium(
     mut commands: Commands,
     art: Res<Art>,
@@ -1963,11 +1966,12 @@ fn enter_podium(
     sfx.write(Sfx::Win);
     // рассвет над гаражами
     scenery::sky(&mut commands, scope.clone(), 320.0, 120.0, &[palette::DUSK, palette::PLUM, palette::CORAL, palette::PEACH, palette::LAMP], 0.0);
-    scenery::rect(&mut commands, scope.clone(), 140.0, 100.0, 40.0, 20.0, palette::CREAM, 0.1);
+    scenery::rect(&mut commands, scope.clone(), 140.0 + PODIUM_DX, 100.0, 40.0, 20.0, palette::CREAM, 0.1);
     scenery::rect(&mut commands, scope.clone(), 0.0, 120.0, 320.0, 60.0, palette::ASPHALT, 0.2);
-    // гаражи: в центре выше всех
+    // гаражи: в центре выше всех; сдвинуты вправо, чтобы второе место не пряталось за таблицей
     let garages = [(100.0, 80.0, 40.0, palette::STEEL_BLUE), (140.0, 60.0, 40.0, palette::RUST), (180.0, 90.0, 40.0, palette::BIN_GREEN)];
     for (x, top, w, col) in garages {
+        let x = x + PODIUM_DX;
         scenery::rect(&mut commands, scope.clone(), x, top, w, 140.0 - top, Color::srgb(0.48, 0.42, 0.40), 1.0);
         scenery::rect(&mut commands, scope.clone(), x + 4.0, top + 10.0, w - 8.0, 130.0 - top, col, 1.01);
         scenery::rect(&mut commands, scope.clone(), x - 2.0, top - 2.0, w + 4.0, 3.0, Color::srgb(0.29, 0.23, 0.23), 1.02);
@@ -1976,7 +1980,7 @@ fn enter_podium(
     let spots = [(160.0, 58.0), (120.0, 78.0), (200.0, 88.0)];
     for (k, &i) in order.iter().enumerate() {
         let (pos, anim) = if k < 3 {
-            (scenery::screen_to_world(spots[k].0, spots[k].1), Anim::Win)
+            (scenery::screen_to_world(spots[k].0 + PODIUM_DX, spots[k].1), Anim::Win)
         } else {
             // справа внизу: слева панель итогов
             (scenery::screen_to_world(300.0 - (k - 3) as f32 * 24.0, 168.0), Anim::Sleep)
