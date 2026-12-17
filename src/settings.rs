@@ -1,4 +1,4 @@
-//! Настройки: громкость (общая, музыка, звуки), счётчики FPS и пинга, клавиши, имя и сервер для игры по сети.
+//! Настройки: громкость, счётчики FPS и пинга, клавиши, имя и сервер для игры по сети.
 //! Хранятся текстом «ключ=значение»: на компьютере в файле, в браузере в localStorage.
 use bevy::prelude::*;
 
@@ -88,10 +88,8 @@ pub fn key_name(k: KeyCode) -> &'static str {
 
 #[derive(Resource, Clone, PartialEq, Debug)]
 pub struct Settings {
-    /// Громкость 0..1: общая, музыки и звуков.
+    /// Громкость 0..1.
     pub volume: f32,
-    pub music: f32,
-    pub sfx: f32,
     pub show_fps: bool,
     pub show_ping: bool,
     /// По две клавиши на действие, в порядке `Bind::ALL`.
@@ -104,7 +102,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new() }
+        Settings { volume: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new() }
     }
 }
 
@@ -135,7 +133,7 @@ impl Settings {
     }
 
     fn to_text(&self) -> String {
-        let mut s = format!("volume={}\nmusic={}\nsfx={}\nfps={}\nping={}\nname={}\nid={}\n", self.volume, self.music, self.sfx, self.show_fps as u8, self.show_ping as u8, self.name, self.id);
+        let mut s = format!("volume={}\nfps={}\nping={}\nname={}\nid={}\n", self.volume, self.show_fps as u8, self.show_ping as u8, self.name, self.id);
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(|k| format!("{k:?}")).unwrap_or_default()).collect();
             s.push_str(&format!("{}={}\n", b.key(), ks.join(",")));
@@ -150,8 +148,6 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
                 "volume" => s.volume = v.parse::<f32>().unwrap_or(s.volume).clamp(0.0, 1.0),
-                "music" => s.music = v.parse::<f32>().unwrap_or(s.music).clamp(0.0, 1.0),
-                "sfx" => s.sfx = v.parse::<f32>().unwrap_or(s.sfx).clamp(0.0, 1.0),
                 "fps" => s.show_fps = v == "1",
                 "ping" => s.show_ping = v == "1",
                 "name" => s.name = v.chars().take(12).collect(),
@@ -241,9 +237,7 @@ impl Plugin for SettingsPlugin {
 }
 
 fn apply_volume(s: Res<Settings>, mut audio: ResMut<AudioSettings>) {
-    audio.master = s.volume;
-    audio.music = s.music;
-    audio.sfx = s.sfx;
+    audio.volume = 0.75 * s.volume;
 }
 
 fn save(s: Res<Settings>) {
@@ -319,11 +313,9 @@ pub struct SettingsUi {
 
 const ROW0: usize = 100;
 const R_VOLUME: usize = ROW0;
-const R_MUSIC: usize = ROW0 + 1;
-const R_SFX: usize = ROW0 + 2;
-const R_FPS: usize = ROW0 + 3;
-const R_PING: usize = ROW0 + 4;
-const R_KEYS: usize = ROW0 + 5;
+const R_FPS: usize = ROW0 + 1;
+const R_PING: usize = ROW0 + 2;
+const R_KEYS: usize = ROW0 + 3;
 const R_RESET: usize = R_KEYS + 7;
 const R_DONE: usize = R_RESET + 1;
 
@@ -352,8 +344,6 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                 tape(p);
                 p.spawn(title("Настройки", 48.0));
                 value_row(p, R_VOLUME, "Громкость");
-                value_row(p, R_MUSIC, "Музыка");
-                value_row(p, R_SFX, "Звуки");
                 value_row(p, R_FPS, "Счётчик FPS");
                 value_row(p, R_PING, "Пинг");
                 p.spawn(rule());
@@ -453,17 +443,9 @@ pub fn settings_update(
         let key_row = (R_KEYS..R_RESET).contains(&sel.0);
         if d != 0 {
             match sel.0 {
-                R_VOLUME | R_MUSIC | R_SFX => {
-                    let v = match sel.0 {
-                        R_VOLUME => &mut s.volume,
-                        R_MUSIC => &mut s.music,
-                        _ => &mut s.sfx,
-                    };
-                    *v = ((*v * 10.0).round() + d as f32).clamp(0.0, 10.0) / 10.0;
-                    // музыку и так слышно, а эффекты — пробным звуком
-                    if sel.0 != R_MUSIC {
-                        sfx.write(Sfx::Beep);
-                    }
+                R_VOLUME => {
+                    s.volume = ((s.volume * 10.0).round() + d as f32).clamp(0.0, 10.0) / 10.0;
+                    sfx.write(Sfx::Beep);
                 }
                 R_FPS => s.show_fps = !s.show_fps,
                 R_PING => s.show_ping = !s.show_ping,
@@ -495,13 +477,10 @@ pub fn settings_update(
         return;
     }
     let onoff = |b: bool| if b { "вкл" } else { "выкл" };
-    let bar = |v: f32| format!("{}%  {}", (v * 100.0).round(), "█".repeat((v * 10.0).round() as usize));
     for (mut t, value, slot, hint) in &mut texts {
         let v = if let Some(v) = value {
             match v.0 {
-                R_VOLUME => bar(s.volume),
-                R_MUSIC => bar(s.music),
-                R_SFX => bar(s.sfx),
+                R_VOLUME => format!("{}%  {}", (s.volume * 100.0).round(), "█".repeat((s.volume * 10.0).round() as usize)),
                 R_FPS => onoff(s.show_fps).to_string(),
                 _ => onoff(s.show_ping).to_string(),
             }
@@ -541,7 +520,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), ..default() };
+        let mut s = Settings { volume: 0.3, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), ..default() };
         s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(s.ctl(Ctl::Move), "WASD");
