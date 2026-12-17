@@ -37,15 +37,69 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, update.after(crate::common::GameSet::Input).run_if(in_state(AppState::Net)));
 }
 
-fn field_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
-    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(8.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, SMALL, INK), RowText(row, false), Node { width: Val::Px(120.0), flex_shrink: 0.0, ..default() }));
-        p.spawn((
-            Node { flex_grow: 1.0, padding: UiRect::axes(Val::Px(8.0), Val::ZERO), border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) }, ..default() },
-            BackgroundColor(KEY),
-            BorderColor::all(INK),
-        ))
-        .with_child((text("", SMALL, INK), FieldText(row)));
+// Единая сетка экрана: поля и кнопки одной высоты и одного кегля, подписи и пояснения — мелким.
+const H: f32 = 40.0;
+const FONT: f32 = 16.0;
+
+/// Рамка поля ввода: выбранное — жёлтым маркером.
+#[derive(Component)]
+struct FieldBox(usize);
+
+/// Поле ввода высотой `H`; растягивается по ширине строки.
+fn field(p: &mut ChildSpawnerCommands, row: usize) {
+    p.spawn((
+        Node {
+            flex_grow: 1.0,
+            height: Val::Px(H),
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(Val::Px(10.0), Val::ZERO),
+            border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
+            ..default()
+        },
+        BackgroundColor(KEY),
+        BorderColor::all(INK),
+        FieldBox(row),
+        Hot(row, Act::Select),
+    ))
+    .with_child((text("", FONT, INK), FieldText(row)));
+}
+
+/// Кнопка высотой `H`: рамка тушью, выбранная — тушью наоборот. `width: None` — во всю строку.
+fn button(p: &mut ChildSpawnerCommands, row: usize, label: &str, width: Option<f32>) {
+    p.spawn((
+        Node {
+            width: width.map(Val::Px).unwrap_or(Val::Percent(100.0)),
+            height: Val::Px(H),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(2.0)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        BorderColor::all(INK),
+        Row(row),
+        Hot(row, Act::Ok),
+    ))
+    .with_child((text(label, FONT, INK), RowText(row, false)));
+}
+
+/// Подпись над полем и само поле.
+fn labeled_field(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
+    p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), ..default() }).with_children(|p| {
+        p.spawn(text(label, SMALL, INK_SOFT));
+        p.spawn(hbox(0.0)).with_children(|p| field(p, row));
+    });
+}
+
+/// Линейка — «или» — линейка.
+fn or_divider(p: &mut ChildSpawnerCommands) {
+    // темнее обычной линейки: это развилка, а не украшение
+    let line = || (Node { flex_grow: 1.0, height: Val::Px(2.0), ..default() }, BackgroundColor(INK_SOFT));
+    p.spawn(Node { margin: UiRect::vertical(Val::Px(4.0)), ..hbox(12.0) }).with_children(|p| {
+        p.spawn(line());
+        p.spawn(text("или", FONT, INK_SOFT));
+        p.spawn(line());
     });
 }
 
@@ -62,22 +116,26 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
     let scope = DespawnOnExit(AppState::Net);
     crate::scenery::spawn_yard_backdrop(&mut commands, scope.clone());
     commands.spawn((root_center(), scope)).with_children(|p| {
-        p.spawn(panel(560.0)).with_children(|p| {
+        p.spawn(panel(480.0)).with_children(|p| {
             tape(p);
             if invite {
                 p.spawn(title("Зовут в подвал", 48.0));
                 p.spawn(text_center(format!("Подвал {code}. Впиши имя — и заходи."), SMALL, INK_SOFT));
-                p.spawn(rule());
-                field_row(p, R_NAME, "Как звать");
-                row_button(p, R_GO, "Войти", 32.0, INK);
             } else {
                 p.spawn(title("Игра по сети", 48.0));
-                p.spawn(text_center("Свой подвал — позовёшь друзей ссылкой. Или зайди к другу по коду.", SMALL, INK_SOFT));
-                p.spawn(rule());
-                field_row(p, R_NAME, "Как звать");
-                row_button(p, R_GO, "Создать подвал", 32.0, INK);
-                p.spawn(text_center("или", SMALL, INK_SOFT));
-                field_row(p, R_CODE, "Код друга");
+                p.spawn(text_center("Свой подвал — позовёшь друзей ссылкой.\nИли зайди к другу по коду.", SMALL, INK_SOFT));
+            }
+            p.spawn(rule());
+            labeled_field(p, R_NAME, "Как звать");
+            if invite {
+                button(p, R_GO, "Войти", None);
+            } else {
+                button(p, R_GO, "Создать подвал", None);
+                or_divider(p);
+                p.spawn(hbox(8.0)).with_children(|p| {
+                    field(p, R_CODE);
+                    button(p, R_CODE, "Войти", Some(120.0));
+                });
             }
             row_button(p, R_BACK, "Назад", SMALL, Color::NONE);
             p.spawn((text_center("", SMALL, STAMP), Status));
@@ -97,7 +155,8 @@ fn update(
     mut sel: ResMut<Sel>,
     mut net: ResMut<Net>,
     mut next: ResMut<NextState<AppState>>,
-    mut texts: Query<(&mut Text, Option<&FieldText>, Option<&Status>)>,
+    mut texts: Query<(&mut Text, &mut TextColor, Option<&FieldText>, Option<&Status>)>,
+    mut boxes: Query<(&FieldBox, &mut BackgroundColor)>,
     mut sfx: MessageWriter<Sfx>,
     time: Res<Time>,
 ) {
@@ -199,13 +258,18 @@ fn update(
         Phase::Waiting(s) => format!("{s}  (Esc — отмена)"),
         Phase::Failed(s) => s.clone(),
     };
-    for (mut t, f, st) in &mut texts {
+    for (b, mut bg) in &mut boxes {
+        bg.0 = if sel.0 == b.0 && !net.busy() { MARKER } else { KEY };
+    }
+    for (mut t, mut color, f, st) in &mut texts {
         let s = if let Some(f) = f {
             let v = if f.0 == R_NAME { fields.name.clone() } else { fields.code.clone() };
-            let placeholder = if f.0 == R_NAME { crate::art::CHARACTERS[lobby.character].name } else { "4 цифры, Enter — войти" };
+            let placeholder = if f.0 == R_NAME { crate::art::CHARACTERS[lobby.character].name } else { "код из 4 цифр" };
+            let empty = v.is_empty();
+            color.0 = if empty && sel.0 != f.0 { INK_SOFT } else { INK };
             if sel.0 == f.0 && !net.busy() {
                 format!("{v}{blink}")
-            } else if v.is_empty() {
+            } else if empty {
                 placeholder.to_string()
             } else {
                 v
