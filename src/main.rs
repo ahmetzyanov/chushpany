@@ -14,6 +14,7 @@ mod net;
 mod palette;
 mod scenery;
 mod settings;
+mod synth;
 mod ui;
 
 use bevy::prelude::*;

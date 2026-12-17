@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "audio", "wav", "default_font", "debug"] }
+bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "audio", "default_font", "debug"] }
 rand = "0.9"
 
 # Игра по сети на компьютере: WebSocket к серверу подвалов
