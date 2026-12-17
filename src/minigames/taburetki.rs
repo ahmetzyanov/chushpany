@@ -163,7 +163,9 @@ fn logic(
     st.t += dt;
     match st.phase {
         Phase::Music if st.t >= st.len => {
-            let k = st.alive().saturating_sub(1);
+            // в большой толпе убирают по две табуретки, иначе 9 выбываний не влезут в раунд
+            let alive = st.alive();
+            let k = alive.saturating_sub(if alive > 6 { 2 } else { 1 });
             st.stools = place_stools(k, &mut rng);
             st.taken = vec![None; k];
             for (idx, &p) in st.stools.iter().enumerate() {
@@ -229,7 +231,7 @@ fn logic(
                 st.taken.clear();
                 st.phase = Phase::Music;
                 st.t = 0.0;
-                st.len = rng.range(1.8, 4.0);
+                st.len = rng.range(1.5, 3.2);
             }
         }
         _ => {}

@@ -473,7 +473,7 @@ fn boot(
 ) {
     lobby.character = rng.int(0, CHARACTERS.len() as i32) as usize;
     if let Some(b) = cfg.bots {
-        lobby.night.bots = b.clamp(0, 7) as u8;
+        lobby.night.bots = b.clamp(0, crate::lobby::MAX_BOTS as usize) as u8;
     }
     if let Some(r) = cfg.rounds {
         lobby.night.rounds = r.clamp(1, 20) as u8;
@@ -530,7 +530,9 @@ fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
 
 /// Строка таблицы игроков на бумаге: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
 /// Своя строка выделена жёлтым маркером.
-fn player_row(p: &mut ChildSpawnerCommands, art: &Art, pl: &PlayerInfo, place: usize, tags: &[(&str, Color)], right: impl FnOnce(&mut ChildSpawnerCommands)) {
+/// `n` — сколько строк в списке: при 9–10 игроках строки ниже, чтобы влезть на экран.
+fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, tags: &[(&str, Color)], right: impl FnOnce(&mut ChildSpawnerCommands)) {
+    let ic = if n > 8 { 24.0 } else { 32.0 };
     let bg = if pl.you { MARKER } else { Color::NONE };
     p.spawn((
         Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(1.0)), border: UiRect::bottom(Val::Px(2.0)), ..hbox(10.0) },
@@ -539,7 +541,7 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, pl: &PlayerInfo, place: u
     ))
     .with_children(|p| {
         p.spawn((text(format!("{}.", place + 1), SMALL, place_color(place)), Node { width: Val::Px(24.0), ..default() }));
-        p.spawn(icon(art.chars[pl.character].clone(), 32.0, 32.0));
+        p.spawn(icon(art.chars[pl.character].clone(), ic, ic));
         p.spawn(swatch(pl.color));
         p.spawn(text(pl.name.clone(), SMALL, INK));
         if pl.you {
@@ -751,7 +753,7 @@ impl StartMatch<'_> {
                 is_bot: human_is_bot,
                 caps: 0,
                 mess: 0,
-                color: palette::PLAYER_COLORS[i % 8],
+                color: palette::player_color(i),
                 slot: Some(h.slot),
                 you: h.slot == me && !human_is_bot,
             })
@@ -772,7 +774,7 @@ impl StartMatch<'_> {
                 is_bot: true,
                 caps: 0,
                 mess: 0,
-                color: palette::PLAYER_COLORS[i % 8],
+                color: palette::player_color(i),
                 slot: None,
                 you: false,
             });
@@ -1132,7 +1134,7 @@ fn enter_intro(
                     let place = mstate.points.iter().filter(|&&x| x > mstate.points[i]).count();
                     let got = last.get(i).map(|&pl| n as i32 - 1 - pl as i32).unwrap_or(0).max(0);
                     let pts = mstate.points[i];
-                    player_row(p, &art, &roster.players[i], place, &[], |p| {
+                    player_row(p, &art, roster.len(), &roster.players[i], place, &[], |p| {
                         p.spawn(text(format!("+{got}"), SMALL, if got > 0 { INK_GREEN } else { INK_SOFT }));
                         p.spawn((text(format!("{pts} {}", plural(pts.unsigned_abs() as usize, "очко", "очка", "очков")), SMALL, INK), TextLayout::justify(Justify::Right), Node { width: Val::Px(96.0), ..default() }));
                     });
@@ -1543,7 +1545,7 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                     let (g, b, caps) = (sum.gained[i], sum.bonus.get(i).copied().unwrap_or(0), pl.caps);
                     let by_round: Vec<String> = mstate.sub_places.iter().map(|pl| (pl[i] + 1).to_string()).collect();
                     let pts = mstate.points.get(i).copied().unwrap_or(0);
-                    player_row(p, &art, pl, sum.places[i] as usize, tags, |p| {
+                    player_row(p, &art, roster.len(), pl, sum.places[i] as usize, tags, |p| {
                         if b > 0 {
                             p.spawn(text(format!("+{b} за предательство"), SMALL, INK_BLUE));
                         }
@@ -2011,7 +2013,7 @@ fn enter_podium(
                 p.spawn(rule());
                 for (k, &i) in order.iter().enumerate() {
                     let pl = &roster.players[i];
-                    player_row(p, &art, pl, k, &[], |p| caps_label(p, &art, pl.caps));
+                    player_row(p, &art, roster.len(), pl, k, &[], |p| caps_label(p, &art, pl.caps));
                 }
                 p.spawn(gap(4.0));
                 row_button(p, 0, "В подвал ▶", 32.0, INK);

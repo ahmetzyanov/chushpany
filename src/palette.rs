@@ -31,7 +31,7 @@ pub const SKY_BLUE: Color = c(0x9f, 0xd3, 0xe6);
 pub const RED: Color = c(0xff, 0x6f, 0x59);
 
 /// Цвета игроков (маркер под ногами, строки в таблицах).
-pub const PLAYER_COLORS: [Color; 8] = [
+pub const PLAYER_COLORS: [Color; 10] = [
     c(0xff, 0xd6, 0x6b),
     c(0x9f, 0xd3, 0xe6),
     c(0xff, 0x6f, 0x59),
@@ -40,4 +40,11 @@ pub const PLAYER_COLORS: [Color; 8] = [
     c(0xc0, 0x9a, 0xf0),
     c(0xff, 0xff, 0xff),
     c(0xf2, 0xa7, 0x40),
+    c(0x5b, 0x7c, 0xf0),
+    c(0xe0, 0x5a, 0xb0),
 ];
+
+/// Цвет игрока по номеру в составе.
+pub fn player_color(i: usize) -> Color {
+    PLAYER_COLORS[i % PLAYER_COLORS.len()]
+}

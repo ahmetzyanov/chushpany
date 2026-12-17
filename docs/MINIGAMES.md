@@ -29,7 +29,7 @@
 
 ## Игроки и ввод
 * `Res<Roster>`: `players[i]` (name, character, hat, is_bot, caps, color). Игроков 2..8.
-  Обязательно работать при ЛЮБОМ числе от 2 до 8 (команды при нечётном числе тоже).
+  Обязательно работать при ЛЮБОМ числе от 2 до 10 (команды при нечётном числе тоже).
 * `spawn_critter(&mut commands, &art, &roster, i, feet_pos) -> Entity` — зверёк игрока с шапкой,
   тенью и цветным кольцом. Transform сущности = точка ног. Меняйте `Critter.anim`
   (`Idle, Run, Carry, Fail, Win, Sleep, Hidden`), `facing_left`, `carry_prop` (ящик над головой).
@@ -76,6 +76,6 @@ cargo build
 xvfb-run -a -s "-screen 0 1280x720x24" ./target/debug/chushpany --autoplay --game KEY --rounds 3 --bots 7 --exit-after-match --screenshots /tmp/shots_KEY --screenshot-every 1.5
 ```
 В выводе ищите `Раунд N (...) за T из L с места [...]` и отсутствие `не закончилась вовремя`/паник.
-Проверьте 2, 3, 5 и 8 игроков (`--bots 1/2/4/7`). Посмотрите скриншоты глазами.
+Проверьте 2, 3, 5, 8 и 10 игроков (`--bots 1/2/4/7/9`). Посмотрите скриншоты глазами.
 По сети — две обезьянки на локальном сервере (README → «Автоигра для проверки»): `MATCH_RESULT`
 у обоих должен совпасть, в логе сервера не должно быть `РАССИНХРОН`.

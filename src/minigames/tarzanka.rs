@@ -122,7 +122,10 @@ impl Tz {
         (omega() * t + self.ropes[j].phase).cos().max(0.0)
     }
     fn slot(&self, k: usize) -> Vec2 {
-        Vec2::new(self.edge - 7.0 - k as f32 * 11.0, PLAT_Y)
+        // очередь до края экрана: длинная (9–10 игроков) стоит теснее
+        let q = self.ps.len().saturating_sub(self.catchers).max(2);
+        let gap = (30.0 / (q - 1) as f32).min(11.0);
+        Vec2::new(self.edge - 7.0 - k as f32 * gap, PLAT_Y)
     }
     fn finish_spot(&self) -> Vec2 {
         Vec2::new(-self.edge + 12.0, PLAT_Y)
@@ -425,15 +428,19 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
     let ropes: Vec<Rope> = xs.iter().enumerate().map(|(j, &x)| Rope { anchor: Vec2::new(x, ANCHOR_Y), phase: base_phase + j as f32 * 1.9, holder: None, load: None }).collect();
     let mut order: Vec<usize> = (0..n).collect();
     rng.shuffle(&mut order);
+    // смен × ловящих кратно n: все ловят поровну (9 игроков: 3 смены по 3, 10: 5 смен по 4)
+    let catchers = if n == 9 { 3 } else { (n / 2).clamp(1, k) };
     let shifts = match n {
         3 | 5 | 7 => n,
+        9 => 3,
+        10 => 5,
         _ => 4,
     };
     let mut tz = Tz {
         ps: (0..n).map(|_| TP { st: St::Queue, pos: Vec2::ZERO, score: 0, catches: 0, betrays: 0, falls: 0, thr: 0.8, wait: 0.0 }).collect(),
         ropes,
         order,
-        catchers: (n / 2).clamp(1, k),
+        catchers,
         edge,
         // столько смен, чтобы все ловили примерно поровну
         shifts,

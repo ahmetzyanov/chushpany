@@ -9,7 +9,7 @@
 
 pub const VERSION: u16 = 2;
 pub const TICK_HZ: u32 = 60;
-pub const MAX_PLAYERS: usize = 8;
+pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
 /// Код подвала: 4 цифры, их легко продиктовать и набрать на любой раскладке.
 pub const CODE_LEN: usize = 4;

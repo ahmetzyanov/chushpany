@@ -590,14 +590,11 @@ fn make_teams(n: usize, rng: &mut GameRng) -> Vec<Vec<usize>> {
     if n <= 3 {
         return order.into_iter().map(|i| vec![i]).collect();
     }
-    let mut teams: Vec<Vec<usize>> = order.chunks(2).map(|c| c.to_vec()).collect();
-    if n % 2 == 1 {
-        // последний одиночка присоединяется к паре: тройка
-        if let Some(last) = teams.pop() {
-            if let Some(t) = teams.last_mut() {
-                t.extend(last);
-            }
-        }
+    // пары, лишние — в тройки; мисок на поле 4, поэтому команд не больше 4 (10 игроков: 3+3+2+2)
+    let k = (n / 2).min(TEAM_NAMES.len());
+    let mut teams = vec![Vec::new(); k];
+    for (j, i) in order.into_iter().enumerate() {
+        teams[j % k].push(i);
     }
     teams
 }
@@ -1465,4 +1462,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)))
         .add_systems(Update, (sync, digit_layout, smoke).after(GameSet::Logic).before(GameSet::Visual).run_if(on_screen(G)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    #[test]
+    fn teams_fit_four_bowls() {
+        let mut rng = GameRng(StdRng::seed_from_u64(1));
+        for n in 2..=10 {
+            let sizes: Vec<usize> = make_teams(n, &mut rng).iter().map(|t| t.len()).collect();
+            let (lo, hi) = (*sizes.iter().min().unwrap(), *sizes.iter().max().unwrap());
+            assert!(sizes.len() <= 4 && sizes.iter().sum::<usize>() == n && hi - lo <= 1, "{n}: {sizes:?}");
+        }
+    }
 }

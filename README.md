@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Пиксельная пати-игра на 2–8 игроков про ночные игрища зверья во дворе дома № 14.</b><br>
+  <b>Пиксельная пати-игра на 2–10 игроков про ночные игрища зверья во дворе дома № 14.</b><br>
   Одна ночь, двадцать мини-игр на выбор голосованием, пивные крышечки за места и нелепая беда тому, кто последний.
 </p>
 
@@ -14,7 +14,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-2024-e0a94a?style=flat-square&labelColor=1e1a22" alt="Rust 2024">
   <img src="https://img.shields.io/badge/Bevy-0.20-ffd66b?style=flat-square&labelColor=1e1a22" alt="Bevy 0.20">
-  <img src="https://img.shields.io/badge/%D0%B8%D0%B3%D1%80%D0%BE%D0%BA%D0%BE%D0%B2-2%E2%80%938-ff6f59?style=flat-square&labelColor=1e1a22" alt="игроков: 2–8">
+  <img src="https://img.shields.io/badge/%D0%B8%D0%B3%D1%80%D0%BE%D0%BA%D0%BE%D0%B2-2%E2%80%9310-ff6f59?style=flat-square&labelColor=1e1a22" alt="игроков: 2–10">
   <img src="https://img.shields.io/badge/%D0%BF%D0%BB%D0%B0%D1%82%D1%84%D0%BE%D1%80%D0%BC%D1%8B-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows%20%C2%B7%20%D0%B1%D1%80%D0%B0%D1%83%D0%B7%D0%B5%D1%80-9fd3e6?style=flat-square&labelColor=1e1a22" alt="Linux, macOS, Windows, браузер">
 </p>
 
@@ -27,7 +27,7 @@
 последний попадает в нелепую беду. Между испытаниями открыт ларёк с подлянками,
 последнее испытание («Рассвет») даёт двойные очки, в конце пьедестал на крыше гаражей.
 
-Играть можно одному с 1–7 ботами или по сети, до 8 игроков.
+Играть можно одному с 1–9 ботами или по сети, до 10 игроков.
 
 Стек: Rust (edition 2024) + Bevy 0.20. Десктоп: Linux, macOS, Windows; браузер (WebAssembly).
 

@@ -20,7 +20,7 @@ const MAX: Vec2 = Vec2::new(150.0, -18.0);
 const TAG_R: f32 = 10.0;
 /// Сразу вернуть тому, кто передал, нельзя.
 const NO_TAGBACK: f32 = 0.9;
-const BETWEEN: f32 = 1.2;
+const BETWEEN: f32 = 1.0;
 
 #[derive(Resource)]
 struct St {
@@ -82,7 +82,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
 
 /// Фитиль: чем меньше осталось игроков, тем короче.
 fn fuse_for(alive: usize, rng: &mut GameRng) -> f32 {
-    let base = 2.5 + alive as f32 * 0.35;
+    let base = 2.0 + alive as f32 * 0.3;
     rng.range(base * 0.7, base * 1.3)
 }
 

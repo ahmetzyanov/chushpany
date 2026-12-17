@@ -10,7 +10,7 @@ use crate::art::{Art, CHARACTERS, HATS};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
-use crate::net::proto::{Cmd, Joined, R, W};
+use crate::net::proto::{Cmd, Joined, MAX_PLAYERS, R, W};
 use crate::net::{Net, Outbox, TickIn};
 use crate::palette;
 use crate::settings::{Bind, Settings};
@@ -55,10 +55,13 @@ impl Default for Night {
     }
 }
 
+/// Ботов не больше, чем мест в подвале без хозяина.
+pub const MAX_BOTS: u8 = (MAX_PLAYERS - 1) as u8;
+
 impl Night {
-    /// Ботов на самом деле: всего игроков 2..8.
+    /// Ботов на самом деле: всего игроков от 2 до `MAX_PLAYERS`.
     pub fn bots_for(&self, humans: usize) -> usize {
-        (self.bots as usize).clamp(2usize.saturating_sub(humans), 8usize.saturating_sub(humans))
+        (self.bots as usize).clamp(2usize.saturating_sub(humans), MAX_PLAYERS.saturating_sub(humans))
     }
 }
 
@@ -478,7 +481,7 @@ fn step(
     for (_, c) in &tick.cmds {
         match *c {
             Cmd::Night { bots, difficulty, rounds, repeats } => {
-                sim.night = Night { bots: bots.min(7), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9) };
+                sim.night = Night { bots: bots.min(MAX_BOTS), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9) };
             }
             // сервер пропускает старт только от хозяина
             Cmd::Start => {
@@ -644,7 +647,7 @@ fn visuals(
         if exists {
             continue;
         }
-        let col = palette::PLAYER_COLORS[i % 8];
+        let col = palette::player_color(i);
         // номер игрока вне состава матча: на зверька в подвале не действуют подлянки
         let e = spawn_critter_look(&mut commands, &art, p.character as usize, p.hat as usize, 0, Some((usize::MAX - 1, col)), p.pos);
         commands.entity(e).insert((Avatar { slot: p.slot, look: (p.character, p.hat), color: i }, scope.clone()));
@@ -1024,7 +1027,7 @@ fn board(
             opts[(i + d).clamp(0, opts.len() as i32 - 1) as usize]
         };
         match sel.0 - B0 {
-            0 => n.bots = (n.bots as i32 + d).clamp(0, 7) as u8,
+            0 => n.bots = (n.bots as i32 + d).clamp(0, MAX_BOTS as i32) as u8,
             1 => n.difficulty = (n.difficulty as i32 + d).clamp(0, 2) as u8,
             2 => n.rounds = step(&ROUND_OPTS, n.rounds),
             3 => n.repeats = step(&REPEAT_OPTS, n.repeats),
@@ -1127,7 +1130,7 @@ mod tests {
         let fx = g.step(|_| Intent::default(), 1.0 / 60.0);
         assert_eq!(g.score, [1, 0]);
         assert!(fx.contains(&Fx::Goal(0)));
-        assert_eq!(Night { bots: 7, ..default() }.bots_for(3), 5);
+        assert_eq!(Night { bots: 9, ..default() }.bots_for(3), 7);
         assert_eq!(Night { bots: 0, ..default() }.bots_for(1), 1);
     }
 }

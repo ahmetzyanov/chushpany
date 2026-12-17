@@ -377,7 +377,7 @@ impl Server {
                     return self.refuse(id, format!("У друга другая сборка игры ({}), у тебя {build}. Играть можно только в одной: обоим в браузере или обоим в одной версии", l.build));
                 }
                 if l.members.len() >= MAX_PLAYERS {
-                    return self.refuse(id, "Подвал полон: 8 из 8");
+                    return self.refuse(id, format!("Подвал полон: {MAX_PLAYERS} из {MAX_PLAYERS}"));
                 }
                 code
             }
