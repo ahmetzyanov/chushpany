@@ -11,7 +11,7 @@
 //! две секунды клиенты шлют отпечаток состояния — сервер скажет, если что-то разошлось.
 pub mod proto;
 pub mod screen;
-mod ws;
+pub mod ws;
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -73,6 +73,8 @@ pub struct Net {
     /// Мой пинг до сервера, мс.
     pub rtt: Option<f32>,
     pub desync: bool,
+    /// Код из ссылки-приглашения: экран сети сразу предлагает войти в этот подвал.
+    pub invite: Option<String>,
     open: bool,
     queue: VecDeque<Frame>,
     snap_req: Option<u32>,
@@ -103,12 +105,9 @@ pub fn hello(settings: &Settings, lobby: &LobbySettings, join: Option<String>) -
     ToServer::Hello { version: VERSION, build: build_id(), user: settings.id.clone(), name: clean_name(&name), character: lobby.character as u8, hat: lobby.hat as u8, join }
 }
 
-pub fn server_url(settings: &Settings, cfg: &Config) -> String {
-    cfg.server.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| if settings.server.trim().is_empty() { ws::default_url() } else { settings.server.trim().to_string() })
-}
-
-pub fn default_url() -> String {
-    ws::default_url()
+/// Сервер всегда наш; `--server` / `CHUSHPANY_SERVER` — только для проверок.
+pub fn server_url(cfg: &Config) -> String {
+    cfg.server.clone().filter(|s| !s.is_empty()).unwrap_or_else(ws::default_url)
 }
 
 /// Что пришло в этом такте: нажатия людей по слотам, команды, приходы и уходы.
@@ -360,7 +359,8 @@ fn on_msg(world: &mut World, m: ToClient) {
             if snapshot {
                 net.phase = Phase::Loading;
             } else {
-                let night = world.resource::<LobbySettings>().night;
+                // по сети играют с друзьями: ботов нет, пока хозяин не добавит на доске (один сам — один бот)
+                let night = crate::lobby::Night { bots: 0, ..world.resource::<LobbySettings>().night };
                 begin(world, LobbySim::new(night), tick);
             }
         }

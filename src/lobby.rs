@@ -406,7 +406,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, hud, board).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, hud, copy_link, board).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -676,11 +676,14 @@ fn visuals(
         *vis = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
     }
     if ball.is_empty() {
-        commands.spawn((BallSprite, Sprite { image: images.ball.clone(), ..default() }, Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone()));
+        commands.spawn((BallSprite, Sprite { image: images.ball.clone(), ..default() }, Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone())).with_child((
+            Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), custom_size: Some(Vec2::new(12.0, 3.0)), ..default() },
+            Transform::from_xyz(0.0, -6.0, -0.2),
+        ));
     }
     for mut tf in &mut ball {
         tf.translation.x = sim.ball.x.round();
-        tf.translation.y = (sim.ball.y + 2.0).round();
+        tf.translation.y = (sim.ball.y + 6.0).round();
     }
     for mut v in &mut dark {
         *v = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
@@ -732,7 +735,23 @@ pub struct LobbyArt {
 }
 
 pub fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let ball = crate::art::make(&mut images, &[".kkk.", "kwwwk", "kwkwk", "kwwwk", ".kkk."], &[('k', crate::art::K), ('w', [0xf0, 0xec, 0xe6])]);
+    // футбольный: заплатки по краю и пятиугольник в середине, иначе с пяти шагов это просто точка
+    #[rustfmt::skip]
+    let grid = [
+        "...kkkkkk...",
+        "..kwwkkwwk..",
+        ".kwwwkkwwwk.",
+        "kkwwwwwwwwkk",
+        "kkkwwkkwwkkk",
+        "kwwwkkkkwwwk",
+        "kwwwkkkkwwwk",
+        "kwwwwkkwwwgk",
+        "kkkwwwwwwkkk",
+        ".kkwwwwwgkk.",
+        "..kkwkkgkk..",
+        "....kkkk....",
+    ];
+    let ball = crate::art::make(&mut images, &grid, &[('k', crate::art::K), ('w', [0xf0, 0xec, 0xe6]), ('g', [0xb8, 0xb2, 0xb6])]);
     commands.insert_resource(LobbyArt { ball });
 }
 
@@ -748,6 +767,10 @@ struct HudScore;
 struct HudToast;
 #[derive(Component)]
 struct HudHead;
+/// Кнопка «Скопировать ссылку» (в браузере): ссылка-приглашение в этот подвал.
+#[derive(Component)]
+#[require(bevy::ui::RelativeCursorPosition)]
+struct CopyLink(String);
 
 fn spawn_hud(commands: &mut Commands, net: &Net) {
     let scope = DespawnOnExit(AppState::Lobby);
@@ -764,18 +787,26 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
     commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone(), HudHead)).with_children(|p| {
         p.spawn(hud_text("ПОДВАЛ", 32.0, HUD_TEXT));
         if net.online {
-            p.spawn(hud_text(format!("код {} — продиктуй друзьям", net.code), 16.0, HUD_ACCENT));
+            match crate::net::ws::invite_link(&net.code) {
+                Some(link) => {
+                    p.spawn(hud_text(format!("код {}", net.code), SMALL, HUD_ACCENT));
+                    p.spawn((chip(KEY, INK), CopyLink(link))).with_child(text("Скопировать ссылку для друзей", SMALL, INK));
+                }
+                None => {
+                    p.spawn(hud_text(format!("код {} — продиктуй друзьям", net.code), SMALL, HUD_ACCENT));
+                }
+            }
         } else {
-            p.spawn(hud_text("один, с ботами", 16.0, HUD_DIM));
+            p.spawn(hud_text("один, с ботами", SMALL, HUD_DIM));
         }
     });
     commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_text("", 32.0, HUD_TEXT), HudScore));
-    commands.spawn((abs(None, Some(16.0), Some(12.0), None), scope.clone())).with_child((hud_text("", 16.0, HUD_TEXT), TextLayout::justify(Justify::Right), HudPlayers));
+    commands.spawn((abs(None, Some(16.0), Some(12.0), None), scope.clone())).with_child((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Right), HudPlayers));
     commands
         .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, None, Some(14.0)) }, scope.clone()))
         .with_children(|p| {
-            p.spawn((hud_text("", 16.0, HUD_ACCENT), HudToast));
-            p.spawn((hud_text("", 16.0, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
+            p.spawn((hud_text("", SMALL, HUD_ACCENT), HudToast));
+            p.spawn((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
         });
 }
 
@@ -839,7 +870,10 @@ fn hud(
         list.push_str(&format!("{mark}{}. {}{crown}{ping}{you}\n", i + 1, p.name));
     }
     let bots = sim.night.bots_for(sim.players.len());
-    list.push_str(&format!("+ {bots} {}", plural(bots, "бот", "бота", "ботов")));
+    if bots > 0 {
+        list.push_str(&format!("+ {bots} {}", plural(bots, "бот", "бота", "ботов")));
+    }
+    let list = list.trim_end().to_string();
     for (mut t, pr, pl, sc, to) in &mut texts {
         let s = if pr.is_some() {
             prompt.clone()
@@ -867,7 +901,7 @@ fn hud(
         if !tags.iter().any(|(_, t, _, _)| t.0 == p.slot) {
             commands.spawn((
                 Node { position_type: PositionType::Absolute, ..default() },
-                hud_text(p.name.clone(), 16.0, HUD_TEXT),
+                hud_text(p.name.clone(), SMALL, HUD_TEXT),
                 NameTag(p.slot),
                 DespawnOnExit(AppState::Lobby),
             ));
@@ -881,10 +915,23 @@ fn hud(
         let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
         if let Ok(v) = cam.world_to_viewport(cgt, world) {
             let k = ui_scale.0.max(0.01);
-            // ponytail: ширина имени на глаз (8 px на букву Unifont), центровать точнее незачем
-            let w = p.name.chars().count() as f32 * 8.0;
+            // ponytail: ширина имени на глаз (буква Unifont — полкегля), центровать точнее незачем
+            let w = p.name.chars().count() as f32 * SMALL / 2.0;
             node.left = Val::Px(v.x / k - w / 2.0);
             node.top = Val::Px(v.y / k);
+        }
+    }
+}
+
+fn copy_link(mouse: Res<ButtonInput<MouseButton>>, touches: Res<Touches>, buttons: Query<(&CopyLink, &bevy::ui::RelativeCursorPosition)>, mut toast: ResMut<Toast>) {
+    if !(mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed()) {
+        return;
+    }
+    for (link, at) in &buttons {
+        if at.cursor_over() {
+            crate::net::ws::copy(&link.0);
+            toast.0 = "Ссылка скопирована — кинь друзьям".into();
+            toast.1 = 4.0;
         }
     }
 }
@@ -933,7 +980,8 @@ fn board(
             lobby.hat = p.hat as usize;
         }
     }
-    if host {
+    // доска одиночного подвала запоминается; сетевая начинается без ботов и одиночную не трогает
+    if host && !net.online {
         lobby.night = sim.night;
     }
     if !ui.open {
@@ -950,10 +998,8 @@ fn board(
                     for (i, l) in B_LABELS.iter().enumerate() {
                         spinner_row(p, B0 + i, l);
                     }
-                    p.spawn((text_center("", 16.0, INK_SOFT), BoardNote));
+                    p.spawn((text_center("", SMALL, INK_SOFT), BoardNote));
                     row_button(p, B0 + B_ROWS - 1, "Закрыть", 32.0, INK);
-                    p.spawn(rule());
-                    hints(p, &keys(&[("↑↓", "строка"), ("←→", "менять"), ("Esc", "закрыть")]));
                 });
             });
         }
@@ -1025,11 +1071,11 @@ fn board(
 /// Строка-переключатель «Название   ◀ значение ▶».
 fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
     p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, 16.0, INK), RowText(row, false), Node { width: Val::Px(180.0), flex_shrink: 0.0, ..default() }));
+        p.spawn((text(label, SMALL, INK), RowText(row, false), Node { width: Val::Px(180.0), flex_shrink: 0.0, ..default() }));
         p.spawn(grow());
-        p.spawn((text_center("◀", 16.0, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
-        p.spawn((text_center("", 16.0, INK), RowText(row, false), BoardValue(row), Hot(row, Act::Right), Node { width: Val::Px(260.0), ..default() }));
-        p.spawn((text_center("▶", 16.0, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("◀", SMALL, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("", SMALL, INK), RowText(row, false), BoardValue(row), Hot(row, Act::Right), Node { width: Val::Px(260.0), ..default() }));
+        p.spawn((text_center("▶", SMALL, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
     });
 }
 

@@ -39,6 +39,9 @@ pub const HUD_ACCENT: Color = c(0xff, 0xd6, 0x6b);
 pub const HUD_BAD: Color = c(0xff, 0x6f, 0x59);
 pub const TITLE_SHADOW: Color = c(0xff, 0x6f, 0x59);
 
+/// Мелкий текст: пояснения, подсказки, HUD. Unifont рисован под 16, но 16 в интерфейсе 1280×720 — крупно.
+pub const SMALL: f32 = 12.0;
+
 pub fn font(size: f32) -> TextFont {
     TextFont { font_size: FontSize::Px(size), ..default() }
 }
@@ -140,7 +143,7 @@ pub fn chip(bg: Color, border: Color) -> (Node, BackgroundColor, BorderColor) {
 
 /// Печать: красная (или другая) рамка и текст того же цвета.
 pub fn stamp(p: &mut ChildSpawnerCommands, label: impl Into<String>, color: Color) {
-    p.spawn(chip(Color::NONE, color)).with_child(text(label, 16.0, color));
+    p.spawn(chip(Color::NONE, color)).with_child(text(label, SMALL, color));
 }
 
 /// Разделитель-линейка.
@@ -230,7 +233,7 @@ pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
         BackgroundColor(KEY),
         BorderColor::all(INK),
     ))
-    .with_child(text(key, 16.0, INK));
+    .with_child(text(key, SMALL, INK));
 }
 
 /// Строка подсказок на бумаге: «[клавиша] что делает  [клавиша] что делает».
@@ -239,14 +242,9 @@ pub fn hints(p: &mut ChildSpawnerCommands, items: &[(String, &str)]) {
         .with_children(|p| {
             for (k, what) in items {
                 keycap(p, k.clone());
-                p.spawn((text(*what, 16.0, INK_SOFT), Node { margin: UiRect::right(Val::Px(10.0)), ..default() }));
+                p.spawn((text(*what, SMALL, INK_SOFT), Node { margin: UiRect::right(Val::Px(10.0)), ..default() }));
             }
         });
-}
-
-/// Подсказки для меню: строки клавиш как есть.
-pub fn keys(items: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
-    items.iter().map(|(k, w)| (k.to_string(), *w)).collect()
 }
 
 /// Подсветка выбранной строки и наведённых кнопок.

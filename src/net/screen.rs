@@ -1,4 +1,5 @@
-//! Экран «Игра по сети»: имя, создать подвал, войти по коду друга, адрес сервера.
+//! Экран «Игра по сети»: имя и выбор — создать свой подвал или войти к другу по коду.
+//! Пришёл по ссылке-приглашению — только имя и «Войти».
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
@@ -10,18 +11,19 @@ use crate::settings::Settings;
 use crate::ui::*;
 
 const R_NAME: usize = 0;
-const R_CREATE: usize = 1;
+/// Создать подвал (по приглашению — войти в него).
+const R_GO: usize = 1;
 const R_CODE: usize = 2;
-const R_SERVER: usize = 3;
-const R_BACK: usize = 4;
-const ROWS: usize = 5;
+const R_BACK: usize = 3;
+const ROWS: usize = 4;
 
-/// Что набрано в полях (имя и сервер сразу пишутся в настройки при входе).
+/// Что набрано в полях (имя пишется в настройки при входе).
 #[derive(Resource, Default)]
 struct Fields {
     name: String,
     code: String,
-    server: String,
+    /// Пришёл по ссылке: код уже известен, строки с кодом нет.
+    invite: bool,
 }
 
 #[derive(Component)]
@@ -37,36 +39,48 @@ pub fn plugin(app: &mut App) {
 
 fn field_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
     p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(8.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, 16.0, INK), RowText(row, false), Node { width: Val::Px(150.0), flex_shrink: 0.0, ..default() }));
+        p.spawn((text(label, SMALL, INK), RowText(row, false), Node { width: Val::Px(120.0), flex_shrink: 0.0, ..default() }));
         p.spawn((
-            Node { width: Val::Px(400.0), padding: UiRect::axes(Val::Px(8.0), Val::ZERO), border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) }, ..default() },
+            Node { flex_grow: 1.0, padding: UiRect::axes(Val::Px(8.0), Val::ZERO), border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) }, ..default() },
             BackgroundColor(KEY),
             BorderColor::all(INK),
         ))
-        .with_child((text("", 16.0, INK), FieldText(row)));
+        .with_child((text("", SMALL, INK), FieldText(row)));
     });
 }
 
-fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fields>, mut sel: ResMut<Sel>, net: Res<Net>) {
+fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fields>, mut sel: ResMut<Sel>, mut net: ResMut<Net>) {
     fields.name = settings.name.clone();
-    fields.server = if settings.server.is_empty() { super::default_url() } else { settings.server.clone() };
-    sel.0 = if net.busy() { R_BACK } else { R_CREATE };
+    fields.invite = false;
+    if let Some(code) = net.invite.take() {
+        fields.code = code;
+        fields.invite = true;
+    }
+    sel.0 = if net.busy() { R_BACK } else if fields.invite { R_NAME } else { R_GO };
+    let invite = fields.invite;
+    let code = fields.code.clone();
     let scope = DespawnOnExit(AppState::Net);
     crate::scenery::spawn_yard_backdrop(&mut commands, scope.clone());
     commands.spawn((root_center(), scope)).with_children(|p| {
-        p.spawn(panel(720.0)).with_children(|p| {
+        p.spawn(panel(560.0)).with_children(|p| {
             tape(p);
-            p.spawn(title("Игра по сети", 48.0));
-            p.spawn(text_center("Создай подвал и продиктуй друзьям код из 4 цифр.\nПока все собираются — бегайте по подвалу. Ночь начнётся, когда все встанут у двери.", 16.0, INK_SOFT));
-            p.spawn(rule());
-            field_row(p, R_NAME, "Как звать");
-            row_button(p, R_CREATE, "Создать подвал", 32.0, INK);
-            field_row(p, R_CODE, "Код друга");
-            field_row(p, R_SERVER, "Сервер");
-            row_button(p, R_BACK, "Назад", 16.0, Color::NONE);
-            p.spawn((text_center("", 16.0, STAMP), Status));
-            p.spawn(rule());
-            hints(p, &keys(&[("↑↓", "строка"), ("буквы", "печатать"), ("Enter", "ок"), ("Esc", "назад")]));
+            if invite {
+                p.spawn(title("Зовут в подвал", 48.0));
+                p.spawn(text_center(format!("Подвал {code}. Впиши имя — и заходи."), SMALL, INK_SOFT));
+                p.spawn(rule());
+                field_row(p, R_NAME, "Как звать");
+                row_button(p, R_GO, "Войти", 32.0, INK);
+            } else {
+                p.spawn(title("Игра по сети", 48.0));
+                p.spawn(text_center("Свой подвал — позовёшь друзей ссылкой. Или зайди к другу по коду.", SMALL, INK_SOFT));
+                p.spawn(rule());
+                field_row(p, R_NAME, "Как звать");
+                row_button(p, R_GO, "Создать подвал", 32.0, INK);
+                p.spawn(text_center("или", SMALL, INK_SOFT));
+                field_row(p, R_CODE, "Код друга");
+            }
+            row_button(p, R_BACK, "Назад", SMALL, Color::NONE);
+            p.spawn((text_center("", SMALL, STAMP), Status));
         });
     });
 }
@@ -89,24 +103,35 @@ fn update(
 ) {
     // стрелки и Tab — строки; WASD не трогаем, ими печатают
     let k = |c: KeyCode| keys.just_pressed(c);
+    let skip = |r: usize| fields.invite && r == R_CODE;
     if k(KeyCode::ArrowUp) {
         sel.0 = (sel.0 + ROWS - 1) % ROWS;
+        if skip(sel.0) {
+            sel.0 -= 1;
+        }
         sfx.write(Sfx::Click);
     }
     if k(KeyCode::ArrowDown) || k(KeyCode::Tab) {
         sel.0 = (sel.0 + 1) % ROWS;
+        if skip(sel.0) {
+            sel.0 += 1;
+        }
         sfx.write(Sfx::Click);
     }
     sel.0 = sel.0.min(ROWS - 1);
+    // цифры с кнопок сразу в код друга: «Создать» выбрана по умолчанию, а пришли войти
+    let pressed = typed.read().filter(|e| e.state == ButtonState::Pressed).cloned().collect::<Vec<_>>();
+    if !fields.invite && !net.busy() && (sel.0 == R_GO || sel.0 == R_BACK) && pressed.iter().any(|e| matches!(&e.logical_key, Key::Character(s) if s.chars().all(|c| c.is_ascii_digit()))) {
+        sel.0 = R_CODE;
+    }
     let row = sel.0;
-    for e in typed.read() {
-        if e.state != ButtonState::Pressed || net.busy() {
+    for e in &pressed {
+        if net.busy() {
             continue;
         }
         let field = match row {
             R_NAME => &mut fields.name,
-            R_CODE => &mut fields.code,
-            R_SERVER => &mut fields.server,
+            R_CODE if !fields.invite => &mut fields.code,
             _ => continue,
         };
         if e.key_code == KeyCode::Backspace {
@@ -123,7 +148,6 @@ fn update(
                 // код набирается цифрами на любой раскладке
                 R_CODE if c.is_ascii_digit() && field.len() < super::proto::CODE_LEN => field.push(c),
                 R_NAME if !c.is_control() && field.chars().count() < 12 => field.push(c),
-                R_SERVER if c.is_ascii_graphic() && field.len() < 120 => field.push(c),
                 _ => {}
             }
         }
@@ -140,21 +164,19 @@ fn update(
         return;
     }
     if enter && !net.busy() {
-        // имя и сервер — в настройки (сохранятся сами)
-        if settings.name != fields.name || settings.server != fields.server {
-            let def = super::default_url();
+        // имя — в настройки (сохранятся сами)
+        if settings.name != fields.name.trim() {
             settings.name = fields.name.trim().to_string();
-            settings.server = if fields.server.trim() == def { String::new() } else { fields.server.trim().to_string() };
         }
-        let url = super::server_url(&settings, &cfg);
+        let url = super::server_url(&cfg);
         match row {
-            R_NAME => sel.0 = R_CREATE,
-            R_SERVER => sel.0 = R_CREATE,
-            R_CREATE => {
+            R_NAME if !fields.invite => sel.0 = R_GO,
+            R_GO if !fields.invite => {
                 sfx.write(Sfx::Go);
                 net.connect(url, super::hello(&settings, &lobby, None));
             }
-            R_CODE if super::proto::valid_code(&fields.code) => {
+            // по приглашению Enter на имени сразу впускает
+            R_NAME | R_GO | R_CODE if super::proto::valid_code(&fields.code) => {
                 sfx.write(Sfx::Go);
                 net.connect(url, super::hello(&settings, &lobby, Some(fields.code.clone())));
             }
@@ -179,16 +201,8 @@ fn update(
     };
     for (mut t, f, st) in &mut texts {
         let s = if let Some(f) = f {
-            let v = match f.0 {
-                R_NAME => fields.name.clone(),
-                R_CODE => fields.code.clone(),
-                _ => fields.server.clone(),
-            };
-            let placeholder = match f.0 {
-                R_NAME => crate::art::CHARACTERS[lobby.character].name,
-                R_CODE => "четыре цифры",
-                _ => "",
-            };
+            let v = if f.0 == R_NAME { fields.name.clone() } else { fields.code.clone() };
+            let placeholder = if f.0 == R_NAME { crate::art::CHARACTERS[lobby.character].name } else { "4 цифры, Enter — войти" };
             if sel.0 == f.0 && !net.busy() {
                 format!("{v}{blink}")
             } else if v.is_empty() {

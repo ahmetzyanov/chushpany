@@ -25,6 +25,42 @@ pub fn clock_ms() -> u32 {
     }
 }
 
+/// Код подвала из ссылки-приглашения (`…/#0386`).
+pub fn invite_code() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let hash = web_sys::window()?.location().hash().ok()?;
+        let code = hash.trim_start_matches('#');
+        return super::proto::valid_code(code).then(|| code.to_string());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+/// Ссылка-приглашение в подвал. Без браузера ссылок нет — только код.
+pub fn invite_link(code: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let loc = web_sys::window()?.location();
+        return Some(format!("{}{}#{code}", loc.origin().ok()?, loc.pathname().ok()?));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = code;
+        None
+    }
+}
+
+/// Скопировать в буфер обмена (в браузере; как — см. `chushpanyCopy` в index.html).
+pub fn copy(text: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(f) = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"chushpanyCopy".into()).ok()).and_then(|f| wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f).ok()) {
+        let _ = f.call1(&wasm_bindgen::JsValue::NULL, &text.into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = text;
+}
+
 /// Адрес сервера по умолчанию. В браузере — тот же хост, что отдал страницу.
 pub fn default_url() -> String {
     #[cfg(target_arch = "wasm32")]
