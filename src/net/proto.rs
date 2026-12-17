@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 8;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -38,6 +38,8 @@ pub enum Cmd {
     Night { bots: u8, difficulty: u8, rounds: u8, repeats: u8 },
     /// Хозяин: все у двери, отсчёт прошёл — начинаем ночь.
     Start,
+    /// Голос за мини-игру перед испытанием: номер варианта 0..3.
+    Vote { pick: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +210,9 @@ fn w_cmd(w: &mut W, c: &Cmd) {
         Cmd::Start => {
             w.u8(3);
         }
+        Cmd::Vote { pick } => {
+            w.u8(4).u8(*pick);
+        }
     }
 }
 
@@ -217,6 +222,7 @@ fn r_cmd(r: &mut R) -> Option<Cmd> {
         1 => Cmd::Buy { item: r.u8()?, target: r.u8()? },
         2 => Cmd::Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()? },
         3 => Cmd::Start,
+        4 => Cmd::Vote { pick: r.u8()? },
         _ => return None,
     })
 }
@@ -403,7 +409,7 @@ mod tests {
         let f = Frame {
             tick: 77,
             inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1 }), (5, NetInput::default())],
-            cmds: vec![(0, Cmd::Ready), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start)],
+            cmds: vec![(0, Cmd::Ready), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
         };

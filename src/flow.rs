@@ -29,6 +29,8 @@ pub enum AppState {
     Net,
     /// Подвал: локация, где ждут друзей.
     Lobby,
+    /// Голосование: какую из трёх мини-игр играть следующей.
+    Vote,
     /// Сцена мини-игры уже на экране, поверх карточка с правилами (или счёт серии между раундами).
     Intro,
     MiniGame,
@@ -145,7 +147,10 @@ pub struct RoundSummary {
 
 #[derive(Resource, Default, Clone)]
 pub struct MatchState {
+    /// Выбранные мини-игры по порядку; следующую выбирают голосованием перед испытанием.
     pub schedule: Vec<Game>,
+    /// Испытаний за ночь.
+    pub total: usize,
     pub round: usize,
     /// Раундов в испытании и номер текущего раунда (с 0).
     pub repeats: usize,
@@ -166,7 +171,11 @@ impl MatchState {
         self.schedule.get(self.round).copied().unwrap_or(Game::None)
     }
     pub fn is_final(&self) -> bool {
-        self.round + 1 == self.schedule.len()
+        self.round + 1 == self.total
+    }
+    /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу).
+    pub fn next_screen(&self) -> AppState {
+        if self.schedule.len() > self.round { AppState::Intro } else { AppState::Vote }
     }
 }
 
@@ -215,6 +224,7 @@ fn read_input(
     mut local: ResMut<LocalInput>,
     mut menu: ResMut<MenuInput>,
     mut prev_stick: Local<Vec2>,
+    state: Res<State<AppState>>,
 ) {
     let k = |b: Bind| settings.pressed(&keys, b);
     let kj = |b: Bind| settings.just(&keys, b);
@@ -287,6 +297,11 @@ fn read_input(
             monkey.0.alt_held = rng.0.chance(0.1);
         }
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
+        // в голосовании тоже листает и голосует: проверка голоса человека, в том числе по сети
+        if *state.get() == AppState::Vote {
+            m.right |= it.alt;
+            m.confirm |= rng.0.chance(0.02);
+        }
     }
     // открыто окно поверх игры — зверёк стоит
     if board.open || sui.open || paused.0 {
@@ -389,11 +404,14 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, boot.run_if(in_state(AppState::Boot)))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
+            .init_resource::<VoteUi>()
+            .add_systems(OnEnter(AppState::Vote), enter_vote)
+            .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote)))
             .add_systems(OnEnter(AppState::Intro), enter_intro)
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
-            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby))))
+            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby)).or_else(in_state(AppState::Vote))))
             // окно настроек после экранов: нажатие, что его закрыло, экран под ним уже не увидит
             .add_systems(Update, settings_update.after(menu_update).after(pause_update).before(GameSet::Visual))
             .add_systems(OnExit(AppState::MiniGame), exit_minigame)
@@ -654,10 +672,11 @@ fn menu_update(
 }
 
 const HELP_STEPS: &[(&str, &str)] = &[
-    ("1. Испытание", "мини-игра из нескольких коротких раундов, очки по сумме.\nПеред первым раундом — карточка с правилами, игра ждёт «Готов!»."),
-    ("2. Итоги", "крышечки за место в серии: чем выше, тем больше. Последнего\nждёт беда — он грязнеет до конца ночи, но остаётся в игре."),
-    ("3. Ларёк", "одна подлянка за визит, действует всё следующее испытание.\nПоследнему в серии первая подлянка даром — месть."),
-    ("4. Рассвет", "последнее испытание, крышечки за него двойные.\nОтыграться можно до самого утра."),
+    ("1. Голосование", "из трёх случайных мини-игр выбираете одну, за ночь без повторов.\nБоты чаще всего голосуют так же, как люди."),
+    ("2. Испытание", "мини-игра из нескольких коротких раундов, очки по сумме.\nПеред первым раундом — карточка с правилами, игра ждёт «Готов!»."),
+    ("3. Итоги", "крышечки за место в серии: чем выше, тем больше. Последнего\nждёт беда — он грязнеет до конца ночи, но остаётся в игре."),
+    ("4. Ларёк", "одна подлянка за визит, действует всё следующее испытание.\nПоследнему в серии первая подлянка даром — месть."),
+    ("5. Рассвет", "последнее испытание, крышечки за него двойные.\nОтыграться можно до самого утра."),
 ];
 
 fn spawn_help(commands: &mut Commands, s: &Settings) {
@@ -769,26 +788,13 @@ impl StartMatch<'_> {
         self.effects.0 = vec![PlayerEffects::default(); n];
         self.intents.0 = vec![Intent::default(); n];
         self.pranks.0.clear();
-        let rounds = night.rounds.max(1) as usize;
-        let mut schedule: Vec<Game> = if let Some(g) = self.cfg.only_game {
-            vec![g; rounds]
-        } else {
-            let mut all = Game::ALL.to_vec();
-            self.rng.shuffle(&mut all);
-            let mut s = Vec::new();
-            while s.len() < rounds {
-                s.extend(all.iter().copied());
-            }
-            s.truncate(rounds);
-            s
-        };
-        if schedule.is_empty() {
-            schedule.push(Game::Luzha);
-        }
+        let total = night.rounds.max(1) as usize;
+        // мини-игры выбирают голосованием перед каждым испытанием; `--game` — для проверок, без голосования
+        let schedule: Vec<Game> = self.cfg.only_game.map(|g| vec![g; total]).unwrap_or_default();
         let played = self.mstate.matches_played;
-        *self.mstate = MatchState { schedule, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
-        info!("Новый матч: {} игроков ({} людей), испытания: {:?} по {} раунда", n, humans.len(), self.mstate.schedule, self.mstate.repeats);
-        self.next.set(AppState::Intro);
+        *self.mstate = MatchState { schedule, total, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
+        info!("Новый матч: {} игроков ({} людей), {} испытаний по {} раунда", n, humans.len(), total, self.mstate.repeats);
+        self.next.set(self.mstate.next_screen());
     }
 }
 
@@ -839,6 +845,196 @@ impl Ready {
     }
 }
 
+// ================================================================= голосование за мини-игру
+
+/// Сколько мини-игр на выбор.
+const VOTE_OPTS: usize = 3;
+/// С такой вероятностью бот голосует так же, как люди (большинство людей).
+const BOT_FOLLOW: f32 = 0.75;
+
+#[derive(Resource, Default)]
+struct VoteUi {
+    options: Vec<Game>,
+    /// Голос каждого игрока: номер варианта.
+    votes: Vec<Option<usize>>,
+    /// Свой голос уже отправлен.
+    sent: bool,
+    winner: Option<usize>,
+}
+
+/// Квадратик цвета игрока `.1` под вариантом `.0`: виден, когда тот за него проголосовал.
+#[derive(Component)]
+struct VoteMark(usize, usize);
+#[derive(Component)]
+struct VoteFooter;
+
+/// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
+fn vote_options(played: &[Game], rng: &mut GameRng) -> Vec<Game> {
+    let mut pool: Vec<Game> = Game::ALL.iter().copied().filter(|g| !played.contains(g)).collect();
+    if pool.is_empty() {
+        pool = Game::ALL.to_vec();
+    }
+    rng.shuffle(&mut pool);
+    pool.truncate(VOTE_OPTS);
+    pool
+}
+
+/// Голоса людей уже в `votes`. Боты голосуют как большинство людей (`BOT_FOLLOW`), иначе за другой
+/// вариант; не голосовал никто из людей — за случайный. Победитель — больше голосов, ничья — жребий.
+fn resolve_vote(votes: &mut [Option<usize>], bots: &[bool], opts: usize, rng: &mut GameRng) -> usize {
+    let top = |votes: &[Option<usize>], rng: &mut GameRng| -> Option<usize> {
+        let mut c = vec![0u32; opts];
+        for &v in votes.iter().flatten() {
+            c[v] += 1;
+        }
+        let best = *c.iter().max()?;
+        let tied: Vec<usize> = (0..opts).filter(|&k| c[k] == best && best > 0).collect();
+        rng.pick(&tied)
+    };
+    let lead = top(votes, rng).unwrap_or_else(|| rng.int(0, opts as i32) as usize);
+    for (v, &bot) in votes.iter_mut().zip(bots) {
+        if bot {
+            let other = (lead + 1 + rng.int(0, opts as i32 - 1) as usize) % opts;
+            *v = Some(if opts < 2 || rng.chance(BOT_FOLLOW) { lead } else { other });
+        }
+    }
+    top(votes, rng).unwrap_or(lead)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_vote(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
+    let scope = DespawnOnExit(AppState::Vote);
+    let n = roster.len();
+    let options = vote_options(&mstate.schedule, &mut rng);
+    *ui = VoteUi { votes: vec![None; n], options, ..default() };
+    sel.0 = 0;
+    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    for i in 0..n {
+        let x = -140.0 + 280.0 * (i as f32 + 0.5) / n as f32;
+        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, -70.0));
+        commands.entity(e).insert(scope.clone());
+    }
+    commands.spawn((root_center(), scope.clone())).with_children(|p| {
+        p.spawn(panel(960.0)).with_children(|p| {
+            tape(p);
+            p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
+                if mstate.is_final() {
+                    stamp(p, "РАССВЕТ · крышечки ×2", STAMP);
+                } else {
+                    stamp(p, format!("Испытание {} из {}", mstate.round + 1, mstate.total), INK_SOFT);
+                }
+            });
+            p.spawn(title("Во что играем?", 48.0));
+            p.spawn(Node { justify_content: JustifyContent::Center, align_items: AlignItems::Stretch, ..hbox(12.0) }).with_children(|p| {
+                for (k, g) in ui.options.iter().enumerate() {
+                    let info = g.info();
+                    p.spawn((
+                        Node { width: Val::Px(280.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: UiRect::all(Val::Px(10.0)), border: UiRect::all(Val::Px(2.0)), ..default() },
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(INK),
+                        Row(k),
+                        Hot(k, Act::Ok),
+                    ))
+                    .with_children(|p| {
+                        p.spawn((text_center(info.title, 32.0, INK), RowText(k, false)));
+                        p.spawn((text_center(info.mode.label(), SMALL, INK), RowText(k, true)));
+                        p.spawn((text(info.rules, SMALL, INK), RowText(k, true)));
+                        p.spawn(grow());
+                        p.spawn(Node { flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, min_height: Val::Px(16.0), ..hbox(4.0) }).with_children(|p| {
+                            for (i, pl) in roster.players.iter().enumerate() {
+                                p.spawn((swatch(pl.color), VoteMark(k, i))).insert(Node { width: Val::Px(14.0), height: Val::Px(14.0), border: UiRect::all(Val::Px(2.0)), display: Display::None, ..default() });
+                            }
+                        });
+                    });
+                }
+            });
+            p.spawn((text_center("", SMALL, INK_SOFT), VoteFooter));
+        });
+    });
+    commands.spawn((StateTimer(if cfg.monkey { 3.0 } else if cfg.autoplay { 0.3 } else { 20.0 }), scope));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vote_update(
+    (input, paused, net, cfg, tick): (Res<MenuInput>, Res<Paused>, Res<Net>, Res<Config>, Res<TickIn>),
+    roster: Res<Roster>,
+    mut ui: ResMut<VoteUi>,
+    mut out: ResMut<Outbox>,
+    mut sel: ResMut<Sel>,
+    mut rng: ResMut<GameRng>,
+    mut mstate: ResMut<MatchState>,
+    mut timer: Query<&mut StateTimer>,
+    mut marks: Query<(&VoteMark, &mut Node)>,
+    mut footer: Query<&mut Text, With<VoteFooter>>,
+    mut next: ResMut<NextState<AppState>>,
+    mut sfx: MessageWriter<Sfx>,
+) {
+    // без сети пауза замораживает голосование; по сети игра идёт дальше
+    if paused.0 && !net.online {
+        return;
+    }
+    let opts = ui.options.len();
+    for (s, c) in &tick.cmds {
+        let (&Cmd::Vote { pick }, Some(i)) = (c, roster.index_of(*s)) else { continue };
+        if ui.winner.is_none() && (pick as usize) < opts && ui.votes.get(i) == Some(&None) {
+            ui.votes[i] = Some(pick as usize);
+            sfx.write(Sfx::Click);
+        }
+    }
+    let me = roster.me();
+    if ui.winner.is_none() && !paused.0 && me.is_some() && !ui.sent {
+        if input.left {
+            sel.0 = (sel.0 + opts - 1) % opts;
+            sfx.write(Sfx::Click);
+        }
+        if input.right {
+            sel.0 = (sel.0 + 1) % opts;
+            sfx.write(Sfx::Click);
+        }
+        if input.confirm && sel.0 < opts {
+            ui.sent = true;
+            out.0.push(Cmd::Vote { pick: sel.0 as u8 });
+            sfx.write(Sfx::Go);
+        }
+    }
+    let Ok(mut t) = timer.single_mut() else { return };
+    let humans: Vec<usize> = roster.ids().filter(|&i| !roster.players[i].is_bot).collect();
+    let voted = humans.iter().filter(|&&i| ui.votes[i].is_some()).count();
+    match ui.winner {
+        None if voted == humans.len() || t.0 <= 0.0 => {
+            let bots: Vec<bool> = roster.players.iter().map(|p| p.is_bot).collect();
+            let w = resolve_vote(&mut ui.votes, &bots, opts, &mut rng);
+            ui.winner = Some(w);
+            sel.0 = w;
+            t.0 = if cfg.autoplay { 0.3 } else { 2.5 };
+            info!("Голосование: {:?} голоса {:?} → {:?}", ui.options, ui.votes, ui.options[w]);
+            sfx.write(Sfx::Win);
+        }
+        Some(w) if t.0 <= 0.0 => {
+            mstate.schedule.push(ui.options[w]);
+            next.set(AppState::Intro);
+            return;
+        }
+        _ => {}
+    }
+    for (m, mut node) in &mut marks {
+        let on = ui.votes.get(m.1).copied().flatten() == Some(m.0);
+        node.display = if on { Display::Flex } else { Display::None };
+    }
+    let left = t.0.ceil().max(0.0) as i32;
+    let s = match ui.winner {
+        Some(w) => format!("Играем: {}!", ui.options[w].info().title),
+        None if ui.sent => format!("Голос принят. Ждём остальных: {voted} из {} · {left}", humans.len()),
+        None if me.is_some() => format!("←→ выбрать · Пробел, Enter или клик — голос · осталось {left}"),
+        None => String::new(),
+    };
+    if let Ok(mut f) = footer.single_mut() {
+        if f.0 != s {
+            f.0 = s;
+        }
+    }
+}
+
 // ================================================================= карточка перед раундом
 
 #[allow(clippy::too_many_arguments)]
@@ -862,7 +1058,7 @@ fn enter_intro(
     let n = roster.len();
     game.set(g);
     hud.0.clear();
-    *clock = RoundClock { elapsed: 0.0, limit: info.limit, round: mstate.round, total_rounds: mstate.schedule.len(), is_final: mstate.is_final() };
+    *clock = RoundClock { elapsed: 0.0, limit: info.limit, round: mstate.round, total_rounds: mstate.total, is_final: mstate.is_final() };
     if mstate.sub == 0 {
         // новое испытание: очки серии с нуля, подлянки из ларька действуют всю серию
         mstate.points = vec![0; n];
@@ -909,7 +1105,7 @@ fn enter_intro(
                 if mstate.is_final() {
                     stamp(p, "РАССВЕТ · крышечки ×2", STAMP);
                 } else {
-                    stamp(p, format!("Испытание {} из {}", mstate.round + 1, mstate.schedule.len()), INK_SOFT);
+                    stamp(p, format!("Испытание {} из {}", mstate.round + 1, mstate.total), INK_SOFT);
                 }
                 if !series.is_empty() {
                     stamp(p, series.clone(), INK);
@@ -1040,7 +1236,7 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
     if mstate.repeats > 1 {
         sub.push_str(&format!("раунд {}/{} · ", mstate.sub + 1, mstate.repeats));
     }
-    sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.schedule.len()));
+    sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.total));
     // слева сверху: название и где мы
     commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone())).with_children(|p| {
         p.spawn(hud_text(info.title, 32.0, HUD_TEXT));
@@ -1152,7 +1348,7 @@ fn round_over(
         }
     }
     mstate.sub_places.push(r.places.clone());
-    info!("Раунд {} ({:?}) раунд серии {}/{} места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.repeats, r.places);
+    info!("Раунд {} ({:?}) раунд серии {}/{} за {:.0} из {:.0} с места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.repeats, clock.elapsed, clock.limit, r.places);
     game.set(Game::None);
     if mstate.sub + 1 < mstate.repeats {
         // следующий раунд серии: та же мини-игра заново
@@ -1226,6 +1422,7 @@ fn pause_update(
             }
             sfx.write(Sfx::Click);
             let lobby = *state.get() == AppState::Lobby;
+            let vote = *state.get() == AppState::Vote;
             let info = mstate.current().info();
             commands.spawn((root_center(), PauseRoot, Modal(20), GlobalZIndex(20), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
                 p.spawn(panel(720.0)).with_children(|p| {
@@ -1234,6 +1431,9 @@ fn pause_update(
                     if lobby {
                         p.spawn(text_center("Подвал", 32.0, INK));
                         p.spawn(text_center("Ночь начнётся, когда все встанут у двери во двор.", SMALL, INK_SOFT));
+                    } else if vote {
+                        p.spawn(text_center("Голосование", 32.0, INK));
+                        p.spawn(text_center("Выбираем, во что играть в следующем испытании.", SMALL, INK_SOFT));
                     } else {
                         p.spawn(text_center(info.title, 32.0, INK));
                         p.spawn(text_center(info.rules, SMALL, INK_SOFT));
@@ -1515,7 +1715,10 @@ fn enter_shop(
         let line = apply_purchase(&mut roster, &mut pranks, b, item, target);
         ui.log.push(line);
     }
-    let next = mstate.current().info();
+    let next = match mstate.current() {
+        Game::None => "выберем голосованием".to_string(),
+        g => g.info().title.to_string(),
+    };
     let me = human.map(|h| roster.players[h].caps).unwrap_or(0);
     commands
         .spawn((
@@ -1532,7 +1735,7 @@ fn enter_shop(
                     p.spawn((text(me.to_string(), 32.0, INK), ShopCaps));
                     p.spawn(icon(art.cap.clone(), 20.0, 20.0));
                 });
-                p.spawn(text(format!("Дальше: {}, {} {}. Одна покупка за визит,\nподлянка действует всё следующее испытание.", next.title, mstate.repeats, plural(mstate.repeats, "раунд", "раунда", "раундов")), SMALL, INK_SOFT));
+                p.spawn(text(format!("Дальше: {next}, {} {}. Одна покупка за визит,\nподлянка действует всё следующее испытание.", mstate.repeats, plural(mstate.repeats, "раунд", "раунда", "раундов")), SMALL, INK_SOFT));
                 p.spawn((chip(MARKER, INK), ShopBanner)).with_child(text("Ты был последним — первая подлянка даром. Месть!", SMALL, INK));
                 for (k, it) in ShopItem::ALL.iter().enumerate() {
                     let (img, w, h) = it.icon(&art);
@@ -1609,7 +1812,7 @@ fn try_buy(roster: &mut Roster, pranks: &mut PendingPranks, ui: &mut ShopUi, b: 
 
 #[allow(clippy::too_many_arguments)]
 fn shop_update(
-    (input, cfg, tick): (Res<MenuInput>, Res<Config>, Res<TickIn>),
+    (input, cfg, tick, mstate): (Res<MenuInput>, Res<Config>, Res<TickIn>, Res<MatchState>),
     mut roster: ResMut<Roster>,
     mut pranks: ResMut<PendingPranks>,
     mut ui: ResMut<ShopUi>,
@@ -1684,7 +1887,7 @@ fn shop_update(
         }
     }
     if left <= 0.0 || (!cfg.autoplay && ready.all(&roster)) {
-        next.set(AppState::Intro);
+        next.set(mstate.next_screen());
         return;
     }
     let Some(h) = human else { return };
@@ -1885,5 +2088,35 @@ fn podium_update(
     }
     if left <= 0.0 || ready.all(&roster) {
         next.set(AppState::Lobby);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vote_follows_humans_and_never_repeats() {
+        let mut rng = GameRng(StdRng::seed_from_u64(7));
+        // один человек и семь ботов: боты почти всегда за его вариант
+        let (mut follow, mut total) = (0, 0);
+        for _ in 0..500 {
+            let mut votes = vec![Some(2), None, None, None, None, None, None, None];
+            let bots = [false, true, true, true, true, true, true, true];
+            let w = resolve_vote(&mut votes, &bots, 3, &mut rng);
+            assert!(votes.iter().all(|v| v.is_some()) && w < 3);
+            follow += votes[1..].iter().filter(|v| **v == Some(2)).count();
+            total += 7;
+        }
+        let k = follow as f32 / total as f32;
+        assert!((0.7..0.8).contains(&k), "боты за человека в {k} случаев");
+        // за ночь мини-игры не повторяются: 8 испытаний, каждый раз три новых варианта
+        let mut played = vec![];
+        for _ in 0..8 {
+            let o = vote_options(&played, &mut rng);
+            assert_eq!(o.len(), VOTE_OPTS);
+            assert!(o.iter().all(|g| !played.contains(g)));
+            played.push(o[0]);
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! «Тащим диван»: две команды несут диваны по лестнице на 9-й этаж.
+//! «Тащим диван»: две команды несут диваны по лестнице на 7-й этаж.
 //! Жми действие в такт. Удержи второе действие ~1 с — отпустишь угол:
 //! диван с командой едет на два этажа вниз, а тебе +3 крышечки (но место хуже).
 use bevy::prelude::*;
@@ -12,10 +12,10 @@ use crate::palette::*;
 use crate::scenery;
 
 const G: Game = Game::Divan;
-const FLOORS: usize = 9;
+const FLOORS: usize = 7;
 /// Ступеней в одном пролёте (пролёт = этаж).
 const STEPS: f32 = 6.0;
-/// Сколько ступеней до девятого этажа.
+/// Сколько ступеней до верхнего этажа.
 const TOP: f32 = (FLOORS - 1) as f32 * STEPS;
 /// Высота этажа.
 const FH: f32 = 60.0;
@@ -326,12 +326,12 @@ fn setup(
         for side in [-1.0, 1.0] {
             commands.spawn((BeatMark(t, side), Sprite::from_color(LAMP, Vec2::new(3.0, 5.0)), Transform::from_xyz(cx, -83.5, 40.3), scope.clone()));
         }
-        // плашка «N/9»
+        // плашка «N/FLOORS»
         let px = half_x(t) + 16.0;
         commands.spawn((Sprite::from_color(INK, Vec2::new(25.0, 11.0)), Transform::from_xyz(px + 1.5, -83.5, 40.0), scope.clone()));
         commands.spawn((FloorDigit(t), Sprite { image: dart.digits[1].clone(), color: LAMP, ..default() }, Transform::from_xyz(px - 6.0, -83.5, 40.2).with_scale(Vec3::splat(1.0)), scope.clone()));
         commands.spawn((Sprite { image: dart.slash.clone(), color: CREAM, ..default() }, Transform::from_xyz(px + 1.5, -83.5, 40.2), scope.clone()));
-        commands.spawn((Sprite { image: dart.digits[9].clone(), color: CREAM, ..default() }, Transform::from_xyz(px + 9.0, -83.5, 40.2), scope.clone()));
+        commands.spawn((Sprite { image: dart.digits[FLOORS].clone(), color: CREAM, ..default() }, Transform::from_xyz(px + 9.0, -83.5, 40.2), scope.clone()));
     }
 
     for t in 0..2 {
@@ -649,12 +649,12 @@ fn logic(
             let my = st.ps[h].team;
             let (a, b) = if my == 0 { (f0, f1) } else { (f1, f0) };
             if st.ps[h].traitor {
-                format!("Ты сбросил диван (+{BONUS}). Этаж {a}/9")
+                format!("Ты сбросил диван (+{BONUS}). Этаж {a}/{FLOORS}")
             } else {
-                format!("Этаж {a}/9 · соседи {b}/9")
+                format!("Этаж {a}/{FLOORS} · соседи {b}/{FLOORS}")
             }
         }
-        _ => format!("Этаж {f0}/9 · {f1}/9"),
+        _ => format!("Этаж {f0}/{FLOORS} · {f1}/{FLOORS}"),
     };
 
     // решающее событие или время вышло

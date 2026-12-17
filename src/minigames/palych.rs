@@ -496,7 +496,7 @@ fn palych_logic(
     if st.t < st.dur {
         return;
     }
-    let late = (clock.elapsed / 60.0).clamp(0.0, 1.0);
+    let late = (clock.elapsed / clock.limit).clamp(0.0, 1.0);
     let next = match st.phase {
         Phase::Sweep => {
             sfx.write(Sfx::Thud);

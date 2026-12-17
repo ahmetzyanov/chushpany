@@ -1,0 +1,197 @@
+//! Общее для мини-игр второй волны: зверёк-«тело» вида сверху, ходьба с толкотнёй и рывком,
+//! конец раунда с паузой. Порядок тел — по номеру игрока: по сети он у всех один.
+use bevy::prelude::*;
+
+use crate::common::*;
+
+/// Пауза после решающего события: видно, что случилось, потом итоги.
+pub(super) const END_PAUSE: f32 = 1.3;
+const DASH_T: f32 = 0.18;
+const DASH_V: f32 = 165.0;
+const DASH_CD: f32 = 1.0;
+const KNOCK: f32 = 130.0;
+const FRICTION: f32 = 5.0;
+const BODY_R: f32 = 5.0;
+const HIT_DIST: f32 = 11.0;
+
+/// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
+#[derive(Default, Clone, Copy)]
+pub(super) struct End {
+    pub at: Option<f32>,
+    sent: bool,
+}
+
+impl End {
+    pub fn over(&self) -> bool {
+        self.at.is_some()
+    }
+    pub fn mark(&mut self, clock: &RoundClock) {
+        self.at.get_or_insert(clock.elapsed);
+    }
+    /// true ровно один раз: пауза после конца прошла, пора писать `RoundOver`.
+    pub fn due(&mut self, clock: &RoundClock) -> bool {
+        let due = !self.sent && self.at.is_some_and(|t| clock.elapsed >= t + END_PAUSE);
+        self.sent |= due;
+        due
+    }
+}
+
+/// Зверёк игрока в мини-игре вида сверху.
+#[derive(Component, Clone, Default)]
+pub(super) struct Body {
+    pub i: usize,
+    /// Отлёт от толчка, гаснет трением.
+    pub knock: Vec2,
+    pub face: Vec2,
+    /// Выбыл: стоит в сторонке, не ходит.
+    pub out: bool,
+    pub dash: f32,
+    pub dash_dir: Vec2,
+    pub cd: f32,
+}
+
+impl Body {
+    pub fn new(i: usize) -> Self {
+        Body { i, face: Vec2::X, cd: 0.5, ..default() }
+    }
+    /// Рывок по действию, если перезарядился. true — рванул.
+    pub fn try_dash(&mut self, intents: &Intents) -> bool {
+        let it = intents.get(self.i);
+        if !it.action || self.cd > 0.0 || self.dash > 0.0 || self.out {
+            return false;
+        }
+        self.dash = DASH_T;
+        self.dash_dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { self.face };
+        self.cd = DASH_CD;
+        true
+    }
+}
+
+pub(super) type Bodies<'a> = Vec<(Mut<'a, Body>, Mut<'a, Transform>, Mut<'a, Critter>)>;
+
+/// Все тела по номеру игрока.
+pub(super) fn sorted<'a, F: bevy::ecs::query::QueryFilter>(q: &'a mut Query<(&mut Body, &mut Transform, &mut Critter), F>) -> Bodies<'a> {
+    let mut v: Bodies = q.iter_mut().collect();
+    v.sort_by_key(|b| b.0.i);
+    v
+}
+
+pub(super) fn pos(t: &Transform) -> Vec2 {
+    t.translation.truncate()
+}
+
+/// Ходьба: намерение × скорость (`speed_of(игрок, место)` — множитель, например склон) + отлёт и рывок,
+/// толкотня кругами, границы поля, анимация бега. Выбывшие не трогаются.
+pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, min: Vec2, max: Vec2, speed_of: impl Fn(usize, Vec2) -> f32) {
+    for (b, tf, c) in list.iter_mut() {
+        b.cd = (b.cd - dt).max(0.0);
+        if b.out {
+            continue;
+        }
+        let it = intents.get(b.i);
+        if it.mv.length() > 0.2 {
+            b.face = it.mv.normalize();
+        }
+        let v = if b.dash > 0.0 {
+            b.dash -= dt;
+            b.dash_dir * DASH_V
+        } else {
+            it.mv * speed * speed_of(b.i, pos(tf)) + b.knock
+        };
+        b.knock *= (-FRICTION * dt).exp();
+        tf.translation.x += v.x * dt;
+        tf.translation.y += v.y * dt;
+        if c.anim != Anim::Fail {
+            c.anim = if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
+        }
+        if v.x.abs() > 4.0 {
+            c.facing_left = v.x < 0.0;
+        }
+    }
+    let mut pts: Vec<(Vec2, f32)> = list.iter().map(|(b, tf, _)| (pos(tf), if b.out { 0.0 } else { BODY_R })).collect();
+    separate(&mut pts);
+    for (k, (b, tf, _)) in list.iter_mut().enumerate() {
+        if b.out {
+            continue;
+        }
+        let p = pts[k].0.clamp(min, max);
+        tf.translation.x = p.x;
+        tf.translation.y = p.y;
+    }
+}
+
+/// Рывок в соседа отталкивает его. Возвращает пары (кто, кого).
+pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
+    let mut hits = vec![];
+    let n = list.len();
+    for a in 0..n {
+        if list[a].0.dash <= 0.0 || list[a].0.out {
+            continue;
+        }
+        let pa = pos(&list[a].1);
+        let dir = list[a].0.dash_dir;
+        let target = (0..n)
+            .filter(|&b| b != a && !list[b].0.out)
+            .map(|b| (b, pos(&list[b].1).distance(pa)))
+            .filter(|x| x.1 < HIT_DIST)
+            .min_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((b, _)) = target {
+            let pb = pos(&list[b].1);
+            let push = (dir * 0.75 + (pb - pa).normalize_or(dir) * 0.25).normalize_or(dir);
+            list[b].0.knock = push * KNOCK;
+            list[b].0.dash = 0.0;
+            list[a].0.dash = 0.0;
+            list[a].0.knock = -dir * 25.0;
+            hits.push((list[a].0.i, list[b].0.i));
+        }
+    }
+    hits
+}
+
+/// Места по «прожил до»: `out_at[i]` — когда выбыл, None — дожил до конца (делят первое место).
+pub(super) fn by_survival(out_at: &[Option<f32>], extra: impl Fn(usize) -> f32) -> RoundOver {
+    let scores: Vec<f32> = out_at.iter().enumerate().map(|(i, t)| t.unwrap_or(1.0e6) + extra(i)).collect();
+    RoundOver::from_scores(&scores)
+}
+
+/// Имена через запятую.
+pub(super) fn names(roster: &Roster, who: impl IntoIterator<Item = usize>) -> String {
+    who.into_iter().map(|i| roster.players[i].name.clone()).collect::<Vec<_>>().join(", ")
+}
+
+/// Цвет в байты для `art::make`.
+pub(super) fn rgb(c: Color) -> [u8; 3] {
+    let s = c.to_srgba();
+    [(s.red * 255.0).round() as u8, (s.green * 255.0).round() as u8, (s.blue * 255.0).round() as u8]
+}
+
+/// Команды поровну, вперемешку. `team[i]` — 0 или 1.
+pub(super) fn split_teams(n: usize, rng: &mut GameRng) -> Vec<u8> {
+    let mut order: Vec<usize> = (0..n).collect();
+    rng.shuffle(&mut order);
+    let mut team = vec![0u8; n];
+    for (k, &i) in order.iter().enumerate() {
+        team[i] = (k % 2) as u8;
+    }
+    team
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survival_places() {
+        // 0 вылетел первым, 2 вторым, 1 и 3 дожили: делят первое место
+        let r = by_survival(&[Some(3.0), None, Some(7.0), None], |_| 0.0);
+        assert_eq!(r.places, vec![3, 0, 2, 0]);
+        let mut e = End::default();
+        let clock = RoundClock { elapsed: 5.0, limit: 10.0, ..default() };
+        e.mark(&clock);
+        assert!(!e.due(&clock));
+        let later = RoundClock { elapsed: 5.0 + END_PAUSE, ..clock };
+        assert!(e.due(&later) && !e.due(&later));
+        let t = split_teams(5, &mut GameRng(rand::SeedableRng::seed_from_u64(1)));
+        assert_eq!(t.iter().filter(|&&x| x == 0).count(), 3);
+    }
+}

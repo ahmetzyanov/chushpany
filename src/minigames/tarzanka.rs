@@ -437,7 +437,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         edge,
         // столько смен, чтобы все ловили примерно поровну
         shifts,
-        shift_len: 75.0 / shifts as f32,
+        shift_len: Game::Tarzanka.info().limit / shifts as f32,
         human: roster.me(),
         ..default()
     };

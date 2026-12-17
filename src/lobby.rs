@@ -51,7 +51,7 @@ pub struct Night {
 
 impl Default for Night {
     fn default() -> Self {
-        Night { bots: 5, difficulty: 1, rounds: 5, repeats: 3 }
+        Night { bots: 5, difficulty: 1, rounds: 6, repeats: 3 }
     }
 }
 
@@ -940,7 +940,7 @@ fn copy_link(mouse: Res<ButtonInput<MouseButton>>, touches: Res<Touches>, button
 
 const B_ROWS: usize = 5;
 const B_LABELS: [&str; B_ROWS - 1] = ["Боты", "Сила ботов", "Испытаний", "Раундов в каждом"];
-const ROUND_OPTS: [u8; 3] = [3, 5, 8];
+const ROUND_OPTS: [u8; 3] = [4, 6, 8];
 const REPEAT_OPTS: [u8; 4] = [1, 2, 3, 5];
 /// Строки доски — с 200, чтобы не путаться с меню паузы.
 const B0: usize = 200;
@@ -1050,8 +1050,8 @@ fn board(
         format!("{} за ночь", n.rounds),
         format!("{} {}", n.repeats, plural(n.repeats as usize, "раунд", "раунда", "раундов")),
     ];
-    // ponytail: прикидка длительности, раунд в среднем ~50 с, карточки и ларёк ~45 с на испытание
-    let minutes = (n.rounds as usize * (n.repeats as usize * 50 + 45)).div_ceil(60);
+    // ponytail: прикидка длительности, раунд в среднем ~40 с (лимит 45), голосование, карточки и ларёк ~60 с на испытание
+    let minutes = (n.rounds as usize * (n.repeats as usize * 40 + 60)).div_ceil(60);
     let host_name = sim.players.first().map(|p| p.name.clone()).unwrap_or_default();
     let note = if host { format!("Ночь примерно на {minutes} мин") } else { format!("Ночь примерно на {minutes} мин. Настраивает хозяин: {host_name}") };
     for (mut t, v, nt) in &mut texts {
