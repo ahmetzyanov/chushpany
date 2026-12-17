@@ -181,12 +181,23 @@ impl Lobby {
     }
 }
 
+/// Причина ухода для лога: закрыл сам или связь оборвалась.
+fn gone(e: &tungstenite::Error) -> String {
+    use tungstenite::Error as E;
+    match e {
+        E::ConnectionClosed | E::AlreadyClosed => "закрыл соединение".into(),
+        E::Io(io) if matches!(io.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof) => "связь оборвалась".into(),
+        e => e.to_string(),
+    }
+}
+
 struct Client {
     ws: WebSocket<TcpStream>,
     seen: Instant,
     user: Option<String>,
     lobby: Option<String>,
-    dead: bool,
+    /// Почему закрываем соединение (пишем в лог при уходе); `None` — живой.
+    dead: Option<String>,
 }
 
 struct Server {
@@ -210,36 +221,37 @@ impl Server {
 
     fn send(&mut self, id: u64, m: &ToClient) {
         let Some(c) = self.clients.get_mut(&id) else { return };
-        if c.dead {
+        if c.dead.is_some() {
             return;
         }
         match c.ws.send(Message::binary(m.encode())) {
             Ok(()) => {}
             // не влезло в сокет — допишем в flush
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(_) => c.dead = true,
+            Err(e) => c.dead = Some(gone(&e)),
         }
     }
 
     fn refuse(&mut self, id: u64, why: impl Into<String>) {
-        self.send(id, &ToClient::Refused(why.into()));
+        let why = why.into();
+        self.send(id, &ToClient::Refused(why.clone()));
         if let Some(c) = self.clients.get_mut(&id) {
             // успеть дописать отказ, потом закрыть
             let _ = c.ws.flush();
-            c.dead = true;
+            c.dead = Some(format!("отказ: {why}"));
         }
     }
 
     fn add_client(&mut self, ws: WebSocket<TcpStream>) {
         let id = self.next_id;
         self.next_id += 1;
-        self.clients.insert(id, Client { ws, seen: Instant::now(), user: None, lobby: None, dead: false });
+        self.clients.insert(id, Client { ws, seen: Instant::now(), user: None, lobby: None, dead: None });
     }
 
     fn read_all(&mut self) {
         let mut inbox = vec![];
         for (&id, c) in &mut self.clients {
-            if c.dead {
+            if c.dead.is_some() {
                 continue;
             }
             loop {
@@ -249,13 +261,13 @@ impl Server {
                         inbox.push((id, b.to_vec()));
                     }
                     Ok(Message::Close(_)) => {
-                        c.dead = true;
+                        c.dead = Some("закрыл соединение".into());
                         break;
                     }
                     Ok(_) => c.seen = Instant::now(),
                     Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(_) => {
-                        c.dead = true;
+                    Err(e) => {
+                        c.dead = Some(gone(&e));
                         break;
                     }
                 }
@@ -271,7 +283,7 @@ impl Server {
 
     fn handle(&mut self, id: u64, m: ToServer) {
         let Some(c) = self.clients.get(&id) else { return };
-        if c.dead {
+        if c.dead.is_some() {
             return;
         }
         let code = c.lobby.clone();
@@ -374,7 +386,7 @@ impl Server {
                     return self.refuse(id, format!("Подвала с кодом {code} нет. Проверь цифры"));
                 };
                 if l.build != build {
-                    return self.refuse(id, format!("У друга другая сборка игры ({}), у тебя {build}. Играть можно только в одной: обоим в браузере или обоим в одной версии", l.build));
+                    return self.refuse(id, format!("У хозяина подвала другая сборка игры ({}), у тебя {build}. Обновите страницу у обоих; браузер с компьютером вместе не играют", l.build));
                 }
                 if l.members.len() >= MAX_PLAYERS {
                     return self.refuse(id, format!("Подвал полон: {MAX_PLAYERS} из {MAX_PLAYERS}"));
@@ -595,7 +607,7 @@ impl Server {
         let silent: Vec<u64> = self.clients.iter().filter(|(_, c)| c.seen.elapsed() > TIMEOUT).map(|(&id, _)| id).collect();
         for id in silent {
             if let Some(c) = self.clients.get_mut(&id) {
-                c.dead = true;
+                c.dead = Some(format!("молчал больше {} с", TIMEOUT.as_secs()));
             }
         }
     }
@@ -605,13 +617,13 @@ impl Server {
             match c.ws.flush() {
                 Ok(()) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(_) => c.dead = true,
+                Err(e) => c.dead = Some(gone(&e)),
             }
         }
     }
 
     fn reap(&mut self) {
-        let dead: Vec<u64> = self.clients.iter().filter(|(_, c)| c.dead).map(|(&id, _)| id).collect();
+        let dead: Vec<u64> = self.clients.iter().filter(|(_, c)| c.dead.is_some()).map(|(&id, _)| id).collect();
         for id in dead {
             self.drop_client(id);
         }
@@ -623,7 +635,7 @@ impl Server {
         let Some(l) = self.lobbies.get_mut(&code) else { return };
         let Some(pos) = l.members.iter().position(|m| m.conn == id) else { return };
         let m = l.members.remove(pos);
-        println!("подвал {code}: ушёл {}", m.name);
+        println!("подвал {code}: ушёл {} ({})", m.name, c.dead.as_deref().unwrap_or("сервер закрыл"));
         db_ok(self.db.leave(l.db_id, &m.user), "выход из подвала");
         if m.st != St::Waiting {
             l.leaves.push(m.slot);

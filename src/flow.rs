@@ -732,6 +732,7 @@ pub struct StartMatch<'w> {
     intents: ResMut<'w, Intents>,
     pranks: ResMut<'w, PendingPranks>,
     rng: ResMut<'w, GameRng>,
+    clock: ResMut<'w, RoundClock>,
     pub mstate: ResMut<'w, MatchState>,
     pub next: ResMut<'w, NextState<AppState>>,
 }
@@ -790,6 +791,8 @@ impl StartMatch<'_> {
         self.effects.0 = vec![PlayerEffects::default(); n];
         self.intents.0 = vec![Intent::default(); n];
         self.pranks.0.clear();
+        // часы прошлой ночи (у пришедшего позже их нет) входят в сверку по сети: обнуляем у всех
+        *self.clock = RoundClock::default();
         let total = night.rounds.max(1) as usize;
         // мини-игры выбирают голосованием перед каждым испытанием; `--game` — для проверок, без голосования
         let schedule: Vec<Game> = self.cfg.only_game.map(|g| vec![g; total]).unwrap_or_default();
@@ -1446,8 +1449,9 @@ fn pause_update(
                     }
                     p.spawn(rule());
                     row_button(p, 0, "Продолжить", 32.0, INK);
-                    row_button(p, 1, "Настройки", SMALL, Color::NONE);
-                    row_button(p, 2, if online { "Выйти из подвала" } else { "Выйти в меню" }, SMALL, Color::NONE);
+                    // 16 — родной размер Unifont: мельче выход из подвала просто не замечали
+                    row_button(p, 1, "Настройки", 16.0, Color::NONE);
+                    row_button(p, 2, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0, Color::NONE);
                 });
             });
         }

@@ -35,9 +35,12 @@ const DT_NS: u64 = 1_000_000_000 / TICK_HZ as u64;
 /// Сколько кадров сервера держим про запас от рывков сети.
 const BUFFER: usize = 3;
 
+/// Сборка для сервера: в один подвал пускают только одинаковые, иначе игра у игроков разойдётся.
+/// Коммит берём из CI (`GITHUB_SHA`): старая вкладка после выкладки — тоже другая сборка.
 pub fn build_id() -> String {
     let platform = if cfg!(target_arch = "wasm32") { "браузер".to_string() } else { format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH) };
-    format!("{} {platform}", env!("CARGO_PKG_VERSION"))
+    let commit = option_env!("GITHUB_SHA").map_or("своя", |s| s.get(..7).unwrap_or(s));
+    format!("{} {commit} {platform}", env!("CARGO_PKG_VERSION"))
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
