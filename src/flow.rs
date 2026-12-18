@@ -510,7 +510,7 @@ fn game_map(g: Game) -> &'static str {
 }
 
 /// Фоны экранов вне мини-игр: грузятся на заставке и не выгружаются.
-const SCREEN_MAPS: [&str; 4] = ["cover", "cellar", "vyshibaly", "roof"];
+const SCREEN_MAPS: [&str; 3] = ["cover", "cellar", "roof"];
 
 fn enter_boot(mut commands: Commands) {
     commands

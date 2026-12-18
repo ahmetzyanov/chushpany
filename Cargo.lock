@@ -2196,6 +2196,7 @@ dependencies = [
  "rand 0.9.5",
  "tungstenite",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

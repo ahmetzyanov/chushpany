@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
-use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
+use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
@@ -162,7 +162,8 @@ mod files {
     include!(concat!(env!("OUT_DIR"), "/art_files.rs"));
 }
 
-/// Байты файла из assets/art.
+/// Байты файла из assets/art (в браузере их нет: там картинки качаются, см. `web`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file(path: &str) -> &'static [u8] {
     files::FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b).unwrap_or_else(|| panic!("нет файла assets/art/{path}"))
 }
@@ -320,6 +321,8 @@ pub struct ArtLoader {
     queue: VecDeque<(Handle<Image>, &'static str, bool)>,
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<(Handle<Image>, bevy::tasks::Task<Image>)>,
+    #[cfg(target_arch = "wasm32")]
+    running: Vec<(Handle<Image>, web::Slot)>,
     /// Сколько поставлено и сколько готово — для полоски загрузки.
     pub total: usize,
     pub done: usize,
@@ -332,7 +335,6 @@ impl ArtLoader {
         ArtLoader {
             handles: images.get_handle_provider(),
             queue: VecDeque::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             running: vec![],
             total: 0,
             done: 0,
@@ -371,8 +373,10 @@ impl ArtLoader {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decode(path: &str, mips: bool) -> Image {
     let ext = path.rsplit('.').next().unwrap_or("png");
+    use bevy::image::{CompressedImageFormats, ImageType};
     let mut img = Image::from_buffer(file(path), ImageType::Extension(ext), CompressedImageFormats::NONE, true, ImageSampler::linear(), RenderAssetUsages::RENDER_WORLD)
         .unwrap_or_else(|e| panic!("assets/art/{path}: {e}"));
     if mips {
@@ -436,11 +440,89 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
             }
         }
     }
-    // в браузере один поток: по картинке за кадр, чтобы кадры шли
+    // в браузере качает, распаковывает и уменьшает (мипы) сам браузер, по нескольку сразу
     #[cfg(target_arch = "wasm32")]
-    if let Some((h, path, mips)) = ld.queue.pop_front() {
-        let _ = images.insert(&h, decode(path, mips));
-        ld.done += 1;
+    {
+        const PARALLEL: usize = 8;
+        while ld.running.len() < PARALLEL
+            && let Some((h, path, mips)) = ld.queue.pop_front()
+        {
+            ld.running.push((h, web::start(path, mips)));
+        }
+        while let Some(i) = ld.running.iter().position(|r| r.1.lock().unwrap().is_some()) {
+            let (h, slot) = ld.running.remove(i);
+            let (w, hh, levels, data) = slot.lock().unwrap().take().unwrap().unwrap_or_else(|e| panic!("{e}"));
+            let mut img = rgba_image(w, hh, vec![0; (w * hh * 4) as usize]);
+            img.data = Some(data);
+            img.texture_descriptor.mip_level_count = levels;
+            img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            img.sampler = ImageSampler::linear();
+            let _ = images.insert(&h, img);
+            ld.done += 1;
+        }
+    }
+}
+
+/// Картинки в браузере: файл `art-<путь через ->` из корня сайта, распаковка — `createImageBitmap`
+/// (вне потока игры), мипы — уменьшением на холсте (он хранит цвет домноженным на прозрачность,
+/// как и `add_mips`), пиксели — `getImageData`.
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::sync::{Arc, Mutex};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    /// Сюда кладётся готовая картинка (ширина, высота, мип-уровней, RGBA всех уровней подряд) или почему не вышло.
+    pub type Slot = Arc<Mutex<Option<Result<(u32, u32, u32, Vec<u8>), String>>>>;
+
+    pub fn start(path: &'static str, mips: bool) -> Slot {
+        let slot: Slot = Arc::new(Mutex::new(None));
+        let out = slot.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = rgba(path, mips).await.map_err(|e| format!("assets/art/{path}: {e:?}"));
+            *out.lock().unwrap() = Some(r);
+        });
+        slot
+    }
+
+    async fn rgba(path: &str, mips: bool) -> Result<(u32, u32, u32, Vec<u8>), JsValue> {
+        let win = web_sys::window().ok_or("нет window")?;
+        // ?v= — новая выкладка не берёт из кэша старые картинки
+        let url = format!("art-{}?v={}", path.replace('/', "-"), option_env!("GITHUB_SHA").unwrap_or("dev"));
+        let resp: web_sys::Response = JsFuture::from(win.fetch_with_str(&url)).await?.dyn_into()?;
+        if !resp.ok() {
+            return Err(format!("{url}: HTTP {}", resp.status()).into());
+        }
+        let blob: web_sys::Blob = JsFuture::from(resp.blob()?).await?.dyn_into()?;
+        let opts = web_sys::ImageBitmapOptions::new();
+        opts.set_premultiply_alpha(web_sys::PremultiplyAlpha::None);
+        opts.set_color_space_conversion(web_sys::ColorSpaceConversion::None);
+        let bmp: web_sys::ImageBitmap = JsFuture::from(win.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &opts)?).await?.dyn_into()?;
+        let (w0, h0) = (bmp.width(), bmp.height());
+        let doc = win.document().ok_or("нет document")?;
+        let layer = |w: u32, h: u32| -> Result<(web_sys::HtmlCanvasElement, web_sys::CanvasRenderingContext2d), JsValue> {
+            let c: web_sys::HtmlCanvasElement = doc.create_element("canvas")?.dyn_into()?;
+            c.set_width(w);
+            c.set_height(h);
+            let ctx: web_sys::CanvasRenderingContext2d = c.get_context("2d")?.ok_or("нет 2d")?.dyn_into()?;
+            Ok((c, ctx))
+        };
+        let (mut prev, ctx) = layer(w0, h0)?;
+        ctx.draw_image_with_image_bitmap(&bmp, 0.0, 0.0)?;
+        bmp.close();
+        let mut data = ctx.get_image_data(0.0, 0.0, w0 as f64, h0 as f64)?.data().0;
+        // уровни — как в `add_mips`: пополам, пока обе стороны больше 1, не больше 8
+        let (mut w, mut h, mut levels) = (w0, h0, 1);
+        while mips && w > 1 && h > 1 && levels < 8 {
+            (w, h) = (w / 2, h / 2);
+            let (c, ctx) = layer(w, h)?;
+            ctx.set_image_smoothing_enabled(true);
+            ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&prev, 0.0, 0.0, w as f64, h as f64)?;
+            data.extend_from_slice(&ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0);
+            prev = c;
+            levels += 1;
+        }
+        Ok((w0, h0, levels, data))
     }
 }
 
