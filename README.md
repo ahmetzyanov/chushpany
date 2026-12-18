@@ -215,12 +215,13 @@ cargo run -- --server ws://192.168.1.5:7714         # если сервер на
 `.github/workflows/build.yml` (GitHub Actions):
 * **web** — на каждый пуш в `main` и PR: `trunk build --release`, артефакт `chushpany-web` (папка `dist/`).
 * **server** — на каждый пуш и PR: тесты протокола и лимитов, артефакт `chushpany-server-linux-x86_64`.
-  Сам на сервер не выкладывается.
+  На `main` выкладывается вместе с веб-версией.
 * **native** — Linux, Windows, macOS (arm64), только по тегу `v*` или вручную
   (Actions → build → Run workflow): на приватном репо минуты macOS считаются ×10, Windows ×2.
   Артефакты `chushpany-<платформа>` с бинарником.
 * **deploy** — только при `push` в `main`, после успешной сборки и проверки JS, WASM и контрольных сумм.
-  Публикует тот же артефакт `chushpany-web` без повторной сборки. PR и теги не запускают деплой.
+  Ждёт также тестов и сборки сервера. Публикует `chushpany-web` и `chushpany-server-linux-x86_64`
+  из одного запуска без пересборки. PR и теги не запускают деплой.
   Для публикации используется окружение `production` с секретами GitHub Actions.
   Для собственного хостинга можно просто раздать содержимое `dist/` как статику с MIME-типом `application/wasm`.
 
