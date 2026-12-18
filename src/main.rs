@@ -24,7 +24,7 @@ use bevy::window::{PresentMode, WindowResolution};
 use flow::{AppState, Config};
 use minigames::Game;
 
-fn parse_args() -> (Config, bool, f32, bool) {
+fn parse_args() -> (Config, bool, f32, bool, bool) {
     let mut cfg = Config {
         autoplay: false,
         only_game: None,
@@ -45,6 +45,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
     let mut mute = false;
     let mut speed = 1.0;
     let mut fullscreen = false;
+    let mut headless = false;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let val = |i: usize| args.get(i + 1).cloned().unwrap_or_default();
@@ -58,6 +59,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
             "--exit-after-match" => cfg.exit_after_match = true,
             "--mute" => mute = true,
             "--fullscreen" => fullscreen = true,
+            "--headless" => headless = true,
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
@@ -115,7 +117,7 @@ fn parse_args() -> (Config, bool, f32, bool) {
                 println!(
                     "chushpany [--fullscreen] [--mute] [--server ws://адрес:7714] [--name ИМЯ]\n\
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
-                     --exit-after-match --matches N\n\
+                     --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
@@ -128,35 +130,41 @@ fn parse_args() -> (Config, bool, f32, bool) {
         }
         i += 1;
     }
-    (cfg, mute, speed, fullscreen)
+    (cfg, mute, speed, fullscreen, headless)
 }
 
 fn main() {
-    let (cfg, mute, speed, fullscreen) = parse_args();
+    let (cfg, mute, speed, fullscreen, headless) = parse_args();
     let autoplay = cfg.autoplay;
     let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .set(ImagePlugin::default_nearest())
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Чушпаны".into(),
-                    resolution: WindowResolution::new(1280, 720),
-                    // в браузере: canvas на всю страницу, стрелки и пробел не листают её
-                    fit_canvas_to_parent: true,
-                    prevent_default_event_handling: true,
-                    present_mode: PresentMode::AutoVsync,
-                    mode: if fullscreen {
-                        bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
-                    } else {
-                        bevy::window::WindowMode::Windowed
-                    },
-                    ..default()
-                }),
+    let plugins = DefaultPlugins
+        .set(ImagePlugin::default_nearest())
+        .set(WindowPlugin {
+            // без окна приложение само не закрывается: выходит по AppExit (--exit-after-match)
+            exit_condition: if headless { bevy::window::ExitCondition::DontExit } else { bevy::window::ExitCondition::OnAllClosed },
+            primary_window: (!headless).then(|| Window {
+                title: "Чушпаны".into(),
+                resolution: WindowResolution::new(1280, 720),
+                // в браузере: canvas на всю страницу, стрелки и пробел не листают её
+                fit_canvas_to_parent: true,
+                prevent_default_event_handling: true,
+                present_mode: PresentMode::AutoVsync,
+                mode: if fullscreen {
+                    bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+                } else {
+                    bevy::window::WindowMode::Windowed
+                },
                 ..default()
             }),
-    )
-    .insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
+            ..default()
+        });
+    if headless {
+        // ни окна, ни vsync: такты крутятся сколько успевает машина (шаг времени автоигры и так фиксирован)
+        app.add_plugins(plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO)));
+    } else {
+        app.add_plugins(plugins);
+    }
+    app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
     .add_plugins((
         common::CommonPlugin,
@@ -180,10 +188,14 @@ fn main() {
     }
     if cfg.screenshots.is_some() {
         app.add_systems(Update, screenshots);
+        if headless {
+            app.add_systems(PostStartup, offscreen_camera);
+        }
     }
     app.run();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn screenshots(
     mut commands: Commands,
     cfg: Res<Config>,
@@ -192,6 +204,7 @@ fn screenshots(
     game: Res<State<Game>>,
     mut acc: Local<f32>,
     mut n: Local<u32>,
+    off: Option<Res<Offscreen>>,
 ) {
     let Some(dir) = &cfg.screenshots else { return };
     *acc += time.delta_secs();
@@ -202,5 +215,24 @@ fn screenshots(
     *n += 1;
     let _ = std::fs::create_dir_all(dir);
     let path = format!("{}/{:04}_{:?}_{:?}.png", dir, *n, state.get(), game.get());
-    commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+    let shot = off.map_or_else(Screenshot::primary_window, |o| Screenshot::image(o.0.clone()));
+    commands.spawn(shot).observe(save_to_disk(path));
+}
+
+/// Без окна снимки берутся с картинки, в которую рисует камера: окно на macOS чернеет, если его перекрыть.
+#[derive(Resource)]
+struct Offscreen(Handle<Image>);
+
+fn offscreen_camera(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut cams: Query<(Entity, &mut Projection), With<Camera2d>>) {
+    let img = Image::new_target_texture(1280, 720, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
+    let h = images.add(img);
+    for (e, mut p) in &mut cams {
+        commands.entity(e).insert((bevy::camera::RenderTarget::Image(h.clone().into()), IsDefaultUiCamera));
+        // как pixel_perfect при окне 1280×720: 1 пиксель игры = 4 пикселя картинки
+        if let Projection::Orthographic(o) = &mut *p {
+            o.scaling_mode = bevy::camera::ScalingMode::WindowSize;
+            o.scale = 0.25;
+        }
+    }
+    commands.insert_resource(Offscreen(h));
 }
