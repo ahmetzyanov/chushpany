@@ -1,12 +1,12 @@
 //! Подвал — лобби-локация. Пока все собираются: мяч и ворота из ящиков, толкотня, матрас-батут,
-//! зеркало (шапки и зверьки), холодильник с «Бодрячком», выключатель света, доска объявлений
+//! зеркало-гардероб (чушпаны и шапки), холодильник с «Бодрячком», выключатель света, доска объявлений
 //! с настройками ночи. Ночь начинается, когда все встанут у двери во двор.
 //!
 //! Всё состояние подвала — ресурс `LobbySim`, шаг `LobbySim::step` — чистая функция от нажатий:
 //! у всех игроков по сети подвал считается одинаково, новичку его отдают снимком (`encode`).
 use bevy::prelude::*;
 
-use crate::art::{Art, CHARACTERS, HATS};
+use crate::art::{Art, CHARACTERS, HAT_ROOM, HATS, hat_offset, hat_rect};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
@@ -165,6 +165,17 @@ impl LobbySim {
         self.go = false;
     }
 
+    /// Гардероб: игрок `slot` выбрал чушпана и шапку. Вернёт, где он стоит, если вид сменился.
+    pub fn look(&mut self, slot: u8, character: u8, hat: u8) -> Option<Vec2> {
+        let p = self.players.iter_mut().find(|p| p.slot == slot)?;
+        let look = (character.min(CHARACTERS.len() as u8 - 1), hat.min(HATS.len() as u8 - 1));
+        if (p.character, p.hat) == look {
+            return None;
+        }
+        (p.character, p.hat) = look;
+        Some(p.pos)
+    }
+
     pub fn at_door(p: &LPlayer) -> bool {
         p.pos.cmpge(DOOR_MIN).all() && p.pos.cmple(DOOR_MAX).all()
     }
@@ -208,20 +219,12 @@ impl LobbySim {
                 p.hop = 0.45;
                 p.hop_len = 0.45;
             }
-            let ready = p.stun <= 0.0 && p.cd <= 0.0;
-            if it.alt && ready && p.pos.distance(MIRROR) < NEAR {
-                p.character = (p.character + 1) % CHARACTERS.len() as u8;
-                p.cd = 0.25;
-                fx.push(Fx::Mirror(p.pos));
-            }
-            if !(it.action && ready) {
+            if !(it.action && p.stun <= 0.0 && p.cd <= 0.0) {
                 continue;
             }
             let pos = p.pos;
-            if pos.distance(MIRROR) < NEAR {
-                p.hat = (p.hat + 1) % HATS.len() as u8;
-                p.cd = 0.25;
-                fx.push(Fx::Mirror(pos));
+            if pos.distance(MIRROR) < NEAR || pos.distance(BOARD) < NEAR {
+                // гардероб и доска объявлений открываются у самого игрока
             } else if pos.distance(FRIDGE) < NEAR {
                 p.boost = 6.0;
                 p.cd = 0.5;
@@ -230,8 +233,6 @@ impl LobbySim {
                 self.dark = !self.dark;
                 self.players[i].cd = 0.4;
                 fx.push(Fx::Switch);
-            } else if pos.distance(BOARD) < NEAR {
-                // доска открывается у самого игрока (настройки ночи)
             } else if Self::on_mattress(p) {
                 p.hop = 1.1;
                 p.hop_len = 1.1;
@@ -264,7 +265,7 @@ impl LobbySim {
                 }
             }
         }
-        // толкотня: зверьки не проходят друг сквозь друга
+        // толкотня: чушпаны не проходят друг сквозь друга
         let mut circles: Vec<(Vec2, f32)> = self.players.iter().map(|p| (p.pos, 5.0)).collect();
         separate(&mut circles);
         for (p, c) in self.players.iter_mut().zip(circles) {
@@ -289,7 +290,7 @@ impl LobbySim {
     }
 
     fn step_ball(&mut self, dt: f32, fx: &mut Vec<Fx>) {
-        // ведение: зверёк, налетевший на мяч, толкает его
+        // ведение: чушпан, налетевший на мяч, толкает его
         for p in &self.players {
             if p.hop > 0.3 {
                 continue;
@@ -398,9 +399,13 @@ impl Plugin for LobbyPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LobbyFx>()
             .init_resource::<BoardUi>()
+            .init_resource::<WardrobeUi>()
             .init_resource::<Toast>()
             .add_systems(OnEnter(AppState::Lobby), enter)
-            .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>| b.open = false)
+            .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>, mut w: ResMut<WardrobeUi>| {
+                b.open = false;
+                w.open = false;
+            })
             // после ночи все снова у лестницы (у всех в один такт)
             .add_systems(OnExit(AppState::Podium), |sim: Option<ResMut<LobbySim>>| {
                 if let Some(mut s) = sim {
@@ -410,7 +415,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, hud, copy_link, board).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, reflection, hud, copy_link, board, wardrobe).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -495,8 +500,13 @@ fn step(
 ) {
     let inputs = &tick.inputs;
     fx.0 = sim.step(|slot| inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default(), time.delta_secs());
-    for (_, c) in &tick.cmds {
+    for (s, c) in &tick.cmds {
         match *c {
+            Cmd::Look { character, hat } => {
+                if let Some(at) = sim.look(*s, character, hat) {
+                    fx.0.push(Fx::Mirror(at));
+                }
+            }
             Cmd::Night { bots, difficulty, rounds, repeats } => {
                 sim.night = Night { bots: bots.min(MAX_BOTS), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9) };
             }
@@ -646,7 +656,7 @@ fn visuals(
     mut sfx: MessageWriter<Sfx>,
 ) {
     let scope = DespawnOnExit(AppState::Lobby);
-    // зверьки: новые — создать, переодевшиеся — пересоздать, ушедшие — убрать
+    // чушпаны: новые — создать, переодевшиеся — пересоздать, ушедшие — убрать
     for (e, a, _, _) in &avatars {
         let idx = sim.players.iter().position(|p| p.slot == a.slot);
         let same = idx.map(|i| (sim.players[i].character, sim.players[i].hat) == a.look && i == a.color).unwrap_or(false);
@@ -749,6 +759,31 @@ fn visuals(
     }
 }
 
+/// Отражение в зеркале на стене: свой чушпан, пока стоишь рядом. Без подписи понятно, что тут переодеваются.
+#[derive(Component, Clone)]
+struct Reflection((u8, u8, bool));
+
+fn reflection(mut commands: Commands, art: Res<Art>, sim: Res<LobbySim>, net: Res<Net>, shown: Query<(Entity, &Reflection)>) {
+    // в зеркале смотрит в другую сторону
+    let want = sim.player(net.slot).filter(|p| p.pos.distance(MIRROR) < NEAR).map(|p| (p.character, p.hat, !p.face_left));
+    if shown.iter().next().map(|(_, r)| r.0) == want {
+        return;
+    }
+    for (e, _) in &shown {
+        commands.entity(e).despawn();
+    }
+    let Some((c, h, left)) = want else { return };
+    let (c, h) = (c as usize, h as usize);
+    let tint = Color::srgba(1.0, 1.0, 1.0, 0.6);
+    // ноги у низа стекла, между стеклом и бликом
+    commands.spawn((Reflection((c as u8, h as u8, left)), Transform::from_xyz(MIRROR.x, 55.0, 0.415), Visibility::default(), DespawnOnExit(AppState::Lobby))).with_children(|p| {
+        p.spawn((Sprite { image: art.chars[c].clone(), color: tint, flip_x: left, ..default() }, Transform::from_xyz(0.0, 8.0, 0.0)));
+        if let Some(img) = &art.hats[h] {
+            p.spawn((Sprite { image: img.clone(), color: tint, flip_x: left, ..default() }, Transform::from_translation(hat_offset(c, h, left).extend(0.001))));
+        }
+    });
+}
+
 #[derive(Resource, Clone)]
 pub struct LobbyArt {
     ball: Handle<Image>,
@@ -787,6 +822,13 @@ struct HudScore;
 struct HudToast;
 #[derive(Component, Clone)]
 struct HudHead;
+/// Подсказка над своим чушпаном: клавиша и что будет у того, рядом с чем стоишь.
+#[derive(Component, Clone)]
+struct HudHint;
+#[derive(Component, Clone)]
+struct HintKey;
+#[derive(Component, Clone)]
+struct HintText;
 /// Кнопка «Скопировать ссылку» (в браузере): ссылка-приглашение в этот подвал.
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
@@ -828,6 +870,41 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
             p.spawn((hud_text("", SMALL, HUD_ACCENT), HudToast));
             p.spawn((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
         });
+    // под ногами на тёмной плашке: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
+    commands.spawn((
+        Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)), ..hbox(6.0) },
+        BackgroundColor(Color::srgba(0.12, 0.10, 0.13, 0.8)),
+        Visibility::Hidden,
+        GlobalZIndex(5),
+        HudHint,
+        scope,
+    ))
+    .with_children(|p| {
+        keycap_with(p, "", HintKey);
+        p.spawn((hud_text("", SMALL, HUD_TEXT), HintText));
+    });
+}
+
+/// Что будет по «действию» там, где стоит игрок (в том же порядке, что в `LobbySim::step`). Нечего — None.
+fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<&'static str> {
+    let at = |q: Vec2| p.pos.distance(q) < NEAR;
+    Some(if at(MIRROR) {
+        "переодеться"
+    } else if at(BOARD) {
+        "настроить ночь"
+    } else if at(FRIDGE) {
+        "бегать быстрее"
+    } else if at(SWITCH) {
+        if sim.dark { "включить свет" } else { "выключить свет" }
+    } else if LobbySim::on_mattress(p) {
+        "прыгнуть выше"
+    } else if p.pos.distance(sim.ball) < 14.0 {
+        "пнуть мяч"
+    } else if sim.players.iter().any(|o| o.slot != p.slot && o.hop <= 0.3 && o.pos.distance(p.pos) < 18.0) {
+        "толкнуть"
+    } else {
+        return None;
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -839,8 +916,10 @@ fn hud(
     time: Res<Time>,
     mut toast: ResMut<Toast>,
     heads: Query<(), With<HudHead>>,
-    mut texts: Query<(&mut Text, Option<&HudPrompt>, Option<&HudPlayers>, Option<&HudScore>, Option<&HudToast>), Without<NameTag>>,
+    mut texts: Query<(&mut Text, Option<&HudPrompt>, Option<&HudPlayers>, Option<&HudScore>, Option<&HudToast>, Option<&HintKey>, Option<&HintText>), Without<NameTag>>,
     mut tags: Query<(Entity, &NameTag, &mut Node, &mut Text)>,
+    mut hint_box: Query<(&mut Node, &mut Visibility, &bevy::ui::ComputedNode), (With<HudHint>, Without<NameTag>)>,
+    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
     cams: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     ui_scale: Res<UiScale>,
 ) {
@@ -850,12 +929,15 @@ fn hud(
     toast.1 -= time.delta_secs();
     let me = sim.player(net.slot);
     let act = settings.name(Bind::Action);
+    let windows = board.open || wardrobe.open;
+    let hint = me.filter(|p| !sim.go && !windows && p.stun <= 0.0).and_then(|p| action_hint(&sim, p));
     let prompt = match me {
         None => String::new(),
         Some(p) => {
-            let at = |q: Vec2| p.pos.distance(q) < NEAR;
             let waiting = sim.players.iter().filter(|p| LobbySim::at_door(p)).count();
-            if sim.go {
+            if windows {
+                String::new()
+            } else if sim.go {
                 "Выходим во двор…".to_string()
             } else if LobbySim::at_door(p) {
                 if waiting == sim.players.len() {
@@ -863,18 +945,9 @@ fn hud(
                 } else {
                     format!("Ждём у двери остальных: {waiting} из {}", sim.players.len())
                 }
-            } else if at(BOARD) {
-                format!("{act} — доска объявлений: настройки ночи")
-            } else if at(MIRROR) {
-                format!("{act} — сменить шапку · {} — сменить чушпана", settings.name(Bind::Alt))
-            } else if at(FRIDGE) {
-                format!("{act} — взять «Бодрячок» (быстрее бегать)")
-            } else if at(SWITCH) {
-                format!("{act} — {} свет", if sim.dark { "включить" } else { "выключить" })
-            } else if LobbySim::on_mattress(p) {
-                format!("{act} — прыгнуть повыше")
-            } else if p.pos.distance(sim.ball) < 14.0 {
-                format!("{act} — пнуть мяч")
+            } else if hint.is_some() {
+                // что можно сделать — подсказка над головой
+                String::new()
             } else {
                 format!("{} — бегать · {act} — толкнуть · у двери во двор все вместе — начать ночь", settings.ctl(crate::settings::Ctl::Move))
             }
@@ -894,8 +967,12 @@ fn hud(
         list.push_str(&format!("+ {bots} {}", plural(bots, "бот", "бота", "ботов")));
     }
     let list = list.trim_end().to_string();
-    for (mut t, pr, pl, sc, to) in &mut texts {
-        let s = if pr.is_some() {
+    for (mut t, pr, pl, sc, to, hk, ht) in &mut texts {
+        let s = if hk.is_some() {
+            act.to_string()
+        } else if ht.is_some() {
+            hint.unwrap_or_default().to_string()
+        } else if pr.is_some() {
             prompt.clone()
         } else if pl.is_some() {
             list.clone()
@@ -912,6 +989,23 @@ fn hud(
     }
     // имена над головами: мировая точка → пиксели интерфейса
     let Ok((cam, cgt)) = cams.single() else { return };
+    let k = ui_scale.0.max(0.01);
+    for (mut node, mut vis, computed) in &mut hint_box {
+        let Some(p) = me.filter(|_| hint.is_some()) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        *vis = Visibility::Inherited;
+        let size = computed.size() * computed.inverse_scale_factor();
+        let screen_h = cam.logical_viewport_size().map_or(720.0, |s| s.y) / k;
+        // под кольцом у ног (без прыжка, чтобы не скакала); у нижнего края экрана — над именем
+        let below = cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y - 3.0, 0.0)).ok().map(|v| (v, v.y / k + 2.0));
+        let above = || cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0)).ok().map(|v| (v, v.y / k - size.y - 2.0));
+        if let Some((v, top)) = below.filter(|(_, top)| top + size.y < screen_h - 2.0).or_else(above) {
+            node.left = Val::Px(v.x / k - size.x / 2.0);
+            node.top = Val::Px(top);
+        }
+    }
     for (e, tag, _, _) in &tags {
         if sim.player(tag.0).is_none() {
             commands.entity(e).despawn();
@@ -934,7 +1028,6 @@ fn hud(
         }
         let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
         if let Ok(v) = cam.world_to_viewport(cgt, world) {
-            let k = ui_scale.0.max(0.01);
             // ponytail: ширина имени на глаз (буква Unifont — полкегля), центровать точнее незачем
             let w = p.name.chars().count() as f32 * SMALL / 2.0;
             node.left = Val::Px(v.x / k - w / 2.0);
@@ -987,17 +1080,21 @@ fn board(
     mut sel: ResMut<Sel>,
     mut out: ResMut<Outbox>,
     mut lobby: ResMut<LobbySettings>,
+    mut settings: Option<ResMut<Settings>>,
     roots: Query<Entity, With<BoardRoot>>,
     mut texts: Query<(&mut Text, Option<&BoardValue>, Option<&BoardNote>)>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     let host = sim.host() == Some(net.slot);
     let me = sim.player(net.slot);
-    // свой вид запоминаем: в следующий раз придёшь таким же
+    // свой вид запоминаем: в следующий раз придёшь таким же (и после перезапуска — в настройках)
     if let Some(p) = me {
         if (lobby.character, lobby.hat) != (p.character as usize, p.hat as usize) {
             lobby.character = p.character as usize;
             lobby.hat = p.hat as usize;
+            if let Some(s) = settings.as_mut() {
+                s.look = crate::art::look_key(lobby.character, lobby.hat);
+            }
         }
     }
     // доска одиночного подвала запоминается; сетевая начинается без ботов и одиночную не трогает
@@ -1099,6 +1196,206 @@ fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
     });
 }
 
+// ================================================================= гардероб
+
+/// Ряды гардероба (чушпаны, шапки) — с 300, чтобы не путаться с доской и меню паузы.
+const W0: usize = 300;
+/// Масштаб спрайта в зеркале и в клетках.
+const BIG: f32 = 8.0;
+const SMALL_K: f32 = 3.0;
+/// Прыжок при смене чушпана — как `Anim::Win`, кадр 0,13 с.
+const HOP: [f32; 10] = [0., 3., 5., 6., 6., 5., 3., 0., 0., 0.];
+const GLASS: Color = Color::srgb(0.55, 0.72, 0.80);
+const ROW_BG: Color = Color::srgb(0.965, 0.89, 0.68);
+
+/// Окно гардероба у зеркала (у каждого своё).
+#[derive(Resource, Default, Clone)]
+pub struct WardrobeUi {
+    pub open: bool,
+    /// Свой выбор: в окне виден сразу, в подвал идёт командой `Cmd::Look`.
+    draft: (u8, u8),
+    left: bool,
+    /// Сколько идёт прыжок после смены чушпана (< 0 — стоит).
+    hop: f32,
+    /// Что нарисовано: ряд, выбор, поворот, чужие чушпаны с номером цвета. Другое — окно собирается заново.
+    shown: Option<(usize, (u8, u8), bool, Vec<(u8, usize)>)>,
+}
+
+#[derive(Component, Clone)]
+struct WardrobeRoot;
+/// Бумага окна: клик мимо неё закрывает гардероб.
+#[derive(Component, Clone)]
+#[require(bevy::ui::RelativeCursorPosition)]
+struct WardrobePanel;
+/// Чушпан в зеркале: подпрыгивает и дышит.
+#[derive(Component, Clone)]
+struct WardrobeFigure;
+
+#[allow(clippy::too_many_arguments)]
+fn wardrobe(
+    mut commands: Commands,
+    (input, paused, board): (Res<crate::flow::MenuInput>, Res<crate::flow::Paused>, Res<BoardUi>),
+    (mouse, touches): (Res<ButtonInput<MouseButton>>, Res<Touches>),
+    (art, time, sim, net, settings): (Res<Art>, Res<Time>, Res<LobbySim>, Res<Net>, Res<Settings>),
+    mut ui: ResMut<WardrobeUi>,
+    mut sel: ResMut<Sel>,
+    mut out: ResMut<Outbox>,
+    roots: Query<Entity, With<WardrobeRoot>>,
+    panels: Query<&bevy::ui::RelativeCursorPosition, With<WardrobePanel>>,
+    mut figure: Query<&mut Node, With<WardrobeFigure>>,
+    mut sfx: MessageWriter<Sfx>,
+) {
+    let Some(me) = sim.player(net.slot) else { return };
+    if !ui.open {
+        let near = me.pos.distance(MIRROR) < NEAR && me.stun <= 0.0;
+        if !(near && input.confirm && !paused.0 && !board.open) {
+            return;
+        }
+        *ui = WardrobeUi { open: true, draft: (me.character, me.hat), left: me.face_left, hop: -1.0, shown: None };
+        sel.0 = W0;
+        sfx.write(Sfx::Click);
+    } else {
+        let click = mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed();
+        if input.confirm || input.back || (click && !panels.iter().any(|r| r.cursor_over())) {
+            ui.open = false;
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+            return;
+        }
+        if !(W0..W0 + 2).contains(&sel.0) {
+            sel.0 = W0;
+        }
+        if input.up || input.down {
+            sel.0 = if sel.0 == W0 { W0 + 1 } else { W0 };
+            sfx.write(Sfx::Click);
+        }
+        let chars = sel.0 == W0;
+        let (n, cur) = if chars { (CHARACTERS.len(), ui.draft.0) } else { (HATS.len(), ui.draft.1) };
+        let d = input.right as i32 - input.left as i32;
+        let to = match input.pick {
+            Some(i) => Some(i.min(n - 1) as u8),
+            None if d != 0 => Some((cur as i32 + d).rem_euclid(n as i32) as u8),
+            None => None,
+        };
+        if let Some(to) = to.filter(|&t| t != cur) {
+            if chars {
+                // поворачивается туда, куда листаешь
+                ui.left = if d != 0 { d < 0 } else { to < cur };
+                ui.draft.0 = to;
+                ui.hop = 0.0;
+            } else {
+                ui.draft.1 = to;
+            }
+            // звук и искры — когда подвал применит команду (`Fx::Mirror`)
+            out.0.push(Cmd::Look { character: ui.draft.0, hat: ui.draft.1 });
+        }
+    }
+    // чушпан в зеркале: прыжок после смены, иначе дышит, как `Anim::Idle`
+    if ui.hop >= 0.0 {
+        ui.hop += time.delta_secs();
+        if ui.hop >= 1.3 {
+            ui.hop = -1.0;
+        }
+    }
+    let up = if ui.hop >= 0.0 { HOP[(ui.hop / 0.13) as usize % 10] } else if (time.elapsed_secs() / 0.13) as u32 % 8 < 4 { 0.0 } else { -1.0 };
+    for mut n in &mut figure {
+        n.top = Val::Px(-up * BIG);
+    }
+    let others: Vec<(u8, usize)> = sim.players.iter().enumerate().filter(|(_, p)| p.slot != net.slot).map(|(i, p)| (p.character, i)).collect();
+    let key = (sel.0, ui.draft, ui.left, others);
+    if ui.shown.as_ref() == Some(&key) {
+        return;
+    }
+    // ponytail: окно (~60 узлов) собирается заново на каждый шаг — дёшево и без рассинхрона рамок
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    let (row, c, h, left) = (sel.0 - W0, ui.draft.0 as usize, ui.draft.1 as usize, ui.left);
+    let mine = sim.players.iter().position(|p| p.slot == net.slot).unwrap_or(0);
+    let others = &key.3;
+    let act = settings.name(Bind::Action).to_string();
+    commands.spawn((root_center(), WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
+        p.spawn((panel(760.0), WardrobePanel)).with_children(|p| {
+            tape(p);
+            p.spawn(hbox(24.0)).with_children(|p| {
+                // зеркало, под ним кто это: размеры постоянные, имя и выбор ничего не двигают
+                p.spawn(Node { width: Val::Px(200.0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
+                    p.spawn((
+                        Node { width: Val::Px(176.0), height: Val::Px(232.0), border: UiRect::all(Val::Px(6.0)), padding: UiRect::bottom(Val::Px(8.0)), justify_content: JustifyContent::Center, align_items: AlignItems::FlexEnd, ..default() },
+                        BackgroundColor(GLASS),
+                        BorderColor::all(INK),
+                    ))
+                    .with_children(|p| {
+                        p.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(12.0), top: Val::Px(14.0), width: Val::Px(8.0), height: Val::Px(60.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.35))));
+                        look_node(p, &art, (c, h), BIG, HAT_ROOM, left, Some(palette::player_color(mine)), WardrobeFigure);
+                    });
+                    p.spawn((text_center(CHARACTERS[c].name, 32.0, INK), Node { height: Val::Px(34.0), ..default() }));
+                    p.spawn(text_center(CHARACTERS[c].kind, SMALL, INK_SOFT));
+                });
+                // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
+                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
+                    wardrobe_row(p, 0, row == 0, (6, Vec2::new(60.0, 60.0)), CHARACTERS.len(), c, |p, i| {
+                        look_node(p, &art, (i, 0), SMALL_K, 0, false, None, ());
+                        // чужой чушпан: квадратик цвета того игрока
+                        for (k, &(_, j)) in others.iter().filter(|o| o.0 as usize == i).enumerate() {
+                            p.spawn((
+                                Node { position_type: PositionType::Absolute, top: Val::Px(1.0), right: Val::Px(1.0 + k as f32 * 10.0), width: Val::Px(12.0), height: Val::Px(12.0), border: UiRect::all(Val::Px(2.0)), ..default() },
+                                BackgroundColor(palette::player_color(j)),
+                                BorderColor::all(INK),
+                            ));
+                        }
+                    });
+                    wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM, false, None, ()));
+                });
+            });
+            hints(p, &[("← →".into(), "листать"), ("↑ ↓".into(), "ряд"), (act, "готово")]);
+        });
+    });
+    ui.shown = Some(key);
+}
+
+/// Ряд гардероба: ◀ сетка клеток ▶. Выбранная клетка в красной рамке; размеры от выбора не зависят.
+fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, cell): (u16, Vec2), n: usize, chosen: usize, mut fill: impl FnMut(&mut ChildSpawnerCommands, usize)) {
+    let id = W0 + row;
+    let ink = if active { INK } else { INK_SOFT };
+    p.spawn((Node { padding: UiRect::all(Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(if active { ROW_BG } else { Color::NONE }), BorderColor::all(if active { INK } else { Color::NONE })))
+        .with_children(|p| {
+            p.spawn((text_center("◀", 32.0, ink), Hot(id, Act::Left), Node { width: Val::Px(32.0), ..default() }));
+            p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::px(cols, cell.x), row_gap: Val::Px(4.0), column_gap: Val::Px(4.0), ..default() }).with_children(|p| {
+                for i in 0..n {
+                    let on = i == chosen;
+                    p.spawn((
+                        Node { width: Val::Px(cell.x), height: Val::Px(cell.y), border: UiRect::all(Val::Px(3.0)), justify_content: JustifyContent::Center, align_items: AlignItems::FlexEnd, ..default() },
+                        BackgroundColor(if on { KEY } else { Color::NONE }),
+                        BorderColor::all(if on { STAMP } else { Color::NONE }),
+                        Hot(id, Act::Pick(i)),
+                    ))
+                    .with_children(|p| fill(p, i));
+                }
+            });
+            p.spawn((text_center("▶", 32.0, ink), Hot(id, Act::Right), Node { width: Val::Px(32.0), ..default() }));
+        });
+}
+
+/// Чушпан в шапке из картинок интерфейса: спрайт ×`k`, сверху запас `room` пикселей под шапку, ноги внизу.
+#[allow(clippy::too_many_arguments)]
+fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize), k: f32, room: i32, left: bool, ring: Option<Color>, extra: impl Bundle) {
+    let top = room as f32;
+    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x * k), top: Val::Px(y * k), width: Val::Px(w * k), height: Val::Px(h * k), ..default() };
+    // кольцо (12×3) по центру ног торчит на 1,5 пикселя ниже
+    let below = if ring.is_some() { 2.0 } else { 0.0 };
+    p.spawn((Node { width: Val::Px(16.0 * k), height: Val::Px((top + 16.0 + below) * k), flex_shrink: 0.0, ..default() }, extra)).with_children(|p| {
+        if let Some(c) = ring {
+            p.spawn((ImageNode::new(art.ring.clone()).with_color(c), at(2.0, top + 14.5, 12.0, 3.0)));
+        }
+        p.spawn((ImageNode { image: art.chars[ch].clone(), flip_x: left, ..default() }, at(0.0, top, 16.0, 16.0)));
+        if let (Some((a, size)), Some(img)) = (hat_rect(ch, hat, left), &art.hats[hat]) {
+            p.spawn((ImageNode { image: img.clone(), flip_x: left, ..default() }, at(a.x as f32, top + a.y as f32, size.x as f32, size.y as f32)));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1127,6 +1424,21 @@ mod tests {
         c.step(input, 1.0 / 60.0);
         assert_eq!(c, a);
         assert!(LobbySim::decode(&a.encode()[1..]).is_none());
+        // гардероб: плохие номера обрезаются, повтор и чужой слот ничего не меняют, снимок помнит вид
+        let at = a.player(3).unwrap().pos;
+        assert_eq!(a.look(3, 200, 200), Some(at));
+        let p = a.player(3).unwrap();
+        assert_eq!((p.character, p.hat), (CHARACTERS.len() as u8 - 1, HATS.len() as u8 - 1));
+        assert_eq!(a.look(3, 200, 200), None);
+        assert_eq!(a.look(9, 1, 1), None);
+        assert_eq!(LobbySim::decode(&a.encode()).unwrap(), a);
+        // у зеркала «действие» больше не переодевает: окно открывается у самого игрока
+        let mut m = LobbySim::new(Night::default());
+        m.join(&joined(1));
+        m.players[0].pos = MIRROR - Vec2::Y * 8.0;
+        let before = (m.players[0].character, m.players[0].hat);
+        m.step(|_| Intent { action: true, alt: true, ..default() }, 1.0 / 60.0);
+        assert_eq!((m.players[0].character, m.players[0].hat), before);
         // все у двери → отсчёт → можно стартовать; ушёл один — не мешает остальным
         let mut d = LobbySim::new(Night::default());
         d.join(&joined(1));
@@ -1169,6 +1481,14 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BoardRoot>();
     r.comp::<BoardValue>();
     r.comp::<BoardNote>();
+    r.comp::<HudHint>();
+    r.comp::<HintKey>();
+    r.comp::<HintText>();
+    r.comp::<Reflection>();
+    r.comp::<WardrobeRoot>();
+    r.comp::<WardrobePanel>();
+    r.comp::<WardrobeFigure>();
+    r.res::<WardrobeUi>();
     r.res::<LobbySim>();
     r.res::<LobbyFx>();
     r.res::<BoardUi>();

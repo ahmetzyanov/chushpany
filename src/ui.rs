@@ -223,6 +223,11 @@ pub fn primary_button(p: &mut ChildSpawnerCommands, label: impl Into<String>, ma
 
 /// Клавиша: светлая крышка, рамка тушью, толстый низ.
 pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
+    keycap_with(p, key, ());
+}
+
+/// Клавиша, у надписи которой своя метка (чтобы менять надпись на лету).
+pub fn keycap_with(p: &mut ChildSpawnerCommands, key: impl Into<String>, label: impl Bundle) {
     p.spawn((
         Node {
             padding: UiRect::axes(Val::Px(6.0), Val::ZERO),
@@ -233,7 +238,7 @@ pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
         BackgroundColor(KEY),
         BorderColor::all(INK),
     ))
-    .with_child(text(key, SMALL, INK));
+    .with_child((text(key, SMALL, INK), label));
 }
 
 /// Строка подсказок на бумаге: «[клавиша] что делает  [клавиша] что делает».

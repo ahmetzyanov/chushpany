@@ -11,7 +11,7 @@ use rand::rngs::StdRng;
 use crate::art::{Art, CHARACTERS, HATS};
 use crate::audio::Sfx;
 use crate::common::*;
-use crate::lobby::{BoardUi, Night};
+use crate::lobby::{BoardUi, Night, WardrobeUi};
 use crate::minigames::{Game, GameInfo, Mode};
 use crate::net::proto::Cmd;
 use crate::net::{LocalInput, Net, Outbox, TickIn};
@@ -239,7 +239,7 @@ fn read_input(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    board: Res<BoardUi>,
+    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
     sui: Res<SettingsUi>,
     paused: Res<Paused>,
     mut local: ResMut<LocalInput>,
@@ -326,7 +326,7 @@ fn read_input(
         }
     }
     // открыто окно поверх игры — чушпан стоит
-    if board.open || sui.open || paused.0 {
+    if board.open || wardrobe.open || sui.open || paused.0 {
         it = Intent::default();
     }
     local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
@@ -499,7 +499,11 @@ fn boot(
     mut net: ResMut<Net>,
     mut rng: ResMut<GameRng>,
 ) {
-    lobby.character = rng.int(0, CHARACTERS.len() as i32) as usize;
+    // вид из гардероба помнится между запусками; впервые — случайный чушпан
+    match crate::art::parse_look(&settings.look) {
+        Some((c, h)) => (lobby.character, lobby.hat) = (c, h),
+        None => lobby.character = rng.int(0, CHARACTERS.len() as i32) as usize,
+    }
     if let Some(b) = cfg.bots {
         lobby.night.bots = b.clamp(0, crate::lobby::MAX_BOTS as usize) as u8;
     }
@@ -1818,7 +1822,7 @@ fn pause_update(
     input: Res<MenuInput>,
     settings: Res<Settings>,
     mut sui: ResMut<SettingsUi>,
-    board: Res<BoardUi>,
+    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
     mstate: Res<MatchState>,
     state: Res<State<AppState>>,
     mut net: ResMut<Net>,
@@ -1830,7 +1834,7 @@ fn pause_update(
     mut game: ResMut<NextState<Game>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
-    if cfg.autoplay || sui.open || board.open {
+    if cfg.autoplay || sui.open || board.open || wardrobe.open {
         return;
     }
     let online = net.online;

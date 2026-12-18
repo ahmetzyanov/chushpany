@@ -127,21 +127,63 @@ pub fn build_art(images: &mut Assets<Image>) -> Art {
     Art { chars, hats, hat_sizes, star, zzz, cap, crate_box, shadow, ring, arrow, banana, bucket, can, mud, check }
 }
 
-/// Позиция центра шапки относительно ног персонажа (ноги = низ спрайта 16×16, центр по x).
-/// `flip` = смотрит влево.
-pub fn hat_offset(char_idx: usize, hat_idx: usize, flip: bool) -> Vec2 {
+/// Вид для настроек: ключи чушпана и шапки через запятую.
+pub fn look_key(character: usize, hat: usize) -> String {
+    format!("{},{}", CHARACTERS[character].key, HATS[hat].key)
+}
+
+/// Вид из настроек; незнакомый ключ (чушпана убрали) — None.
+pub fn parse_look(s: &str) -> Option<(usize, usize)> {
+    let (c, h) = s.split_once(',')?;
+    Some((CHARACTERS.iter().position(|x| x.key == c)?, HATS.iter().position(|x| x.key == h)?))
+}
+
+/// Сколько пикселей шапка может торчать над спрайтом 16×16 (запас в клетках гардероба; проверяет тест).
+pub const HAT_ROOM: i32 = 6;
+
+/// Шапка на спрайте чушпана: левый верхний пиксель (от левого верха 16×16, y вниз, бывает < 0) и размер.
+/// Макушка чушпана `head` минус поля шапки `brim`. `flip` = смотрит влево. Без шапки — None.
+pub fn hat_rect(char_idx: usize, hat_idx: usize, flip: bool) -> Option<(IVec2, IVec2)> {
     let ch = &CHARACTERS[char_idx];
     let hat = &HATS[hat_idx];
     if hat.grid.is_empty() {
-        return Vec2::ZERO;
+        return None;
     }
-    let w = hat.grid.iter().map(|r| r.len()).max().unwrap_or(0) as f32;
-    let h = hat.grid.len() as f32;
-    let hx = if flip { 15 - ch.head.0 } else { ch.head.0 } as f32;
-    let ox = hx - (w / 2.0).floor();
-    let top = (ch.head.1 - hat.brim) as f32;
+    let w = hat.grid.iter().map(|r| r.len()).max().unwrap_or(0) as i32;
+    let hx = if flip { 15 - ch.head.0 } else { ch.head.0 };
+    Some((IVec2::new(hx - w / 2, ch.head.1 - hat.brim), IVec2::new(w, hat.grid.len() as i32)))
+}
+
+/// Позиция центра шапки относительно ног персонажа (ноги = низ спрайта 16×16, центр по x).
+/// `flip` = смотрит влево.
+pub fn hat_offset(char_idx: usize, hat_idx: usize, flip: bool) -> Vec2 {
+    let Some((at, size)) = hat_rect(char_idx, hat_idx, flip) else { return Vec2::ZERO };
+    let (at, size) = (at.as_vec2(), size.as_vec2());
     // пиксельные координаты (0,0) = левый верх спрайта; спрайт 16×16, ноги в (8,16)
-    let cx = ox + w / 2.0 - 8.0;
-    let cy = 16.0 - (top + h / 2.0);
-    Vec2::new(cx, cy)
+    Vec2::new(at.x + size.x / 2.0 - 8.0, 16.0 - (at.y + size.y / 2.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chushpans_stand_and_hats_fit() {
+        for c in CHARACTERS {
+            assert!(c.grid.len() == 16 && c.grid.iter().all(|r| r.chars().count() == 16), "{}: сетка не 16×16", c.key);
+            // ноги = низ спрайта: тень, кольцо и круг тела стоят там
+            assert!(c.grid[15].chars().any(|ch| ch != '.'), "{} висит над землёй", c.key);
+        }
+        for (ci, c) in CHARACTERS.iter().enumerate() {
+            for (hi, h) in HATS.iter().enumerate() {
+                if let Some((at, _)) = hat_rect(ci, hi, false) {
+                    assert!(at.y >= -HAT_ROOM, "{} в шапке {} не влезает в клетку гардероба", c.key, h.key);
+                }
+            }
+        }
+        assert_eq!(parse_look(&look_key(11, 7)), Some((11, 7)));
+        assert_eq!(parse_look("enot,nope"), None);
+        // формула та же, что была: кепка на Шныре
+        assert_eq!(hat_offset(0, 3, false), Vec2::new(0.0, 14.0));
+    }
 }

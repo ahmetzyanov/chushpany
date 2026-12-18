@@ -100,11 +100,13 @@ pub struct Settings {
     pub name: String,
     /// Случайный id этого игрока: сервер по нему пускает только в один подвал.
     pub id: String,
+    /// Вид из гардероба: ключи чушпана и шапки («enot,ush»), не номера — порядок в `art_data` может смениться.
+    pub look: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new() }
+        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), look: String::new() }
     }
 }
 
@@ -135,7 +137,7 @@ impl Settings {
     }
 
     fn to_text(&self) -> String {
-        let mut s = format!("volume={}\nmusic={}\nsfx={}\nfps={}\nping={}\nname={}\nid={}\n", self.volume, self.music, self.sfx, self.show_fps as u8, self.show_ping as u8, self.name, self.id);
+        let mut s = format!("volume={}\nmusic={}\nsfx={}\nfps={}\nping={}\nname={}\nid={}\nlook={}\n", self.volume, self.music, self.sfx, self.show_fps as u8, self.show_ping as u8, self.name, self.id, self.look);
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(|k| format!("{k:?}")).unwrap_or_default()).collect();
             s.push_str(&format!("{}={}\n", b.key(), ks.join(",")));
@@ -156,6 +158,7 @@ impl Settings {
                 "ping" => s.show_ping = v == "1",
                 "name" => s.name = v.chars().take(12).collect(),
                 "id" if v.bytes().all(|b| b.is_ascii_hexdigit()) => s.id = v.to_string(),
+                "look" => s.look = v.to_string(),
                 _ => {
                     if let Some(b) = Bind::ALL.iter().find(|b| b.key() == k) {
                         let mut slots = v.split(',');
@@ -546,7 +549,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), ..default() };
+        let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), look: "krysa,pom".into(), ..default() };
         s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(s.ctl(Ctl::Move), "WASD");

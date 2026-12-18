@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Гардероб в подвале — спека</title>
+<meta name="claude:search" content="Спека гардероба в лобби пиксельной пати-игры: окно у зеркала, где листаются чушпаны и шапки, кликабельный прототип на настоящих спрайтах, таблица примерки всех шапок на всех персонажей, проверка хитбоксов, сетевая команда смены вида и сохранение выбора.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap">
+<style>
+@font-face{font-family:Uni;src:url(../assets/fonts/unifont.otf)}
+:root{color-scheme:dark;--sky:#2f2c55;--deep:#1e1a22;--dusk:#4a3a68;--plum:#86557a;--paper:#fff1c4;--line:#e3cf9c;--ink:#1e1a22;--soft:#75665c;--lamp:#ffd66b;--stamp:#c83c32;--coral:#ff6f59;--cream:#fff1c4;--hud:#c4b8cc;--key:#fbf7ee;--tape:#d8c89a;--sky2:#9fd3e6}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--deep);color:var(--cream);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(40px,7vw,64px);color:var(--lamp);text-shadow:3px 3px 0 var(--coral)}
+h2{font-size:clamp(26px,3.6vw,38px);color:var(--lamp);margin-bottom:14px}
+h3{font-size:19px;margin:18px 0 6px}
+p{margin:.4em 0}
+a{color:var(--lamp)}
+code{font-size:.88em;background:#ffffff14;padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+ul,ol{padding-left:1.2em;margin:.4em 0}
+li{margin:.25em 0}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+header{background:linear-gradient(var(--sky),var(--dusk) 70%,var(--plum))}
+.lead{font-size:clamp(18px,2.2vw,22px);max-width:880px;margin-top:14px}
+.lead b{color:var(--lamp)}
+.note{color:var(--hud);font-size:14px}
+nav{position:sticky;top:0;z-index:5;background:var(--deep);border-bottom:2px solid #ffffff1a}
+nav .scroll{display:flex;gap:6px;padding:10px max(5vw,16px);overflow-x:auto}
+nav a{flex:none;text-decoration:none;color:var(--cream);padding:8px 12px;border-radius:4px;font-size:15px}
+nav a:hover,nav a:focus-visible{background:#ffffff1a;outline:none}
+section:nth-of-type(even){background:#26222f}
+.verdict{display:inline-block;background:var(--lamp);color:var(--ink);font-weight:800;padding:4px 12px;border-radius:4px;font-size:20px;margin-bottom:10px}
+.dec{counter-reset:d;list-style:none;padding:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.dec li{counter-increment:d;background:#ffffff0d;border-left:4px solid var(--lamp);padding:10px 14px 10px 44px;position:relative;margin:0;border-radius:0 4px 4px 0}
+.dec li::before{content:counter(d);position:absolute;left:12px;top:8px;font-weight:800;font-size:22px;color:var(--lamp)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #ffffff1f;vertical-align:top}
+th{color:var(--hud);font-weight:500;font-size:13px;text-transform:uppercase;letter-spacing:.04em}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.scrollx{overflow-x:auto}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(16px,3vw,40px)}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
+canvas{image-rendering:pixelated;image-rendering:crisp-edges}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:3px;background:#ffffff1a;color:var(--hud);vertical-align:2px}
+.tag.y{background:var(--lamp);color:var(--ink)}
+.tag.r{background:var(--coral);color:var(--ink)}
+/* ---------- полоса «как сейчас» */
+.cycle{display:flex;align-items:flex-end;gap:2px;flex-wrap:wrap;margin:10px 0}
+.cycle .arr{color:var(--hud);font-size:18px;padding:0 2px 14px}
+/* ---------- хитбоксы */
+.hb{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin-top:14px}
+.hb figure{margin:0;background:#ffffff0a;border-radius:4px;padding:8px 6px;text-align:center}
+.hb figcaption{font-size:14px;line-height:1.3}
+.hb figcaption small{display:block;color:var(--hud);font-size:12px}
+.hb figcaption .warn{color:var(--coral)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--hud);margin-top:10px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:-2px;margin-right:6px}
+/* ---------- прототип */
+.stage{position:relative;width:100%;max-width:1100px;aspect-ratio:16/9;margin:16px auto 6px;background:#000;outline:none;border-radius:4px;overflow:hidden;user-select:none;-webkit-user-select:none}
+.stage:focus-visible{box-shadow:0 0 0 3px var(--lamp)}
+.stage>canvas{position:absolute;inset:0;width:100%;height:100%}
+.prompt[hidden]{display:none}
+.prompt{position:absolute;left:0;right:0;bottom:3%;display:flex;justify-content:center;align-items:center;gap:8px;font:16px Uni,monospace;color:var(--cream);text-shadow:1px 1px 0 #000;cursor:pointer}
+.kc{display:inline-block;font:14px/18px Uni,monospace;color:var(--ink);background:var(--key);border:2px solid var(--ink);border-bottom-width:4px;padding:0 6px;text-shadow:none;border-radius:1px}
+.ov{position:absolute;inset:0;background:#00000080;display:flex;align-items:center;justify-content:center}
+.ov[hidden]{display:none}
+.pan{flex:none;position:relative;background:var(--paper);border:4px solid var(--ink);box-shadow:8px 8px 0 var(--ink);padding:18px 18px 12px;display:grid;grid-template-columns:auto auto;gap:6px 18px;font-family:Uni,monospace;color:var(--ink);transform-origin:center}
+.pan .tape{position:absolute;top:-14px;left:50%;margin-left:-56px;width:112px;height:22px;background:var(--tape)}
+.mir{position:relative;width:200px;height:260px;border:5px solid var(--ink);background:linear-gradient(160deg,#a9cfde,#7fb0c4 60%,#6c9db2);display:flex;align-items:flex-end;justify-content:center}
+.mir::before{content:"";position:absolute;left:12px;top:14px;width:8px;height:60px;background:#ffffff59}
+.mir canvas{position:relative}
+.bub{position:absolute;left:50%;top:10px;transform:translateX(-50%);width:max-content;max-width:230px;text-align:center;background:#fff;border:2px solid var(--ink);padding:3px 8px;font-size:14px;line-height:1.25;opacity:0;transition:opacity .15s;pointer-events:none}
+.bub::after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-5px;border:5px solid transparent;border-top-color:var(--ink)}
+.bub.on{opacity:1}
+.who{grid-column:1;text-align:center;line-height:1.1}
+.who b{display:block;font-size:26px;font-weight:400}
+.who small{display:block;color:var(--soft);font-size:15px;margin-top:3px}
+.rows{grid-column:2;grid-row:1/span 2;display:flex;flex-direction:column;gap:10px;justify-content:center}
+.row{display:flex;align-items:center;gap:4px;padding:6px 4px;border:2px solid transparent}
+.row.act{border-color:var(--ink);background:#f6e3ae}
+.ar{font:20px Uni,monospace;background:none;border:0;color:var(--ink);cursor:pointer;padding:4px;opacity:.35}
+.row.act .ar{opacity:1}
+.cells{display:grid;gap:4px}
+.c12{grid-template-columns:repeat(6,60px)}
+.c8{grid-template-columns:repeat(4,92px)}
+.cell{position:relative;height:58px;border:3px solid transparent;cursor:pointer;display:flex;align-items:flex-end;justify-content:center}
+.c8 .cell{height:80px}
+.cell:hover{outline:2px solid var(--stamp)}
+.cell.sel{border-color:var(--stamp);background:#fff8dc}
+.cell .dot{position:absolute;right:1px;top:1px;width:10px;height:10px;border:2px solid var(--ink)}
+.keys{grid-column:1/-1;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:6px;font-size:15px;color:var(--soft);margin-top:6px;border-top:2px solid var(--line);padding-top:8px}
+.keys span{margin-right:10px}
+.below{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;justify-content:space-between;max-width:1100px;margin:0 auto;font-size:14px;color:var(--hud)}
+.below code{color:var(--lamp)}
+.below label{cursor:pointer}
+/* ---------- примерка */
+.fit{border-collapse:separate;border-spacing:0;width:auto}
+.fit th,.fit td{padding:2px 3px;border:0;text-align:center}
+.fit thead th{font-size:12px;text-transform:none;letter-spacing:0;color:var(--cream);font-weight:500;vertical-align:bottom;line-height:1.1}
+.fit tbody th{text-align:right;font-size:13px;text-transform:none;letter-spacing:0;color:var(--cream);white-space:nowrap;padding-right:10px}
+.fit td{background:#ffffff08}
+.fit tbody tr:nth-child(odd) td{background:#ffffff10}
+/* ---------- сеть */
+.flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:14px 0}
+.flow .box{flex:1 1 170px;background:#ffffff0f;border-top:4px solid var(--sky2);padding:10px 12px;border-radius:0 0 4px 4px;font-size:14px}
+.flow .box b{display:block;font-size:16px;margin-bottom:4px;color:var(--cream)}
+.flow .to{align-self:center;color:var(--lamp);font-size:22px}
+.q{display:grid;gap:10px}
+.q div{background:#ffffff0d;padding:10px 14px;border-radius:4px}
+.q b{color:var(--lamp)}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Гардероб в подвале</h1>
+<p class="lead">Сейчас у зеркала две кнопки «следующий»: <b>Пробел</b> перебирает шапки, <b>Shift</b> перебирает чушпанов, оба только по кругу и только вперёд. Предлагаю сделать у зеркала окно: слева <b>отражение</b>, справа все 12 чушпанов и все 8 шапок, листать стрелками или мышью, а <b>остальные в подвале видят примерку сразу</b>. Хитбоксы проверил: <b>у всех чушпанов одинаковые</b>.</p>
+<p class="note">Ветка <code>net-lobby</code>, коммит 53569cb. Все картинки на странице нарисованы из настоящих сеток <code>src/art_data.rs</code> по той же формуле посадки шапки, что в игре (<code>art::hat_offset</code>).</p>
+</div>
+</header>
+<nav><div class="scroll">
+<a href="#itog">Итог</a><a href="#now">Как сейчас</a><a href="#proto">Прототип</a><a href="#spec">Поведение</a><a href="#fit">Примерка</a><a href="#hitbox">Хитбоксы</a><a href="#net">Сеть</a><a href="#save">Сохранение</a><a href="#code">Что меняем</a><a href="#check">Проверка</a><a href="#ask">Решено</a>
+</div></nav>
+
+<section id="itog" class="band"><div class="wrap">
+<h2>Итог</h2>
+<ol class="dec">
+<li>У зеркала <span class="kc">Пробел</span> открывает <b>окно гардероба</b>, как доска объявлений открывает настройки. Пока окно открыто, чушпан стоит на месте. <span class="kc">Shift</span> у зеркала больше ничего не делает.</li>
+<li>В окне слева зеркало, в нём твой чушпан крупно (×8) с кольцом твоего цвета. Под ним имя и кто он такой. Справа ряд из 12 чушпанов и ряд из 8 шапок, <b>каждая шапка показана на твоём чушпане</b>.</li>
+<li><span class="kc">←</span><span class="kc">→</span> листают по кругу, <span class="kc">↑</span><span class="kc">↓</span> переключают ряд, клик выбирает клетку. <span class="kc">Пробел</span>, <span class="kc">Enter</span> или <span class="kc">Esc</span> закрывают окно.</li>
+<li>Выбор применяется сразу, по новой команде <code>Cmd::Look { character, hat }</code>: в подвале все видят, как ты переодеваешься. Окно показывает выбор у себя без задержки сети.</li>
+<li>Если чушпана уже выбрал другой игрок, его всё равно можно взять, но на портрете стоит точка цвета того игрока.</li>
+<li>Вид сохраняется в настройках по ключам (<code>enot</code>, <code>ush</code>), поэтому в следующий раз придёшь таким же. Сейчас при каждом запуске выпадает случайный чушпан.</li>
+<li>Хитбоксы оставляем как есть, они одинаковые. В рисунке чиним одну мелочь: Сёма висит на 1 px над землёй.</li>
+</ol>
+</div></section>
+
+<section id="now" class="band"><div class="wrap">
+<h2>Как сейчас</h2>
+<div class="two">
+<div>
+<ul>
+<li>Зеркало висит на стене подвала (<code>MIRROR</code>, x = −80). Если подойти ближе чем на 16 px, внизу появляется строка «Пробел — сменить шапку · Shift — сменить чушпана».</li>
+<li><span class="kc">Пробел</span> включает следующую шапку из 8 (включая «Без шапки»), <span class="kc">Shift</span> включает следующего чушпана из 12. Назад листать нельзя: чтобы вернуть предыдущую шапку, нужно 7 нажатий, чтобы вернуть предыдущего чушпана, 11. Между нажатиями перезарядка 0,25 с (<code>LobbySim::step</code>).</li>
+<li>Себя видно только в комнате, ростом 16 px. Какие ещё есть шапки и чушпаны, не видно, пока их не пролистаешь.</li>
+<li>По сети смена вида проходит как обычное нажатие в общем шаге подвала, поэтому у всех одинаково и отдельной команды не нужно. Окно с листанием назад так не сделать, об этом в разделе <a href="#net">Сеть</a>.</li>
+<li>Вид помнится только до выхода из игры. При запуске <code>flow::boot</code> выбирает случайного чушпана, а шапка по умолчанию номер 2, «Восьмиклинка».</li>
+<li>У чушпанов в <code>art_data.rs</code> есть поля <code>kind</code> («енот с теплотрассы») и <code>phrase</code> («Это не воровство, это переезд»), но в игре они нигде не показываются.</li>
+</ul>
+</div>
+<div>
+<h3>Шапки по кругу, только вперёд</h3>
+<div class="cycle" id="cycleHats"></div>
+<h3>Чушпаны по кругу, только вперёд</h3>
+<div class="cycle" id="cycleChars"></div>
+</div>
+</div>
+</div></section>
+
+<section id="proto" class="band"><div class="wrap">
+<h2>Прототип</h2>
+<p>Кликни по картинке, чтобы управлять с клавиатуры. Подвал нарисован по координатам из <code>lobby::spawn_scene</code>. Ты жёлтый, ты стоишь у зеркала. Синий Сёма и красный Батон — другие игроки, их чушпаны в окне помечены точкой. Под окном видно, какие команды ушли бы на сервер.</p>
+<div class="stage" id="stage" tabindex="0" aria-label="Прототип гардероба">
+<canvas id="room" width="320" height="180"></canvas>
+<div class="prompt" id="prompt"><span class="kc">Пробел</span> гардероб</div>
+<div class="ov" id="ov" hidden>
+<div class="pan" id="pan">
+<i class="tape"></i>
+<div class="mir"><canvas id="big" width="180" height="240"></canvas><div class="bub" id="bub"></div></div>
+<div class="rows">
+<div class="row" id="r0"><button class="ar" data-r="0" data-d="-1" aria-label="предыдущий чушпан">◀</button><div class="cells c12" id="c0"></div><button class="ar" data-r="0" data-d="1" aria-label="следующий чушпан">▶</button></div>
+<div class="row" id="r1"><button class="ar" data-r="1" data-d="-1" aria-label="предыдущая шапка">◀</button><div class="cells c8" id="c1"></div><button class="ar" data-r="1" data-d="1" aria-label="следующая шапка">▶</button></div>
+</div>
+<div class="who"><b id="nm"></b><small id="kd"></small></div>
+<div class="keys"><span class="kc">←</span><span class="kc">→</span><span>листать</span><span class="kc">↑</span><span class="kc">↓</span><span>ряд</span><span class="kc">Пробел</span><span>готово</span></div>
+</div>
+</div>
+</div>
+<div class="below">
+<span>На сервер: <code id="log">пока ничего</code></span>
+<span><label><input type="checkbox" id="optRefl" checked> отражение в зеркале на стене</label></span>
+</div>
+</div></section>
+
+<section id="spec" class="band"><div class="wrap">
+<h2>Поведение</h2>
+<div class="two">
+<div>
+<h3>Открыть и закрыть</h3>
+<ul>
+<li>Окно открывается по <span class="kc">Пробел</span> (<code>Bind::Action</code>), когда чушпан стоит у зеркала и не оглушён, то есть по тем же правилам, что доска объявлений. Внизу подсказка: «Пробел — гардероб».</li>
+<li>Пока окно открыто, в шаг подвала уходит пустое намерение (<code>read_input</code>, как для доски). Пауза поверх окна не открывается.</li>
+<li>Закрыть окно: <span class="kc">Пробел</span>, <span class="kc">Enter</span>, <span class="kc">Esc</span>, кнопка B на геймпаде или клик мимо окна. Отдельной кнопки «Отмена» нет: каждое изменение уже применено, закрыть значит согласиться.</li>
+</ul>
+<h3>Окно</h3>
+<ul>
+<li>Окно из бумаги со скотчем, как доска объявлений. Заголовка нет, его заменяет зеркало.</li>
+<li>В зеркале твой чушпан ×8 стоит в анимации <code>Idle</code> на кольце твоего цвета. Когда меняешь чушпана, он подпрыгивает (как в <code>Anim::Win</code>), разлетаются синие искры, и он поворачивается туда, куда листаешь.</li>
+<li>Под зеркалом имя крупно и <code>kind</code> мелко. При росте 16 px не всегда понятно, кто есть кто: крот выглядит почти как крыса.</li>
+<li>Ряд чушпанов сеткой 6×2. Ряд шапок сеткой 4×2, в каждой клетке твой текущий чушпан в этой шапке, поэтому видно, как шапка сядет именно на него. Подписей в рядах нет.</li>
+<li>Активный ряд обведён тушью, и стрелки ◀ ▶ у него яркие. Выбранная клетка в красной рамке. Размеры всех клеток, зеркала и подписи постоянные, поэтому при смене выбора ничего не сдвигается.</li>
+<li>Занятые чушпаны помечены квадратиком цвета игрока в углу портрета, как <code>ui::swatch</code>. Своего чушпана не помечаем, он и так выбран.</li>
+</ul>
+</div>
+<div>
+<h3>Управление</h3>
+<table>
+<tr><th>Что</th><th>Клавиатура</th><th>Мышь, палец, геймпад</th></tr>
+<tr><td>листать в ряду</td><td><span class="kc">←</span> <span class="kc">→</span> по кругу</td><td>клик по клетке или ◀ ▶; крестовина</td></tr>
+<tr><td>другой ряд</td><td><span class="kc">↑</span> <span class="kc">↓</span></td><td>клик по клетке сам выбирает ряд</td></tr>
+<tr><td>закрыть</td><td><span class="kc">Пробел</span> <span class="kc">Enter</span> <span class="kc">Esc</span></td><td>клик мимо окна; A или B</td></tr>
+</table>
+<p class="note">Всё это уже есть в <code>MenuInput</code> (<code>left/right/up/down/confirm/back</code>, стрелки работают при любых переназначенных клавишах). Для мыши подходят <code>Hot(row, Act::Pick(i))</code> и <code>Act::Left/Right</code>, как в ларьке и на доске.</p>
+<h3>В подвале</h3>
+<ul>
+<li>Каждое изменение сразу уходит командой, и через пинг твой чушпан в комнате переодевается у всех. Звук и искры остаются от <code>Fx::Mirror</code>.</li>
+<li><b>Отражение в зеркале</b> (по желанию, около 15 строк): когда стоишь у зеркала, в стекле виден твой чушпан. Тогда без подписи понятно, что это зеркало и в нём переодеваются. В прототипе это включается галочкой.</li>
+<li>Над головой у того, кто стоит в гардеробе, ничего не рисуем: переодевание и так видно.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section id="fit" class="band"><div class="wrap">
+<h2>Примерка: все шапки на всех чушпанах</h2>
+<p>Здесь 96 сочетаний, посаженных по <code>art::hat_offset</code>: макушка <code>head</code> чушпана минус поля <code>brim</code> шапки. На этой таблице удобно проверять новые шапки и новых чушпанов. <label class="note"><input type="checkbox" id="fitFlip"> смотрит влево</label></p>
+<div class="scrollx"><table class="fit" id="fitTable"></table></div>
+<p class="note" id="fitNote"></p>
+</div></section>
+
+<section id="hitbox" class="band"><div class="wrap">
+<h2>Хитбоксы</h2>
+<div class="verdict">Да, одинаковые</div>
+<div class="two">
+<div>
+<p>Ни подвал, ни одна из 20 мини-игр в своей логике не читает, какой у игрока чушпан. Столкновения задаются константами мини-игры, и они общие для всех игроков. Поле <code>character</code> используется только для картинок:</p>
+<ul>
+<li>спрайт и шапка зверька, <code>common::spawn_critter_look</code>;</li>
+<li>иконки на карточке, в итогах и на пьедестале, <code>flow.rs</code>;</li>
+<li>боты берут чушпанов, которых не выбрали люди, <code>StartMatch::start</code>;</li>
+<li>двое крутящих скакалку — свободные чушпаны, <code>skakalka.rs:75</code>;</li>
+<li>пассажиры в кузове мусоровоза, <code>musorovoz.rs:1024</code>.</li>
+</ul>
+<p class="note">Проверял так: <code>rg "\.character|CHARACTERS" src/minigames</code> находит только эти два места, оба про рисунок.</p>
+</div>
+<div class="scrollx">
+<table>
+<tr><th>Где</th><th>Тело / попадание</th><th class="n">px</th></tr>
+<tr><td>Подвал</td><td>толкотня кругами; толчок; мяч</td><td class="n">5 · 18 · 8</td></tr>
+<tr><td>Лужа, Кит, Почта</td><td><code>BODY_R</code>; <code>HIT_DIST</code></td><td class="n">5 · 11</td></tr>
+<tr><td>Мусоровоз, Палыч</td><td><code>R</code></td><td class="n">4,5</td></tr>
+<tr><td>Вышибалы</td><td><code>HIT_R</code> вокруг точки на 6 px выше ног</td><td class="n">8</td></tr>
+<tr><td>Петарда, Кроты</td><td><code>TAG_R</code>, <code>WHACK_R</code></td><td class="n">10</td></tr>
+<tr><td>Табуретки</td><td><code>SIT_R</code></td><td class="n">7</td></tr>
+<tr><td>Шелковица</td><td><code>CATCH_X</code></td><td class="n">8</td></tr>
+<tr><td>Шашлык</td><td><code>GRAB_R</code></td><td class="n">22</td></tr>
+<tr><td>Тарзанка</td><td>тело на верёвке <code>BODY</code></td><td class="n">17</td></tr>
+</table>
+</div>
+</div>
+<h3>А рисунок разный</h3>
+<p>Логика одна, но спрайты в сетке 16×16 разного роста и по-разному стоят в клетке. Ниже каждый чушпан ×6 с кругом тела радиусом 5 у ног (подвал, Лужа, Кит, Почта) и кругом попадания из Вышибал.</p>
+<div class="hb" id="hb"></div>
+<div class="legend"><span><i style="background:#ffd66b55;border:2px solid #ffd66b"></i>тело, r 5 у ног</span><span><i style="border:2px dashed #ff6f59"></i>попадание в Вышибалах, r 8</span><span><i style="border:1px dashed #9fd3e6;border-radius:0"></i>где нарисован</span><span><i style="background:#ff6f59;border-radius:0;width:14px;height:3px;vertical-align:3px"></i>земля</span></div>
+<ul style="margin-top:14px">
+<li><b>Рост</b> от 12 px у Зины до 16 px у Пушка. В кругах тела рост не участвует. В Вышибалах точка на 6 px выше ног попадает в тело у всех, даже у самой низкой Зины.</li>
+<li><b>Сёма висит на 1 px</b>: нижняя строка его сетки пустая, поэтому лапы не касаются тени и кольца. Чинится одной строкой: сдвинуть сетку в <code>art_data.rs</code> на строку вниз. Файл помечен как «сгенерировано из setting/index.html», но генератора в репозитории нет, поэтому правим прямо в нём.</li>
+<li><b>Сёма и Фифа сдвинуты влево</b> на 1,3–1,5 px: справа у них хвост, и середина тела не над центром круга. Это 1–2 px, игре не мешает, оставляем.</li>
+<li>Тест на будущее: все сетки чушпанов 16×16, и в нижней строке есть пиксели. Сейчас он поймает Сёму, потом поймает нового чушпана, нарисованного так же.</li>
+</ul>
+</div></section>
+
+<section id="net" class="band"><div class="wrap">
+<h2>Сеть</h2>
+<div class="flow">
+<div class="box"><b>Окно у игрока</b>черновик <code>(character, hat)</code> меняется сразу, на каждое изменение уходит команда</div>
+<div class="to">→</div>
+<div class="box"><b>Сервер</b>пересылает <code>Cmd::Look</code> в кадре со слотом отправителя, как <code>Ready</code> и <code>Vote</code>; проверка хозяина не нужна</div>
+<div class="to">→</div>
+<div class="box"><b>Подвал у всех</b><code>LobbySim::look(slot, c, h)</code>: обрезать по числу чушпанов и шапок, записать, <code>Fx::Mirror</code></div>
+</div>
+<div class="two">
+<div>
+<h3>Команда</h3>
+<ul>
+<li>В <code>proto.rs</code> добавляется <code>Cmd::Look { character: u8, hat: u8 }</code> с тегом 5 и пишется в тест кодирования. <code>VERSION</code> меняется с 3 на 4.</li>
+<li>Сервер собирается из того же <code>proto.rs</code>, поэтому его нужно пересобрать и выкатить вместе с клиентом. Старые клиенты получат «Версия игры не совпадает с сервером», так и задумано.</li>
+<li>Менять можно только свой вид: команда приходит в кадре со слотом отправителя, чужой слот передать нельзя.</li>
+<li>Применяется только в подвале, в цикле команд <code>lobby::step</code>. Во время ночи команда игнорируется, потому что состав матча уже собран.</li>
+<li>Логику переносим в <code>LobbySim::look</code>, а не пишем прямо в системе, чтобы тест подвала проверял её без Bevy.</li>
+</ul>
+</div>
+<div>
+<h3>Почему не через нажатия, как сейчас</h3>
+<ul>
+<li>В нажатии (<code>NetInput</code>) есть только «действие» и «второе действие». Ни назад, ни сразу на нужную клетку так не передать.</li>
+<li>Если отправлять пачку «следующий» ×11 с перезарядкой 0,25 с, выйдет почти 3 секунды, а если кто-то толкнёт по дороге, пачка собьётся.</li>
+</ul>
+<h3>Что уже работает и не меняется</h3>
+<ul>
+<li>Новичку достаётся снимок подвала (<code>LobbySim::encode</code>), в нём уже есть <code>character</code> и <code>hat</code>.</li>
+<li>При переподключении <code>Hello</code> берёт вид из <code>LobbySettings</code>, а <code>lobby::board</code> уже каждый кадр сверяет его с подвалом.</li>
+<li>Предсказание: окно показывает черновик сразу, а аватар в комнате меняется через пинг. Это нормально, ведь во время листания смотришь в окно.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section id="save" class="band"><div class="wrap">
+<h2>Сохранение вида</h2>
+<ul>
+<li>В <code>Settings</code> добавляется строка <code>look=enot,ush</code>, которая хранится в файле или в <code>localStorage</code> рядом с именем и клавишами. Храним ключи, а не номера: если порядок в <code>art_data.rs</code> изменится, сохранённый вид не превратится в другого чушпана.</li>
+<li>При запуске (<code>flow::boot</code>) берём сохранённый вид. Если сохранённого нет или ключ незнакомый, как сейчас выбираем случайного чушпана.</li>
+<li>Записываем вид там же, где он уже синхронизируется с <code>LobbySettings</code>, то есть в начале <code>lobby::board</code>. Сохранение настроек срабатывает при изменении.</li>
+<li>В автоигре файл настроек не читается и не пишется (<code>persist: false</code>), так уже сделано.</li>
+</ul>
+</div></section>
+
+<section id="code" class="band"><div class="wrap">
+<h2>Что меняем в коде</h2>
+<div class="scrollx">
+<table>
+<tr><th>Файл</th><th>Что</th><th class="n">Строк</th></tr>
+<tr><td><code>src/net/proto.rs</code></td><td><code>Cmd::Look</code>, тег 5, <code>VERSION = 4</code>, строчка в тесте кодирования</td><td class="n">~+8</td></tr>
+<tr><td rowspan="3"><code>src/lobby.rs</code></td><td><code>LobbySim::look</code> и обработка <code>Cmd::Look</code> в <code>step</code>; убрать смену вида по Пробелу и Shift у зеркала; подсказка «гардероб»</td><td class="n">~+12 / −10</td></tr>
+<tr><td><code>WardrobeUi { open, row, draft }</code> и система <code>wardrobe</code> по образцу <code>board</code>: открыть, листать, отправить, закрыть. Окно при каждом изменении пересоздаётся целиком, в нём около 40 узлов, это дёшево<span class="tag">ponytail</span></td><td class="n">~+150</td></tr>
+<tr><td>отражение в зеркале (по желанию); регистрация в <code>sim_types</code></td><td class="n">~+20</td></tr>
+<tr><td><code>src/common.rs</code> или <code>ui.rs</code></td><td><code>look_node(ch, hat, scale, flip)</code>: чушпан и шапка из <code>ImageNode</code> с тем же <code>hat_offset</code>. Нужен для зеркала и всех клеток</td><td class="n">~+15</td></tr>
+<tr><td><code>src/flow.rs</code></td><td>при открытом гардеробе чушпан стоит и пауза не открывается (две проверки рядом с <code>board.open</code>); <code>boot</code> берёт вид из настроек</td><td class="n">~+6</td></tr>
+<tr><td><code>src/settings.rs</code></td><td>поле <code>look</code>, чтение и запись</td><td class="n">~+8</td></tr>
+<tr><td><code>src/art_data.rs</code></td><td>Сёма на строку вниз</td><td class="n">1</td></tr>
+<tr><td><code>src/art.rs</code></td><td>тест сеток: 16×16, ноги на нижней строке</td><td class="n">~+10</td></tr>
+<tr><td><code>docs/NETCODE.md</code></td><td>строчка про <code>Cmd::Look</code> и версию 4</td><td class="n">+1</td></tr>
+<tr><td><code>server/</code></td><td>кода нет, только пересобрать и выкатить</td><td class="n">0</td></tr>
+</table>
+</div>
+<p class="note">Новых зависимостей и новых типов UI не нужно: <code>panel</code>, <code>tape</code>, <code>icon</code>, <code>keycap</code>, <code>swatch</code>, <code>Hot</code>/<code>Act::Pick</code>, <code>Modal</code> уже есть. Итого примерно +230 строк.</p>
+</div></section>
+
+<section id="check" class="band"><div class="wrap">
+<h2>Проверка</h2>
+<ul>
+<li><code>cargo test</code>: в тесте подвала <code>Cmd::Look</code> одинаково применяется на двух копиях и переживает снимок, плохие номера обрезаются. В тесте протокола <code>Cmd::Look</code> кодируется и декодируется обратно. Тест сеток из <code>art.rs</code>.</li>
+<li>Два окна по сети (<code>--net-create</code> и <code>--net-join</code>): листаешь в одном, во втором чушпан переодевается. Новичок, вошедший после этого, видит новый вид.</li>
+<li>Закрыл игру, открыл снова: тот же чушпан в той же шапке, и в одиночной игре, и по сети.</li>
+<li>Геймпад и мышь: открыть, листать оба ряда, закрыть, не трогая клавиатуру.</li>
+</ul>
+</div></section>
+
+<section id="ask" class="band"><div class="wrap">
+<h2>Решено</h2>
+<div class="q">
+<div><b>1. Выбор применяется сразу.</b> Все в подвале видят примерку, кнопки отмены нет.</div>
+<div><b>2. Двое могут взять одного чушпана.</b> На портрете стоит квадратик цвета другого игрока.</div>
+<div><b>3. Shift у зеркала убран.</b> У зеркала один вход, Пробел.</div>
+<div><b>4. Фраз нет.</b> При смене чушпан подпрыгивает и разлетаются искры, но он ничего не говорит.</div>
+<div><b>5. Кнопки «наугад» нет.</b></div>
+<div><b>6. Вёрстка окна не плывёт.</b> Клетки, зеркало и подпись фиксированного размера, а выбранная клетка отличается только рамкой и фоном.</div>
+<div><b>По пути: подсказки у всех предметов подвала.</b> У доски, зеркала, холодильника, выключателя, матраса, мяча и рядом с другим чушпаном под ногами появляется клавиша и что будет: <span class="kc">Пробел</span> переодеться, настроить ночь, бегать быстрее, выключить свет, прыгнуть выше, пнуть мяч, толкнуть. Подсказка стоит на тёмной плашке под кольцом, чтобы не закрывать то, у чего стоишь. У нижнего края экрана она встаёт над именем.</div>
+</div>
+<h3>Не входит</h3>
+<p class="note">Новые шапки и чушпаны, шапки за крышечки, выбор цвета кольца, отдельные шапки для ботов (сейчас им достаётся случайная).</p>
+</div></section>
+
+<script>
+const D = {"chars": [{"k": "enot", "n": "Шнырь", "kind": "енот с теплотрассы", "head": [8, 3], "pal": {"k": "#1e1a22", "a": "#9a96a3", "b": "#e0dae2", "m": "#3a3440", "w": "#ffffff", "s": "#c9a45a"}, "g": ["................", "..kk........kk..", ".kbak......kabk.", ".kaakkkkkkkkaak.", ".kaaaaaaaaaaaak.", "kammmaaaaaammmak", "kamwkmaaaamwkmak", "kammmabbbbammmak", ".kaaabbkkbbaaak.", "..kaabbbbbbaak..", "..kkaaaaaaaakk..", ".kaakaasaaakaak.", ".kak.kaassak.kak", "..k.kabbbbak.k..", "....kaakkaak....", "....kkk..kkk...."], "phrase": "«Это не воровство, это переезд»"}, {"k": "golub", "n": "Батон", "kind": "голубь с крыши", "head": [6, 1], "pal": {"k": "#1e1a22", "a": "#8d9bb0", "b": "#5e6b80", "g": "#5fae8f", "o": "#f08a3c", "w": "#ffffff"}, "g": ["................", ".....kkkk.......", "....kaaaak......", "...kawkaaak.....", "..okakkaaak.....", ".ookaaaaaak.....", "...kggggggk.....", "...kgggaaaakkk..", "..kaaaaaaaabbbk.", "..kaaaaaaabbbbbk", "..kaaawaaaabbbk.", "...kaaaaaaaakk..", "....kkaaaakk....", ".......o..o.....", ".......o..o.....", "......oo.oo....."], "phrase": "«Я просто посмотреть»"}, {"k": "krysa", "n": "Сёма", "kind": "крыса из подвала", "head": [5, 6], "pal": {"k": "#1e1a22", "a": "#b8a89a", "b": "#8a7a6e", "p": "#f2a0a8", "w": "#ffffff"}, "g": ["................", "................", "................", "..kk....kk......", ".kppk..kppk.....", ".kpak..kapk.....", "..kaakkaak......", "..kaaaaaak......", ".kawkaawkak.....", ".kaaaaaaaak.....", "..kaappaak......", "..kbaaaabbk.....", ".kbbaaaabbbk....", ".kbbaaaabbbbk...", "..kbbbbbbbbk.ppp", "...kpkkkpkkpp..."], "phrase": "«Ничего личного, просто зубы чешутся»"}, {"k": "vorona", "n": "Карга", "kind": "ворона с антенны", "head": [7, 2], "pal": {"k": "#0e0b12", "a": "#3a3550", "b": "#56507a", "o": "#c9c2b0", "y": "#ffd66b", "s": "#d9e6f0"}, "g": ["................", "................", ".....kkkk.......", "....kaaaak..k...", "...kaykaaak.ka..", ".ookaaaaaakka...", "oookaaaaak......", "....kaaaaabkk...", "...kaaaaabbbbk..", "...kaaaaabbbbbk.", "..kaaaaaaabbbbbk", "...kaaaaaaabbk..", ".....kkaaaakk...", ".......o..o.....", ".....sso..o.....", ".....ssoo.oo...."], "phrase": "«Карр. В смысле, это моё»"}, {"k": "zhaba", "n": "Зина", "kind": "жаба из подвальной лужи", "head": [8, 6], "pal": {"k": "#1e1a22", "a": "#7aa05a", "b": "#c8d89a", "p": "#5e8040", "w": "#ffffff", "m": "#3a2a30", "t": "#4f7a3a"}, "g": ["................", "................", "................", "................", "..kkk......kkk..", ".kwwak....kawwk.", ".kwkaakkkkaakwk.", ".kaaaaaaaaaaaak.", "kaapaaaaaaapaaak", "kammmmmmmmmmmak.", "kaaaaaaaaaaaaak.", "kapbbbbbbbbbpak.", ".kabbbbbbbbbak..", "kaakbbbbbbbkaak.", "kaak.kkkkk.kaak.", "tkk.t.......kkt."], "phrase": "«Ква. Без комментариев»"}, {"k": "opossum", "n": "Дохлик", "kind": "опоссум из мусорного бака", "head": [5, 5], "pal": {"k": "#1e1a22", "w": "#f0ece6", "a": "#a8a2a8", "b": "#7a747c", "p": "#f2a0a8", "y": "#f2d24a"}, "g": ["................", "................", "................", "..kk...kk.......", ".kpk..kpk.......", ".kwwkkwwk.......", "kwwwwwwwwk......", "kwkwwwkwwk.kkk..", "pwwwwwwwwkkaaak.", ".kwwwwwwkaayyaak", "..kkwwwkaabyaaak", "...kaaaaaabaaak.", "...kaaaaaaaaaak.", "....kbk...kbk.pp", "....kbk...kbkpp.", "....kk....kkp..."], "phrase": "«Меня нет. Я умер. Идите мимо»"}, {"k": "chayka", "n": "Базар", "kind": "чайка с рынка", "head": [6, 2], "pal": {"k": "#1e1a22", "w": "#f4f4f0", "g": "#9aa4ac", "y": "#f2c23a", "r": "#d84040", "b": "#1e1a22"}, "g": ["................", "................", "....kkkk........", "...kwwwwk.......", "..kwkwwwwk......", "yykwwwwwwk......", "yrkwwwwwwk......", "...kwwwwwwkk....", "...kwrwwggggkk..", "..kwrrwgggggggk.", "..kwwwwwggggbbk.", "...kwwwwwwkkbk..", "....kkwwwkk.....", "......y..y......", "......y..y......", ".....yy.yy......"], "phrase": "«Моё! Моё! Это тоже моё!»"}, {"k": "mysh", "n": "Висяк", "kind": "летучая мышь с чердака", "head": [7, 4], "pal": {"k": "#1e1a22", "a": "#5a4a5e", "d": "#3e3442", "p": "#f2a0a8", "w": "#ffffff", "c": "#d8d4dc"}, "g": ["................", "..k.........k...", ".kpk.......kpk..", ".kapk.....kpak..", ".kaakkkkkkkaak..", "kaaaaaaaaaaaaak.", "kaawkaaaaawkaak.", "kaaaaaaaaaaaaak.", ".kaaaakwkaaaak..", "kk.kaaaaaaaak.kk", "kdk.kaaaaaak.kdk", "kddkkaacaaakkddk", "kdddkaaaaaakdddk", ".kddddkaakddddk.", "..kkkk.kk.kkkk..", ".......cc......."], "phrase": "«Я не сплю, я думаю»"}, {"k": "lisa", "n": "Фифа", "kind": "лиса с пустыря", "head": [4, 2], "pal": {"k": "#1e1a22", "a": "#e07030", "c": "#f4ece0", "p": "#e8a090", "n": "#1e1a22", "w": "#ffffff"}, "g": ["................", "..k...k.........", ".kak.kak........", ".kaakaak........", ".kaaaaak........", "kawkaapk........", "kaaaaaak........", "nkcccaak........", ".kcccaak........", "..kccaakk.......", "..kccaaaak.kkk..", "..kccaaaakkaaak.", "..kcaaaaakaapak.", "..kaaaaaakaccck.", "..kakkkakkccck..", "..kk...kk.kkk..."], "phrase": "«Я не хитрая, я находчивая»"}, {"k": "blokha", "n": "Блоха", "kind": "дворняга от гаражей", "head": [8, 4], "pal": {"k": "#1e1a22", "a": "#c2a882", "d": "#6b5a4a", "p": "#f28aa0", "w": "#ffffff", "g": "#7a8a3a"}, "g": ["................", "................", ".kk........kk...", "kddk......kaak..", "kddkkkkkkkaaak..", "kdkaaaaaaaaaak..", ".kaawkaaawkaak..", ".kaaaaaaaaaaak..", ".kaaaakkkaaaak..", "..kaaaakpaaak...", "..kkaaaakkaakk..", ".kaadaaaaaaaaak.", ".kaddaaaaaagaak.", ".kaaaaaaaaaaaakk", ".kak.kak.kak.kak", ".kk..kk..kk..kk."], "phrase": "«Гав. В смысле, привет»"}, {"k": "mol", "n": "Пушок", "kind": "моль из шкафа на балконе", "head": [8, 3], "pal": {"k": "#1e1a22", "c": "#e0d0b0", "w": "#ffffff", "g": "#b0a088", "d": "#7a6a58"}, "g": ["....k.k..k.k....", "....kk....kk....", ".....k....k.....", "....kkkkkkkk....", "...kcccccccck...", "..kcwkccccwkck..", "..kckkcccckkck..", "..kcccccccccck..", "kggkwwwwwwwwkggk", "kgggkcccccckgggk", "kgdgkcccccckgdgk", "kg.gkcccccckgggk", ".kggkcccccckg.k.", "..kkkcccccckkk..", "....kkcccckk....", "......kkkk......"], "phrase": "«Я только кусочек свитера»"}, {"k": "krot", "n": "Очкарик", "kind": "крот из газона", "head": [8, 3], "pal": {"k": "#1e1a22", "a": "#3a3440", "o": "#9fd3e6", "p": "#f2a0a8", "m": "#6b5a4a"}, "g": ["................", "................", "................", ".....kkkkkk.....", "....kaamaaak....", "...kaaaaaaaak...", "..kakkkkkkkkak..", "..kakookkookak..", "..kakookkookak..", "..kaakkaakkaak..", "..kaaaappaaaak..", ".kaaaaappaaaaak.", "kppkaaaaaaaakppk", "kppkammaaamakppk", ".kk.kaaaaaaak.kk", "....kkkkkkkkk..."], "phrase": "«Где я? А, это вы»"}], "hats": [{"k": "none", "n": "Без шапки", "brim": 0, "pal": {}, "g": []}, {"k": "ush", "n": "Ушанка", "brim": 3, "pal": {"k": "#1e1a22", "f": "#7a6a5a", "g": "#a89880", "s": "#d84040"}, "g": ["...kkkkkk...", "..kggsgggk..", ".kggggggggk.", "kffffffffffk", "kfk......kfk", "kfk......kfk", ".k........k."]}, {"k": "vos", "n": "Восьмиклинка", "brim": 4, "pal": {"k": "#1e1a22", "c": "#6b5a4a", "b": "#8a7660", "d": "#4a3e34"}, "g": ["..kkkkkkkk...", ".kbcbcbcbck..", ".kcccccccckk.", ".kddddddddcck", "..kkkkkkkkkk."]}, {"k": "cap", "n": "Кепка", "brim": 3, "pal": {"k": "#1e1a22", "c": "#3f7d5a", "w": "#ffffff"}, "g": ["..kkkkk...", ".kccwcck..", "kccccccckk", "kkkkkkkkkk"]}, {"k": "bucket", "n": "Ведро", "brim": 4, "pal": {"k": "#1e1a22", "b": "#4f7c8a", "h": "#7aa8b8"}, "g": ["..kkkkkk..", ".kbhbbbbk.", ".kbhbbbbk.", "kbbhbbbbbk", "kkkkkkkkkk"]}, {"k": "crown", "n": "Корона из банки", "brim": 3, "pal": {"k": "#1e1a22", "y": "#ffd66b", "o": "#e0a94a"}, "g": ["k..kk..k", "kyokkoyk", "kyyyyyyk", "kkkkkkkk"]}, {"k": "pom", "n": "Шапка с помпоном", "brim": 6, "pal": {"k": "#1e1a22", "r": "#d84040", "w": "#ffffff"}, "g": ["...kk...", "..kwwk..", "..kkkk..", ".krwrwk.", "krrrrrrk", "kwwwwwwk", "kkkkkkkk"]}, {"k": "paper", "n": "Кулёк из газеты", "brim": 5, "pal": {"k": "#1e1a22", "n": "#e8e0c8", "l": "#8a8478"}, "g": ["....k....", "...knk...", "..knlnk..", ".knnnnnk.", "knlnlnlnk", "kkkkkkkkk"]}]};
+const K = '#1e1a22';
+const PC = ['#ffd66b','#9fd3e6','#ff6f59','#8fd07a','#f5b3a6','#c09af0','#ffffff','#f2a740','#5b7cf0','#e05ab0'];
+function mk(grid, pal){
+  const h = grid.length, w = Math.max(1, ...grid.map(r => [...r].length));
+  const c = document.createElement('canvas'); c.width = w; c.height = Math.max(1, h);
+  const x = c.getContext('2d');
+  grid.forEach((row, y) => [...row].forEach((ch, i) => { if (ch === '.' || ch === ' ') return; x.fillStyle = pal[ch] || K; x.fillRect(i, y, 1, 1); }));
+  return c;
+}
+function flip(c){ const f = document.createElement('canvas'); f.width = c.width; f.height = c.height; const x = f.getContext('2d'); x.translate(c.width, 0); x.scale(-1, 1); x.drawImage(c, 0, 0); return f; }
+function tint(c, col){ const f = document.createElement('canvas'); f.width = c.width; f.height = c.height; const x = f.getContext('2d'); x.drawImage(c, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = col; x.fillRect(0, 0, f.width, f.height); return f; }
+const CH = D.chars.map(c => { const s = mk(c.g, c.pal); return { ...c, s, sf: flip(s) }; });
+const HT = D.hats.map(h => { if (!h.g.length) return { ...h, s: null }; const s = mk(h.g, h.pal); return { ...h, s, sf: flip(s), w: s.width, h: s.height }; });
+const SHADOW = mk(['..ssssssss..', 'ssssssssssss', '..ssssssss..'], { s: K });
+const RING = mk(['..wwwwwwww..', 'ww........ww', '..wwwwwwww..'], { w: '#fff' });
+const RINGS = PC.map(c => tint(RING, c));
+const ARROW = mk(['wwwww', '.www.', '..w..'], { w: '#fff' });
+const BALL = mk(['...kkkkkk...','..kwwkkwwk..','.kwwwkkwwwk.','kkwwwwwwwwkk','kkkwwkkwwkkk','kwwwkkkkwwwk','kwwwkkkkwwwk','kwwwwkkwwwgk','kkkwwwwwwkkk','.kkwwwwwgkk.','..kkwkkgkk..','....kkkk....'], { k: K, w: '#f0ece6', g: '#b8b2b6' });
+const crisp = ctx => { ctx.imageSmoothingEnabled = false; return ctx; };
+
+// чушпан ногами в (fx, fy), масштаб s; up — тело выше на столько px мира (анимация)
+function critter(ctx, ci, hi, fx, fy, s, left, up = 0, ring = -1, shadow = true){
+  const c = CH[ci];
+  if (shadow) { ctx.globalAlpha = .35; ctx.drawImage(SHADOW, fx - 6 * s, fy - 1.5 * s, 12 * s, 3 * s); ctx.globalAlpha = 1; }
+  if (ring >= 0) ctx.drawImage(RINGS[ring], fx - 6 * s, fy - 1.5 * s, 12 * s, 3 * s);
+  const top = fy - 16 * s - up * s;
+  ctx.drawImage(left ? c.sf : c.s, fx - 8 * s, top, 16 * s, 16 * s);
+  const h = HT[hi];
+  if (h && h.s) {
+    // art::hat_offset: макушка минус поля, по центру шапки
+    const hx = left ? 15 - c.head[0] : c.head[0];
+    const ox = hx - Math.floor(h.w / 2);
+    const ty = c.head[1] - h.brim;
+    ctx.drawImage(left ? h.sf : h.s, fx - 8 * s + ox * s, top + ty * s, h.w * s, h.h * s);
+  }
+}
+function cv(w, h){ const c = document.createElement('canvas'); c.width = w; c.height = h; c.style.width = w + 'px'; c.style.height = h + 'px'; return c; }
+
+// ---------------------------------------------------------------- как сейчас
+(function(){
+  const hats = document.getElementById('cycleHats');
+  HT.forEach((h, i) => {
+    const c = cv(40, 50); critter(crisp(c.getContext('2d')), 0, i, 20, 47, 2, false, 0, -1, false); hats.append(c);
+    const a = document.createElement('span'); a.className = 'arr'; a.textContent = i < HT.length - 1 ? '→' : '↺'; hats.append(a);
+  });
+  const chars = document.getElementById('cycleChars');
+  CH.forEach((c, i) => {
+    const k = cv(34, 36); critter(crisp(k.getContext('2d')), i, 0, 17, 34, 2, false, 0, -1, false); chars.append(k);
+    const a = document.createElement('span'); a.className = 'arr'; a.textContent = i < CH.length - 1 ? '→' : '↺'; chars.append(a);
+  });
+})();
+
+// ---------------------------------------------------------------- примерка
+function fitTable(){
+  const left = document.getElementById('fitFlip').checked;
+  const t = document.getElementById('fitTable'); t.innerHTML = '';
+  const hr = t.createTHead().insertRow(); hr.append(document.createElement('th'));
+  CH.forEach(c => { const th = document.createElement('th'); th.textContent = c.n; hr.append(th); });
+  const tb = t.createTBody();
+  HT.forEach((h, hi) => {
+    const r = tb.insertRow(); const th = document.createElement('th'); th.textContent = h.n; r.append(th);
+    CH.forEach((c, ci) => { const td = r.insertCell(); const k = cv(54, 72); critter(crisp(k.getContext('2d')), ci, hi, 27, 69, 3, left); td.append(k); });
+  });
+}
+document.getElementById('fitFlip').onchange = fitTable;
+fitTable();
+(function(){
+  // шапки, которые торчат выше клетки 16×16: сколько px над верхом спрайта
+  let worst = [];
+  CH.forEach(c => HT.forEach(h => { if (!h.s) return; const ty = c.head[1] - h.brim; if (ty < 0) worst.push([-ty, c.n, h.n]); }));
+  worst.sort((a, b) => b[0] - a[0]);
+  document.getElementById('fitNote').textContent = worst.length
+    ? 'Выше клетки 16×16 торчит ' + worst.length + ' сочетаний, сильнее всех ' + worst.slice(0, 3).map(w => w[1] + ' + ' + w[2] + ' (' + w[0] + ' px)').join(', ') + '. В игре это не мешает, но в клетках окна под шапку оставлен запас сверху.'
+    : '';
+})();
+
+// ---------------------------------------------------------------- хитбоксы
+(function(){
+  const box = document.getElementById('hb');
+  const s = 6, W = 132, H = 150, fx = W / 2, fy = H - 14;
+  CH.forEach((c, ci) => {
+    const xs = [], ys = [];
+    c.g.forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.' && ch !== ' ') { xs.push(x); ys.push(y); } }));
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length + .5;
+    const k = cv(W, H); const ctx = crisp(k.getContext('2d'));
+    critter(ctx, ci, 0, fx, fy, s, false);
+    ctx.strokeStyle = '#9fd3e6'; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+    ctx.strokeRect(fx - 8 * s + x0 * s + .5, fy - 16 * s + y0 * s + .5, (x1 - x0 + 1) * s - 1, (y1 - y0 + 1) * s - 1);
+    ctx.strokeStyle = '#ff6f59'; ctx.setLineDash([5, 4]); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(fx, fy - 6 * s, 8 * s, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ffd66b40'; ctx.strokeStyle = '#ffd66b';
+    ctx.beginPath(); ctx.arc(fx, fy, 5 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ff6f59'; ctx.fillRect(0, fy - 1, W, 3);
+    ctx.fillStyle = '#fff'; ctx.fillRect(fx - 8 * s + mx * s - 1, fy + 4, 2, 8);
+    const f = document.createElement('figure'); f.append(k);
+    const cap = document.createElement('figcaption');
+    const notes = [];
+    if (y1 < 15) notes.push('висит на ' + (15 - y1) + ' px');
+    const dx = mx - 8; if (Math.abs(dx) >= 1) notes.push('середина ' + (dx > 0 ? '+' : '−') + Math.abs(dx).toFixed(1).replace('.', ',') + ' px');
+    cap.innerHTML = c.n + '<small>рост ' + (y1 - y0 + 1) + ' · ширина ' + (x1 - x0 + 1) + '</small>' + (notes.length ? '<small class="warn">' + notes.join(' · ') + '</small>' : '');
+    f.append(cap); box.append(f);
+  });
+})();
+
+// ---------------------------------------------------------------- прототип
+const stage = document.getElementById('stage'), room = document.getElementById('room'), rc = crisp(room.getContext('2d'));
+const ov = document.getElementById('ov'), pan = document.getElementById('pan'), big = document.getElementById('big'), bc = crisp(big.getContext('2d'));
+const st = { open: false, row: 0, ci: 0, hi: 2, left: false, hop: -1, phrase: 0, sent: 0, parts: [] };
+const others = [{ ci: 2, hi: 1, x: -14, y: -30, col: 1, left: true }, { ci: 1, hi: 5, x: 62, y: -6, col: 2, left: false }];
+const ME = { x: -80, y: 30 };
+const HOP = [0, 3, 5, 6, 6, 5, 3, 0, 0, 0];
+const X = x => x + 160, Y = y => 90 - y;
+function r(x, y, w, h, col){ rc.fillStyle = col; rc.fillRect(Math.round(X(x) - w / 2), Math.round(Y(y) - h / 2), w, h); }
+const rgb = (a, b, c) => `rgb(${Math.round(a * 255)},${Math.round(b * 255)},${Math.round(c * 255)})`;
+function scene(){
+  r(0, -20, 320, 140, rgb(.27, .24, .28));
+  for (let gx = 0; gx < 20; gx++) for (let gy = 0; gy < 9; gy++) if ((gx + gy) % 2 === 0) r(-152 + gx * 16, -82 + gy * 16, 16, 16, rgb(.25, .22, .26));
+  r(0, 69, 320, 42, rgb(.20, .17, .22)); r(0, 48, 320, 2, K); r(0, 82, 320, 4, '#a8574a'); r(0, 76, 320, 3, '#4f7c8a');
+  for (const x of [-140, -60, 30, 140]) r(x, 79, 4, 10, K);
+  for (const side of [-1, 1]) {
+    const x = side * 156; r(x, -16, 8, 36, rgb(.15, .13, .17));
+    for (const y of [-37, 5]) { r(x - side * 2, y, 12, 6, '#a8574a'); r(x - side * 2, y - 1, 12, 1, rgb(.48, .23, .19)); }
+    for (let y = -34; y < 2; y += 3) r(x - side * 3, y, 1, 1, '#9b93a0');
+  }
+  r(-122, 66, 34, 24, rgb(.62, .45, .30));
+  for (const [dx, dy, c] of [[-8, 3, '#fff1c4'], [6, 5, '#ffd66b'], [-2, -5, '#fff1c4'], [9, -4, '#9fd3e6']]) r(-122 + dx, 66 + dy, 10, 8, c);
+  r(-80, 66, 20, 30, K); r(-80, 66, 16, 26, rgb(.55, .72, .80));
+  r(-38, 62, 22, 38, K); r(-38, 62, 20, 36, '#fff1c4'); r(-38, 70, 20, 1, '#9b93a0'); r(-31, 64, 2, 8, '#9b93a0'); r(-43, 77, 6, 2, '#ff6f59');
+  r(20, 82, 1, 14, K); r(20, 73, 5, 5, '#ffd66b');
+  r(119, 64, 30, 32, K); r(119, 63, 26, 30, rgb(.36, .25, .20)); r(128, 62, 2, 3, '#ffd66b'); r(119, 84, 18, 5, '#3f7d5a');
+  r(119, 32, 38, 16, rgb(.42, .30, .22)); r(119, 32, 34, 12, rgb(.50, .36, .26));
+  r(86, 62, 5, 7, '#fff1c4'); r(86, 63, 1, 3, K);
+  r(-126, -73, 46, 24, K); r(-126, -73, 44, 22, '#fff1c4'); for (let x = -146; x < -104; x += 7) r(x, -73, 3, 22, '#4f7c8a');
+  r(0, -16, 1, 100, 'rgba(255,255,255,.15)');
+  rc.fillStyle = 'rgba(255,217,102,.06)'; rc.fillRect(X(20) - 75, Y(10) - 60, 150, 120);
+}
+const bg = document.createElement('canvas'); bg.width = 320; bg.height = 180;
+{ const keep = rc; scene(); crisp(bg.getContext('2d')).drawImage(room, 0, 0); }
+function mirrorGlass(t){
+  if (!document.getElementById('optRefl').checked) return;
+  rc.save(); rc.beginPath(); rc.rect(X(-88), Y(79), 16, 26); rc.clip();
+  rc.globalAlpha = .6; critter(rc, st.ci, st.hi, X(-80), Y(55), 1, !st.left, 0, -1, false); rc.restore();
+  rc.fillStyle = 'rgba(255,255,255,.35)'; rc.fillRect(X(-84) - 1, Y(70) - 6, 2, 12);
+}
+function bob(t, seed){ return ((Math.floor((t + seed) / .13)) % 8 < 4) ? 0 : -1; }
+function burst(x, y){ for (let i = 0; i < 9; i++) { const a = Math.random() * Math.PI * 2, s = 12 + Math.random() * 18; st.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.abs(Math.sin(a)) * s + 8, life: .3 + Math.random() * .5 }); } }
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(.05, (now - last) / 1000); last = now; const t = now / 1000;
+  rc.drawImage(bg, 0, 0); mirrorGlass(t);
+  const list = [...others.map(o => ({ ...o, up: bob(t, o.col * .4) })), { ci: st.ci, hi: st.hi, x: ME.x, y: ME.y, col: 0, left: st.left, up: st.hop >= 0 ? HOP[Math.min(9, Math.floor(st.hop / .13))] : bob(t, 0) }];
+  list.push({ ball: true, x: 0, y: -16 });
+  list.sort((a, b) => b.y - a.y);
+  for (const o of list) {
+    if (o.ball) { rc.drawImage(BALL, X(o.x) - 6, Y(o.y + 6) - 6); continue; }
+    critter(rc, o.ci, o.hi, X(o.x), Y(o.y), 1, o.left, o.up, o.col);
+  }
+  const ab = Math.round(Math.sin(t * 4) * 1.5);
+  rc.drawImage(ARROW, X(ME.x) - 2, Y(ME.y + 26 + ab) - 1);
+  st.parts = st.parts.filter(p => (p.life -= dt) > 0);
+  rc.fillStyle = '#9fd3e6';
+  for (const p of st.parts) { p.vy -= 160 * dt; p.x += p.vx * dt; p.y += p.vy * dt; rc.fillRect(Math.round(X(p.x)), Math.round(Y(p.y)), 1, 1); }
+  // крупно в окне
+  if (st.open) {
+    if (st.hop >= 0) { st.hop += dt; if (st.hop > 1.3) st.hop = -1; }
+    bc.clearRect(0, 0, big.width, big.height);
+    const up = st.hop >= 0 ? HOP[Math.min(9, Math.floor(st.hop / .13))] : bob(t, 0);
+    critter(bc, st.ci, st.hi, 90, 228, 8, st.left, up, 0);
+  } else if (st.hop >= 0) { st.hop += dt; if (st.hop > 1.3) st.hop = -1; }
+  if (st.phrase > 0) { st.phrase -= dt; if (st.phrase <= 0) document.getElementById('bub').classList.remove('on'); }
+  requestAnimationFrame(frame);
+}
+function cells(){
+  const c0 = document.getElementById('c0'), c1 = document.getElementById('c1');
+  c0.innerHTML = ''; c1.innerHTML = '';
+  CH.forEach((c, i) => {
+    const d = document.createElement('div'); d.className = 'cell' + (i === st.ci ? ' sel' : ''); d.title = c.n;
+    const k = cv(52, 52); critter(crisp(k.getContext('2d')), i, 0, 26, 50, 3, false, 0, -1, false); d.append(k);
+    const o = others.find(o => o.ci === i);
+    if (o) { const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = PC[o.col]; d.append(dot); }
+    d.onclick = e => { e.stopPropagation(); st.row = 0; pick(0, i); };
+    c0.append(d);
+  });
+  HT.forEach((h, i) => {
+    const d = document.createElement('div'); d.className = 'cell' + (i === st.hi ? ' sel' : ''); d.title = h.n;
+    const k = cv(52, 72); critter(crisp(k.getContext('2d')), st.ci, i, 26, 69, 3, false, 0, -1, false); d.append(k);
+    d.onclick = e => { e.stopPropagation(); st.row = 1; pick(1, i); };
+    c1.append(d);
+  });
+  document.getElementById('r0').classList.toggle('act', st.row === 0);
+  document.getElementById('r1').classList.toggle('act', st.row === 1);
+  document.getElementById('nm').textContent = CH[st.ci].n;
+  document.getElementById('kd').textContent = CH[st.ci].kind;
+}
+function send(){ st.sent++; document.getElementById('log').textContent = 'Cmd::Look { character: ' + st.ci + ', hat: ' + st.hi + ' }  ×' + st.sent; }
+function pick(row, i, dir = 0){
+  const prev = row === 0 ? st.ci : st.hi;
+  if (row === 0) { st.ci = i; if (dir) st.left = dir < 0; } else st.hi = i;
+  if (i !== prev) {
+    send(); burst(ME.x, ME.y + 10);
+    if (row === 0) {
+      st.hop = 0;
+    }
+  }
+  cells();
+}
+function step(d){ if (st.row === 0) pick(0, (st.ci + d + CH.length) % CH.length, d); else pick(1, (st.hi + d + HT.length) % HT.length, d); }
+function open(v){ st.open = v; ov.hidden = !v; document.getElementById('prompt').hidden = v; if (v) { cells(); fitPanel(); } }
+function fitPanel(){ pan.style.transform = 'none'; const k = Math.min(1, (stage.clientWidth - 24) / pan.offsetWidth, (stage.clientHeight - 24) / pan.offsetHeight); pan.style.transform = 'scale(' + k + ')'; }
+stage.addEventListener('keydown', e => {
+  const k = e.key;
+  if (!st.open) { if (k === ' ' || k === 'Enter') { open(true); e.preventDefault(); } return; }
+  if (k === 'ArrowLeft' || k === 'a' || k === 'ф') step(-1);
+  else if (k === 'ArrowRight' || k === 'd' || k === 'в') step(1);
+  else if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'w' || k === 's' || k === 'ц' || k === 'ы') { st.row = 1 - st.row; cells(); }
+  else if (k === ' ' || k === 'Enter' || k === 'Escape') open(false);
+  else return;
+  e.preventDefault();
+});
+document.getElementById('prompt').onclick = () => { stage.focus(); open(true); };
+ov.onclick = e => { if (e.target === ov) open(false); };
+pan.onclick = e => e.stopPropagation();
+document.querySelectorAll('.ar').forEach(b => b.onclick = e => { e.stopPropagation(); st.row = +b.dataset.r; step(+b.dataset.d); });
+window.addEventListener('resize', () => st.open && fitPanel());
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
