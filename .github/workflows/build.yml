@@ -37,19 +37,24 @@ jobs:
       - name: Validate browser bundle
         working-directory: dist
         run: |
-          node --input-type=module --check < chushpany-*.js
           node <<'JS'
           const fs = require('node:fs'), assert = require('node:assert/strict');
-          const crypto = require('node:crypto');
+          const crypto = require('node:crypto'), { execFileSync } = require('node:child_process');
           const html = fs.readFileSync('index.html', 'utf8');
-          for (const suffix of ['.js', '.wasm']) {
-            const files = fs.readdirSync('.').filter(name => name.endsWith(suffix));
-            assert.equal(files.length, 1);
-            const [name] = files, data = fs.readFileSync(name);
-            assert(html.includes('/' + name));
-            assert(html.includes('sha384-' + crypto.createHash('sha384').update(data).digest('base64')));
-            if (suffix === '.wasm') assert(WebAssembly.validate(data));
+          // Проверяем точки входа Trunk, а не количество файлов в dist.
+          const entries = new Set();
+          for (const tag of html.match(/<link\b[^>]*>/gi) || []) {
+            const name = tag.match(/\bhref=["']\/([^"'?#]+\.(js|wasm))["']/i);
+            const sri = tag.match(/\bintegrity=["'](sha384-[A-Za-z0-9+/=]+)["']/i);
+            if (!name || !sri || !/\brel=["'](?:modulepreload|preload)["']/i.test(tag)) continue;
+            assert(!name[1].startsWith('/') && !name[1].split('/').includes('..'));
+            const data = fs.readFileSync(name[1]);
+            assert.equal(sri[1], 'sha384-' + crypto.createHash('sha384').update(data).digest('base64'));
+            if (name[2] === 'wasm') assert(WebAssembly.validate(data));
+            else execFileSync(process.execPath, ['--input-type=module', '--check'], {input: data});
+            entries.add(name[2]);
           }
+          assert(entries.has('js') && entries.has('wasm'), 'Missing Trunk entry point');
           JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -78,7 +83,7 @@ jobs:
     needs: [web, server]
     environment: production
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 15
     permissions:
       contents: read
     concurrency:
@@ -110,7 +115,7 @@ jobs:
           assert.equal(html.split(marker).length, 2);
           fs.writeFileSync(page, html.replace(marker, host));
           JS
-          (cd dist && tar -cf ../release.tar -- *)
+          tar -cf release.tar -C dist .
           tar -rf release.tar -C backend -- chushpany-server
       - name: Publish verified release
         shell: bash
