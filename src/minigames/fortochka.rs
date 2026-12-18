@@ -81,7 +81,7 @@ struct Pl {
     bot: BotMem,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct Fort {
     ps: Vec<Pl>,
     stack: Vec<usize>,
@@ -115,17 +115,17 @@ struct FortArt {
     warn: Handle<Image>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Beast(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct SausageSprite;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Legs(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Warn;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Prompt;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct WindowSausage;
 
 pub fn plugin(app: &mut App) {
@@ -1002,4 +1002,16 @@ fn visuals(
             text.0 = s;
         }
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Beast>();
+    r.comp::<SausageSprite>();
+    r.comp::<Legs>();
+    r.comp::<Warn>();
+    r.comp::<Prompt>();
+    r.comp::<WindowSausage>();
+    r.res::<Fort>();
+    r.res::<FortArt>();
 }

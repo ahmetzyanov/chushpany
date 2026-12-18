@@ -28,7 +28,7 @@ enum Phase {
     Rest,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     phase: Phase,
     /// Время в фазе и её длина.
@@ -49,14 +49,14 @@ impl St {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Stool;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct StoolBody;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Boombox;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -358,4 +358,13 @@ fn bots(
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Stool>();
+    r.comp::<StoolBody>();
+    r.comp::<Boombox>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

@@ -56,7 +56,7 @@ const TEX_W: usize = 320;
 const LUT_N: usize = 512;
 const TEX_H: usize = 180;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct Puddle {
     center: Vec2,
     radius: f32,
@@ -125,7 +125,7 @@ impl Puddle {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Pl {
     i: usize,
     vel: Vec2,
@@ -138,22 +138,22 @@ struct Pl {
     out: bool,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Floater {
     vel: Vec2,
     phase: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct WetRing {
     t: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Backdrop;
 
 /// Память ботов.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -900,4 +900,14 @@ fn wet_rings(time: Res<Time>, art: Res<Art>, mut q: Query<(&mut WetRing, &mut Sp
         let sc = (1.2 + k * 1.2 * 4.0).round() / 4.0;
         tf.scale = Vec3::new(sc, sc, 1.0);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Pl>();
+    r.comp::<Floater>();
+    r.comp::<WetRing>();
+    r.comp::<Backdrop>();
+    r.res::<Puddle>();
+    r.res::<Brains>();
 }

@@ -46,7 +46,7 @@ enum Phase {
     TurnBack,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct PState {
     phase: Phase,
     /// Время в фазе и её длительность.
@@ -68,7 +68,7 @@ impl PState {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PPlayer {
     i: usize,
     finished: bool,
@@ -81,17 +81,17 @@ struct PPlayer {
     times_caught: u32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PalychBody;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PalychBroom;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PalychIcon;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct VisionCone;
 
 /// Метла с совком, которые заметают пойманного.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct SweepFx {
     player: usize,
     t: f32,
@@ -123,7 +123,7 @@ struct BotMind {
     fidget_at: Option<f32>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Bots(Vec<BotMind>);
 
 // ---------------------------------------------------------------- рисовалка
@@ -873,4 +873,17 @@ fn bots(
         };
         intents.set(i, Intent { mv, ..default() });
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<PPlayer>();
+    r.comp::<PalychBody>();
+    r.comp::<PalychBroom>();
+    r.comp::<PalychIcon>();
+    r.comp::<VisionCone>();
+    r.comp::<SweepFx>();
+    r.res::<PState>();
+    r.res::<PArt>();
+    r.res::<Bots>();
 }

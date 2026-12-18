@@ -98,7 +98,7 @@ pub struct Intent {
     pub alt_held: bool,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Intents(pub Vec<Intent>);
 
 impl Intents {
@@ -128,7 +128,7 @@ pub struct PlayerEffects {
     pub banana_at: Option<f32>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Effects(pub Vec<PlayerEffects>);
 
 impl Effects {
@@ -204,7 +204,7 @@ impl RoundOver {
 
 // ---------------------------------------------------------------- случайность
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct GameRng(pub StdRng);
 
 impl Default for GameRng {
@@ -247,7 +247,7 @@ impl GameRng {
 
 /// Случайность для красоты (частицы, дым): у каждого своя, на игру не влияет.
 /// Общую `GameRng` трогать из таких систем нельзя — по сети игра у игроков разойдётся.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct FxRng(pub GameRng);
 
 // ---------------------------------------------------------------- зверёк
@@ -270,7 +270,7 @@ pub enum Anim {
 /// Зверёк игрока. Transform этой сущности = точка НОГ (низ спрайта, центр по x).
 /// Мини-игра двигает Transform и выставляет `anim` и `facing_left`, остальное делает
 /// система анимации. Можно добавлять свои компоненты на эту же сущность.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct Critter {
     pub player: usize,
     pub anim: Anim,
@@ -285,25 +285,25 @@ pub struct Critter {
 }
 
 /// Повесьте на сущность, чтобы z считался из y (вид сверху). spawn_critter вешает сам.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct YSort {
     /// Базовый слой. Итоговый z = base + (100 - y) * 0.01.
     pub base: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterBody;
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterHat;
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterProp;
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterShadow;
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterMud(u32);
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterMarker;
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct CritterBucket;
 
 /// Создаёт зверька игрока `player` в точке `feet`. Возвращает id.
@@ -359,11 +359,11 @@ pub fn spawn_critter_look(
 }
 
 /// Маркер «это ты»: стрелка над человеком.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct YouArrow;
 
 /// Зверёк игрока за этим экраном вне матча (в подвале): над ним стрелка.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct YouMarker;
 
 fn animate_critters(
@@ -525,7 +525,7 @@ fn critter_fx(
 }
 
 /// Простая частица: квадратик, который летит и исчезает.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct Particle {
     pub vel: Vec2,
     pub life: f32,
@@ -712,4 +712,28 @@ fn apply_effects(
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Critter>();
+    r.comp::<YSort>();
+    r.comp::<CritterBody>();
+    r.comp::<CritterHat>();
+    r.comp::<CritterProp>();
+    r.comp::<CritterShadow>();
+    r.comp::<CritterMud>();
+    r.comp::<CritterMarker>();
+    r.comp::<CritterBucket>();
+    r.comp::<YouArrow>();
+    r.comp::<YouMarker>();
+    r.comp::<Particle>();
+    r.res::<Roster>();
+    r.res::<BotSkill>();
+    r.res::<Intents>();
+    r.res::<Effects>();
+    r.res::<PendingPranks>();
+    r.res::<RoundClock>();
+    r.res::<GameRng>();
+    r.res::<FxRng>();
 }

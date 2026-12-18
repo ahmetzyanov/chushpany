@@ -1,0 +1,466 @@
+//! Предсказание всей игры («тень»). По сети такт приходит от сервера через пинг, поэтому экран
+//! отстаёт от нажатий. Здесь отдельный мир Bevy с теми же системами игры: каждый кадр в него
+//! копируется подтверждённое состояние, и он прогоняет вперёд такты, которых сервер ещё не прислал:
+//! свои нажатия — какие ушли, чужие — последние известные (кнопки держат, новых нажатий нет).
+//! На экран возвращаются только места, картинки, видимость и надписи; до следующих тактов
+//! основной мир получает их обратно. Сам основной мир не откатывается и не пересчитывается,
+//! поэтому игра у игроков не разойдётся, даже если предсказание ошиблось: ошибка видна на
+//! кадр-другой и исправляется настоящими тактами.
+//!
+//! Чего тень не показывает: сущности, родившиеся в предсказании (частицы, новый мусоровоз), и звуки —
+//! они приходят с настоящими тактами. Предсказание не идёт через смену экрана (конец раунда и т.п.).
+use std::time::Duration;
+
+use bevy::ecs::component::Mutable;
+use bevy::ecs::entity::EntityHashMap;
+use bevy::ecs::query::QueryFilter;
+use bevy::prelude::*;
+
+use super::{DT_NS, Net, Phase, TickIn, predict::Predict, proto::TICK_HZ};
+use crate::common::{Intent, Particle};
+use crate::flow::{AppState, MenuInput};
+use crate::minigames::Game;
+
+static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Сейчас идут такты тени: игра не пишет в лог (иначе каждый кадр «раунд окончен»).
+pub fn active() -> bool {
+    ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Метка сущности в тени: чья она копия в основном мире.
+#[derive(Component, Clone, Copy)]
+struct Mirror(Entity);
+
+/// Как перенести один тип состояния в тень.
+trait Kind {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, map: &mut EntityHashMap<Entity>);
+    /// Убрать в тени то, чего у копии в основном мире уже нет.
+    fn prune(&mut self, _main: &World, _sh: &mut World) {}
+    /// Сущности тени с этим типом, которых нет в основном мире (родились в предсказании).
+    fn strays(&mut self, _sh: &mut World, _out: &mut Vec<Entity>) {}
+}
+
+/// Список всего, что копируется в тень. Модули игры добавляют свои типы в `sim_types`.
+#[derive(Default)]
+pub struct Reg(Vec<Box<dyn Kind>>);
+
+impl Reg {
+    pub fn comp<T: Component<Mutability = Mutable> + Clone>(&mut self) {
+        self.comp_mapped::<T>(|_, _| {});
+    }
+    /// Компонент со ссылками на сущности: `fix` переводит их на сущности тени.
+    pub fn comp_mapped<T: Component<Mutability = Mutable> + Clone>(&mut self, fix: fn(&mut T, &EntityHashMap<Entity>)) {
+        self.0.push(Box::new(CompKind::<T> { fix, main: None, mirrors: None, strays: None }));
+    }
+    pub fn res<T: Resource + Component<Mutability = Mutable> + Clone>(&mut self) {
+        self.0.push(Box::new(ResKind::<T>(|r| r.clone())));
+    }
+}
+
+struct CompKind<T: Component> {
+    fix: fn(&mut T, &EntityHashMap<Entity>),
+    main: Option<QueryState<(Entity, &'static T), Without<Particle>>>,
+    mirrors: Option<QueryState<(Entity, &'static Mirror), With<T>>>,
+    strays: Option<QueryState<Entity, (With<T>, Without<Mirror>)>>,
+}
+
+fn state<'a, D: bevy::ecs::query::QueryData + 'static, F: QueryFilter + 'static>(q: &'a mut Option<QueryState<D, F>>, w: &mut World) -> &'a mut QueryState<D, F> {
+    q.get_or_insert_with(|| w.query_filtered::<D, F>())
+}
+
+fn mirror_of(e: Entity, sh: &mut World, map: &mut EntityHashMap<Entity>) -> Entity {
+    *map.entry(e).or_insert_with(|| sh.spawn(Mirror(e)).id())
+}
+
+impl<T: Component<Mutability = Mutable> + Clone> Kind for CompKind<T> {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, map: &mut EntityHashMap<Entity>) {
+        let q = state(&mut self.main, main);
+        for (e, c) in q.iter(main) {
+            let s = mirror_of(e, sh, map);
+            let mut c = c.clone();
+            (self.fix)(&mut c, map);
+            match sh.get_mut::<T>(s) {
+                Some(mut x) => *x = c,
+                None => {
+                    sh.entity_mut(s).insert(c);
+                }
+            }
+        }
+    }
+    fn prune(&mut self, main: &World, sh: &mut World) {
+        let q = state(&mut self.mirrors, sh);
+        let gone: Vec<Entity> = q.iter(sh).filter(|(_, m)| !main.get_entity(m.0).is_ok_and(|e| e.contains::<T>())).map(|(s, _)| s).collect();
+        for s in gone {
+            sh.entity_mut(s).remove::<T>();
+        }
+    }
+    fn strays(&mut self, sh: &mut World, out: &mut Vec<Entity>) {
+        out.extend(state(&mut self.strays, sh).iter(sh));
+    }
+}
+
+struct ResKind<T: Resource>(fn(&T) -> T);
+
+impl<T: Resource + Component<Mutability = Mutable>> Kind for ResKind<T> {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, _: &mut EntityHashMap<Entity>) {
+        match main.get_resource::<T>() {
+            Some(r) => {
+                let v = (self.0)(r);
+                match sh.get_resource_mut::<T>() {
+                    Some(mut x) => *x = v,
+                    None => sh.insert_resource(v),
+                }
+            }
+            None => {
+                sh.remove_resource::<T>();
+            }
+        }
+    }
+}
+
+/// Родитель–ребёнок: в тени связь с копией родителя.
+struct Parents(Option<QueryState<(Entity, &'static ChildOf), Without<Particle>>>);
+
+impl Kind for Parents {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, map: &mut EntityHashMap<Entity>) {
+        let q = state(&mut self.0, main);
+        let pairs: Vec<(Entity, Entity)> = q.iter(main).map(|(e, c)| (e, c.parent())).collect();
+        for (e, p) in pairs {
+            let (s, sp) = (mirror_of(e, sh, map), mirror_of(p, sh, map));
+            if sh.get::<ChildOf>(s).map(|c| c.parent()) != Some(sp) {
+                sh.entity_mut(s).insert(ChildOf(sp));
+            }
+        }
+    }
+}
+
+/// Экран и мини-игра: как в основном мире, без смены (её тень не прогоняет).
+struct States;
+
+impl Kind for States {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, _: &mut EntityHashMap<Entity>) {
+        let (a, g) = (*main.resource::<State<AppState>>().get(), *main.resource::<State<Game>>().get());
+        sh.insert_resource(State::new(a));
+        sh.insert_resource(State::new(g));
+        sh.insert_resource(NextState::<AppState>::Unchanged);
+        sh.insert_resource(NextState::<Game>::Unchanged);
+    }
+}
+
+/// Сеть в тени — только то, что читает игра (слот, в сети ли).
+fn net_view(n: &Net) -> Net {
+    Net { online: n.online, phase: Phase::Online, slot: n.slot, code: n.code.clone(), seed: n.seed, tick: n.tick, pings: n.pings.clone(), ..default() }
+}
+
+fn registry() -> Reg {
+    let mut r = Reg::default();
+    r.comp::<Transform>();
+    r.comp::<GlobalTransform>();
+    r.comp::<Visibility>();
+    r.comp::<Sprite>();
+    r.comp::<Text>();
+    r.comp::<Text2d>();
+    r.0.push(Box::new(Parents(None)));
+    r.0.push(Box::new(States));
+    r.0.push(Box::new(ResKind::<Net>(net_view)));
+    r.res::<crate::settings::Settings>();
+    r.res::<crate::art::Art>();
+    crate::common::sim_types(&mut r);
+    crate::flow::sim_types(&mut r);
+    crate::lobby::sim_types(&mut r);
+    crate::minigames::sim_types(&mut r);
+    r
+}
+
+/// Мир-тень и всё, что нужно для копирования.
+struct Shadow {
+    app: App,
+    reg: Reg,
+    map: EntityHashMap<Entity>,
+    /// Где играем: при смене экрана или игры проверяем, тянет ли машина.
+    scene: (AppState, Game),
+    slow: u8,
+    off: bool,
+    /// Что показали на экране: такт и места зверьков (номер игрока → место). Сверяем, когда такт придёт.
+    shown: std::collections::VecDeque<(u32, Vec<(usize, Vec2)>)>,
+}
+
+/// Для лога: сколько кадров предсказано, сколько на это ушло мс и тактов тени.
+#[derive(Resource, Default)]
+pub struct Stats {
+    pub frames: u32,
+    pub ms: f32,
+    pub ticks: u32,
+    pub entities: u32,
+    /// Промах показанного: (свой, чужие) — сумма пикселей и сколько сверили.
+    pub own: (f32, u32),
+    pub others: (f32, u32),
+}
+
+/// Что подменили в основном мире на этот кадр: вернуть до тактов.
+#[derive(Resource, Default)]
+pub struct Shown {
+    tf: Vec<(Entity, Transform)>,
+    sprite: Vec<(Entity, Sprite)>,
+    vis: Vec<(Entity, Visibility)>,
+    text: Vec<(Entity, Text)>,
+    text2d: Vec<(Entity, Text2d)>,
+}
+
+fn build(main: &World) -> Shadow {
+    let mut app = App::new();
+    // системы, которым в тени чего-то нет (окна, звука, ввода), просто не идут
+    app.set_error_handler(bevy::ecs::error::ignore);
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), bevy::state::app::StatesPlugin))
+        .insert_resource(main.resource::<crate::flow::Config>().clone())
+        .add_message::<crate::audio::Sfx>()
+        .add_plugins((crate::common::CommonPlugin, crate::flow::FlowPlugin, crate::lobby::LobbyPlugin, crate::minigames::MiniGamesPlugin, super::NetPlugin));
+    app.finish();
+    app.cleanup();
+    for (_, s) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
+        s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    }
+    Shadow { app, reg: registry(), map: default(), scene: (AppState::Boot, Game::None), slow: 0, off: false, shown: default() }
+}
+
+/// До тактов: вернуть основному миру его настоящие места и картинки.
+pub fn restore(world: &mut World) {
+    let Some(mut s) = world.get_resource_mut::<Shown>() else { return };
+    let s = std::mem::take(&mut *s);
+    fn back<T: Component<Mutability = Mutable>>(world: &mut World, v: Vec<(Entity, T)>) {
+        for (e, t) in v {
+            if let Some(mut x) = world.get_mut::<T>(e) {
+                *x = t;
+            }
+        }
+    }
+    back(world, s.tf);
+    back(world, s.sprite);
+    back(world, s.vis);
+    back(world, s.text);
+    back(world, s.text2d);
+}
+
+/// Нажатия своего игрока по тактам вперёд: какие ушли на сервер и ещё не вернулись.
+fn own_ticks(p: &Predict) -> Vec<Intent> {
+    let step = 1.0 / TICK_HZ as f32;
+    let mut out: Vec<Intent> = vec![];
+    let (mut t, mut cur): (f32, Option<Intent>) = (0.0, None);
+    for (_, it, dt) in p.unacked() {
+        t += dt;
+        // нажатия внутри одного такта сервер складывает: кнопки — «или», направление — последнее
+        cur = Some(match cur {
+            Some(c) => Intent { action: c.action || it.action, alt: c.alt || it.alt, ..*it },
+            None => *it,
+        });
+        if t >= step * (out.len() + 1) as f32 {
+            out.extend(cur.take());
+        }
+    }
+    out.extend(cur);
+    out.truncate(30);
+    out
+}
+
+/// После тактов кадра: прогнать тень вперёд и показать. false — не вышло (рисуем как есть).
+pub fn predict(world: &mut World) -> bool {
+    let scene = (*world.resource::<State<AppState>>().get(), *world.resource::<State<Game>>().get());
+    if !matches!(scene.0, AppState::Lobby | AppState::MiniGame) {
+        return false;
+    }
+    let own = own_ticks(world.resource::<Predict>());
+    if own.is_empty() {
+        return false;
+    }
+    let mut sh = match world.remove_non_send::<Shadow>() {
+        Some(s) => s,
+        None => build(world),
+    };
+    if sh.scene != scene {
+        sh.scene = scene;
+        sh.slow = 0;
+        sh.off = false;
+        sh.shown.clear();
+    }
+    check(world, &mut sh);
+    // ошибка в тени не должна ронять игру: на компьютере ловим и выключаем предсказание
+    // (в браузере паника не ловится — там полагаемся на прогоны всех игр по сети)
+    let shown = !sh.off && {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(world, &mut sh, &own)));
+        r.unwrap_or_else(|_| {
+            ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+            error!("Предсказание упало в {:?}, выключаю", sh.scene);
+            sh.off = true;
+            false
+        })
+    };
+    world.insert_non_send(sh);
+    shown
+}
+
+fn run(main: &mut World, sh: &mut Shadow, own: &[Intent]) -> bool {
+    let started = bevy::platform::time::Instant::now();
+    let Shadow { app, reg, map, .. } = sh;
+    let w = app.world_mut();
+    // 1. тень = основной мир
+    let mut strays = vec![];
+    for k in reg.0.iter_mut() {
+        k.strays(w, &mut strays);
+    }
+    for e in strays {
+        w.try_despawn(e).ok();
+    }
+    map.retain(|e, s| {
+        let keep = main.get_entity(*e).is_ok();
+        if !keep || w.get_entity(*s).is_err() {
+            w.try_despawn(*s).ok();
+            return false;
+        }
+        true
+    });
+    for k in reg.0.iter_mut() {
+        k.copy_in(main, w, map);
+    }
+    for k in reg.0.iter_mut() {
+        k.prune(main, w);
+    }
+    // 2. такты вперёд
+    ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (slot, tick) = { let n = main.resource::<Net>(); (n.slot, n.tick) };
+    let mut last = main.resource::<TickIn>().inputs.clone();
+    if !last.iter().any(|(s, _)| *s == slot) {
+        last.push((slot, Intent::default()));
+    }
+    for (k, mine) in own.iter().enumerate() {
+        let t = tick + 1 + k as u32;
+        let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { *mine } else { Intent { action: false, alt: false, ..*i } })).collect();
+        *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
+        let mut time = Time::<()>::default();
+        time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
+        time.advance_to(Duration::from_nanos(DT_NS * t as u64));
+        w.insert_resource(time);
+        w.insert_resource(MenuInput::default());
+        w.run_schedule(Update);
+        // дальше смена экрана: её покажут настоящие такты
+        if !matches!(*w.resource::<NextState<AppState>>(), NextState::Unchanged) || !matches!(*w.resource::<NextState<Game>>(), NextState::Unchanged) {
+            break;
+        }
+    }
+    let t = w.resource::<TickIn>().tick;
+    let mut q = w.query::<(&crate::common::Critter, &Transform)>();
+    let at: Vec<(usize, Vec2)> = q.iter(w).map(|(c, t)| (c.player, t.translation.truncate())).collect();
+    sh.shown.push_back((t, at));
+    if sh.shown.len() > 120 {
+        sh.shown.pop_front();
+    }
+    ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+    // сообщения из предсказания в следующий кадр не тянем
+    for _ in 0..2 {
+        let _ = w.try_run_schedule(First);
+    }
+    // 3. показать
+    show(main, w);
+    // медленная машина: три тяжёлых кадра подряд — в этой игре без предсказания всего мира
+    let ms = started.elapsed().as_secs_f32() * 1000.0;
+    let entities = sh.app.world().entities().len();
+    let mut st = main.get_resource_or_insert_with(Stats::default);
+    st.frames += 1;
+    st.ms += ms;
+    st.ticks += own.len() as u32;
+    st.entities = entities;
+    sh.slow = if ms > 8.0 { sh.slow + 1 } else { 0 };
+    if sh.slow >= 3 {
+        warn!("Предсказание: {ms:.1} мс за кадр, в {:?} выключаю", sh.scene);
+        sh.off = true;
+    }
+    true
+}
+
+/// Такт пришёл: насколько показанное тогда разошлось с настоящим.
+fn check(main: &mut World, sh: &mut Shadow) {
+    let tick = main.resource::<Net>().tick;
+    while sh.shown.front().is_some_and(|s| s.0 < tick) {
+        sh.shown.pop_front();
+    }
+    if sh.shown.front().is_none_or(|s| s.0 != tick) {
+        return;
+    }
+    let (_, at) = sh.shown.pop_front().unwrap();
+    let me = main.resource::<crate::common::Roster>().me();
+    let lobby = sh.scene.0 == AppState::Lobby;
+    let mut q = main.query::<(&crate::common::Critter, &Transform, Has<crate::common::YouMarker>)>();
+    let real: Vec<(usize, Vec2, bool)> = q.iter(main).map(|(c, t, y)| (c.player, t.translation.truncate(), if lobby { y } else { Some(c.player) == me })).collect();
+    let mut st = main.get_resource_or_insert_with(Stats::default);
+    for (p, pos, mine) in real {
+        // в подвале у всех один номер: сверяем по самому близкому
+        let Some(d) = at.iter().filter(|a| a.0 == p).map(|a| a.1.distance(pos)).min_by(f32::total_cmp) else { continue };
+        let e = if mine { &mut st.own } else { &mut st.others };
+        e.0 += d;
+        e.1 += 1;
+    }
+}
+
+fn show(main: &mut World, sh: &mut World) {
+    let mut shown = Shown::default();
+    let mut q = sh.query::<(&Mirror, Option<&Transform>, Option<&Sprite>, Option<&Visibility>, Option<&Text>, Option<&Text2d>)>();
+    for (m, tf, sprite, vis, text, text2d) in q.iter(sh) {
+        let e = m.0;
+        swap(main, e, tf, &mut shown.tf, |a, b| a == b);
+        swap(main, e, sprite, &mut shown.sprite, |a, b| a.image == b.image && a.flip_x == b.flip_x && a.flip_y == b.flip_y && a.color == b.color && a.custom_size == b.custom_size && a.rect == b.rect && a.texture_atlas.as_ref().map(|t| t.index) == b.texture_atlas.as_ref().map(|t| t.index));
+        swap(main, e, vis, &mut shown.vis, |a, b| a == b);
+        swap(main, e, text, &mut shown.text, |a, b| a == b);
+        swap(main, e, text2d, &mut shown.text2d, |a, b| a.0 == b.0);
+    }
+    main.insert_resource(shown);
+}
+
+fn swap<T: Component<Mutability = Mutable> + Clone>(main: &mut World, e: Entity, new: Option<&T>, saved: &mut Vec<(Entity, T)>, same: fn(&T, &T) -> bool) {
+    let (Some(new), Some(mut cur)) = (new, main.get_mut::<T>(e)) else { return };
+    if !same(&cur, new) {
+        saved.push((e, cur.clone()));
+        *cur = new.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Всё состояние игры, что объявлено в модулях логики, должно копироваться в тень:
+    /// забытый тип даёт предсказание от устаревших данных, а по сети — дёрганье.
+    #[test]
+    fn every_sim_type_registered() {
+        let re = |s: &str| -> Vec<String> {
+            let mut out = Vec::new();
+            let mut derive = false;
+            for line in s.lines().map(str::trim) {
+                if line.starts_with("#[derive(") {
+                    derive = line.contains("Component") || line.contains("Resource");
+                    continue;
+                }
+                if derive && !line.starts_with("#[") {
+                    let w: Vec<&str> = line.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+                    if let Some(i) = w.iter().position(|w| *w == "struct" || *w == "enum") {
+                        out.push(w[i + 1].to_string());
+                    }
+                    derive = false;
+                }
+            }
+            out
+        };
+        let mut files = vec!["src/common.rs".to_string(), "src/lobby.rs".into(), "src/flow.rs".into()];
+        for e in std::fs::read_dir("src/minigames").unwrap() {
+            files.push(e.unwrap().path().to_string_lossy().into_owned());
+        }
+        let mut missing = Vec::new();
+        for f in &files {
+            let s = std::fs::read_to_string(f).unwrap();
+            for t in re(&s) {
+                // StartMatch<T> — обобщённый, его тип задаёт сервер, а не логика
+                if t != "StartMatch" && !s.contains(&format!("::<{t}>")) {
+                    missing.push(format!("{f}: {t}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "не зарегистрированы в sim_types: {missing:?}");
+    }
+}

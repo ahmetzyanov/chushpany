@@ -31,7 +31,7 @@ struct Hole {
     age: f32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     holes: Vec<Hole>,
     score: Vec<i32>,
@@ -45,10 +45,10 @@ fn hole_pos(k: usize) -> Vec2 {
     Vec2::new(-112.0 + 56.0 * c as f32 + if r == 1 { 14.0 } else { 0.0 }, -76.0 + 22.0 * r as f32)
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Mole(usize);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -281,4 +281,11 @@ fn bots(
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Mole>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

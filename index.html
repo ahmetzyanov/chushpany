@@ -76,6 +76,58 @@
         return new Response(body, { headers: res.headers, status: res.status });
       };
     })();
+    // Быстрая полоса: WebTransport рядом с WebSocket (см. server/src/wt.rs). Кадры и ввод идут ещё и
+    // датаграммами с повтором последних, игра берёт ту копию, что пришла раньше. Где QUIC режут (часть сетей
+    // в РФ, офисы) или его нет (старый Safari), полоса просто не поднимается: WebSocket несёт всё сам.
+    // Не поднялась — сутки не пробуем. «?wt=0» в адресе страницы — без неё.
+    window.chushpanyFast = (wsUrl, port, hash, token, onMsg) => {
+      const KEY = "chushpany.fastOff";
+      if (typeof WebTransport !== "function" || new URLSearchParams(location.search).get("wt") === "0") return null;
+      if (Number(localStorage.getItem(KEY)) > Date.now()) return null;
+      const off = () => localStorage.setItem(KEY, String(Date.now() + 864e5));
+      const opts = hash.length ? { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }] } : {};
+      let wt, out = null, ready = false;
+      // Отдельный DNS-хост для прямого UDP, если сайт за HTTP-прокси. Локально — как у WebSocket.
+      const override = "__CHUSHPANY_WT_HOST__";
+      const host = override && !override.startsWith("_") ? override : new URL(wsUrl).hostname;
+      try { wt = new WebTransport(`https://${host}:${port}/`, opts); } catch { return null; }
+      // режут UDP — рукопожатие молча глохнет, а браузер ждёт долго: даём 5 с
+      const slow = setTimeout(() => { off(); wt.close(); }, 5000);
+      wt.closed.catch(() => { if (!ready) off(); });
+      (async () => {
+        await wt.ready;
+        ready = true;
+        clearTimeout(slow);
+        const w = (await wt.createUnidirectionalStream()).getWriter();
+        // сервер дочитывает ключ и сам закрывает поток (STOP_SENDING): ответа не ждём
+        w.write(token).catch(() => {});
+        w.close().catch(() => {});
+        out = wt.datagrams.writable.getWriter();
+        const r = wt.datagrams.readable.getReader();
+        for (;;) {
+          const { value: d, done } = await r.read();
+          if (done) break;
+          // датаграмма — несколько «длина u16 + сообщение»
+          for (let i = 0, n; i + 2 <= d.length && i + 2 + (n = d[i] | (d[i + 1] << 8)) <= d.length; i += 2 + n) {
+            onMsg(d.slice(i + 2, i + 2 + n));
+          }
+        }
+      })().catch(() => {});
+      const last = [];
+      return {
+        // ввод: четыре последних в каждой датаграмме — пропала одна, дойдёт со следующей
+        send(b) {
+          if (!out) return;
+          last.push(b);
+          if (last.length > 4) last.shift();
+          const d = new Uint8Array(last.reduce((s, m) => s + 2 + m.length, 0));
+          let i = 0;
+          for (const m of last) { d[i] = m.length & 255; d[i + 1] = m.length >> 8; d.set(m, i + 2); i += 2 + m.length; }
+          out.write(d).catch(() => {});
+        },
+        close() { ready = true; clearTimeout(slow); try { wt.close(); } catch {} },
+      };
+    };
   </script>
 </head>
 <body>

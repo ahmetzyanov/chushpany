@@ -22,7 +22,7 @@ const STUN: f32 = 1.0;
 const X_MAX: f32 = 150.0;
 const POINTS: [i32; 3] = [1, 3, 0];
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     score: Vec<i32>,
     spawn_t: f32,
@@ -32,20 +32,20 @@ struct St {
 }
 
 /// Падающее: 0 ягода, 1 гроздь, 2 жук.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Fall {
     kind: u8,
     vy: f32,
     age: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct FallShadow;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Picker(usize);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -299,4 +299,13 @@ fn bots(
         let mv = if d.abs() < 2.0 { 0.0 } else { d.signum() * (d.abs() / 6.0).min(1.0) };
         intents.set(i, Intent { mv: Vec2::new(mv, 0.0), ..default() });
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Fall>();
+    r.comp::<FallShadow>();
+    r.comp::<Picker>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

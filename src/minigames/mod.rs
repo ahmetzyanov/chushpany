@@ -343,3 +343,29 @@ impl Plugin for MiniGamesPlugin {
         duel::plugin(app);
     }
 }
+
+/// Состояние всех мини-игр — для предсказания (`net::shadow`).
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    kit::sim_types(r);
+    stub::sim_types(r);
+    musorovoz::sim_types(r);
+    divan::sim_types(r);
+    palych::sim_types(r);
+    luzha::sim_types(r);
+    fortochka::sim_types(r);
+    shashlyk::sim_types(r);
+    pochta::sim_types(r);
+    tarzanka::sim_types(r);
+    taburetki::sim_types(r);
+    petarda::sim_types(r);
+    kucha::sim_types(r);
+    kanat::sim_types(r);
+    skakalka::sim_types(r);
+    domofon::sim_types(r);
+    shelkovitsa::sim_types(r);
+    vyshibaly::sim_types(r);
+    melki::sim_types(r);
+    kroty::sim_types(r);
+    stometrovka::sim_types(r);
+    duel::sim_types(r);
+}

@@ -22,7 +22,7 @@ const PUDDLE_W: f32 = 40.0;
 const GAP: f32 = 18.0;
 const STEP: f32 = 15.0;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     team: Vec<u8>,
     power: Vec<f32>,
@@ -35,19 +35,19 @@ struct St {
     end: End,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Puller {
     i: usize,
     /// Место в шеренге от лужи.
     k: usize,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Rope;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Ribbon;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<f32>);
 
 pub fn plugin(app: &mut App) {
@@ -206,4 +206,13 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>,
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Puller>();
+    r.comp::<Rope>();
+    r.comp::<Ribbon>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

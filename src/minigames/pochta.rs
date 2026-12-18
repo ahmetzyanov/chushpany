@@ -33,7 +33,7 @@ const ALT: f32 = 34.0;
 const FIELD_MIN: Vec2 = Vec2::new(-152.0, -86.0);
 const FIELD_MAX: Vec2 = Vec2::new(152.0, 70.0);
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct Pochta {
     hits: Vec<u32>,
     single_t: f32,
@@ -50,7 +50,7 @@ struct Pochta {
     blob: Handle<Image>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Pl {
     i: usize,
     vel: Vec2,
@@ -63,29 +63,29 @@ struct Pl {
 }
 
 /// Подарок: тень растёт, потом шлёп.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct DropSpot {
     age: f32,
     dur: f32,
 }
 
 /// Падающая капля над тенью.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Blob;
 
 /// Пятно на асфальте после шлепка.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct GroundSplat {
     t: f32,
 }
 
 /// Белое пятнышко на зверьке (дочерний спрайт), смещение от центра тела.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BodySpot {
     off: Vec2,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Pigeon {
     vel: Vec2,
     /// Через сколько следующий подарок; None — больше не сбрасывает.
@@ -98,10 +98,10 @@ struct Pigeon {
     flap: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PigeonBody;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -371,7 +371,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
 }
 
 /// Голуби на газоне, которые взлетают с началом игры.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct IdlePigeon {
     t: f32,
 }
@@ -949,4 +949,18 @@ fn bots(
         }
         intents.set(i, Intent { mv: b.mv, action, action_held: action, ..default() });
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Pl>();
+    r.comp::<DropSpot>();
+    r.comp::<Blob>();
+    r.comp::<GroundSplat>();
+    r.comp::<BodySpot>();
+    r.comp::<Pigeon>();
+    r.comp::<PigeonBody>();
+    r.comp::<IdlePigeon>();
+    r.res::<Pochta>();
+    r.res::<Brains>();
 }

@@ -21,16 +21,16 @@ const PILE: Vec2 = Vec2::new(46.0, 26.0);
 const TOP: Vec2 = Vec2::new(13.0, 7.5);
 const SLOPE: f32 = 0.6;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     score: Vec<f32>,
     end: End,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Crown;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -212,4 +212,11 @@ fn bots(
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Crown>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

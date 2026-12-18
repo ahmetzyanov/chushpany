@@ -7,7 +7,7 @@ use crate::art::Art;
 use crate::common::*;
 use crate::scenery;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct StubPlayer(usize);
 
 pub fn register(app: &mut App, g: Game) {
@@ -63,4 +63,9 @@ pub fn register(app: &mut App, g: Game) {
         .in_set(GameSet::Bots)
         .run_if(on_screen(g)),
     );
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<StubPlayer>();
 }

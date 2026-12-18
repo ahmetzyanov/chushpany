@@ -40,7 +40,7 @@ pub enum AppState {
 }
 
 /// Настройки запуска (из командной строки).
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, Default)]
 pub struct Config {
     /// Все игроки боты, меню проходятся сами. Для проверок.
     pub autoplay: bool,
@@ -180,11 +180,11 @@ impl MatchState {
 }
 
 /// Строка подсказки от мини-игры, показывается в правом верхнем углу (счёт, этаж и т. п.).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct HudLine(pub String);
 
 /// Состояние паузы.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Paused(pub bool);
 
 // ================================================================= ввод
@@ -365,25 +365,25 @@ fn mouse_ui(
 
 pub struct FlowPlugin;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct IntroButton;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct IntroAfk;
 /// Карточка перед раундом: игрок нажал «Готов!», идёт отсчёт.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct IntroReady(bool);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudTimer;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudBar;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudRight;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PauseRoot;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ResultsButton;
 /// Таймер экрана: тикает временем игры (по сети — у всех одинаково).
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct StateTimer(pub f32);
 
 impl Plugin for FlowPlugin {
@@ -405,9 +405,9 @@ impl Plugin for FlowPlugin {
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
             .init_resource::<VoteUi>()
-            .add_systems(OnEnter(AppState::Vote), enter_vote)
+            .add_systems(OnEnter(AppState::Vote), (admit_late, enter_vote).chain())
             .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote)))
-            .add_systems(OnEnter(AppState::Intro), enter_intro)
+            .add_systems(OnEnter(AppState::Intro), (admit_late, enter_intro).chain())
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
@@ -577,7 +577,7 @@ pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str
 const WEB: bool = cfg!(target_arch = "wasm32");
 const MENU_ITEMS: &[&str] = if WEB { &["Одиночная игра", "Игра по сети", "Как играть", "Настройки"] } else { &["Одиночная игра", "Игра по сети", "Как играть", "Настройки", "Выход"] };
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct MenuToast;
 
 fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<FxRng>, mut sel: ResMut<Sel>, net: Res<Net>) {
@@ -617,7 +617,7 @@ fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<FxRng>, mut
     });
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HelpOverlay;
 
 #[allow(clippy::too_many_arguments)]
@@ -803,8 +803,61 @@ impl StartMatch<'_> {
     }
 }
 
+/// Перед новым испытанием выходят те, кто спустился в подвал посреди ночи. Есть место — новый чушпан
+/// с крышечками последнего: не безнадёжно, но и не даром. Мест нет — забирает бота с меньшими крышечками.
+#[allow(clippy::too_many_arguments)]
+fn admit_late(
+    sim: Option<Res<crate::lobby::LobbySim>>,
+    net: Res<Net>,
+    cfg: Res<Config>,
+    state: Res<State<AppState>>,
+    mut mstate: ResMut<MatchState>,
+    mut roster: ResMut<Roster>,
+    mut effects: ResMut<Effects>,
+) {
+    let Some(sim) = sim else { return };
+    // между раундами одной серии состав не трогаем: по нему считаются очки серии
+    if *state.get() == AppState::Intro && mstate.sub != 0 {
+        return;
+    }
+    let is_bot = cfg.autoplay && !cfg.monkey;
+    for p in &sim.players {
+        if roster.index_of(p.slot).is_some() {
+            continue;
+        }
+        let mut info = PlayerInfo {
+            name: p.name.clone(),
+            character: p.character as usize,
+            hat: p.hat as usize,
+            is_bot,
+            caps: roster.players.iter().map(|q| q.caps).min().unwrap_or(0),
+            mess: 0,
+            color: Color::NONE,
+            slot: Some(p.slot),
+            you: p.slot == net.slot && !is_bot,
+        };
+        let i = if roster.len() < crate::net::proto::MAX_PLAYERS {
+            roster.players.push(info);
+            effects.0.push(PlayerEffects::default());
+            roster.len() - 1
+        } else if let Some(i) = roster.ids().filter(|&i| roster.players[i].slot.is_none()).min_by_key(|&i| roster.players[i].caps) {
+            (info.caps, info.mess) = (roster.players[i].caps, roster.players[i].mess);
+            roster.players[i] = info;
+            i
+        } else {
+            // все десять — люди: выйдет, когда кто-нибудь уйдёт
+            continue;
+        };
+        roster.players[i].color = palette::player_color(i);
+        info!("{} выходит посреди ночи", roster.players[i].name);
+    }
+    let n = roster.len();
+    mstate.points.resize(n, 0);
+    mstate.bonus.resize(n, 0);
+}
+
 /// Кто из людей нажал «готов» на этом экране (карточка, итоги, ларёк, пьедестал).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Ready {
     who: Vec<bool>,
     /// Своё «готов» уже отправлено.
@@ -857,7 +910,7 @@ const VOTE_OPTS: usize = 3;
 /// С такой вероятностью бот голосует так же, как люди (большинство людей).
 const BOT_FOLLOW: f32 = 0.75;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct VoteUi {
     options: Vec<Game>,
     /// Голос каждого игрока: номер варианта.
@@ -868,9 +921,9 @@ struct VoteUi {
 }
 
 /// Квадратик цвета игрока `.1` под вариантом `.0`: виден, когда тот за него проголосовал.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct VoteMark(usize, usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct VoteFooter;
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
@@ -1012,7 +1065,9 @@ fn vote_update(
             ui.winner = Some(w);
             sel.0 = w;
             t.0 = if cfg.autoplay { 0.3 } else { 2.5 };
-            info!("Голосование: {:?} голоса {:?} → {:?}", ui.options, ui.votes, ui.options[w]);
+            if !crate::net::shadow::active() {
+                info!("Голосование: {:?} голоса {:?} → {:?}", ui.options, ui.votes, ui.options[w]);
+            }
             sfx.write(Sfx::Win);
         }
         Some(w) if t.0 <= 0.0 => {
@@ -1330,7 +1385,9 @@ fn round_over(
     let mut result: Option<RoundOver> = reader.read().last().cloned();
     let mut forced = false;
     if result.is_none() && clock.elapsed > clock.limit + 15.0 {
-        warn!("Мини-игра {:?} не закончилась вовремя, места случайные", mstate.current());
+        if !crate::net::shadow::active() {
+            warn!("Мини-игра {:?} не закончилась вовремя, места случайные", mstate.current());
+        }
         let mut order: Vec<usize> = (0..n).collect();
         rng.shuffle(&mut order);
         result = Some(RoundOver::from_order(&order, n));
@@ -1338,7 +1395,9 @@ fn round_over(
     }
     let Some(mut r) = result else { return };
     if r.places.len() != n {
-        warn!("RoundOver: мест {} вместо {}", r.places.len(), n);
+        if !crate::net::shadow::active() {
+            warn!("RoundOver: мест {} вместо {}", r.places.len(), n);
+        }
         r.places.resize(n, (n.saturating_sub(1)) as u32);
     }
     mstate.points.resize(n, 0);
@@ -1353,7 +1412,9 @@ fn round_over(
         }
     }
     mstate.sub_places.push(r.places.clone());
-    info!("Раунд {} ({:?}) раунд серии {}/{} за {:.0} из {:.0} с места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.repeats, clock.elapsed, clock.limit, r.places);
+    if !crate::net::shadow::active() {
+        info!("Раунд {} ({:?}) раунд серии {}/{} за {:.0} из {:.0} с места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.repeats, clock.elapsed, clock.limit, r.places);
+    }
     game.set(Game::None);
     if mstate.sub + 1 < mstate.repeats {
         // следующий раунд серии: та же мини-игра заново
@@ -1387,7 +1448,9 @@ fn round_over(
     for &l in &losers {
         roster.players[l].mess += 1;
     }
-    info!("Испытание {} ({:?}) места {:?} крышечки {:?}", mstate.round + 1, mstate.current(), places, gained);
+    if !crate::net::shadow::active() {
+        info!("Испытание {} ({:?}) места {:?} крышечки {:?}", mstate.round + 1, mstate.current(), places, gained);
+    }
     mstate.last = Some(RoundSummary { game: Some(mstate.current()), places, gained, bonus, losers, note: r.note.clone(), forced });
     sfx.write(Sfx::Fail);
     next.set(AppState::Results);
@@ -1613,7 +1676,7 @@ fn results_update(
 /// Строка «Уйти из ларька» идёт после товаров.
 const SHOP_LEAVE: usize = ShopItem::ALL.len();
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct ShopUi {
     target: usize,
     log: Vec<String>,
@@ -1631,23 +1694,23 @@ impl ShopUi {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopCaps;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopPrice(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopName(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopChip(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopChipText(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopTargetLabel;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopLog;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopFooter;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShopBanner;
 
 #[allow(clippy::too_many_arguments)]
@@ -2033,7 +2096,7 @@ fn enter_podium(
     commands.spawn((StateTimer(if cfg.autoplay { 1.5 } else if net.online { 60.0 } else { 1.0e9 }), scope));
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PodiumWait;
 
 #[allow(clippy::too_many_arguments)]
@@ -2106,6 +2169,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_joiner_enters_next_trial() {
+        use bevy::ecs::system::RunSystemOnce;
+        let p = |slot: Option<u8>, caps| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: slot.is_none(), caps, mess: 0, color: Color::NONE, slot, you: false };
+        let world = |players: Vec<PlayerInfo>, state, sub| {
+            let mut w = World::new();
+            let mut sim = crate::lobby::LobbySim::new(Night::default());
+            for s in [0u8, 3] {
+                sim.join(&crate::net::proto::Joined { slot: s, name: format!("и{s}"), character: s, hat: 0 });
+            }
+            let mut net = Net::default();
+            net.slot = 3;
+            w.insert_resource(sim);
+            w.insert_resource(Effects(vec![PlayerEffects::default(); players.len()]));
+            w.insert_resource(Roster { players });
+            w.insert_resource(net);
+            w.insert_resource(Config::default());
+            w.insert_resource(State::new(state));
+            w.insert_resource(MatchState { sub, ..default() });
+            w.run_system_once(admit_late).unwrap();
+            w
+        };
+        // есть место: новый чушпан с крышечками последнего, это «ты» на его экране
+        let mut w = world(vec![p(Some(0), 5), p(None, 2)], AppState::Vote, 0);
+        let r = w.resource::<Roster>();
+        assert_eq!(r.len(), 3);
+        assert_eq!((r.players[2].slot, r.players[2].caps, r.players[2].is_bot, r.players[2].you), (Some(3), 2, false, true));
+        assert_eq!(w.resource::<Effects>().0.len(), 3);
+        w.run_system_once(admit_late).unwrap();
+        assert_eq!(w.resource::<Roster>().len(), 3, "второй раз не добавляет");
+        // между раундами одной серии — ждёт
+        assert_eq!(world(vec![p(Some(0), 5), p(None, 2)], AppState::Intro, 1).resource::<Roster>().len(), 2);
+        // мест нет: забирает бота с меньшими крышечками вместе с крышечками
+        let full: Vec<PlayerInfo> = std::iter::once(p(Some(0), 5)).chain((1..10).map(|k| p(None, 10 - k))).collect();
+        let w = world(full, AppState::Vote, 0);
+        let r = w.resource::<Roster>();
+        assert_eq!((r.len(), r.players[9].slot, r.players[9].caps), (10, Some(3), 1));
+    }
+
+    #[test]
     fn vote_follows_humans_and_never_repeats() {
         let mut rng = GameRng(StdRng::seed_from_u64(7));
         // один человек и семь ботов: боты почти всегда за его вариант
@@ -2129,4 +2231,40 @@ mod tests {
             played.push(o[0]);
         }
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<IntroButton>();
+    r.comp::<IntroAfk>();
+    r.comp::<ResultsButton>();
+    r.comp::<VoteMark>();
+    r.comp::<VoteFooter>();
+    r.comp::<ShopTargetLabel>();
+    r.comp::<ShopLog>();
+    r.comp::<ShopFooter>();
+    r.comp::<ShopBanner>();
+    r.comp::<PodiumWait>();
+    r.comp::<IntroReady>();
+    r.comp::<HudTimer>();
+    r.comp::<HudBar>();
+    r.comp::<HudRight>();
+    r.comp::<PauseRoot>();
+    r.comp::<StateTimer>();
+    r.comp::<MenuToast>();
+    r.comp::<HelpOverlay>();
+    r.comp::<ShopCaps>();
+    r.comp::<ShopPrice>();
+    r.comp::<ShopName>();
+    r.comp::<ShopChip>();
+    r.comp::<ShopChipText>();
+    r.res::<Config>();
+    r.res::<LobbySettings>();
+    r.res::<MatchState>();
+    r.res::<HudLine>();
+    r.res::<Paused>();
+    r.res::<MenuInput>();
+    r.res::<Ready>();
+    r.res::<VoteUi>();
+    r.res::<ShopUi>();
 }

@@ -205,7 +205,7 @@ enum DogMode {
     Cooldown,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Dog {
     pos: Vec2,
     mode: DogMode,
@@ -222,7 +222,7 @@ struct Dog {
     eat_t: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Sh {
     ps: Vec<P>,
     teams: Vec<Vec<usize>>,
@@ -264,24 +264,24 @@ impl Sh {
 
 // ---------------------------------------------------------------- компоненты
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct ShP(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct CarrySausage(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct StealBar(usize, bool);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct DogSprite;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct DogMark;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct MangalSausage(u32);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BowlSausage(usize, i32);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BowlDigit(usize, u8);
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct ShArt {
     sausage: Handle<Image>,
     dog: [Handle<Image>; 4],
@@ -1479,4 +1479,18 @@ mod tests {
             assert!(sizes.len() <= 4 && sizes.iter().sum::<usize>() == n && hi - lo <= 1, "{n}: {sizes:?}");
         }
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<ShP>();
+    r.comp::<CarrySausage>();
+    r.comp::<StealBar>();
+    r.comp::<DogSprite>();
+    r.comp::<DogMark>();
+    r.comp::<MangalSausage>();
+    r.comp::<BowlSausage>();
+    r.comp::<BowlDigit>();
+    r.res::<Sh>();
+    r.res::<ShArt>();
 }

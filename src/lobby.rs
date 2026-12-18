@@ -376,11 +376,11 @@ impl LobbySim {
 
 // ================================================================= системы
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct LobbyFx(pub Vec<Fx>);
 
 /// Окно доски объявлений (у каждого своё).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct BoardUi {
     pub open: bool,
     /// Хозяин правит копию, чтобы быстрые нажатия не терялись, пока команда идёт по сети.
@@ -388,7 +388,7 @@ pub struct BoardUi {
 }
 
 /// Короткая надпись «Шнырь пришёл» в углу.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Toast(String, f32);
 
 pub struct LobbyPlugin;
@@ -416,18 +416,14 @@ impl Plugin for LobbyPlugin {
 /// Приходы и уходы из кадра.
 fn roster_events(
     tick: Res<TickIn>,
+    cfg: Res<crate::flow::Config>,
     mut sim: ResMut<LobbySim>,
     mut roster: ResMut<Roster>,
     state: Res<State<AppState>>,
     mut toast: ResMut<Toast>,
     mut sfx: MessageWriter<Sfx>,
 ) {
-    for j in &tick.joins {
-        sim.join(j);
-        toast.0 = format!("{} спустился в подвал", crate::net::proto::clean_name(&j.name));
-        toast.1 = 4.0;
-        sfx.write(Sfx::Coin);
-    }
+    // сначала уходы: вернувшийся после обрыва уходит и приходит в одном кадре с тем же слотом
     for &s in &tick.leaves {
         let name = sim.player(s).map(|p| p.name.clone()).unwrap_or_default();
         sim.leave(s);
@@ -440,6 +436,26 @@ fn roster_events(
                 p.name = format!("{name} (бот)");
                 toast.0 = format!("{name} ушёл, за него бот");
             }
+        }
+    }
+    for j in &tick.joins {
+        sim.join(j);
+        let name = crate::net::proto::clean_name(&j.name);
+        toast.0 = format!("{name} спустился в подвал");
+        toast.1 = 4.0;
+        sfx.write(Sfx::Coin);
+        if *state.get() == AppState::Lobby {
+            continue;
+        }
+        // ночь идёт. Вернулся тот, за кого играл бот, — чушпан снова его, с крышечками.
+        // Новенький выйдет со следующего испытания (`flow::admit_late`).
+        match roster.players.iter_mut().find(|p| p.slot == Some(j.slot)) {
+            Some(p) => {
+                p.is_bot = cfg.autoplay && !cfg.monkey;
+                p.name = name.clone();
+                toast.0 = format!("{name} вернулся");
+            }
+            None => toast.0 = format!("{name} спустился, сыграет со следующего испытания"),
         }
     }
 }
@@ -511,21 +527,21 @@ fn step(
 
 // ================================================================= картинка
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Avatar {
     slot: u8,
     look: (u8, u8),
     color: usize,
 }
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Glow(u8);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct NameTag(u8);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BallSprite;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Dark;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct LampLight;
 
 /// Прямоугольник в мировых координатах (центр).
@@ -732,7 +748,7 @@ fn visuals(
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct LobbyArt {
     ball: Handle<Image>,
 }
@@ -760,18 +776,18 @@ pub fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 
 // ================================================================= надписи
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudPrompt;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudPlayers;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudScore;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudToast;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HudHead;
 /// Кнопка «Скопировать ссылку» (в браузере): ссылка-приглашение в этот подвал.
-#[derive(Component)]
+#[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
 struct CopyLink(String);
 
@@ -948,11 +964,11 @@ const REPEAT_OPTS: [u8; 4] = [1, 2, 3, 5];
 /// Строки доски — с 200, чтобы не путаться с меню паузы.
 const B0: usize = 200;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BoardRoot;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BoardValue(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BoardNote;
 
 pub fn diff_name(d: u8) -> &'static str {
@@ -1133,4 +1149,28 @@ mod tests {
         assert_eq!(Night { bots: 9, ..default() }.bots_for(3), 7);
         assert_eq!(Night { bots: 0, ..default() }.bots_for(1), 1);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Avatar>();
+    r.comp::<Glow>();
+    r.comp::<NameTag>();
+    r.comp::<BallSprite>();
+    r.comp::<Dark>();
+    r.comp::<LampLight>();
+    r.comp::<HudPrompt>();
+    r.comp::<HudPlayers>();
+    r.comp::<HudScore>();
+    r.comp::<HudToast>();
+    r.comp::<HudHead>();
+    r.comp::<CopyLink>();
+    r.comp::<BoardRoot>();
+    r.comp::<BoardValue>();
+    r.comp::<BoardNote>();
+    r.res::<LobbySim>();
+    r.res::<LobbyFx>();
+    r.res::<BoardUi>();
+    r.res::<Toast>();
+    r.res::<LobbyArt>();
 }

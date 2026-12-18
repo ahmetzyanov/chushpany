@@ -9,16 +9,19 @@
 //!
 //! Запуск: `chushpany-server --listen 0.0.0.0:7714 --db chushpany.db --max-lobbies 2`.
 //! Для браузера по https нужен wss: прокиньте `/ws` на этот порт (nginx, caddy).
+//! Быстрая полоса для браузера (по желанию): `--wt 0.0.0.0:7714 --wt-cert fullchain.pem --wt-key privkey.pem`,
+//! UDP-порт открыт наружу напрямую, мимо nginx. См. `wt.rs`.
 
 #[path = "../../src/net/proto.rs"]
 #[allow(dead_code)]
 mod proto;
+mod wt;
 
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::io::ErrorKind;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +33,11 @@ use tungstenite::{Message, WebSocket};
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Кадров в памяти подвала: новичок догоняет по ним после снимка (30 с).
 const HISTORY: usize = 30 * TICK_HZ as usize;
+/// Ночь, на которую пускают посреди игры: новичок получает подвал на её начало и все кадры с тех пор.
+// ponytail: ~100 байт на кадр в памяти, час на подвал из 10 — ~30 МБ; длиннее — новые ждут рассвета
+const NIGHT_LOG: usize = 60 * 60 * TICK_HZ as usize;
+/// Сколько ждать снимок подвала перед стартом ночи; не пришёл — ночь без входа посреди.
+const BASE_WAIT: Duration = Duration::from_secs(3);
 const MAX_SNAPSHOT: usize = 64 * 1024;
 
 // ================================================================= база
@@ -170,6 +178,11 @@ struct Lobby {
     snap_asked: Option<Instant>,
     sums: VecDeque<(u32, u64)>,
     desynced: bool,
+    /// Подвал на такт перед стартом ночи; пока он есть, `history` хранит всю ночь.
+    base: Option<(u32, Vec<u8>)>,
+    base_asked: Option<Instant>,
+    /// Слоты ушедших: вернулся — получит свой, и игра отдаст ему его чушпана.
+    gone: HashMap<String, u8>,
 }
 
 impl Lobby {
@@ -193,6 +206,10 @@ fn gone(e: &tungstenite::Error) -> String {
 
 struct Client {
     ws: WebSocket<TcpStream>,
+    /// Ключ быстрой полосы: им сессия WebTransport говорит, что она этого игрока.
+    token: [u8; wt::TOKEN],
+    /// Быстрая полоса, если браузер её поднял. Нет её — всё идёт по `ws`, как всегда.
+    fast: Option<wt::Conn>,
     seen: Instant,
     user: Option<String>,
     lobby: Option<String>,
@@ -208,6 +225,18 @@ struct Server {
     next_id: u64,
     rand: RandomState,
     start: Instant,
+    /// Только для проверок: искусственная сеть — задержка в одну сторону и разброс, мс.
+    lag: (f64, f64),
+    /// Сообщения в пути при искусственной сети: (когда дойдёт, клиент, к клиенту?, датаграмма?, байты).
+    wire: Vec<(Instant, u64, bool, bool, Vec<u8>)>,
+    /// Когда дойдёт последнее по потоку (клиент, к клиенту?): поток отдаёт по порядку.
+    wire_last: HashMap<(u64, bool), Instant>,
+    /// Только для проверок: доля потерянных пакетов.
+    loss: f64,
+    /// Только для проверок: с этого момента QUIC режут (датаграммы пропадают в обе стороны).
+    quic_cut: Option<Instant>,
+    /// Быстрая полоса поднята: UDP-порт и отпечаток сертификата для браузера (пусто — обычный сертификат).
+    fast: Option<(u16, Vec<u8>)>,
 }
 
 impl Server {
@@ -220,11 +249,88 @@ impl Server {
     }
 
     fn send(&mut self, id: u64, m: &ToClient) {
+        if self.lag.0 > 0.0 {
+            self.delay(id, true, false, m.encode());
+            return;
+        }
+        self.send_now(id, m.encode());
+    }
+
+    /// Датаграмма быстрой полосой, если она есть у клиента.
+    fn send_gram(&mut self, id: u64, b: Vec<u8>) {
+        if self.lag.0 > 0.0 {
+            self.delay(id, true, true, b);
+            return;
+        }
+        self.gram_now(id, b);
+    }
+
+    fn rand01(&mut self) -> f64 {
+        (self.random() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Искусственная сеть: сообщение дойдёт через задержку с разбросом. Поток (WebSocket) — по порядку,
+    /// потерянный пакет приходит после пересылки и держит всё за собой; датаграмма просто пропадает.
+    fn delay(&mut self, id: u64, out: bool, gram: bool, b: Vec<u8>) {
+        let u = self.rand01();
+        let mut ms = self.lag.0 - self.lag.1 * (1.0 - u).ln();
+        let lost = self.rand01() < self.loss;
+        let at = if gram {
+            if lost || self.quic_cut.is_some_and(|t| t <= Instant::now()) {
+                return;
+            }
+            Instant::now() + Duration::from_secs_f64(ms / 1000.0)
+        } else {
+            if lost {
+                // повтор после трёх следующих пакетов и пути обратно: ~пинг + 3 такта
+                ms += 2.0 * self.lag.0 + 3000.0 / TICK_HZ as f64;
+            }
+            let last = self.wire_last.get(&(id, out)).copied().unwrap_or(self.start);
+            let at = (Instant::now() + Duration::from_secs_f64(ms / 1000.0)).max(last);
+            self.wire_last.insert((id, out), at);
+            at
+        };
+        self.wire.push((at, id, out, gram, b));
+    }
+
+    fn deliver(&mut self) {
+        let now = Instant::now();
+        let mut due: Vec<_> = self.wire.extract_if(.., |w| w.0 <= now).collect();
+        // по времени; равные — в порядке отправки
+        due.sort_by_key(|w| w.0);
+        for (_, id, out, gram, b) in due {
+            match (out, gram) {
+                (true, false) => self.send_now(id, b),
+                (true, true) => self.gram_now(id, b),
+                (false, _) if self.clients.contains_key(&id) => self.on_bytes(id, &b),
+                _ => {}
+            }
+        }
+    }
+
+    fn gram_now(&mut self, id: u64, b: Vec<u8>) {
+        if let Some(f) = self.clients.get(&id).and_then(|c| c.fast.as_ref()) {
+            let _ = f.out.send(b);
+        }
+    }
+
+    /// Сессия WebTransport назвала ключ: прицепить её к игроку. Чужой ключ — сессия закроется сама.
+    fn attach(&mut self, token: [u8; wt::TOKEN], conn: wt::Conn) {
+        match self.clients.values_mut().find(|c| c.token == token && c.dead.is_none()) {
+            Some(c) => {
+                println!("подвал {}: быстрая полоса у {}", c.lobby.as_deref().unwrap_or("-"), c.user.as_deref().unwrap_or("-"));
+                c.fast = Some(conn);
+            }
+            None => println!("быстрая полоса: чужой ключ"),
+        }
+    }
+
+    fn send_now(&mut self, id: u64, b: Vec<u8>) {
         let Some(c) = self.clients.get_mut(&id) else { return };
         if c.dead.is_some() {
             return;
         }
-        match c.ws.send(Message::binary(m.encode())) {
+        match c.ws.send(Message::binary(b)) {
             Ok(()) => {}
             // не влезло в сокет — допишем в flush
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
@@ -234,7 +340,8 @@ impl Server {
 
     fn refuse(&mut self, id: u64, why: impl Into<String>) {
         let why = why.into();
-        self.send(id, &ToClient::Refused(why.clone()));
+        // мимо искусственной задержки: соединение закроется сразу, отказ должен успеть
+        self.send_now(id, ToClient::Refused(why.clone()).encode());
         if let Some(c) = self.clients.get_mut(&id) {
             // успеть дописать отказ, потом закрыть
             let _ = c.ws.flush();
@@ -245,11 +352,14 @@ impl Server {
     fn add_client(&mut self, ws: WebSocket<TcpStream>) {
         let id = self.next_id;
         self.next_id += 1;
-        self.clients.insert(id, Client { ws, seen: Instant::now(), user: None, lobby: None, dead: None });
+        let mut token = [0u8; wt::TOKEN];
+        token[..8].copy_from_slice(&self.random().to_le_bytes());
+        token[8..].copy_from_slice(&self.random().to_le_bytes());
+        self.clients.insert(id, Client { ws, token, fast: None, seen: Instant::now(), user: None, lobby: None, dead: None });
     }
 
     fn read_all(&mut self) {
-        let mut inbox = vec![];
+        let (mut inbox, mut grams) = (vec![], vec![]);
         for (&id, c) in &mut self.clients {
             if c.dead.is_some() {
                 continue;
@@ -272,12 +382,33 @@ impl Server {
                     }
                 }
             }
-        }
-        for (id, b) in inbox {
-            match ToServer::decode(&b) {
-                Some(m) => self.handle(id, m),
-                None => self.refuse(id, "Непонятное сообщение: обнови игру"),
+            // быстрая полоса: только копии ввода; оборвалась — и ладно, всё есть в ws
+            if let Some(f) = &c.fast {
+                loop {
+                    match f.rx.try_recv() {
+                        Ok(b) => grams.push((id, b)),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            c.fast = None;
+                            break;
+                        }
+                    }
+                }
             }
+        }
+        for (gram, (id, b)) in inbox.into_iter().map(|m| (false, m)).chain(grams.into_iter().map(|m| (true, m))) {
+            if self.lag.0 > 0.0 {
+                self.delay(id, false, gram, b);
+            } else {
+                self.on_bytes(id, &b);
+            }
+        }
+    }
+
+    fn on_bytes(&mut self, id: u64, b: &[u8]) {
+        match ToServer::decode(b) {
+            Some(m) => self.handle(id, m),
+            None => self.refuse(id, "Непонятное сообщение: обнови игру"),
         }
     }
 
@@ -376,6 +507,9 @@ impl Server {
                         snap_asked: None,
                         sums: VecDeque::new(),
                         desynced: false,
+                        base: None,
+                        base_asked: None,
+                        gone: HashMap::new(),
                     },
                 );
                 println!("подвал {code} открыт ({})", user);
@@ -398,7 +532,11 @@ impl Server {
         db_ok(self.db.join(l.db_id, &user), "вход в подвал");
         l.members.push(member);
         self.clients.get_mut(&id).unwrap().lobby = Some(code.clone());
-        if self.lobbies[&code].in_game {
+        if let Some((port, hash)) = self.fast.clone() {
+            let token = self.clients[&id].token.to_vec();
+            self.send(id, &ToClient::Fast { port, hash, token });
+        }
+        if self.lobbies[&code].in_game && self.lobbies[&code].base.is_none() {
             self.send(id, &ToClient::Waiting("Ночь уже идёт. Пустим в подвал, как все вернутся с рассвета".into()));
         } else {
             self.admit(&code, id);
@@ -414,18 +552,32 @@ impl Server {
             l.history.clear();
         }
         let join_tick = l.tick + 1;
-        let slot = l.next_slot;
+        let Some(user) = l.members.iter().find(|m| m.conn == conn).map(|m| m.user.clone()) else { return };
+        // вернулся после обрыва — его прежний слот: в ночи за ним остался чушпан (пока играет бот)
+        let back = l.gone.remove(&user).filter(|s| !l.members.iter().any(|o| o.slot == *s && o.st != St::Waiting));
+        let slot = back.unwrap_or_else(|| {
+            l.next_slot = l.next_slot.wrapping_add(1);
+            l.next_slot.wrapping_sub(1)
+        });
+        let night = l.base.clone().filter(|_| has_live);
         let Some(m) = l.members.iter_mut().find(|m| m.conn == conn) else { return };
-        l.next_slot = l.next_slot.wrapping_add(1);
         m.slot = slot;
-        m.st = if has_live { St::Syncing { join_tick } } else { St::Live };
+        m.st = if has_live && night.is_none() { St::Syncing { join_tick } } else { St::Live };
         l.joins.push(Joined { slot, name: m.name.clone(), character: m.character, hat: m.hat });
         println!("подвал {}: зашёл {} (слот {slot})", l.code, m.name);
         // хозяин — первый по слоту
         l.members.sort_by_key(|m| (m.st == St::Waiting, m.slot));
         let w = ToClient::Welcome { slot, code: l.code.clone(), seed: l.seed, tick: l.tick, snapshot: has_live };
+        let frames: Vec<Frame> = if night.is_some() { l.history.iter().cloned().collect() } else { vec![] };
         self.send(conn, &w);
-        if has_live {
+        if let Some((tick, data)) = night {
+            // ночь идёт: подвал на её начало и все кадры с тех пор — игра прогонит их и догонит остальных.
+            // Свой приход он увидит следующим кадром, уже вживую.
+            self.send(conn, &ToClient::Snapshot { tick, data });
+            for f in frames {
+                self.send(conn, &ToClient::Frame(f));
+            }
+        } else if has_live {
             self.ask_snapshot(code);
         }
     }
@@ -460,10 +612,18 @@ impl Server {
         let slot = me.slot;
         match m {
             ToServer::Input(i) => {
-                me.input.mx = i.mx;
-                me.input.my = i.my;
-                me.input.held = i.held;
-                me.input.pressed |= i.pressed;
+                // с быстрой полосой ввод приходит дважды и вперемешку: каждый номер — один раз и по порядку.
+                // Номер 0 — «отпустил всё» от свёрнутой вкладки, его берём всегда.
+                let fresh = i.seq == 0 || me.input.seq == 0 || (1..0x8000).contains(&i.seq.wrapping_sub(me.input.seq));
+                if fresh {
+                    me.input.mx = i.mx;
+                    me.input.my = i.my;
+                    me.input.held = i.held;
+                    me.input.pressed |= i.pressed;
+                    if i.seq != 0 {
+                        me.input.seq = i.seq;
+                    }
+                }
             }
             ToServer::Cmd(c) => {
                 // ночь начинает и настраивает только хозяин: игра проверит то же самое
@@ -474,9 +634,16 @@ impl Server {
                     if l.in_game {
                         return;
                     }
-                    // с этого момента новых не пускаем; если кто-то ещё грузит подвал — стартуем после
+                    // если кто-то ещё грузит подвал — стартуем после. И сначала снимок подвала на такт до старта:
+                    // с ним пустим посреди ночи (новичка и того, у кого пропал интернет)
                     l.in_game = true;
                     l.start_from = Some(slot);
+                    l.base_asked = Some(Instant::now());
+                    let anchor = l.members.iter().filter(|m| m.st == St::Live).min_by_key(|m| m.rtt_now()).map(|m| m.conn);
+                    let min_tick = l.tick + 1;
+                    if let Some(a) = anchor {
+                        self.send(a, &ToClient::SnapshotReq { min_tick });
+                    }
                     return;
                 }
                 l.cmds.push((slot, c));
@@ -485,12 +652,18 @@ impl Server {
                 if me.st != St::Live || data.len() > MAX_SNAPSHOT {
                     return;
                 }
+                if l.start_from.is_some() && l.base.is_none() && l.base_asked.is_some() {
+                    l.base = Some((tick, data.clone()));
+                    l.history.retain(|f| f.tick > tick);
+                }
                 self.deliver_snapshot(code, tick, data);
             }
             ToServer::InLobby { tick } => {
                 if l.in_game && l.start_tick.is_some_and(|s| tick > s) {
                     l.start_tick = None;
                     l.in_game = false;
+                    l.base = None;
+                    l.base_asked = None;
                     println!("подвал {code}: все снова в подвале");
                     let waiting: Vec<u64> = l.members.iter().filter(|m| m.st == St::Waiting).map(|m| m.conn).collect();
                     for c in waiting {
@@ -499,6 +672,10 @@ impl Server {
                 }
             }
             ToServer::Checksum { tick, hash } => {
+                // догоняющий шлёт отпечатки старых тактов: сверять уже не с чем, а свежие из окна вытеснят
+                if tick + 60 * TICK_HZ < l.tick {
+                    return;
+                }
                 if let Some(&(_, h)) = l.sums.iter().find(|(t, _)| *t == tick) {
                     if h != hash && !l.desynced {
                         l.desynced = true;
@@ -553,7 +730,8 @@ impl Server {
             }
             l.tick += 1;
             let syncing = l.members.iter().any(|m| matches!(m.st, St::Syncing { .. }));
-            if let (Some(s), false) = (l.start_from, syncing) {
+            let base_ready = l.base.is_some() || l.base_asked.is_none_or(|t| t.elapsed() > BASE_WAIT);
+            if let (Some(s), false, true) = (l.start_from, syncing, base_ready) {
                 l.start_from = None;
                 l.start_tick = Some(l.tick);
                 l.cmds.push((s, Cmd::Start));
@@ -571,16 +749,25 @@ impl Server {
                 .collect();
             let f = Frame { tick: l.tick, inputs, cmds: std::mem::take(&mut l.cmds), joins: std::mem::take(&mut l.joins), leaves: std::mem::take(&mut l.leaves) };
             l.history.push_back(f.clone());
-            if l.history.len() > HISTORY {
+            if l.base.is_some() && l.history.len() > NIGHT_LOG {
+                l.base = None;
+            }
+            while l.history.len() > if l.base.is_some() { usize::MAX } else { HISTORY } {
                 l.history.pop_front();
             }
             let msg = ToClient::Frame(f);
+            // быстрой полосой — четыре последних кадра: пропала датаграмма — кадр придёт в следующей
+            let recent: Vec<Vec<u8>> = l.history.iter().rev().take(4).map(|f| ToClient::Frame(f.clone()).encode()).collect();
+            let gram = wt::bundle(recent.iter().map(|v| v.as_slice()), 1100);
             for m in l.members.iter().filter(|m| m.st == St::Live) {
-                out.push((m.conn, msg.clone()));
+                out.push((m.conn, msg.clone(), gram.clone()));
             }
         }
-        for (c, m) in out {
+        for (c, m, gram) in out {
             self.send(c, &m);
+            if self.clients.get(&c).is_some_and(|c| c.fast.is_some()) {
+                self.send_gram(c, gram);
+            }
         }
     }
 
@@ -629,6 +816,17 @@ impl Server {
         }
     }
 
+    /// Проверка обрыва: последний вошедший в идущей ночи теряет связь. false — ночи пока нет.
+    fn cut_one(&mut self) -> bool {
+        let night = self.lobbies.values().filter(|l| l.start_tick.is_some());
+        let Some(id) = night.flat_map(|l| l.members.iter().filter(|m| m.st == St::Live)).max_by_key(|m| m.slot).map(|m| m.conn) else { return false };
+        if let Some(c) = self.clients.get_mut(&id) {
+            println!("проверка: рву связь {}", c.user.as_deref().unwrap_or("-"));
+            c.dead = Some("проверка: обрыв связи".into());
+        }
+        true
+    }
+
     fn drop_client(&mut self, id: u64) {
         let Some(c) = self.clients.remove(&id) else { return };
         let Some(code) = c.lobby else { return };
@@ -639,6 +837,7 @@ impl Server {
         db_ok(self.db.leave(l.db_id, &m.user), "выход из подвала");
         if m.st != St::Waiting {
             l.leaves.push(m.slot);
+            l.gone.insert(m.user.clone(), m.slot);
         }
         if l.members.is_empty() {
             let l = self.lobbies.remove(&code).unwrap();
@@ -651,6 +850,8 @@ impl Server {
             l.in_game = false;
             l.start_tick = None;
             l.start_from = None;
+            l.base = None;
+            l.base_asked = None;
             let waiting: Vec<u64> = l.members.iter().map(|m| m.conn).collect();
             for c in waiting {
                 self.admit(&code, c);
@@ -677,6 +878,9 @@ fn main() {
     let mut listen = format!("0.0.0.0:{DEFAULT_PORT}");
     let mut db = "chushpany.db".to_string();
     let mut max_lobbies = 2usize;
+    let mut lag = (0.0, 0.0);
+    let (mut loss, mut quic_block, mut cut) = (0.0, None::<f64>, None::<f64>);
+    let (mut wt_addr, mut wt_cert, mut wt_key, mut wt_pin) = (None::<SocketAddr>, String::new(), String::new(), false);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -685,8 +889,28 @@ fn main() {
             "--listen" => listen = v,
             "--db" => db = v,
             "--max-lobbies" => max_lobbies = v.parse().unwrap_or(max_lobbies),
+            // для проверок: пинг и разброс в мс, «--rtt 70 --jitter 4»
+            "--rtt" => lag.0 = v.parse::<f64>().unwrap_or(0.0) / 2.0,
+            "--jitter" => lag.1 = v.parse().unwrap_or(0.0),
+            // для проверок: потери в процентах; «QUIC режут» через столько секунд (0 — сразу, рукопожатие тоже)
+            "--loss" => loss = v.parse::<f64>().unwrap_or(0.0) / 100.0,
+            "--quic-block" => quic_block = v.parse().ok(),
+            // для проверок: через столько секунд оборвать связь последнему вошедшему (ночь должна идти)
+            "--cut" => cut = v.parse().ok(),
+            "--wt" => wt_addr = v.parse().ok(),
+            "--wt-cert" => wt_cert = v,
+            "--wt-key" => wt_key = v,
+            // самоподписанный сертификат (до 14 дней): отпечаток уходит браузеру
+            "--wt-pin" => {
+                wt_pin = true;
+                i -= 1;
+            }
             _ => {
-                println!("chushpany-server [--listen 0.0.0.0:{DEFAULT_PORT}] [--db chushpany.db] [--max-lobbies 2]");
+                println!(
+                    "chushpany-server [--listen 0.0.0.0:{DEFAULT_PORT}] [--db chushpany.db] [--max-lobbies 2]\n\
+                     \x20 [--wt 0.0.0.0:{DEFAULT_PORT} --wt-cert fullchain.pem --wt-key privkey.pem [--wt-pin]]\n\
+                     \x20 [--rtt МС --jitter МС --loss % --quic-block С --cut С]"
+                );
                 return;
             }
         }
@@ -702,7 +926,47 @@ fn main() {
             std::thread::spawn(move || handshake(s, tx));
         }
     });
-    let mut srv = Server { db, max_lobbies, clients: HashMap::new(), lobbies: HashMap::new(), next_id: 1, rand: RandomState::new(), start: Instant::now() };
+    let start = Instant::now();
+    let quic_cut = quic_block.map(|s| start + Duration::from_secs_f64(s));
+    let mut cut = cut.map(|s| start + Duration::from_secs_f64(s));
+    let mut fast = None;
+    let mut sessions = None;
+    if let Some(addr) = wt_addr {
+        if quic_block == Some(0.0) {
+            // проверка «QUIC режут»: порт молча глотает всё, рукопожатие не проходит
+            let sink = UdpSocket::bind(addr).unwrap_or_else(|e| panic!("не открыл UDP {addr}: {e}"));
+            std::thread::spawn(move || {
+                let mut b = [0u8; 2048];
+                while sink.recv(&mut b).is_ok() {}
+            });
+            fast = Some((addr.port(), vec![0; 32]));
+            println!("Быстрая полоса на UDP {addr}: QUIC режут (порт молчит)");
+        } else {
+            let (rx, hash) = wt::start(addr, &wt_cert, &wt_key).unwrap_or_else(|e| panic!("быстрая полоса: {e}"));
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            println!("Быстрая полоса (WebTransport) на UDP {addr}, сертификат {hex}");
+            fast = Some((addr.port(), if wt_pin { hash.to_vec() } else { vec![] }));
+            sessions = Some(rx);
+        }
+    }
+    let mut srv = Server {
+        db,
+        max_lobbies,
+        clients: HashMap::new(),
+        lobbies: HashMap::new(),
+        next_id: 1,
+        rand: RandomState::new(),
+        start,
+        lag,
+        wire: vec![],
+        wire_last: HashMap::new(),
+        loss,
+        quic_cut,
+        fast,
+    };
+    if lag.0 > 0.0 {
+        println!("Искусственная сеть: пинг {:.0} мс, разброс {:.0} мс, потери {:.1}%", lag.0 * 2.0, lag.1, loss * 100.0);
+    }
     let step = Duration::from_secs_f64(1.0 / TICK_HZ as f64);
     let mut next_tick = Instant::now() + step;
     let mut next_house = Instant::now() + Duration::from_secs(1);
@@ -710,8 +974,15 @@ fn main() {
         while let Ok(ws) = rx.try_recv() {
             srv.add_client(ws);
         }
+        while let Some(Ok((token, conn))) = sessions.as_ref().map(|s| s.try_recv()) {
+            srv.attach(token, conn);
+        }
         srv.read_all();
+        srv.deliver();
         let now = Instant::now();
+        if cut.is_some_and(|t| now >= t) && srv.cut_one() {
+            cut = None;
+        }
         if now >= next_tick {
             srv.tick();
             next_tick += step;

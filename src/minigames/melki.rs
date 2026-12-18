@@ -19,7 +19,7 @@ const ORIGIN: Vec2 = Vec2::new(-152.0, -86.0);
 const SPEED0: f32 = 8.0;
 const SPEED_MAX: f32 = 13.0;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     grid: Vec<u8>,
     acc: f32,
@@ -41,7 +41,7 @@ fn world(c: IVec2) -> Vec2 {
     ORIGIN + (c.as_vec2() + 0.5) * CELL
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Rider {
     i: usize,
     cell: IVec2,
@@ -255,4 +255,10 @@ fn bots(roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>, mut intents: Res
         }
         intents.set(i, Intent { mv: best.1.as_vec2(), ..default() });
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Rider>();
+    r.res::<St>();
 }
