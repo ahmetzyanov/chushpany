@@ -182,7 +182,7 @@ cargo run -- --game palych --rounds 1 --bots 3   # одна мини-игра о
 rustup target add wasm32-unknown-unknown
 brew install trunk          # или cargo install trunk
 trunk serve --release       # http://127.0.0.1:8080, пересборка при правках
-trunk build --release       # готовый сайт в dist/: index.html, .js, .wasm и картинки art-*.webp/png
+trunk build --release       # готовый сайт в dist/: index.html, .js, .wasm
 ```
 
 Страница — `index.html` в корне (заставка «Нажми, чтобы начать»: браузеру нужен клик,

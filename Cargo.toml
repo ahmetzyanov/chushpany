@@ -18,7 +18,7 @@ bevy = { version = "0.20", default-features = false, features = ["web"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 # настройки в localStorage, сеть — браузерный WebSocket
 web-sys = { version = "0.3", features = ["Window", "Storage", "Location", "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "Event",
-    "Response", "Blob", "ImageBitmap", "ImageBitmapOptions", "PremultiplyAlpha", "ColorSpaceConversion", "Document", "Element",
+    "Blob", "BlobPropertyBag", "ImageBitmap", "ImageBitmapOptions", "PremultiplyAlpha", "ColorSpaceConversion", "Document", "Element",
     "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

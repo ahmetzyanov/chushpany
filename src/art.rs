@@ -162,8 +162,7 @@ mod files {
     include!(concat!(env!("OUT_DIR"), "/art_files.rs"));
 }
 
-/// Байты файла из assets/art (в браузере их нет: там картинки качаются, см. `web`).
-#[cfg(not(target_arch = "wasm32"))]
+/// Байты файла из assets/art.
 pub fn file(path: &str) -> &'static [u8] {
     files::FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b).unwrap_or_else(|| panic!("нет файла assets/art/{path}"))
 }
@@ -440,7 +439,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
             }
         }
     }
-    // в браузере качает, распаковывает и уменьшает (мипы) сам браузер, по нескольку сразу
+    // в браузере распаковывает и уменьшает (мипы) сам браузер, по нескольку сразу и вне потока игры
     #[cfg(target_arch = "wasm32")]
     {
         const PARALLEL: usize = 8;
@@ -463,9 +462,10 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
     }
 }
 
-/// Картинки в браузере: файл `art-<путь через ->` из корня сайта, распаковка — `createImageBitmap`
-/// (вне потока игры), мипы — уменьшением на холсте (он хранит цвет домноженным на прозрачность,
-/// как и `add_mips`), пиксели — `getImageData`.
+/// Картинки в браузере: байты из `.wasm` → Blob → `createImageBitmap` (распаковка вне потока игры),
+/// мипы — уменьшением на холсте (он хранит цвет домноженным на прозрачность, как и `add_mips`),
+/// пиксели — `getImageData`. Отдельными файлами сайта не кладём: приёмник выкладки берёт только
+/// index.html, .js, .wasm и значок.
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::sync::{Arc, Mutex};
@@ -487,13 +487,10 @@ mod web {
 
     async fn rgba(path: &str, mips: bool) -> Result<(u32, u32, u32, Vec<u8>), JsValue> {
         let win = web_sys::window().ok_or("нет window")?;
-        // ?v= — новая выкладка не берёт из кэша старые картинки
-        let url = format!("art-{}?v={}", path.replace('/', "-"), option_env!("GITHUB_SHA").unwrap_or("dev"));
-        let resp: web_sys::Response = JsFuture::from(win.fetch_with_str(&url)).await?.dyn_into()?;
-        if !resp.ok() {
-            return Err(format!("{url}: HTTP {}", resp.status()).into());
-        }
-        let blob: web_sys::Blob = JsFuture::from(resp.blob()?).await?.dyn_into()?;
+        let bytes = js_sys::Array::of1(&js_sys::Uint8Array::from(super::file(path)));
+        let bag = web_sys::BlobPropertyBag::new();
+        bag.set_type(if path.ends_with(".png") { "image/png" } else { "image/webp" });
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&bytes, &bag)?;
         let opts = web_sys::ImageBitmapOptions::new();
         opts.set_premultiply_alpha(web_sys::PremultiplyAlpha::None);
         opts.set_color_space_conversion(web_sys::ColorSpaceConversion::None);

@@ -1,6 +1,0 @@
-# Картинки игры в браузере качаются отдельными файлами, а не внутри .wasm (см. build.rs):
-# кладём assets/art плоско в корень сайта — cast/shnyr.webp → art-cast-shnyr.webp.
-[[hooks]]
-stage = "post_build"
-command = "sh"
-command_arguments = ["-c", "cd assets/art && for f in $(find . -type f -name '*.webp' -o -type f -name '*.png'); do f=${f#./}; cp \"$f\" \"$TRUNK_STAGING_DIR/art-$(echo \"$f\" | tr / -)\"; done"]
