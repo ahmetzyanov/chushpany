@@ -1,5 +1,6 @@
 //! Общие штуки для всех мини-игр: игроки, намерения (ввод), подлянки-эффекты,
 //! зверёк с анимациями и шапкой, частицы, сортировка по глубине, случайность.
+use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -13,6 +14,11 @@ pub const W: f32 = 320.0;
 pub const H: f32 = 180.0;
 pub const HALF_W: f32 = W / 2.0;
 pub const HALF_H: f32 = H / 2.0;
+
+/// Раз в кадр экрана, после тактов: украшения по настоящему времени (частицы, стрелка «это ты»).
+/// Логики игры здесь нет — по сети кадры у всех разные.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EachFrame;
 
 // ---------------------------------------------------------------- игроки
 
@@ -644,7 +650,9 @@ impl Plugin for CommonPlugin {
             .init_resource::<BotSkill>()
             .add_message::<RoundOver>()
             .configure_sets(Update, (GameSet::Input, GameSet::Bots, GameSet::Effects, GameSet::Logic, GameSet::Visual).chain())
-            .add_systems(Update, (animate_critters, critter_fx, update_particles, ysort, you_arrow).in_set(GameSet::Visual))
+            .init_schedule(EachFrame)
+            .add_systems(Update, (animate_critters, critter_fx, ysort).in_set(GameSet::Visual))
+            .add_systems(EachFrame, (update_particles, you_arrow))
             .add_systems(OnEnter(crate::flow::AppState::Results), clear_particles)
             .add_systems(Update, apply_effects.in_set(GameSet::Effects));
     }
@@ -666,8 +674,9 @@ fn you_arrow(
         for (c, tf, marked) in &critters {
             let mine = if lobby { marked } else { Some(c.player) == human };
             if mine && c.anim != Anim::Hidden {
+                // над тем местом, где чушпан нарисован в этом кадре (сглаженным или предсказанным)
                 let bob = ((time.elapsed_secs() * 4.0).sin() * 1.5).round();
-                atf.translation = Vec3::new(tf.translation.x.round(), tf.translation.y.round() + 26.0 + bob, 60.0);
+                atf.translation = Vec3::new(tf.translation.x, tf.translation.y + 26.0 + bob, 60.0);
                 found = true;
             }
         }

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Кадры и такты</title>
+<meta name="claude:search" content="Разбор и спека для сетевой пиксельной игры: как частота тактов сервера (60 в секунду) связана с кадрами экрана и как рисовать 120–240 кадров плавно. Живое демо: чушпан идёт по тактам и со сглаживанием, сетка кадров для мониторов 60–240 Гц, сравнение с CS2, Valorant, Overwatch, Minecraft и файтингами. Похоже на технический дизайн-документ по неткоду и интерполяции.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--sky:#2f2c55;--deep:#1e1a22;--dusk:#4a3a68;--plum:#86557a;--paper:#fff1c4;--ink:#1e1a22;--soft:#75665c;--lamp:#ffd66b;--coral:#ff6f59;--green:#8fd07a;--cream:#fff1c4;--hud:#c4b8cc;--asph:#4a4652}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--deep);color:var(--cream);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(36px,6vw,56px);color:var(--lamp);text-shadow:3px 3px 0 var(--coral)}
+h2{font-size:clamp(26px,3.6vw,38px);color:var(--lamp)}
+h3{font-size:19px;margin-top:22px}
+p{margin:.45em 0;max-width:72ch}
+a{color:var(--lamp)}
+code{font-size:.88em;background:#ffffff14;padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:linear-gradient(var(--sky),var(--dusk) 75%,var(--plum))}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.lead{font-size:clamp(17px,2vw,20px);margin-top:14px}
+.lead b{color:var(--lamp)}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px;margin-top:22px}
+.figs div{border-top:2px solid #ffffff33;padding-top:6px;font-size:14px;color:var(--hud)}
+.figs b{display:block;font-size:clamp(26px,3.4vw,36px);font-weight:800;color:var(--cream);line-height:1.1}
+.figs .hot b{color:var(--lamp)}
+.note{color:var(--hud);font-size:14px}
+/* демо */
+.demo{background:#1e1a22cc;border-radius:6px;padding:14px;box-shadow:5px 6px 0 #0006}
+.lane{position:relative;margin-top:10px}
+.lane span{display:flex;justify-content:space-between;gap:10px;font-size:14px;color:var(--hud);margin-bottom:4px}
+.lane span b{color:var(--cream);font-weight:500}
+.lane span i{font-style:normal;color:var(--lamp)}
+.lane canvas{display:block;width:100%;height:clamp(72px,11vw,104px);border-radius:3px;background:linear-gradient(var(--dusk),var(--plum) 62%,var(--asph) 62%)}
+.seg{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.seg button{font:500 15px Rubik,sans-serif;min-height:44px;min-width:64px;padding:0 12px;border-radius:4px;border:2px solid #ffffff33;background:none;color:var(--cream);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--lamp);border-color:var(--lamp);color:var(--ink)}
+.seg button:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.seg em{font-style:normal;color:var(--hud);font-size:14px;margin-right:4px}
+nav{position:sticky;top:0;z-index:5;background:var(--deep);border-bottom:2px solid #ffffff1a}
+nav .scroll{display:flex;gap:6px;padding:10px max(5vw,16px);overflow-x:auto}
+nav a{flex:none;text-decoration:none;color:var(--cream);padding:8px 12px;border-radius:4px;font-size:15px}
+nav a:hover,nav a:focus-visible{background:#ffffff1a;outline:none}
+section:nth-of-type(even){background:#26222f}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(16px,3vw,36px);margin-top:18px}
+.card{background:#ffffff0a;border-radius:6px;padding:16px 18px}
+.card h3{margin-top:0;color:var(--lamp)}
+.card.us{outline:2px solid var(--lamp)}
+/* сетка кадров */
+.fr{display:grid;gap:8px;margin-top:18px}
+.fr .row{display:grid;grid-template-columns:70px minmax(0,1fr) 52px;gap:10px;align-items:center}
+.fr .hz{font-weight:700;text-align:right}
+.fr .cells{display:flex;gap:2px;height:30px}
+.fr .cells i{flex:1;border-radius:2px;background:#ffffff1c}
+.fr .cells i.n{background:var(--lamp)}
+.fr .cells i.t{box-shadow:inset 0 -4px 0 var(--coral)}
+.fr .pc{font-weight:800;color:var(--lamp)}
+/* сравнение */
+.cmp{display:grid;margin-top:18px}
+.cmp>div{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) minmax(0,1.1fr) minmax(0,1.4fr);gap:6px 18px;padding:10px 0;border-bottom:1px solid #ffffff1a;align-items:center}
+.cmp .h{color:var(--hud);font-size:14px;border-bottom:2px solid #ffffff33}
+.cmp .us{background:#ffd66b14;padding-inline:8px;margin-inline:-8px;border-radius:4px}
+.cmp b{font-weight:700}
+.bar{display:flex;align-items:center;gap:8px;font-size:14px;white-space:nowrap}
+.bar i{display:block;height:14px;background:var(--hud);border-radius:2px}
+.us .bar i{background:var(--lamp)}
+.cmp small{display:block;color:var(--hud);font-size:13px}
+@media(max-width:760px){.cmp>div{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cmp .h{display:none}.cmp>div>:nth-child(n+3){grid-column:1/-1}}
+/* шаги кадра */
+.steps{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:8px;counter-reset:s}
+.steps li{background:#ffffff0d;border-radius:4px;padding:12px 12px 10px;position:relative;counter-increment:s;font-size:15px}
+.steps li::before{content:counter(s);display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--hud);color:var(--ink);font-weight:800;font-size:14px;margin-bottom:6px}
+.steps li.hot{outline:2px solid var(--lamp)}
+.steps li.hot::before{background:var(--lamp)}
+.steps li.bad{outline:2px solid var(--coral)}
+.steps li.bad::before{background:var(--coral)}
+.steps li.new{outline:2px dashed var(--green)}
+.steps li.new::before{background:var(--green)}
+.steps b{display:block;color:var(--cream)}
+.steps small{display:block;color:var(--hud);font-size:13px;margin-top:4px}
+dl{margin:0}
+dt{font-weight:700;color:var(--lamp);margin-top:14px}
+dd{margin:2px 0 0;max-width:80ch}
+.dec{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:8px}
+.dec li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;background:#ffffff0a;border-radius:4px;padding:10px 12px}
+.dec li::before{content:"✓";font-weight:800;color:var(--green);font-size:18px;line-height:1.3}
+.dec.no li::before{content:"✗";color:var(--coral)}
+/* задержка */
+.lat{display:grid;gap:10px;margin-top:14px}
+.lat .row{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:10px;align-items:center;font-size:15px}
+.lat .tr{display:flex;height:26px;gap:2px}
+.lat .tr i{display:flex;align-items:center;padding-left:6px;font-style:normal;font-size:13px;white-space:nowrap;overflow:hidden;border-radius:2px;background:#5b5675}
+.lat .tr i.add{background:var(--coral);color:var(--ink);font-weight:500}
+.res .tr{align-items:center}
+.res .tr span{font-size:13px;padding-left:6px;white-space:nowrap}
+.res .tr i.ok{background:var(--green);padding:0;min-width:3px}
+.big{font-weight:800;font-size:clamp(30px,4vw,44px);color:var(--lamp)}
+.plan{display:grid;gap:10px;margin-top:16px}
+.plan>div{display:grid;grid-template-columns:minmax(0,7em) minmax(0,1fr);gap:12px;background:#ffffff0a;border-radius:4px;padding:12px 14px}
+.plan .d{font-weight:800;color:var(--lamp);font-size:20px;line-height:1.2}
+.plan .d small{display:block;font-weight:400;font-size:13px;color:var(--hud)}
+.plan ul{margin:6px 0 0;padding-left:20px}
+.src{columns:2 320px;gap:28px;padding-left:20px;margin:12px 0 0}
+.src li{break-inside:avoid;margin-bottom:6px;font-size:15px}
+@media(prefers-reduced-motion:reduce){.demo .rm{display:inline}}
+</style>
+</head>
+<body>
+
+<header class="band"><div class="wrap hero">
+  <div>
+    <h1>240 кадров при 60 тактах</h1>
+    <p class="lead">60 тактов в секунду — <b>нормальная частота</b>: у CS2 64, у Overwatch около 63. Экран у нас уже рисует хоть 240 кадров, но <b>картинка меняется только на тактах</b>, поэтому на 240 Гц три кадра из четырёх повторяют прошлый. Чинится так же, как в Minecraft и CS: рисовать точку между двумя тактами. Сеть и логику не трогаем.</p>
+    <div class="figs">
+      <div><b>60/с</b>кадров сервера: нажатия всех игроков, а не мир</div>
+      <div><b>~8 КБ/с</b>вниз на игрока по WebSocket</div>
+      <div class="hot"><b>3 из 4</b>кадров на 240 Гц — повтор</div>
+      <div class="hot"><b>5%</b>повторов посреди хода со сглаживанием</div>
+    </div>
+  </div>
+  <div class="demo" id="demo">
+    <div class="seg" id="hzs" role="group" aria-label="Частота монитора"><em>Монитор</em></div>
+    <div class="lane"><span><b>Сейчас: по тактам</b><i id="m0"></i></span><canvas id="c0" aria-label="Чушпан идёт шагами раз в такт"></canvas></div>
+    <div class="lane"><span><b>Со сглаживанием</b><i id="m1"></i></span><canvas id="c1" aria-label="Чушпан идёт плавно, каждый кадр"></canvas></div>
+    <p class="note" id="slow"></p>
+  </div>
+</div></header>
+
+<nav><div class="scroll">
+  <a href="#what">Что шлёт сервер</a><a href="#others">Как у других</a><a href="#now">Кадры и такты у нас</a><a href="#spec">Спека</a><a href="#plan">План и проверка</a><a href="#done">Что вышло</a><a href="#src">Источники</a>
+</div></nav>
+
+<section class="band" id="what"><div class="wrap">
+  <h2>Наш сервер шлёт нажатия, а не мир</h2>
+  <p>Частота похожа на CS и Minecraft, а схема другая. У них сервер сам считает игру и рассылает, где кто стоит. У нас сервер — часы и почта: 60 раз в секунду он собирает в кадр, кто что нажал, и рассылает всем. Игру считает каждый клиент сам, одинаково до бита.</p>
+  <div class="two">
+    <div class="card"><h3>CS2, Valorant, Overwatch, Minecraft</h3>
+      <dl>
+        <dt>Сервер</dt><dd>считает мир, шлёт состояние (кто где, здоровье) 20–128 раз в секунду</dd>
+        <dt>Свой игрок</dt><dd>предсказан на клиенте, сервер поправляет</dd>
+        <dt>Чужие</dt><dd>рисуются чуть в прошлом, между двумя пришедшими снимками</dd>
+        <dt>Цена</dt><dd>сервер считает всю игру; трафик растёт с числом объектов</dd>
+      </dl>
+    </div>
+    <div class="card us"><h3>Чушпаны (и файтинги с откатом, Photon Quantum)</h3>
+      <dl>
+        <dt>Сервер</dt><dd>не считает игру: держит такт и рассылает <code>Frame</code> с нажатиями всех (<code>server/src/main.rs</code>, <code>tick</code>)</dd>
+        <dt>Свой игрок</dt><dd>предсказан «теневым миром» (<code>src/net/shadow.rs</code>)</dd>
+        <dt>Чужие</dt><dd>по настоящим тактам, ~100 мс в прошлом</dd>
+        <dt>Цена</dt><dd>кадр на 10 игроков ≈ 63 байта (≈ 140 с заголовками) — копейки; зато игра обязана быть детерминированной, это сверяют отпечатки</dd>
+      </dl>
+    </div>
+  </div>
+  <p style="margin-top:16px"><b>Правильно ли это?</b> Да. Для пати-игры на 10 человек нажатия дешевле состояния, а у всех одна и та же игра. 60 — частота файтингов и ровно делится на мониторы 60 и 120 Гц. Поднимать её ради кадров не нужно (ниже — почему). Нет у нас только одного, что есть у всех: <b>сглаживания между тактами</b>.</p>
+</div></section>
+
+<section class="band" id="others"><div class="wrap">
+  <h2>У всех такт фиксирован, а кадры — сколько тянет экран</h2>
+  <p>Частота тактов от 20 до 128. Ни у кого кадры экрана не привязаны к тактам: между тактами рисуют точку по доле прошедшего такта. Это <code>partialTick</code> в Minecraft, <code>cl_interp</code> в Source, <code>alpha</code> в «Fix Your Timestep».</p>
+  <div class="cmp" id="cmp"></div>
+  <p class="note">Fortnite — по вторичному источнику; у Rocket League 120 — физика, по сети около 60. Числа у шутеров — частота сервера; их клиенты рисуют сколько угодно кадров.</p>
+</div></section>
+
+<section class="band" id="now"><div class="wrap">
+  <h2>Кадры уже не привязаны к тактам, а картинка привязана</h2>
+  <p>Bevy рисует каждый кадр экрана (<code>PresentMode::AutoVsync</code>, в браузере <code>requestAnimationFrame</code>): на мониторе 240 Гц кадров будет 240. Но всё, что меняет картинку, живёт в <code>Update</code>, а <code>Update</code> по сети запускается только из <code>run_tick</code>, 60 раз в секунду. Время игры там — номер такта × 1/60. Поэтому между тактами кадры одинаковые.</p>
+  <div class="fr" id="fr"></div>
+  <p class="note">Клетка — кадр экрана за 0,1 с. Жёлтая — новая картинка, тёмная — повтор прошлой, красная черта — пришёл такт. На 144 и 165 Гц повторы ещё и неровные (2-3-2-3): движение дёргается. Со сглаживанием жёлтые все клетки.</p>
+
+  <h3>Что происходит за один кадр экрана (<code>drive_update</code>, <code>src/net/mod.rs</code>)</h3>
+  <ol class="steps">
+    <li><b>Вернуть настоящее</b>прошлый кадр показывал предсказание<small><code>shadow::restore</code>, <code>predict::restore</code></small></li>
+    <li><b>Сеть</b>принять кадры, отправить нажатие — ровно одно на такт<small><code>inputs_due</code>: на 240 Гц — раз в 4 кадра</small></li>
+    <li class="hot"><b>Такты по часам</b>0, 1 или 2 за кадр; только здесь меняется мир<small><code>playout</code> → <code>run_tick</code> → <code>Update</code></small></li>
+    <li class="bad"><b>Тень — каждый кадр</b>копия ~180 типов и 6–7 тактов вперёд, даже если ничего не пришло<small>0,2–0,7 мс; на 240 Гц — до 17% ядра впустую</small></li>
+    <li><b>Отрисовка</b>Bevy рисует то, что в <code>Transform</code></li>
+  </ol>
+
+  <dl>
+    <dt>Свой чушпан</dt><dd>Тоже шагами по 1/60 с: тень прогоняет только целые такты с ушедшими нажатиями.</dd>
+    <dt>Шаг ходьбы</dt><dd>Скорость 52–78 пикселей игры в секунду, то есть 0,9–1,3 пикселя за такт. В подвале места ещё и округлены до пикселя игры (<code>lobby.rs</code>): при 72 пикс/с шаги 1-1-1-1-2, на экране 1080p это прыжки по 6 и 12 точек.</dd>
+    <dt>Без сети</dt><dd><code>Update</code> идёт раз в кадр с настоящим <code>dt</code> — там 240 Гц уже плавно.</dd>
+    <dt>Меню и HUD</dt><dd>Bevy раскладывает интерфейс каждый кадр, но что в нём меняется, решают системы <code>Update</code>, то есть тоже такты. Цифры и таймеры этого не замечают — дёргается только движение.</dd>
+    <dt>Ввод</dt><dd>Клавиши читаются каждый кадр, на сервер уходят раз в такт. Это правильно и останется: так предсказание знает, в какой такт попадёт каждое нажатие.</dd>
+  </dl>
+</div></section>
+
+<section class="band" id="spec"><div class="wrap">
+  <h2>Спека: рисовать точку между тактами</h2>
+  <p>Такт остаётся 60, логика и детерминизм не меняются. Добавляется слой, который <b>на время отрисовки</b> ставит <code>Transform</code> в точку между двумя тактами и возвращает настоящее перед следующим тактом. Тень уже так делает (<code>shadow::show</code> / <code>restore</code>), поэтому механизм знакомый. В мини-играх <code>Transform</code> чушпана — это само состояние игры (он идёт в отпечаток), поэтому возврат бит в бит обязателен.</p>
+
+  <h3>Новый кадр экрана</h3>
+  <ol class="steps">
+    <li><b>Вернуть настоящее</b>как сейчас, плюс места, подменённые сглаживанием</li>
+    <li><b>Сеть</b>как сейчас</li>
+    <li class="hot"><b>Такты</b>после каждого запомнить места: <code>prev ← cur</code>, <code>cur ←</code> такт</li>
+    <li class="new"><b>Тень — по событию</b>только если пришёл такт, ушло нажатие или сменилась зажатая клавиша; ещё один такт вперёд с тем, что зажато сейчас</li>
+    <li class="new"><b>Сгладить</b><code>lerp(prev, cur, α)</code>, до физического пикселя<small><code>src/net/smooth.rs</code>, ~150 строк</small></li>
+    <li><b>Отрисовка</b></li>
+  </ol>
+
+  <h3>Доля такта α</h3>
+  <dl>
+    <dt>Чужие и всё подтверждённое</dt><dd>По часам воспроизведения, которые уже есть: <code>α = (pc − tick·STEP_MS) / STEP_MS</code>, от 0 до 1. Рисуем между тактами <code>tick−1</code> и <code>tick</code>.</dd>
+    <dt>Свой чушпан и всё, что показывает тень</dt><dd>По времени до следующего нажатия: <code>α = in_acc / STEP</code>. Рисуем между последним предсказанным тактом <code>T</code> и тактом <code>T+1</code>, посчитанным с тем, что зажато прямо сейчас. Так своё движение не опаздывает: когда нажатие уйдёт, <code>T+1</code> станет новым <code>T</code>. Повернул посреди такта — промах не больше шага (~1 пикселя игры), следующий кадр его исправит.</dd>
+    <dt>Тень выключена</dt><dd>Запасная ходьба (<code>predict::show</code>) двигает своего на <code>α × скорость</code> вперёд от предсказанного места.</dd>
+  </dl>
+
+  <h3>Решения</h3>
+  <ul class="dec">
+    <li><span><b>Лерпим только место</b> (<code>Transform.translation</code>) всего в мире игры, кроме интерфейса, частиц и стрелки «это ты» (она идёт за показанным чушпаном сама); дети едут с родителем. Кадр анимации, видимость и текст меняются по тактам: пиксельной анимации 8–12 кадров в секунду этого хватает.</span></li>
+    <li><span><b>Прыжок не сглаживаем.</b> Сдвиг больше 16 пикселей игры за такт, новая сущность или смена экрана — ставим сразу (телепорт, возрождение, начало раунда).</span></li>
+    <li><span><b>Округляем до физического пикселя</b>, а не до пикселя игры. Масштаб целый (<code>pixel_perfect</code>: 1 пиксель игры = k точек), поэтому спрайты остаются чёткими, а ходьба 72 пикс/с на 1080p идёт по 1,8 точки за кадр на 240 Гц вместо прыжков по 6–12. Если важен строгий пиксель игры — шаги всё равно станут ровнее по времени.</span></li>
+    <li><span><b>Тень пересчитываем по событию</b>, а между событиями лерпим запомненное. На 240 Гц это ≤ 120 прогонов в секунду вместо 240.</span></li>
+    <li><span><b>Свой модуль, без новой зависимости.</b> <code>bevy_transform_interpolation</code> рассчитан на <code>FixedUpdate</code>, а наш <code>Update</code> запускается вручную и подменяется тенью; к тому же последняя версия крейта — под Bevy 0.19, у нас 0.20.</span></li>
+    <li><span><b>Выключатель</b> <code>CHUSHPANY_SMOOTH=0</code> — как <code>CHUSHPANY_PREDICT</code>.</span></li>
+  </ul>
+
+  <h3>Чего стоит задержка</h3>
+  <div class="lat">
+    <div class="row"><b>Свой чушпан</b><div class="tr"><i style="flex:8">~8 мс, как сейчас</i></div></div>
+    <div class="row"><b>Чужие сейчас</b><div class="tr"><i style="flex:100">~100 мс в прошлом</i></div></div>
+    <div class="row"><b>Чужие со сглаживанием</b><div class="tr"><i style="flex:100">~100 мс</i><i class="add" style="flex:8.3">+8</i></div></div>
+  </div>
+  <p class="note">+8 мс в среднем (от 0 до 16,7): чужих рисуем между двумя последними тактами, а не на последнем. Source по умолчанию держит чужих на 100 мс в прошлом ради того же.</p>
+
+  <h3>Бюджет кадра на 240 Гц — 4,2 мс</h3>
+  <p>Самый дорогой случай — Лужа в браузере: такт 1,9 мс (раз в четыре кадра) плюс тень 0,7 мс. Сам лерп по паре сотен сущностей — микросекунды. Отрисовку Bevy на 240 Гц мы не мерили: это первый замер этапа 1.</p>
+
+  <h3>Чего не делаем</h3>
+  <ul class="dec no">
+    <li><span><b>Не поднимаем такт до 240.</b> Трафик ×4, такты ×4 (одна Лужа в браузере — 1,9 мс × 240 ≈ 46% ядра), тень при пинге 70 гонит ~26 тактов на кадр вместо 6–7. Задержку это почти не снижает — см. «Тикрейт 90» в <code>NETCODE.md</code>.</span></li>
+    <li><span><b>Не гоняем логику по кадрам с настоящим <code>dt</code>.</b> У игроков с разными мониторами разойдётся игра.</span></li>
+    <li><span><b>Не подменяем <code>GlobalTransform</code></b> вместо <code>Transform</code>: Bevy не пересчитывает <code>GlobalTransform</code> у сущностей, чей <code>Transform</code> не менялся, и подмена залипнет, а детей пришлось бы двигать вручную. Подмена с возвратом уже проверена тенью.</span></li>
+  </ul>
+</div></section>
+
+<section class="band" id="plan"><div class="wrap">
+  <h2>План: три этапа — сделаны</h2>
+  <div class="plan">
+    <div><span class="d">1–2 дня<small>этап 1</small></span><div><b>Сглаживание подтверждённого и тень по событию</b>
+      <ul><li><code>src/net/smooth.rs</code>: запомнить места после такта, подменить перед отрисовкой, вернуть в <code>drive_update</code> рядом с <code>shadow::restore</code>.</li>
+      <li><code>shadow.rs</code>: прогон только по событию, кэш показанного (места, спрайты, видимость) на кадры между событиями.</li>
+      <li>Замер отрисовки в окне на 240 Гц — не сделан: экран у этой машины 60 Гц.</li></ul></div></div>
+    <div><span class="d">1 день<small>этап 2</small></span><div><b>Свой без опоздания</b>
+      <ul><li>Тень: такт <code>T+1</code> с зажатым сейчас, места <code>T</code> и <code>T+1</code>; α по <code>in_acc</code>.</li>
+      <li><code>predict::show</code>: сдвиг на α × скорость, когда тень выключена.</li></ul></div></div>
+    <div><span class="d">по желанию<small>этап 3</small></span><div><b>Украшения по кадрам</b>
+      <ul><li>Частицы и стрелка «это ты» — в расписание <code>EachFrame</code>, раз в кадр, с настоящим <code>dt</code>. Стрелка идёт за показанным чушпаном.</li>
+      <li>Рябь Лужи осталась тактами: <code>render_water</code> берёт случайность из <code>GameRng</code> и меняет <code>Puddle</code>, то есть это состояние игры.</li>
+      <li><code>Particle</code> остался в списке типов тени: тень его и так пропускает, а тест реестра требует всех.</li></ul></div></div>
+  </div>
+
+  <h3>Как проверить</h3>
+  <ul class="dec">
+    <li><span><b>Плавность:</b> <code>CHUSHPANY_TRACE=1</code> + <code>tools/jerk.py</code>, новая метрика «кадров без движения при зажатой стрелке». На 240 Гц сейчас ~75%, цель — 0. Дрожь и скачки чужих — не хуже, чем сейчас (0 / 0).</span></li>
+    <li><span><b>Рассинхронов 0:</b> все 20 мини-игр по два клиента, <code>chushpany-server --rtt 70 --jitter 8</code>, как на этапах 1–4.</span></li>
+    <li><span><b>Тест <code>smooth_restores_exactly</code>:</b> после возврата <code>Transform</code> совпадает с тактом бит в бит; прыжок больше порога не сглаживается; α не выходит из [0, 1].</span></li>
+    <li><span><b>Мониторы:</b> 60 (как сейчас, разницы быть не должно), 120, 144, 240. Safari на Mac с ProMotion по умолчанию сам держит страницы на 60 кадрах — проверять в Chrome.</span></li>
+  </ul>
+</div></section>
+
+<section class="band" id="done"><div class="wrap">
+  <h2>Что вышло</h2>
+  <p>Кроты, пинг 70 ± 8, два клиента без окна, обезьянки в настоящем времени. «Посреди хода» — стрелка та же семь кадров подряд, и за них чушпан проехал не меньше пикселя игры. Доля таких кадров, где свой чушпан стоит на месте:</p>
+  <div class="lat res">
+    <div class="row"><b>240 Гц, как было</b><div class="tr"><i style="width:71%;flex:none">71%</i></div></div>
+    <div class="row"><b>240 Гц, сглажено</b><div class="tr"><i class="ok" style="width:5%;flex:none"></i><span>5%</span></div></div>
+    <div class="row"><b>144 Гц, как было</b><div class="tr"><i style="width:52%;flex:none">52%</i></div></div>
+    <div class="row"><b>144 Гц, сглажено</b><div class="tr"><i class="ok" style="width:0.3%;flex:none"></i><span>0,3%</span></div></div>
+    <div class="row"><b>60 Гц, как было</b><div class="tr"><i style="width:3.7%;flex:none;padding:0;min-width:3px"></i><span>3,7%</span></div></div>
+    <div class="row"><b>60 Гц, сглажено</b><div class="tr"><i class="ok" style="width:0.9%;flex:none"></i><span>0,9%</span></div></div>
+  </div>
+  <p class="note">Без окна клиент дотягивает до ~208, ~125 и ~51 кадра в секунду. Остаток на 240 Гц — медленный ход: меньше точки экрана за кадр, и стоять в части кадров тут честно. Где чушпан проходит больше 1,5 точки за кадр, он стоит в ~1% кадров. На 60 Гц кадр без окна гуляет, поэтому сглаживание помогает и там.</p>
+  <ul class="dec">
+    <li><span><b>Чужой чушпан:</b> стоял посреди хода в 71% кадров, стал в 0,1–0,5%; рывков (кадр вдвое длиннее соседних) было 28%, стало 0–0,1%. На 144 Гц — 53% → 0,5–0,8% и 43% → 0%.</span></li>
+    <li><span><b>Назад и дрожь:</b> шагов назад при зажатой стрелке 3–4 → 0 на всех частотах, дрожи своего и чужого 0.</span></li>
+    <li><span><b>Тень:</b> на 208 кадрах в секунду прогоняется ~115 раз в секунду, а не каждый кадр; 0,33 мс и ~9,5 такта на прогон.</span></li>
+    <li><span><b>Сверх спеки — поправка промаха.</b> Новый прогон тени при той же стрелке иногда ставит своего не туда, где был старый на тот же миг. Разница не прыгает, а гаснет за ~0,1 с, как в Photon Quantum. Сменилась стрелка — новое показываем сразу.</span></li>
+    <li><span><b>Сверх спеки — ход держится до отправки</b>, как уже держались нажатия. Отпустил стрелку между отправками — уходит последний ход, «стоп» — следующим. Иначе нарисованный на долю такта вперёд чушпан откатывался на ~1 пиксель, а тычок короче отправки на 240 Гц мог не дойти до сервера. Отпускание доходит позже не больше чем на такт.</span></li>
+    <li><span><b>Подвал:</b> места чушпанов и мяча больше не округляются до пикселя игры. Шаг за такт был 1-1-1-1-2, и сглаженное шло рывками; теперь до точки экрана округляет сглаживание.</span></li>
+    <li><span><b>Рассинхронов 0:</b> все 20 мини-игр по два клиента на итоговой сборке, паник нет, тень ни разу не выключилась.</span></li>
+  </ul>
+</div></section>
+
+<section class="band" id="src"><div class="wrap">
+  <h2>Источники</h2>
+  <ul class="src">
+    <li><a href="https://developer.valvesoftware.com/wiki/Source_Multiplayer_Networking">Valve: Source Multiplayer Networking</a> — снимки, интерполяция чужих, 100 мс по умолчанию</li>
+    <li><a href="https://developer.valvesoftware.com/wiki/Tickrate">Valve: Tickrate</a> — Source 2: 64 такта и sub-tick</li>
+    <li><a href="https://technology.riotgames.com/node/112">Riot: VALORANT's 128-Tick Servers</a> — 7,8 мс на кадр сервера, упор в CPU</li>
+    <li><a href="https://www.gameinformer.com/b/news/archive/2016/08/12/overwatch-is-getting-high-bandwidth-63hz-tick-rate-for-all-modes.aspx">Game Informer: Overwatch 63 Гц</a></li>
+    <li><a href="https://forums.ea.com/discussions/apex-legends-general-discussion-en/some-interesting-bits-regarding-apex-servers--netcode/5356924/replies/5356931">EA forums: серверы Apex — 20 Гц</a></li>
+    <li><a href="https://diamondlobby.com/server-tick-rates/">Diamond Lobby: таблица частот</a> — Fortnite 30 (вторичный)</li>
+    <li><a href="https://gamedeveloper.com/game-platforms/how-i-rocket-league-i-s-netcode-stacks-up-against-other-online-games">Game Developer: неткод Rocket League</a> — обновления ~60 Гц</li>
+    <li><a href="https://minecraft.wiki/w/Tick">Minecraft Wiki: Tick</a> — 20 тактов, 50 мс</li>
+    <li><a href="https://docs.fabricmc.net/develop/rendering/hud">Fabric: tickDelta</a> — доля между прошлым и следующим тактом</li>
+    <li><a href="https://mojira.dev/MC-302347">MC-302347</a> — движение сущностей раз в 3 такта</li>
+    <li><a href="https://gafferongames.com/post/fix_your_timestep/">Gaffer: Fix Your Timestep</a> — накопитель и α</li>
+    <li><a href="https://jakubtomsu.github.io/posts/fixed_timestep_without_interpolation">Jakub Tomšů: без интерполяции</a> — досчитать копию вперёд на остаток</li>
+    <li><a href="https://gabrielgambetta.com/entity-interpolation.html">Gambetta: Entity Interpolation</a></li>
+    <li><a href="https://bevy.org/examples/movement/physics-in-fixed-timestep/">Bevy: physics in fixed timestep</a> и <a href="https://bevy-cheatbook.github.io/cookbook/smooth-movement.html">Cheatbook: smooth movement</a></li>
+    <li><a href="https://github.com/Jondolf/bevy_transform_interpolation">bevy_transform_interpolation</a> — версии под Bevy 0.17–0.19</li>
+    <li><a href="https://doc.photonengine.com/quantum/current/concepts-and-patterns/mispredictions-and-entity-views">Photon Quantum: mispredictions and entity views</a></li>
+    <li><a href="https://www.macrumors.com/how-to/enable-smoother-120hz-browsing-in-safari/">MacRumors: Safari и 120 Гц</a> — по умолчанию 60</li>
+    <li><code>docs/NETCODE.md</code> — замеры тактов, тени и трафика у нас</li>
+  </ul>
+</div></section>
+
+<script>
+{
+  // сравнение: частота тактов
+  const games=[
+    ['Чушпаны',60,'нажатия всех, 60/с','нет: картинка по тактам',1],
+    ['CS2',64,'состояние мира, до 64/с','чужие между снимками, свой предсказан',0,'+ sub-tick'],
+    ['Valorant',128,'состояние, 128/с','то же'],
+    ['Overwatch',63,'состояние, ~63/с','то же'],
+    ['Rocket League',120,'состояние, ~60/с','то же',0,'физика 120'],
+    ['Fortnite',30,'состояние','то же',0,'около'],
+    ['Apex Legends',20,'состояние, 20/с','то же'],
+    ['Minecraft',20,'движение сущностей раз в ~3 такта','partialTick: точка между тактами'],
+    ['Файтинги с откатом',60,'нажатия, 60/с','обычно не нужно: экран держат на 60'],
+  ];
+  document.getElementById('cmp').innerHTML='<div class="h"><span>Игра</span><span>Тактов в секунду</span><span>Что шлёт сервер</span><span>Кадры между тактами</span></div>'+
+    games.map(([n,hz,sent,sm,us,note])=>`<div class="${us?'us':''}"><b>${n}${note?`<small>${note}</small>`:''}</b><span class="bar"><i style="width:${hz/128*100}%"></i>${hz}</span><span>${sent}</span><span>${sm}</span></div>`).join('');
+
+  // сетка кадров за 0,1 с
+  document.getElementById('fr').innerHTML=[60,120,144,165,240].map(hz=>{
+    const n=Math.round(hz/10);let cells='';
+    for(let i=0;i<n;i++){const k=Math.floor(i*60/hz),p=i?Math.floor((i-1)*60/hz):-1;cells+=`<i class="${k>p?'n t':''}"></i>`}
+    return `<div class="row"><span class="hz">${hz} Гц</span><span class="cells">${cells}</span><span class="pc">${Math.round(6000/hz)}%</span></div>`}).join('');
+
+  // демо: чушпан по тактам и со сглаживанием
+  const SPR=['..k....k..','.kyk..kyk.','.kyykkyyk.','kyyyyyyyyk','kyykyykyyk','kyyyyyyyyk','kyyyyyyyyk','.kyyyyyyk.','..kk..kk..'];
+  const COL={k:'#1e1a22',y:'#ffd66b'};
+  const cv=[0,1].map(i=>document.getElementById('c'+i)),ctx=cv.map(c=>c.getContext('2d'));
+  const meter=[0,1].map(i=>document.getElementById('m'+i));
+  const HZ=[60,120,144,240];let M=240,R=60,P=4,G=100;
+  const box=document.getElementById('hzs'),slowNote=document.getElementById('slow');
+  box.insertAdjacentHTML('beforeend',HZ.map(h=>`<button type="button" id="hz${h}" aria-pressed="${h===M}">${h} Гц</button>`).join(''));
+  box.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;M=+b.id.slice(2);for(const x of box.querySelectorAll('button'))x.setAttribute('aria-pressed',x===b);note()});
+  function note(){slowNote.textContent=M>R?`Ваш экран ≈ ${R} Гц, поэтому всё замедлено в ${(M/R).toFixed(M%R?1:0).replace('.',',')} раза: на каждый такт приходится столько же кадров, сколько у монитора ${M} Гц.`:''}
+  function size(){for(const c of cv){c.width=Math.round(c.clientWidth*devicePixelRatio);c.height=Math.round(c.clientHeight*devicePixelRatio)}P=Math.max(2,Math.floor(cv[0].width/110));G=cv[0].width/P}
+  const sized=new ResizeObserver(size);sized.observe(cv[0]);
+  const SPEED=72,pos=t=>{const s=G-12,d=(t*SPEED)%(2*s);return 1+(d<s?d:2*s-d)};
+  function sprite(g,x,left){
+    const y=g.canvas.height-P*12;
+    g.fillStyle='#0005';g.fillRect(x+P,y+P*9,P*8,P);
+    SPR.forEach((row,j)=>[...row].forEach((ch,i)=>{if(ch==='.')return;g.fillStyle=COL[ch];g.fillRect(x+(left?9-i:i)*P,y+j*P,P,P)}));
+  }
+  const last=[null,null],moved=[0,0];let frames=0,since=0;
+  function draw(t){
+    const k=Math.floor(t*60),a=t*60-k,p0=pos((k-1)/60),p1=pos(k/60),left=p1<p0;
+    const xs=[Math.round(p1)*P,Math.round((p0+(p1-p0)*a)*P)];
+    xs.forEach((x,i)=>{const g=ctx[i];g.clearRect(0,0,g.canvas.width,g.canvas.height);sprite(g,x,left);if(last[i]!==null&&last[i]!==x)moved[i]++;last[i]=x});
+    frames++;
+  }
+  const d=[];let prev=0,shown=-1;const t0=performance.now();
+  function loop(now){
+    requestAnimationFrame(loop);
+    if(prev&&d.length<40){d.push(now-prev);if(d.length===40){d.sort((a,b)=>a-b);R=Math.max(30,Math.round(1000/d[20]));note()}}
+    prev=now;
+    const real=(now-t0)/1000;
+    if(M<=R){const f=Math.floor(real*M);if(f===shown)return;shown=f}
+    draw(real/Math.max(1,M/R));
+    if(real-since>1){meter.forEach((m,i)=>m.textContent=`движение в ${Math.round(moved[i]/frames*100)}% кадров`);moved.fill(0);frames=0;since=real}
+  }
+  size();note();
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){draw(0.37)}else{requestAnimationFrame(loop)}
+}
+</script>
+</body>
+</html>

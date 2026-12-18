@@ -686,8 +686,10 @@ fn visuals(
     for (_, a, mut tf, mut c) in &mut avatars {
         let Some(p) = sim.player(a.slot) else { continue };
         let h = LobbySim::hop_height(p);
-        tf.translation.x = p.pos.x.round();
-        tf.translation.y = (p.pos.y + h).round();
+        // без округления до пикселя игры: по сети картинку ставит на точку экрана сглаживание (`net::smooth`),
+        // а с округлением шаг за такт 1-1-1-1-2 — и сглаженное идёт рывками
+        tf.translation.x = p.pos.x;
+        tf.translation.y = p.pos.y + h;
         c.facing_left = p.face_left;
         c.anim = if p.stun > 0.0 {
             Anim::Fail
@@ -701,8 +703,8 @@ fn visuals(
     }
     for (_, g, mut tf, mut vis) in &mut glows {
         let Some(p) = sim.player(g.0) else { continue };
-        tf.translation.x = p.pos.x.round();
-        tf.translation.y = p.pos.y.round();
+        tf.translation.x = p.pos.x;
+        tf.translation.y = p.pos.y;
         *vis = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
     }
     if ball.is_empty() {
@@ -712,8 +714,8 @@ fn visuals(
         ));
     }
     for mut tf in &mut ball {
-        tf.translation.x = sim.ball.x.round();
-        tf.translation.y = (sim.ball.y + 6.0).round();
+        tf.translation.x = sim.ball.x;
+        tf.translation.y = sim.ball.y + 6.0;
     }
     for mut v in &mut dark {
         *v = if sim.dark { Visibility::Visible } else { Visibility::Hidden };

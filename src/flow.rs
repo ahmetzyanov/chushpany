@@ -332,6 +332,9 @@ fn read_input(
         it = Intent::default();
     }
     local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
+    if it.mv != Vec2::ZERO {
+        local.moved = it.mv;
+    }
 }
 
 /// Мышь и касания в меню: наведение выбирает строку, клик — действие кнопки.

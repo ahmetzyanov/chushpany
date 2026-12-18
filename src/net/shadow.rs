@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use bevy::ecs::component::Mutable;
-use bevy::ecs::entity::EntityHashMap;
+use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 
@@ -185,6 +185,27 @@ struct Shadow {
     off: bool,
     /// Что показали на экране: такт и места чушпанов (номер игрока → место). Сверяем, когда такт придёт.
     shown: std::collections::VecDeque<(u32, Vec<(usize, Vec2)>)>,
+    /// Что показывать до следующего прогона.
+    view: View,
+    /// Промах предсказания (новый прогон показал не там, где старый на тот же миг): не прыгаем,
+    /// а гасим за ~0,1 с, как поправку в Photon Quantum.
+    err: EntityHashMap<Vec2>,
+}
+
+/// Итог прогона тени: чем такт T отличается от основного мира и что едет к такту T+1.
+#[derive(Default)]
+struct View {
+    tf: Vec<(Entity, Transform)>,
+    sprite: Vec<(Entity, Sprite)>,
+    vis: Vec<(Entity, Visibility)>,
+    text: Vec<(Entity, Text)>,
+    text2d: Vec<(Entity, Text2d)>,
+    /// (сущность, место на T, место на T+1) — между ними сглаживаем по доле такта.
+    ahead: Vec<(Entity, Vec3, Vec3)>,
+    /// Всё, что рисует тень (кроме чужих чушпанов).
+    cover: EntityHashSet,
+    /// С каким зажатым посчитан T+1.
+    next: Option<Intent>,
 }
 
 /// Для лога: сколько кадров предсказано, сколько на это ушло мс и тактов тени.
@@ -222,7 +243,7 @@ fn build(main: &World) -> Shadow {
     for (_, s) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
         s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     }
-    Shadow { app, reg: registry(), map: default(), scene: (AppState::Boot, Game::None), slow: 0, off: false, shown: default() }
+    Shadow { app, reg: registry(), map: default(), scene: (AppState::Boot, Game::None), slow: 0, off: false, shown: default(), view: default(), err: default() }
 }
 
 /// До тактов: вернуть основному миру его настоящие места и картинки.
@@ -249,8 +270,21 @@ fn own_ticks(p: &Predict) -> Vec<Intent> {
     p.unacked().map(|(_, it, _)| *it).take(30).collect()
 }
 
-/// После тактов кадра: прогнать тень вперёд и показать. false — не вышло (рисуем как есть).
-pub fn predict(world: &mut World) -> bool {
+/// Кадр экрана для тени: было ли новое (такт, сколько нажатий ушло), что зажато сейчас (`None` —
+/// без сглаживания), доля такта до следующего нажатия, точек экрана в пикселе игры, длина кадра.
+pub struct Now {
+    pub ticked: bool,
+    pub sent: u32,
+    pub next: Option<Intent>,
+    pub t: f32,
+    pub k: f32,
+    pub dt: f32,
+}
+
+/// После тактов кадра: показать предсказанное. Тень прогоняется, только когда есть новое: пришёл такт,
+/// ушло нажатие или сменилось зажатое; между этим экран рисует запомненное. false — не вышло (рисуем как есть).
+pub fn predict(world: &mut World, now: Now) -> bool {
+    let Now { ticked, sent, next, t, k, dt } = now;
     let scene = (*world.resource::<State<AppState>>().get(), *world.resource::<State<Game>>().get());
     if !matches!(scene.0, AppState::Lobby | AppState::MiniGame) {
         return false;
@@ -263,31 +297,69 @@ pub fn predict(world: &mut World) -> bool {
         Some(s) => s,
         None => build(world),
     };
-    if sh.scene != scene {
+    let moved = sh.scene != scene;
+    if moved {
         sh.scene = scene;
         sh.slow = 0;
         sh.off = false;
         sh.shown.clear();
     }
-    check(world, &mut sh);
+    let held = |i: Option<Intent>| i.map(|i| (i.mv, i.action_held, i.alt_held));
+    let same = held(sh.view.next) == held(next);
+    let stale = ticked || sent > 0 || moved || !same || sh.view.cover.is_empty();
+    let fade = (-12.0 * dt).exp();
+    sh.err.retain(|_, e| {
+        *e *= fade;
+        e.length() > 0.01
+    });
+    // где старый прогон рисовал бы сейчас: каждое ушедшее нажатие сдвигает его такт T на один.
+    // Сменилась стрелка — не промах: новое показываем сразу, иначе на развороте пару кадров едет по старой
+    let was: Vec<(Entity, Vec2)> = if stale && same && next.is_some() && !moved { sh.view.ahead.iter().filter_map(|&(e, ..)| place(&sh.view, world, e, t + sent as f32).map(|p| (e, p))).collect() } else { vec![] };
     // ошибка в тени не должна ронять игру: на компьютере ловим и выключаем предсказание
     // (в браузере паника не ловится — там полагаемся на прогоны всех игр по сети)
-    let shown = !sh.off && {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(world, &mut sh, &own)));
-        r.unwrap_or_else(|_| {
+    if stale && !sh.off {
+        check(world, &mut sh);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(world, &mut sh, &own, next)));
+        if r.is_err() {
             ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
             error!("Предсказание упало в {:?}, выключаю", sh.scene);
             sh.off = true;
-            false
-        })
-    };
+        }
+        for (e, p) in was {
+            let Some(q) = place(&sh.view, world, e, t) else { continue };
+            let err = sh.err.entry(e).or_default();
+            *err = if (*err + p - q).length() < super::smooth::JUMP { *err + p - q } else { Vec2::ZERO };
+        }
+    }
+    let shown = !sh.off;
+    if shown {
+        show(world, &sh.view, &sh.err, t, k);
+    }
     world.insert_non_send(sh);
     shown
 }
 
-fn run(main: &mut World, sh: &mut Shadow, own: &[Intent]) -> bool {
+/// Один такт тени: свой — `mine`, чужих не угадываем — стоят, где их оставил последний такт
+/// (на экране они по настоящим тактам).
+fn step(w: &mut World, last: &[(u8, Intent)], slot: u8, t: u32, mine: Intent) {
+    let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else { Intent { mv: Vec2::ZERO, action: false, alt: false, ..*i } })).collect();
+    *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
+    let mut time = Time::<()>::default();
+    time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
+    time.advance_to(Duration::from_nanos(DT_NS * t as u64));
+    w.insert_resource(time);
+    w.insert_resource(MenuInput::default());
+    w.run_schedule(Update);
+}
+
+/// Дальше смена экрана: её покажут настоящие такты.
+fn changing(w: &World) -> bool {
+    !matches!(*w.resource::<NextState<AppState>>(), NextState::Unchanged) || !matches!(*w.resource::<NextState<Game>>(), NextState::Unchanged)
+}
+
+fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) {
     let started = bevy::platform::time::Instant::now();
-    let Shadow { app, reg, map, .. } = sh;
+    let Shadow { app, reg, map, view, .. } = sh;
     let w = app.world_mut();
     // 1. тень = основной мир
     let mut strays = vec![];
@@ -311,57 +383,65 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent]) -> bool {
     for k in reg.0.iter_mut() {
         k.prune(main, w);
     }
-    // 2. такты вперёд
+    // 2. такты вперёд: свои — ушедшие нажатия, по одному на такт
     ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let (slot, tick) = { let n = main.resource::<Net>(); (n.slot, n.tick) };
     let mut last = main.resource::<TickIn>().inputs.clone();
     if !last.iter().any(|(s, _)| *s == slot) {
         last.push((slot, Intent::default()));
     }
-    for (k, mine) in own.iter().enumerate() {
-        let t = tick + 1 + k as u32;
-        // чужих не угадываем: стоят, где их оставил последний такт (на экране они по настоящим тактам)
-        let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { *mine } else { Intent { mv: Vec2::ZERO, action: false, alt: false, ..*i } })).collect();
-        *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
-        let mut time = Time::<()>::default();
-        time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
-        time.advance_to(Duration::from_nanos(DT_NS * t as u64));
-        w.insert_resource(time);
-        w.insert_resource(MenuInput::default());
-        w.run_schedule(Update);
-        // дальше смена экрана: её покажут настоящие такты
-        if !matches!(*w.resource::<NextState<AppState>>(), NextState::Unchanged) || !matches!(*w.resource::<NextState<Game>>(), NextState::Unchanged) {
+    let mut t = tick;
+    let mut ended = false;
+    for mine in own {
+        t += 1;
+        step(w, &last, slot, t, *mine);
+        if changing(w) {
+            ended = true;
             break;
         }
     }
-    let t = w.resource::<TickIn>().tick;
     let mut q = w.query::<(&crate::common::Critter, &Transform)>();
     let at: Vec<(usize, Vec2)> = q.iter(w).map(|(c, t)| (c.player, t.translation.truncate())).collect();
     sh.shown.push_back((t, at));
     if sh.shown.len() > 120 {
         sh.shown.pop_front();
     }
+    // 3. что показать с такта T
+    let mut at = EntityHashMap::default();
+    *view = capture(main, w, &mut at);
+    // 4. и ещё такт с тем, что зажато сейчас: к нему картинка едет до следующего нажатия
+    let mut ran = t - tick;
+    if let (Some(it), false) = (next, ended) {
+        ran += 1;
+        step(w, &last, slot, t + 1, it);
+        let mut q = w.query::<(&Mirror, &Transform)>();
+        for (m, tf) in q.iter(w) {
+            if let Some(&p) = at.get(&m.0)
+                && p != tf.translation
+            {
+                view.ahead.push((m.0, p, tf.translation));
+            }
+        }
+    }
+    view.next = next;
     ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     // сообщения из предсказания в следующий кадр не тянем
     for _ in 0..2 {
         let _ = w.try_run_schedule(First);
     }
-    // 3. показать
-    show(main, w);
-    // медленная машина: три тяжёлых кадра подряд — в этой игре без предсказания всего мира
+    // медленная машина: три тяжёлых прогона подряд — в этой игре без предсказания всего мира
     let ms = started.elapsed().as_secs_f32() * 1000.0;
     let entities = sh.app.world().entities().len();
     let mut st = main.get_resource_or_insert_with(Stats::default);
     st.frames += 1;
     st.ms += ms;
-    st.ticks += own.len() as u32;
+    st.ticks += ran;
     st.entities = entities;
     sh.slow = if ms > 8.0 { sh.slow + 1 } else { 0 };
     if sh.slow >= 3 {
-        warn!("Предсказание: {ms:.1} мс за кадр, в {:?} выключаю", sh.scene);
+        warn!("Предсказание: {ms:.1} мс за прогон, в {:?} выключаю", sh.scene);
         sh.off = true;
     }
-    true
 }
 
 /// Такт пришёл: насколько показанное тогда разошлось с настоящим.
@@ -388,26 +468,83 @@ fn check(main: &mut World, sh: &mut Shadow) {
     }
 }
 
-fn show(main: &mut World, sh: &mut World) {
-    let mut shown = Shown::default();
-    // чужие чушпаны — как в CS: по настоящим тактам, чуть в прошлом, зато ровно. Угаданные прыгают,
-    // стоит игроку повернуть: его нажатие идёт к нам пинг.
+/// Что показать с такта T: чем тень отличается от основного мира, кроме чужих чушпанов.
+/// Чужие — как в CS: по настоящим тактам, чуть в прошлом, зато ровно. Угаданные прыгают, стоит
+/// игроку повернуть: его нажатие идёт к нам пинг. `at` — места на T всего, что рисует тень.
+fn capture(main: &mut World, sh: &mut World, at: &mut EntityHashMap<Vec3>) -> View {
     let me = super::predict::mine(main).map(|m| m.0);
     let mut q = main.query::<(Entity, &crate::common::Critter, Option<&Children>)>();
     let others: HashSet<Entity> = q.iter(main).filter(|(e, ..)| Some(*e) != me).flat_map(|(e, _, ch)| std::iter::once(e).chain(ch.into_iter().flat_map(|c| c.iter()))).collect();
+    let mut v = View::default();
     let mut q = sh.query::<(&Mirror, Option<&Transform>, Option<&Sprite>, Option<&Visibility>, Option<&Text>, Option<&Text2d>)>();
     for (m, tf, sprite, vis, text, text2d) in q.iter(sh) {
         let e = m.0;
         if others.contains(&e) {
             continue;
         }
-        swap(main, e, tf, &mut shown.tf, |a, b| a == b);
-        swap(main, e, sprite, &mut shown.sprite, |a, b| a.image == b.image && a.flip_x == b.flip_x && a.flip_y == b.flip_y && a.color == b.color && a.custom_size == b.custom_size && a.rect == b.rect && a.texture_atlas.as_ref().map(|t| t.index) == b.texture_atlas.as_ref().map(|t| t.index));
-        swap(main, e, vis, &mut shown.vis, |a, b| a == b);
-        swap(main, e, text, &mut shown.text, |a, b| a == b);
-        swap(main, e, text2d, &mut shown.text2d, |a, b| a.0 == b.0);
+        v.cover.insert(e);
+        if let Some(tf) = tf {
+            at.insert(e, tf.translation);
+        }
+        diff(main, e, tf, &mut v.tf, |a, b| a == b);
+        diff(main, e, sprite, &mut v.sprite, same_sprite);
+        diff(main, e, vis, &mut v.vis, |a, b| a == b);
+        diff(main, e, text, &mut v.text, |a, b| a == b);
+        diff(main, e, text2d, &mut v.text2d, |a, b| a.0 == b.0);
+    }
+    v
+}
+
+fn same_sprite(a: &Sprite, b: &Sprite) -> bool {
+    a.image == b.image && a.flip_x == b.flip_x && a.flip_y == b.flip_y && a.color == b.color && a.custom_size == b.custom_size && a.rect == b.rect && a.texture_atlas.as_ref().map(|t| t.index) == b.texture_atlas.as_ref().map(|t| t.index)
+}
+
+fn diff<T: Component + Clone>(main: &World, e: Entity, new: Option<&T>, out: &mut Vec<(Entity, T)>, same: fn(&T, &T) -> bool) {
+    let (Some(new), Some(cur)) = (new, main.get::<T>(e)) else { return };
+    if !same(cur, new) {
+        out.push((e, new.clone()));
+    }
+}
+
+/// Где тень рисует `e` на доле `t` между T и T+1 (прыжок — на T); без поправки и точки экрана.
+fn at_t(v: &View, e: Entity, t: f32) -> Option<Vec3> {
+    let &(_, a, b) = v.ahead.iter().find(|x| x.0 == e)?;
+    Some(if a.truncate().distance(b.truncate()) > super::smooth::JUMP { a } else { a.lerp(b, t) })
+}
+
+fn place(v: &View, main: &World, e: Entity, t: f32) -> Option<Vec2> {
+    let tf = || v.tf.iter().find(|x| x.0 == e).map(|x| x.1.translation).or_else(|| main.get::<Transform>(e).map(|t| t.translation));
+    at_t(v, e, t).or_else(tf).map(|p| p.truncate())
+}
+
+/// Подменить на кадр: такт T, а что едет — точка между T и T+1 на доле `t`, с поправкой, до точки экрана.
+fn show(main: &mut World, v: &View, err: &EntityHashMap<Vec2>, t: f32, k: f32) {
+    let mut shown = Shown::default();
+    let mut tfs: EntityHashMap<Transform> = v.tf.iter().copied().collect();
+    let moving: EntityHashSet = v.ahead.iter().map(|x| x.0).chain(err.keys().copied()).collect();
+    for e in moving {
+        let Some(mut tf) = tfs.get(&e).copied().or_else(|| main.get::<Transform>(e).copied()) else { continue };
+        let p = at_t(v, e, t).unwrap_or(tf.translation) + err.get(&e).copied().unwrap_or_default().extend(0.0);
+        tf.translation = super::smooth::snap(p.truncate(), k).extend(p.z);
+        tfs.insert(e, tf);
+    }
+    for (e, tf) in &tfs {
+        swap(main, *e, Some(tf), &mut shown.tf, |a, b| a == b);
+    }
+    for (e, s) in &v.sprite {
+        swap(main, *e, Some(s), &mut shown.sprite, same_sprite);
+    }
+    for (e, s) in &v.vis {
+        swap(main, *e, Some(s), &mut shown.vis, |a, b| a == b);
+    }
+    for (e, s) in &v.text {
+        swap(main, *e, Some(s), &mut shown.text, |a, b| a == b);
+    }
+    for (e, s) in &v.text2d {
+        swap(main, *e, Some(s), &mut shown.text2d, |a, b| a.0 == b.0);
     }
     main.insert_resource(shown);
+    main.resource_mut::<super::smooth::Covered>().0.extend(v.cover.iter().copied());
 }
 
 fn swap<T: Component<Mutability = Mutable> + Clone>(main: &mut World, e: Entity, new: Option<&T>, saved: &mut Vec<(Entity, T)>, same: fn(&T, &T) -> bool) {

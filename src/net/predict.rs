@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 
-use crate::common::{Anim, Critter, Intent, Roster, YouArrow, YouMarker};
+use crate::common::{Anim, Critter, Intent, Roster, YouMarker};
 use crate::flow::AppState;
 
 /// По скольким тактам меряем скорость: позиции бывают округлены до пикселя.
@@ -98,9 +98,10 @@ impl Predict {
         }
     }
 
-    /// Куда уедет чушпан от `pos`, когда сервер учтёт все отправленные нажатия.
-    pub fn ahead(&self, pos: Vec2) -> Vec2 {
-        let off: Vec2 = self.sent.iter().map(|(_, it, dt)| it.mv * self.gain * *dt).sum();
+    /// Куда уедет чушпан от `pos`, когда сервер учтёт все отправленные нажатия и ещё `more`
+    /// (нажатие × секунды: зажатое сейчас, на долю такта до следующего нажатия).
+    pub fn ahead(&self, pos: Vec2, more: Vec2) -> Vec2 {
+        let off: Vec2 = self.sent.iter().map(|(_, it, dt)| it.mv * self.gain * *dt).sum::<Vec2>() + more * self.gain;
         let mut p = pos + off;
         for (side, w) in self.walls.iter().enumerate() {
             let (ax, neg) = (side / 2, side % 2 == 1);
@@ -124,15 +125,16 @@ pub(super) fn mine(world: &mut World) -> Option<(Entity, Vec2, Anim)> {
     q.iter(world).find(|(_, c, _, m)| if lobby { *m } else { Some(c.player) == me }).map(|(e, c, t, _)| (e, t.translation.truncate(), c.anim))
 }
 
-/// CHUSHPANY_TRACE=1: что на экране у своего чушпана в этом кадре (время, такт, нажатие, место, разворот, настоящее место).
-pub fn trace(world: &mut World, mv: Vec2, real: Option<Vec2>) {
+/// CHUSHPANY_TRACE=1: что на экране у своего чушпана в этом кадре (время, такт, нажатие, место, разворот,
+/// настоящее место, место первого чужого, доля такта своего, было ли новое: такт или ушедшее нажатие).
+pub fn trace(world: &mut World, mv: Vec2, real: Option<Vec2>, own_t: f32, fresh: bool) {
     let (Some((e, shown, _)), Some(real)) = (mine(world), real) else { return };
     let mut q = world.query_filtered::<(&ChildOf, &Sprite), With<crate::common::CritterBody>>();
     let flip = q.iter(world).find(|(p, _)| p.parent() == e).is_some_and(|(_, s)| s.flip_x);
     let tick = world.resource::<super::Net>().tick;
     let mut q = world.query::<(Entity, &Critter, &Transform)>();
     let other = q.iter(world).find(|(o, ..)| *o != e).map_or(Vec2::ZERO, |(_, _, t)| t.translation.truncate());
-    info!("TRACE {:.1} {tick} {:.0} {:.0} {:.2} {:.2} {} {:.2} {:.2} {:.2} {:.2}", super::ws::clock_ms(), mv.x, mv.y, shown.x, shown.y, flip as u8, real.x, real.y, other.x, other.y);
+    info!("TRACE {:.1} {tick} {:.0} {:.0} {:.2} {:.2} {} {:.2} {:.2} {:.2} {:.2} {own_t:.2} {}", super::ws::clock_ms(), mv.x, mv.y, shown.x, shown.y, flip as u8, real.x, real.y, other.x, other.y, fresh as u8);
 }
 
 /// До тактов: вернуть настоящие места и запомнить, где был предсказан чушпан.
@@ -145,7 +147,7 @@ pub fn restore(world: &mut World) {
     }
     let me = mine(world);
     let mut p = world.resource_mut::<Predict>();
-    p.before = me.filter(|m| Some(m.0) == p.who).map(|m| p.ahead(m.1));
+    p.before = me.filter(|m| Some(m.0) == p.who).map(|m| p.ahead(m.1, Vec2::ZERO));
 }
 
 /// После тактов этого кадра: что увидел такт (для оценки скорости).
@@ -162,8 +164,9 @@ pub fn after_tick(world: &mut World, mv: Vec2, seq: Option<u16>) {
     }
 }
 
-/// После тактов: нарисовать своего чушпана (и стрелку над ним) в предсказанном месте.
-pub fn show(world: &mut World, dt: f32) {
+/// После тактов: нарисовать своего чушпана в предсказанном месте (стрелка встанет над ним сама),
+/// ещё на `more` вперёд, до точки экрана (`k` точек в пикселе игры).
+pub fn show(world: &mut World, dt: f32, more: Vec2, k: f32) {
     let Some((e, pos, anim)) = mine(world) else { return };
     let mut p = world.resource_mut::<Predict>();
     if Some(e) != p.who {
@@ -173,7 +176,10 @@ pub fn show(world: &mut World, dt: f32) {
         p.err = Vec2::ZERO;
         return;
     }
-    let target = p.ahead(pos);
+    // дальше своего рисуем здесь, по тактам его не сглаживаем
+    world.resource_mut::<super::smooth::Covered>().0.insert(e);
+    let mut p = world.resource_mut::<Predict>();
+    let target = p.ahead(pos, Vec2::ZERO);
     // промах (сервер вернул не то, что предсказали): не прыгаем, а догоняем
     if let Some(b) = p.before.take() {
         let miss = b - target;
@@ -182,19 +188,13 @@ pub fn show(world: &mut World, dt: f32) {
         p.err = if (p.err + miss).length() < 24.0 { p.err + miss } else { Vec2::ZERO };
     }
     p.err *= (-12.0 * dt).exp();
-    let shift = (target + p.err).round() - pos;
+    let shift = super::smooth::snap(p.ahead(pos, more) + p.err, k) - pos;
     if shift == Vec2::ZERO {
         return;
     }
-    let mut q = world.query_filtered::<(Entity, &mut Transform), With<YouArrow>>();
-    let mut saved: Vec<(Entity, Transform)> = q.iter_mut(world).map(|(a, t)| (a, *t)).collect();
-    saved.extend(world.get::<Transform>(e).map(|t| (e, *t)));
-    for (x, t) in &saved {
-        if let Some(mut tf) = world.get_mut::<Transform>(*x) {
-            tf.translation = t.translation + shift.extend(0.0);
-        }
-    }
-    world.resource_mut::<Predict>().saved = saved;
+    let Some(t) = world.get::<Transform>(e).copied() else { return };
+    world.resource_mut::<Predict>().saved = vec![(e, t)];
+    world.get_mut::<Transform>(e).unwrap().translation += shift.extend(0.0);
 }
 
 #[cfg(test)]
@@ -216,18 +216,18 @@ mod tests {
         for _ in 0..6 {
             p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0);
         }
-        assert!((p.ahead(Vec2::ZERO).x - 6.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO));
+        assert!((p.ahead(Vec2::ZERO, Vec2::ZERO).x - 6.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO, Vec2::ZERO));
         // седьмое ушло, сервер подтвердил по третье: в пути четыре
         let s = p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0);
         p.ack(s.wrapping_sub(4));
-        assert!((p.ahead(Vec2::ZERO).x - 4.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO));
+        assert!((p.ahead(Vec2::ZERO, Vec2::ZERO).x - 4.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO, Vec2::ZERO));
         // упёрлись в стену на x = 20
         for _ in 0..8 {
             p.observe(Vec2::new(20.0, 0.0), Vec2::X);
         }
-        assert_eq!(p.ahead(Vec2::new(20.0, 0.0)).x, 20.0);
+        assert_eq!(p.ahead(Vec2::new(20.0, 0.0), Vec2::ZERO).x, 20.0);
         // назад от стены — едем
-        assert!(p.ahead(Vec2::new(20.0, 0.0)).x <= 20.0);
+        assert!(p.ahead(Vec2::new(20.0, 0.0), Vec2::ZERO).x <= 20.0);
         // номера по кругу
         let mut q = Predict { seq: u16::MAX - 1, ..default() };
         let a = q.push(Intent { mv: Vec2::X, ..default() }, 0.1);

@@ -159,8 +159,11 @@ fn main() {
             ..default()
         });
     if headless {
-        // ни окна, ни vsync: такты крутятся сколько успевает машина (шаг времени автоигры и так фиксирован)
-        app.add_plugins(plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO)));
+        // ни окна, ни vsync: такты крутятся сколько успевает машина (шаг времени автоигры и так фиксирован);
+        // CHUSHPANY_FPS=240 — как экран 240 Гц (проверка сглаживания по сети)
+        let fps: f64 = std::env::var("CHUSHPANY_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let wait = if fps > 0.0 { std::time::Duration::from_secs_f64(1.0 / fps) } else { std::time::Duration::ZERO };
+        app.add_plugins(plugins.disable::<bevy::winit::WinitPlugin>().add(bevy::app::ScheduleRunnerPlugin::run_loop(wait)));
     } else {
         app.add_plugins(plugins);
     }
@@ -180,7 +183,9 @@ fn main() {
     for (_, s) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
         s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     }
-    if autoplay {
+    // по сети время игры идёт от тактов, а кадры — по настоящим часам, как у человека
+    let net = cfg.net_create || cfg.net_join.is_some();
+    if autoplay && !net {
         // ровный шаг времени: результат не зависит от скорости машины
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(speed / 60.0)));
     } else if speed != 1.0 {

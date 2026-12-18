@@ -13,6 +13,7 @@ pub mod predict;
 pub mod proto;
 pub mod shadow;
 pub mod screen;
+pub mod smooth;
 pub mod ws;
 
 use std::collections::VecDeque;
@@ -170,6 +171,17 @@ impl TickIn {
 #[derive(Resource, Default)]
 pub struct LocalInput {
     pub it: Intent,
+    /// Куда шёл с прошлой отправки (последний ход не ноль): как нажатия, короткий тычок между
+    /// отправками не теряется. И сглаженный свой, нарисованный на долю такта вперёд, не откатывается,
+    /// когда стрелку отпустили до отправки.
+    pub moved: Vec2,
+}
+
+impl LocalInput {
+    /// Что уйдёт на сервер: ход — зажатый сейчас, а отпущен — последний с прошлой отправки.
+    pub fn outgoing(&self) -> Intent {
+        Intent { mv: if self.it.mv == Vec2::ZERO { self.moved } else { self.it.mv }, ..self.it }
+    }
 }
 
 /// Команды этого игрока (покупка, «готов», старт): без сети применяются в следующем кадре.
@@ -192,6 +204,8 @@ impl Plugin for NetPlugin {
             .init_resource::<LocalInput>()
             .init_resource::<Outbox>()
             .init_resource::<predict::Predict>()
+            .init_resource::<smooth::Smooth>()
+            .init_resource::<smooth::Covered>()
             .insert_non_send(Conn::default())
             .init_schedule(DriveUpdate)
             .add_systems(DriveUpdate, drive_update)
@@ -238,7 +252,8 @@ fn send(world: &World, m: &ToServer) {
 
 /// Раз в кадр экрана: сеть, потом такты игры.
 fn drive_update(world: &mut World) {
-    // экран показывал предсказание — вернуть настоящее, пока игра его не трогала
+    // экран показывал сглаженное и предсказание — вернуть настоящее, пока игра его не трогала
+    smooth::restore(world);
     shadow::restore(world);
     predict::restore(world);
     let now = ws::clock_ms() as f64;
@@ -298,18 +313,20 @@ fn drive_update(world: &mut World) {
     if !world.resource::<Net>().online {
         // без сети: как обычный кадр Bevy
         let slot = world.resource::<Net>().slot;
-        let it = std::mem::take(&mut world.resource_mut::<LocalInput>().it);
+        let it = std::mem::take(&mut *world.resource_mut::<LocalInput>()).it;
         let cmds = std::mem::take(&mut world.resource_mut::<Outbox>().0);
         *world.resource_mut::<TickIn>() = TickIn { tick: 0, inputs: vec![(slot, it)], cmds: cmds.into_iter().map(|c| (slot, c)).collect(), ..default() };
         world.run_schedule(Update);
         *world.resource_mut::<MenuInput>() = MenuInput::default();
+        run_frame(world);
         return;
     }
     // по сети: своё — на сервер ровно раз в такт (как usercmd в CS): сервер берёт по одному за такт,
     // и предсказание знает, в какой такт попадёт каждое нажатие. Экран 60 Гц — по одному на кадр
     // (допуск четверть такта гасит дрожь кадров), 120 Гц — через кадр; после долгого кадра — не больше 8.
     let step = 1.0 / TICK_HZ as f32;
-    let it = world.resource::<LocalInput>().it;
+    let raw = world.resource::<LocalInput>().it;
+    let it = world.resource::<LocalInput>().outgoing();
     let n = inputs_due(&mut world.resource_mut::<Net>().in_acc, dt);
     for k in 0..n {
         // нажатия — в первое, зажатое — во все
@@ -324,7 +341,7 @@ fn drive_update(world: &mut World) {
     }
     // зажатые кнопки держим до следующего кадра, нажатия уже ушли
     if n > 0 {
-        world.resource_mut::<LocalInput>().it = Intent { action: false, alt: false, ..it };
+        *world.resource_mut::<LocalInput>() = LocalInput { it: Intent { action: false, alt: false, ..raw }, moved: Vec2::ZERO };
     }
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
@@ -344,20 +361,46 @@ fn drive_update(world: &mut World) {
             break;
         }
     }
+    let ticked = budget < 10 * TICK_HZ as usize;
+    // Между тактами экран рисует точку на доле такта (`smooth`). Своё и предсказанное — по времени
+    // до следующего нажатия: от последнего ушедшего к такту с тем, что зажато сейчас. Нажатие уходит
+    // до четверти такта раньше срока — тогда доля чуть меньше нуля.
+    let smooth_on = smooth::enabled();
+    let k = if smooth_on { smooth::screen_k(world) } else { 1.0 };
+    let own_t = (world.resource::<Net>().in_acc / step).clamp(-0.25, 1.0);
+    let next = smooth_on.then_some(Intent { action: false, alt: false, ..world.resource::<LocalInput>().outgoing() });
+    world.resource_mut::<smooth::Covered>().0.clear();
     // предсказание: вся игра в тени, а если не вышло — хотя бы своя ходьба
     // для проверок: CHUSHPANY_PREDICT=0 — без предсказания, =walk — только своя ходьба
     let mode = std::env::var("CHUSHPANY_PREDICT").unwrap_or_default();
     let trace = std::env::var_os("CHUSHPANY_TRACE").is_some().then(|| predict::mine(world).map(|m| m.1));
     let net = world.resource::<Net>();
-    if net.online && !net.catching_up() && mode != "0" && (mode == "walk" || !shadow::predict(world)) {
-        predict::show(world, dt);
+    if net.online && !net.catching_up() && mode != "0" && (mode == "walk" || !shadow::predict(world, shadow::Now { ticked, sent: n, next, t: own_t, k, dt })) {
+        let ahead = next.map_or(Vec2::ZERO, |i| i.mv * own_t.max(0.0) * step);
+        predict::show(world, dt, ahead, k);
     }
+    let net = world.resource::<Net>();
+    if smooth_on && net.online {
+        // подтверждённое: по часам воспроизведения, между тактами `tick − 1` и `tick`
+        let t = net.pc.map_or(1.0, |pc| ((pc - net.tick as f64 * STEP_MS) / STEP_MS).clamp(0.0, 1.0) as f32);
+        smooth::show(world, t, k);
+    }
+    run_frame(world);
     if let Some(real) = trace {
-        predict::trace(world, it.mv, real);
+        predict::trace(world, raw.mv, real, own_t, ticked || n > 0);
     }
     let net = world.resource::<Net>();
     let jitter = net.live.then(|| jitter_ms(&net.offs)).flatten();
     world.resource_mut::<NetStats>().buffer_ms = jitter;
+}
+
+/// Раз в кадр экрана, после тактов и сглаживания: украшения (частицы, стрелка «это ты») —
+/// по настоящему времени кадра, а не по тактам. В игру они не входят.
+fn run_frame(world: &mut World) {
+    let tick_time = *world.resource::<Time>();
+    *world.resource_mut::<Time>() = world.resource::<Time<Virtual>>().as_generic();
+    world.run_schedule(crate::common::EachFrame);
+    *world.resource_mut::<Time>() = tick_time;
 }
 
 /// Сколько нажатий отправить за этот кадр экрана: в среднем ровно 60 в секунду.
@@ -481,6 +524,7 @@ fn run_tick(world: &mut World, f: Frame) {
     let slot = world.resource::<Net>().slot;
     let mine = f.inputs.iter().find(|(s, _)| *s == slot).map(|(_, i)| i);
     predict::after_tick(world, mine.map_or(Vec2::ZERO, |i| to_intent(i).mv), mine.map(|i| i.seq));
+    smooth::after_tick(world);
     let lobby = *world.resource::<State<AppState>>().get() == AppState::Lobby;
     if let Some(min) = world.resource::<Net>().snap_req {
         if tick >= min && lobby {
@@ -496,7 +540,7 @@ fn run_tick(world: &mut World, f: Frame) {
         let sh = world.remove_resource::<shadow::Stats>().unwrap_or_default();
         let f = sh.frames.max(1) as f32;
         info!(
-            "сеть: такт {tick}, запас {buf:.0} мс, встала {starved} кадров, повторов {dups}, промах ходьбы {:.2} пикс; тень: {} кадров, {:.2} мс и {:.1} такта на кадр, сущностей {}, промах своего {:.2} пикс, чужие позади на {:.2} пикс",
+            "сеть: такт {tick}, запас {buf:.0} мс, встала {starved} кадров, повторов {dups}, промах ходьбы {:.2} пикс; тень: {} прогонов, {:.2} мс и {:.1} такта на прогон, сущностей {}, промах своего {:.2} пикс, чужие позади на {:.2} пикс",
             sum / n.max(1) as f32,
             sh.frames,
             sh.ms / f,
@@ -707,6 +751,12 @@ mod tests {
         assert!(hz120.windows(2).all(|w| w[0] + w[1] == 1), "{hz120:?}");
         assert!(run(&[step * 2.0; 60]).iter().all(|n| *n == 2));
         assert_eq!(run(&[1.0]), [8]);
+        // тычок между отправками: отпустил до отправки — уходит ход, после отправки — стоп
+        let mut l = LocalInput { it: Intent { mv: Vec2::X, ..default() }, moved: Vec2::X };
+        l.it.mv = Vec2::ZERO;
+        assert_eq!(l.outgoing().mv, Vec2::X);
+        l.moved = Vec2::ZERO;
+        assert_eq!(l.outgoing().mv, Vec2::ZERO);
     }
 
     #[test]
