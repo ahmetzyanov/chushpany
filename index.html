@@ -38,6 +38,13 @@
     .ready .bar, .ready #status { display: none; }
     .ready button { display: block; }
     .hint { margin-top: 14px; font-size: 12px; color: #75665c; }
+    /* беда: ☠ вместо полоски и одна подсказка, что сделать */
+    #skull { display: none; font: 64px/1 Unifont, monospace; text-shadow: 4px 4px 0 #c83c32; }
+    .fail .bar { display: none; }
+    .fail #skull { display: block; }
+    .fail #status { color: #1e1a22; font-size: 16px; }
+    .crash button { display: block; margin-top: 8px; }
+    kbd { padding: 0 4px; border: 2px solid #1e1a22; background: #d8c89a; font: inherit; }
   </style>
   <script>
     // Браузер не даёт играть звук до первого нажатия: запоминаем все AudioContext
@@ -64,6 +71,7 @@
         let got = 0;
         const body = res.body.pipeThrough(new TransformStream({
           transform(chunk, ctl) { got += chunk.length; window.loadProgress?.(Math.min(got / total, 1)); ctl.enqueue(chunk); },
+          flush() { window.loadProgress?.(1); },
         }));
         return new Response(body, { headers: res.headers, status: res.status });
       };
@@ -76,6 +84,7 @@
       <h1>ЧУШПАНЫ</h1>
       <div class="sub">ночные игрища двора дома 14</div>
       <div class="bar"><i id="fill"></i></div>
+      <div id="skull" role="img" aria-label="беда">☠</div>
       <div id="status">Загрузка…</div>
       <button id="play">Играть</button>
       <div class="hint">Нужна клавиатура или геймпад</div>
@@ -84,28 +93,75 @@
   <script>
     // Заставка: ждём, пока игра создаст canvas, потом по клику отдаём ему фокус
     // (иначе клавиатура не дойдёт до игры) и заодно будим звук.
+    // Не запустилась или упала — ☠ и одна подсказка; подробности для отладки — в консоли, «[чушпаны]».
     (() => {
       const start = document.getElementById("start");
+      const note = document.getElementById("note");
       const fill = document.getElementById("fill");
       const status = document.getElementById("status");
       const play = document.getElementById("play");
-      let ready = false;
+      let state = "load"; // load → ready; беда: wasm, gl, crash
+      const t0 = performance.now();
+      let loaded = 0; // когда докачался wasm
+      let gpu = null;
+      const sec = (t) => +((t - t0) / 1000).toFixed(1);
+      const log = (level, msg, ...more) => console[level]("[чушпаны]", msg, {
+        state, sec: sec(performance.now()), wasmLoadedSec: loaded && sec(loaded),
+        webgl2: gpu, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory,
+        screen: `${innerWidth}x${innerHeight}@${devicePixelRatio}`, ua: navigator.userAgent,
+      }, ...more);
+      const lock = "<kbd>🔒</kbd> у адреса → выключи повышенную безопасность";
+      const hints = { wasm: lock, gl: "Включи аппаратное ускорение в настройках браузера", crash: "" };
+      const fail = (why, err) => {
+        if (state in hints) return; // первая беда главная
+        state = why;
+        clearInterval(poll);
+        note.className = `note fail ${why}`;
+        status.innerHTML = hints[why];
+        if (!start.isConnected) document.body.append(start);
+        if (why === "crash") { play.textContent = "↻ Заново"; play.focus(); }
+        log("error", `☠ ${why}`, ...(err ? [err] : []));
+      };
       window.loadProgress = (p) => {
+        if (state !== "load") return;
         fill.style.width = `${Math.round(p * 100)}%`;
         status.textContent = p < 1 ? `Загрузка… ${Math.round(p * 100)}%` : "Раскладываем двор…";
+        if (p < 1 || loaded) return;
+        loaded = performance.now();
+        // долго нет игры — только запись в консоль: медленный компьютер ещё не беда
+        // ponytail: 20 с на глаз; в Edge с повышенной безопасностью wasm ползёт в разы дольше
+        setTimeout(() => state === "load" && log("warn", "wasm скачан 20 с назад, а игры всё нет"), 20000);
       };
       const poll = setInterval(() => {
         if (!document.querySelector("canvas")) return;
         clearInterval(poll);
-        ready = true;
-        document.getElementById("note").classList.add("ready");
+        state = "ready";
+        note.className = "note ready";
         play.focus();
+        log("info", "запустилась");
       }, 200);
       const go = () => {
-        if (!ready) return;
+        if (state === "crash") return location.reload();
+        if (state !== "ready") return;
         start.remove();
         document.querySelector("canvas").focus();
       };
+      // Паника Rust в wasm — RuntimeError (unreachable), не собрался wasm — CompileError/LinkError.
+      // Прочие ошибки страницы (буфер обмена и т. п.) игру не роняют.
+      const onError = (e) => {
+        const err = e.error ?? e.reason;
+        if (!window.WebAssembly) return;
+        if (err instanceof WebAssembly.RuntimeError) fail("crash", err);
+        else if (err instanceof WebAssembly.CompileError || err instanceof WebAssembly.LinkError) fail("wasm", err);
+      };
+      addEventListener("error", onError);
+      addEventListener("unhandledrejection", onError);
+      // чего браузеру не хватает, видно сразу, ещё до 10 МБ wasm
+      const gl = document.createElement("canvas").getContext("webgl2");
+      const ext = gl?.getExtension("WEBGL_debug_renderer_info"); // Chrome и Edge без него пишут «WebKit WebGL»
+      gpu = gl && gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+      if (typeof WebAssembly !== "object") fail("wasm");
+      else if (!gl) fail("gl");
       // ссылка-приглашение: chushpany…/#0386 — игра сама откроет вход в этот подвал
       if (/^#\d{4}$/.test(location.hash)) play.textContent = `Войти в подвал ${location.hash.slice(1)}`;
       start.addEventListener("click", go);
