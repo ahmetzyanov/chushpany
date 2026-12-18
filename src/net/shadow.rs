@@ -9,6 +9,7 @@
 //!
 //! Чего тень не показывает: сущности, родившиеся в предсказании (частицы, новый мусоровоз), и звуки —
 //! они приходят с настоящими тактами. Предсказание не идёт через смену экрана (конец раунда и т.п.).
+use std::collections::HashSet;
 use std::time::Duration;
 
 use bevy::ecs::component::Mutable;
@@ -16,7 +17,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 
-use super::{DT_NS, Net, Phase, TickIn, predict::Predict, proto::TICK_HZ};
+use super::{DT_NS, Net, Phase, TickIn, predict::Predict};
 use crate::common::{Intent, Particle};
 use crate::flow::{AppState, MenuInput};
 use crate::minigames::Game;
@@ -182,7 +183,7 @@ struct Shadow {
     scene: (AppState, Game),
     slow: u8,
     off: bool,
-    /// Что показали на экране: такт и места зверьков (номер игрока → место). Сверяем, когда такт придёт.
+    /// Что показали на экране: такт и места чушпанов (номер игрока → место). Сверяем, когда такт придёт.
     shown: std::collections::VecDeque<(u32, Vec<(usize, Vec2)>)>,
 }
 
@@ -243,24 +244,9 @@ pub fn restore(world: &mut World) {
 }
 
 /// Нажатия своего игрока по тактам вперёд: какие ушли на сервер и ещё не вернулись.
+/// Неучтённые нажатия — по одному на такт: так их берёт сервер.
 fn own_ticks(p: &Predict) -> Vec<Intent> {
-    let step = 1.0 / TICK_HZ as f32;
-    let mut out: Vec<Intent> = vec![];
-    let (mut t, mut cur): (f32, Option<Intent>) = (0.0, None);
-    for (_, it, dt) in p.unacked() {
-        t += dt;
-        // нажатия внутри одного такта сервер складывает: кнопки — «или», направление — последнее
-        cur = Some(match cur {
-            Some(c) => Intent { action: c.action || it.action, alt: c.alt || it.alt, ..*it },
-            None => *it,
-        });
-        if t >= step * (out.len() + 1) as f32 {
-            out.extend(cur.take());
-        }
-    }
-    out.extend(cur);
-    out.truncate(30);
-    out
+    p.unacked().map(|(_, it, _)| *it).take(30).collect()
 }
 
 /// После тактов кадра: прогнать тень вперёд и показать. false — не вышло (рисуем как есть).
@@ -334,7 +320,8 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent]) -> bool {
     }
     for (k, mine) in own.iter().enumerate() {
         let t = tick + 1 + k as u32;
-        let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { *mine } else { Intent { action: false, alt: false, ..*i } })).collect();
+        // чужих не угадываем: стоят, где их оставил последний такт (на экране они по настоящим тактам)
+        let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { *mine } else { Intent { mv: Vec2::ZERO, action: false, alt: false, ..*i } })).collect();
         *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
         let mut time = Time::<()>::default();
         time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
@@ -403,9 +390,17 @@ fn check(main: &mut World, sh: &mut Shadow) {
 
 fn show(main: &mut World, sh: &mut World) {
     let mut shown = Shown::default();
+    // чужие чушпаны — как в CS: по настоящим тактам, чуть в прошлом, зато ровно. Угаданные прыгают,
+    // стоит игроку повернуть: его нажатие идёт к нам пинг.
+    let me = super::predict::mine(main).map(|m| m.0);
+    let mut q = main.query::<(Entity, &crate::common::Critter, Option<&Children>)>();
+    let others: HashSet<Entity> = q.iter(main).filter(|(e, ..)| Some(*e) != me).flat_map(|(e, _, ch)| std::iter::once(e).chain(ch.into_iter().flat_map(|c| c.iter()))).collect();
     let mut q = sh.query::<(&Mirror, Option<&Transform>, Option<&Sprite>, Option<&Visibility>, Option<&Text>, Option<&Text2d>)>();
     for (m, tf, sprite, vis, text, text2d) in q.iter(sh) {
         let e = m.0;
+        if others.contains(&e) {
+            continue;
+        }
         swap(main, e, tf, &mut shown.tf, |a, b| a == b);
         swap(main, e, sprite, &mut shown.sprite, |a, b| a.image == b.image && a.flip_x == b.flip_x && a.flip_y == b.flip_y && a.color == b.color && a.custom_size == b.custom_size && a.rect == b.rect && a.texture_atlas.as_ref().map(|t| t.index) == b.texture_atlas.as_ref().map(|t| t.index));
         swap(main, e, vis, &mut shown.vis, |a, b| a == b);

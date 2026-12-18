@@ -144,6 +144,11 @@ struct Member {
     character: u8,
     hat: u8,
     input: NetInput,
+    /// Пришедшие нажатия: по одному на такт, по порядку (как usercmd в CS). Тогда игрок знает,
+    /// в какой такт попадёт каждое его нажатие, и предсказание не ошибается от разброса сети.
+    queue: VecDeque<NetInput>,
+    /// Сколько тактов подряд в очереди оставался запас.
+    full: u16,
     rtt: u16,
     /// Когда пришёл последний пинг: игра шлёт его раз в секунду, свёрнутая вкладка — нет.
     pinged: Instant,
@@ -151,6 +156,38 @@ struct Member {
 }
 
 impl Member {
+    /// Нажатие пришло (с быстрой полосой — дважды и вперемешку): каждый номер один раз и по порядку.
+    /// Номер 0 — «отпустил всё» от свёрнутой вкладки: сразу, мимо очереди.
+    fn queue_input(&mut self, i: NetInput) {
+        let last = self.queue.back().map_or(self.input.seq, |q| q.seq);
+        if i.seq == 0 {
+            self.queue.clear();
+            self.input = NetInput { pressed: self.input.pressed | i.pressed, seq: self.input.seq, ..i };
+        } else if last == 0 || (1..0x8000).contains(&i.seq.wrapping_sub(last)) {
+            self.queue.push_back(i);
+        }
+    }
+
+    /// Нажатие на этот такт: следующее из очереди; её нет — держим прошлое (опоздало по сети).
+    fn next_input(&mut self) -> NetInput {
+        let take = |m: &mut Member| {
+            if let Some(n) = m.queue.pop_front() {
+                m.input = NetInput { pressed: m.input.pressed | n.pressed, ..n };
+            }
+        };
+        take(self);
+        // запас держится секунду подряд или вырос после рывка — в этот такт берём ещё одно:
+        // задержка ввода не копится
+        self.full = if self.queue.is_empty() { 0 } else { self.full + 1 };
+        while self.queue.len() > 2 || (self.full >= TICK_HZ as u16 && !self.queue.is_empty()) {
+            take(self);
+            self.full = 0;
+        }
+        let i = self.input;
+        self.input.pressed = 0;
+        i
+    }
+
     /// Пинг для всех; `u16::MAX` — игра свёрнута (живы только сокетом).
     fn rtt_now(&self) -> u16 {
         if self.pinged.elapsed() > Duration::from_secs(3) { u16::MAX } else { self.rtt }
@@ -468,7 +505,7 @@ impl Server {
         }
         let Some(c) = self.clients.get_mut(&id) else { return };
         c.user = Some(user.clone());
-        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), rtt: 0, pinged: Instant::now(), st: St::Waiting };
+        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), queue: VecDeque::new(), full: 0, rtt: 0, pinged: Instant::now(), st: St::Waiting };
         let code = match join {
             None => {
                 let Some(open) = db_ok(self.db.open_lobbies(), "счёт подвалов") else {
@@ -614,16 +651,7 @@ impl Server {
             ToServer::Input(i) => {
                 // с быстрой полосой ввод приходит дважды и вперемешку: каждый номер — один раз и по порядку.
                 // Номер 0 — «отпустил всё» от свёрнутой вкладки, его берём всегда.
-                let fresh = i.seq == 0 || me.input.seq == 0 || (1..0x8000).contains(&i.seq.wrapping_sub(me.input.seq));
-                if fresh {
-                    me.input.mx = i.mx;
-                    me.input.my = i.my;
-                    me.input.held = i.held;
-                    me.input.pressed |= i.pressed;
-                    if i.seq != 0 {
-                        me.input.seq = i.seq;
-                    }
-                }
+                me.queue_input(i);
             }
             ToServer::Cmd(c) => {
                 // ночь начинает и настраивает только хозяин: игра проверит то же самое
@@ -741,11 +769,7 @@ impl Server {
                 .members
                 .iter_mut()
                 .filter(|m| m.st != St::Waiting)
-                .map(|m| {
-                    let i = m.input;
-                    m.input.pressed = 0;
-                    (m.slot, i)
-                })
+                .map(|m| (m.slot, m.next_input()))
                 .collect();
             let f = Frame { tick: l.tick, inputs, cmds: std::mem::take(&mut l.cmds), joins: std::mem::take(&mut l.joins), leaves: std::mem::take(&mut l.leaves) };
             l.history.push_back(f.clone());
@@ -1004,6 +1028,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Нажатия — по одному на такт и по порядку; дубль не берём; опоздало — держим прошлое;
+    /// пачка после рывка и лишний запас склеиваются; номер 0 отпускает всё сразу.
+    #[test]
+    fn input_queue_one_per_tick() {
+        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, rtt: 0, pinged: Instant::now(), st: St::Live };
+        let at = |seq, mx, pressed| NetInput { mx, pressed, seq, ..NetInput::default() };
+        for i in [at(1, 1, 1), at(2, -1, 0), at(1, 1, 1), at(3, 0, 0)] {
+            m.queue_input(i);
+        }
+        let got: Vec<(u16, i8, u8)> = (0..4).map(|_| m.next_input()).map(|i| (i.seq, i.mx, i.pressed)).collect();
+        assert_eq!(got, [(1, 1, 1), (2, -1, 0), (3, 0, 0), (3, 0, 0)]);
+        // пачка из пяти: за такт берём столько, чтобы в запасе осталось два
+        for k in 4..9 {
+            m.queue_input(at(k, 1, (k == 4) as u8));
+        }
+        let i = m.next_input();
+        assert_eq!((i.seq, i.pressed, m.queue.len()), (6, 1, 2));
+        // запас в одно нажатие секунду подряд — съедаем его
+        for k in 0..TICK_HZ as u16 {
+            assert!(!m.queue.is_empty(), "такт {k}");
+            m.queue_input(at(9 + k, 1, 0));
+            m.next_input();
+        }
+        assert!(m.queue.len() <= 1, "{}", m.queue.len());
+        // свёрнутая вкладка: очередь долой, стоим, номер прежний
+        let seq = m.input.seq;
+        m.queue_input(at(0, 0, 0));
+        let i = m.next_input();
+        assert_eq!((i.seq, i.mx, m.queue.len()), (seq, 0, 0));
+    }
 
     #[test]
     fn limits_in_db() {

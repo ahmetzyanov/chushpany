@@ -118,6 +118,8 @@ pub struct Net {
     last_rx: f64,
     /// Вошли — с какого такта и когда начали догонять (для лога).
     caught: Option<(u32, f64)>,
+    /// Сколько времени набежало на следующее нажатие для сервера (с).
+    in_acc: f32,
 }
 
 impl Net {
@@ -303,17 +305,27 @@ fn drive_update(world: &mut World) {
         *world.resource_mut::<MenuInput>() = MenuInput::default();
         return;
     }
-    // по сети: своё — на сервер, потом сколько пришло тактов
-    let it = std::mem::take(&mut world.resource_mut::<LocalInput>().it);
-    let seq = world.resource_mut::<predict::Predict>().push(to_intent(&to_net(&it)), dt);
-    let m = ToServer::Input(NetInput { seq, ..to_net(&it) }).encode();
-    if let Some(s) = &world.non_send::<Conn>().0 {
-        s.send(m.clone());
-        // ещё и быстрой полосой, если она поднялась; сервер возьмёт номер один раз
-        s.send_gram(m);
+    // по сети: своё — на сервер ровно раз в такт (как usercmd в CS): сервер берёт по одному за такт,
+    // и предсказание знает, в какой такт попадёт каждое нажатие. Экран 60 Гц — по одному на кадр
+    // (допуск четверть такта гасит дрожь кадров), 120 Гц — через кадр; после долгого кадра — не больше 8.
+    let step = 1.0 / TICK_HZ as f32;
+    let it = world.resource::<LocalInput>().it;
+    let n = inputs_due(&mut world.resource_mut::<Net>().in_acc, dt);
+    for k in 0..n {
+        // нажатия — в первое, зажатое — во все
+        let it = if k == 0 { it } else { Intent { action: false, alt: false, ..it } };
+        let seq = world.resource_mut::<predict::Predict>().push(to_intent(&to_net(&it)), step);
+        let m = ToServer::Input(NetInput { seq, ..to_net(&it) }).encode();
+        if let Some(s) = &world.non_send::<Conn>().0 {
+            s.send(m.clone());
+            // ещё и быстрой полосой, если она поднялась; сервер возьмёт номер один раз
+            s.send_gram(m);
+        }
     }
     // зажатые кнопки держим до следующего кадра, нажатия уже ушли
-    world.resource_mut::<LocalInput>().it = Intent { action: false, alt: false, ..it };
+    if n > 0 {
+        world.resource_mut::<LocalInput>().it = Intent { action: false, alt: false, ..it };
+    }
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
     }
@@ -335,13 +347,29 @@ fn drive_update(world: &mut World) {
     // предсказание: вся игра в тени, а если не вышло — хотя бы своя ходьба
     // для проверок: CHUSHPANY_PREDICT=0 — без предсказания, =walk — только своя ходьба
     let mode = std::env::var("CHUSHPANY_PREDICT").unwrap_or_default();
+    let trace = std::env::var_os("CHUSHPANY_TRACE").is_some().then(|| predict::mine(world).map(|m| m.1));
     let net = world.resource::<Net>();
     if net.online && !net.catching_up() && mode != "0" && (mode == "walk" || !shadow::predict(world)) {
         predict::show(world, dt);
     }
+    if let Some(real) = trace {
+        predict::trace(world, it.mv, real);
+    }
     let net = world.resource::<Net>();
     let jitter = net.live.then(|| jitter_ms(&net.offs)).flatten();
     world.resource_mut::<NetStats>().buffer_ms = jitter;
+}
+
+/// Сколько нажатий отправить за этот кадр экрана: в среднем ровно 60 в секунду.
+fn inputs_due(acc: &mut f32, dt: f32) -> u32 {
+    let step = 1.0 / TICK_HZ as f32;
+    *acc = (*acc + dt).min(8.0 * step);
+    let mut n = 0;
+    while *acc > 0.75 * step {
+        *acc -= step;
+        n += 1;
+    }
+    n
 }
 
 /// Сдвинуть часы воспроизведения на кадр экрана; `None` — пока нечем мерить, играем всё пришедшее.
@@ -468,7 +496,7 @@ fn run_tick(world: &mut World, f: Frame) {
         let sh = world.remove_resource::<shadow::Stats>().unwrap_or_default();
         let f = sh.frames.max(1) as f32;
         info!(
-            "сеть: такт {tick}, запас {buf:.0} мс, встала {starved} кадров, повторов {dups}, промах ходьбы {:.2} пикс; тень: {} кадров, {:.2} мс и {:.1} такта на кадр, сущностей {}, промах своего {:.2} пикс, чужих {:.2} пикс",
+            "сеть: такт {tick}, запас {buf:.0} мс, встала {starved} кадров, повторов {dups}, промах ходьбы {:.2} пикс; тень: {} кадров, {:.2} мс и {:.1} такта на кадр, сущностей {}, промах своего {:.2} пикс, чужие позади на {:.2} пикс",
             sum / n.max(1) as f32,
             sh.frames,
             sh.ms / f,
@@ -662,6 +690,24 @@ fn stop(world: &mut World, phase: Phase) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Нажатий на сервер — по одному на такт: экран 60 Гц с дрожью кадров — ровно по одному,
+    /// 120 Гц — через кадр, 30 Гц — по два, после зависания — не больше восьми.
+    #[test]
+    fn inputs_once_per_tick() {
+        let step = 1.0 / TICK_HZ as f32;
+        let run = |dts: &[f32]| -> Vec<u32> {
+            let mut acc = 0.0;
+            dts.iter().map(|dt| inputs_due(&mut acc, *dt)).collect()
+        };
+        let jitter: Vec<f32> = (0..600).map(|k| step * if k % 2 == 0 { 0.94 } else { 1.06 }).collect();
+        assert!(run(&jitter).iter().all(|n| *n == 1));
+        let hz120 = run(&[step / 2.0; 600]);
+        assert_eq!(hz120.iter().sum::<u32>(), 300);
+        assert!(hz120.windows(2).all(|w| w[0] + w[1] == 1), "{hz120:?}");
+        assert!(run(&[step * 2.0; 60]).iter().all(|n| *n == 2));
+        assert_eq!(run(&[1.0]), [8]);
+    }
 
     #[test]
     fn input_quantize() {

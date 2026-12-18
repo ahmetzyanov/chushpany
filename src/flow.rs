@@ -311,9 +311,11 @@ fn read_input(
         // ponytail: случайное нажатие кнопок вместо клавиатуры, только для проверок
         monkey.1 -= time.delta_secs();
         if monkey.1 <= 0.0 {
-            monkey.1 = rng.0.range(0.2, 1.0);
+            // CHUSHPANY_TAPS=1: короткие тычки влево-вправо — проверка плавности предсказания
+            let taps = std::env::var_os("CHUSHPANY_TAPS").is_some();
+            monkey.1 = if taps { rng.0.range(0.04, 0.25) } else { rng.0.range(0.2, 1.0) };
             let a = rng.0.range(0.0, std::f32::consts::TAU);
-            monkey.0.mv = if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
+            monkey.0.mv = if taps { rng.0.pick(&[Vec2::ZERO, Vec2::X, -Vec2::X]).unwrap() } else if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
             monkey.0.action_held = rng.0.chance(0.3);
             monkey.0.alt_held = rng.0.chance(0.1);
         }

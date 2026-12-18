@@ -1,9 +1,9 @@
-//! Предсказание своей ходьбы. По сети свой зверёк сдвигается только в кадре сервера, а это пинг
+//! Предсказание своей ходьбы. По сети свой чушпан сдвигается только в кадре сервера, а это пинг
 //! и ещё запас. Поэтому рисуем его там, куда его уже отправили нажатия, которые сервер ещё
 //! не вернул (номер нажатия сервер отдаёт в кадре). Это только картинка: до тактов всё
 //! возвращается как было, игра и отпечаток сдвига не видят.
 //!
-//! Скорость не прописана по играм, а измерена: как зверёк ходил в последних тактах при каком
+//! Скорость не прописана по играм, а измерена: как чушпан ходил в последних тактах при каком
 //! нажатии (по осям, со знаком: «наоборот» тоже учтётся). Стены — там, где он упёрся.
 use std::collections::VecDeque;
 
@@ -20,11 +20,11 @@ pub struct Predict {
     seq: u16,
     /// Отправленные, но ещё не учтённые сервером нажатия: (номер, направление, сколько длилось, с).
     sent: VecDeque<(u16, Intent, f32)>,
-    /// Последние такты: (место своего зверька, его нажатие).
+    /// Последние такты: (место своего чушпана, его нажатие).
     hist: VecDeque<(Vec2, Vec2)>,
     /// Сдвиг за секунду на единицу нажатия по осям.
     gain: Vec2,
-    /// Где зверёк упирался: x+, x-, y+, y-.
+    /// Где чушпан упирался: x+, x-, y+, y-.
     walls: [Option<f32>; 4],
     /// Поправка, которую плавно гасим, чтобы промах предсказания не дёргал картинку.
     err: Vec2,
@@ -61,7 +61,7 @@ impl Predict {
         }
     }
 
-    /// После такта: где свой зверёк и с каким нажатием он ходил.
+    /// После такта: где свой чушпан и с каким нажатием он ходил.
     pub fn observe(&mut self, pos: Vec2, mv: Vec2) {
         self.hist.push_back((pos, mv));
         if self.hist.len() <= SPAN {
@@ -98,7 +98,7 @@ impl Predict {
         }
     }
 
-    /// Куда уедет зверёк от `pos`, когда сервер учтёт все отправленные нажатия.
+    /// Куда уедет чушпан от `pos`, когда сервер учтёт все отправленные нажатия.
     pub fn ahead(&self, pos: Vec2) -> Vec2 {
         let off: Vec2 = self.sent.iter().map(|(_, it, dt)| it.mv * self.gain * *dt).sum();
         let mut p = pos + off;
@@ -116,15 +116,26 @@ impl Predict {
     }
 }
 
-/// Свой зверёк: в подвале с меткой, в мини-игре по номеру в составе.
-fn mine(world: &mut World) -> Option<(Entity, Vec2, Anim)> {
+/// Свой чушпан: в подвале с меткой, в мини-игре по номеру в составе.
+pub(super) fn mine(world: &mut World) -> Option<(Entity, Vec2, Anim)> {
     let lobby = *world.resource::<State<AppState>>().get() == AppState::Lobby;
     let me = world.resource::<Roster>().me();
     let mut q = world.query::<(Entity, &Critter, &Transform, Has<YouMarker>)>();
     q.iter(world).find(|(_, c, _, m)| if lobby { *m } else { Some(c.player) == me }).map(|(e, c, t, _)| (e, t.translation.truncate(), c.anim))
 }
 
-/// До тактов: вернуть настоящие места и запомнить, где был предсказан зверёк.
+/// CHUSHPANY_TRACE=1: что на экране у своего чушпана в этом кадре (время, такт, нажатие, место, разворот, настоящее место).
+pub fn trace(world: &mut World, mv: Vec2, real: Option<Vec2>) {
+    let (Some((e, shown, _)), Some(real)) = (mine(world), real) else { return };
+    let mut q = world.query_filtered::<(&ChildOf, &Sprite), With<crate::common::CritterBody>>();
+    let flip = q.iter(world).find(|(p, _)| p.parent() == e).is_some_and(|(_, s)| s.flip_x);
+    let tick = world.resource::<super::Net>().tick;
+    let mut q = world.query::<(Entity, &Critter, &Transform)>();
+    let other = q.iter(world).find(|(o, ..)| *o != e).map_or(Vec2::ZERO, |(_, _, t)| t.translation.truncate());
+    info!("TRACE {:.1} {tick} {:.0} {:.0} {:.2} {:.2} {} {:.2} {:.2} {:.2} {:.2}", super::ws::clock_ms(), mv.x, mv.y, shown.x, shown.y, flip as u8, real.x, real.y, other.x, other.y);
+}
+
+/// До тактов: вернуть настоящие места и запомнить, где был предсказан чушпан.
 pub fn restore(world: &mut World) {
     let saved = std::mem::take(&mut world.resource_mut::<Predict>().saved);
     for (e, t) in saved {
@@ -146,12 +157,12 @@ pub fn after_tick(world: &mut World, mv: Vec2, seq: Option<u16>) {
     }
     match me {
         Some((e, pos, _)) if Some(e) == p.who => p.observe(pos, mv),
-        // другой зверёк (новая игра) — мерить заново
+        // другой чушпан (новая игра) — мерить заново
         other => p.reset(other.map(|m| m.0)),
     }
 }
 
-/// После тактов: нарисовать своего зверька (и стрелку над ним) в предсказанном месте.
+/// После тактов: нарисовать своего чушпана (и стрелку над ним) в предсказанном месте.
 pub fn show(world: &mut World, dt: f32) {
     let Some((e, pos, anim)) = mine(world) else { return };
     let mut p = world.resource_mut::<Predict>();
@@ -190,7 +201,7 @@ pub fn show(world: &mut World, dt: f32) {
 mod tests {
     use super::*;
 
-    /// Зверёк идёт вправо 60 пикс/с: оценка скорости ~60, сдвиг = неучтённые нажатия × скорость,
+    /// Чушпан идёт вправо 60 пикс/с: оценка скорости ~60, сдвиг = неучтённые нажатия × скорость,
     /// у стены сдвиг не заходит за неё, подтверждённые нажатия из сдвига уходят.
     #[test]
     fn walk_ahead() {
