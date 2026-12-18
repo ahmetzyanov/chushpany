@@ -42,6 +42,11 @@ async function svg(svgText, to, w, h) {
     fs.copyFileSync(src('art', from + '.webp'), out('maps', to + '.webp'));
   }
 
+  // Векторный реквизит с привязками к координатам игровых объектов.
+  for (const name of ['rope', 'hill', 'goal', 'ticket']) {
+    await sharp(path.join(__dirname, 'art', name + '.svg')).png().toFile(out(name + '.png'));
+  }
+
   // знак игры
   await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.png'), 1164, 333);
   // метки ларька: 4 по 32 → 4 по 96

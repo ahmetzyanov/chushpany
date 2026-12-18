@@ -110,7 +110,7 @@ pub struct LobbySim {
 pub enum Fx {
     Kick(Vec2),
     Goal(usize),
-    Push(Vec2),
+    Push { slot: u8, dir: Vec2, hit: bool },
     Boing(Vec2),
     Can(Vec2),
     Switch,
@@ -250,6 +250,8 @@ impl LobbySim {
             } else {
                 // толкнуть всех рядом (кто не в прыжке)
                 p.cd = 0.6;
+                let slot = p.slot;
+                let mut dir = if p.face_left { Vec2::NEG_X } else { Vec2::X };
                 let mut hit = false;
                 for j in 0..n {
                     let o = &mut self.players[j];
@@ -258,14 +260,13 @@ impl LobbySim {
                     }
                     let d = o.pos - pos;
                     if d.length() < 18.0 {
-                        o.vel += d.try_normalize().unwrap_or(Vec2::X) * 150.0;
+                        dir = d.try_normalize().unwrap_or(Vec2::X);
+                        o.vel += dir * 150.0;
                         o.stun = o.stun.max(0.8);
                         hit = true;
                     }
                 }
-                if hit {
-                    fx.push(Fx::Push(pos));
-                }
+                fx.push(Fx::Push { slot, dir, hit });
             }
         }
         // толкотня: чушпаны не проходят друг сквозь друга
@@ -403,6 +404,7 @@ impl Plugin for LobbyPlugin {
         app.init_resource::<LobbyFx>()
             .init_resource::<BoardUi>()
             .init_resource::<WardrobeUi>()
+            .add_systems(Update, hover_wardrobe.run_if(in_state(AppState::Lobby)))
             .init_resource::<Toast>()
             .add_systems(OnEnter(AppState::Lobby), enter)
             .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>, mut w: ResMut<WardrobeUi>| {
@@ -558,16 +560,20 @@ struct Dark;
 #[derive(Component, Clone)]
 struct LampLight;
 
-/// Прямоугольник в мировых координатах (центр).
 fn spawn_scene(commands: &mut Commands, art: &Art) {
     let scope = DespawnOnExit(AppState::Lobby);
     crate::scenery::backdrop(commands, "cellar", scope.clone());
-    // ворота у боковых стен: сетка и ящики-штанги
+    // Линия мела в goal.svg отстоит от края рисунка на 4, совпадает с порогом step_ball.
     for side in [-1.0f32, 1.0] {
-        let x = side * 154.0;
-        commands.spawn((Sprite::from_color(palette::INK.with_alpha(0.45), Vec2::new(10.0, GOAL.1 - GOAL.0)), Transform::from_xyz(x, (GOAL.0 + GOAL.1) / 2.0, 0.3), scope.clone()));
-        for y in [GOAL.0 - 4.0, GOAL.1 + 4.0] {
-            commands.spawn((art.prop(Sheet::Street, 11, 14.0), Transform::from_xyz(x - side * 2.0, y, 0.31), scope.clone()));
+        let line = side * (AREA_MAX.x - 2.0);
+        let goal = Sprite { image: art.goal.clone(), flip_x: side > 0.0, custom_size: Some(Vec2::new(32.0, GOAL.1 - GOAL.0 + 10.0)), ..default() };
+        commands.spawn((goal, Transform::from_xyz(line - side * 12.0, (GOAL.0 + GOAL.1) * 0.5, 0.2), scope.clone()));
+        for y in [GOAL.0 - 5.0, GOAL.1 + 0.5] {
+            let x = line + side * 3.0;
+            let shadow = Sprite { image: art.soft_shadow.clone(), color: INK.with_alpha(0.85), custom_size: Some(Vec2::new(23.0, 9.0)), ..default() };
+            commands.spawn((shadow, Transform::from_xyz(x, y, 0.25), scope.clone()));
+            let post = Sprite { flip_x: side > 0.0, color: Color::srgb(0.86, 0.8, 0.7), ..art.prop(Sheet::Street, 11, 17.0) };
+            commands.spawn((post, Transform::from_xyz(x, y + 4.0, 0.3), scope.clone()));
         }
     }
     let (mc, ms) = ((MATTRESS_MIN + MATTRESS_MAX) / 2.0, MATTRESS_MAX - MATTRESS_MIN);
@@ -674,8 +680,11 @@ fn visuals(
                     burst(&mut commands, &mut rng.0, Vec2::new(x, -16.0), c, 10, 80.0, 25.0);
                 }
             }
-            Fx::Push(_) => {
-                sfx.write(Sfx::Hit);
+            Fx::Push { slot, dir, hit } => {
+                if let Some((_, _, _, mut c)) = avatars.iter_mut().find(|(_, a, _, _)| a.slot == slot) {
+                    c.shove(dir);
+                }
+                sfx.write(if hit { Sfx::Hit } else { Sfx::Whoosh });
             }
             Fx::Boing(p) => {
                 sfx.write(Sfx::Jump);
@@ -753,7 +762,7 @@ struct CopyLink(String);
 #[derive(Component, Clone)]
 struct Pin(Vec2);
 
-/// Вывески «зеркало», «доска», «во двор» — как бумажки на стене, над своими предметами.
+/// Вывески «зеркало», «во двор» — как бумажки на стене, над своими предметами.
 fn pin_signs(cams: Query<(&Camera, &GlobalTransform)>, ui_scale: Res<UiScale>, mut pins: Query<(&Pin, &mut Node)>) {
     let Ok((cam, cgt)) = cams.single() else { return };
     let k = ui_scale.0.max(0.01);
@@ -801,8 +810,8 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
             p.spawn((hud_text("", SMALL, HUD_ACCENT), HudToast));
             p.spawn((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
         });
-    // вывески на предметах и клавиши слева снизу
-    for (at, label, icon) in [(Vec2::new(MIRROR.x, 52.0), "Зеркало", None), (Vec2::new(BOARD.x, 24.0), "Доска", None), (Vec2::new(119.0, 24.0), "Во двор", Some(Icon::Next))] {
+    // Вывески на предметах, подсказки под заголовком подвала.
+    for (at, label, icon) in [(Vec2::new(MIRROR.x, 52.0), "Зеркало", None), (Vec2::new(119.0, 24.0), "Во двор", Some(Icon::Next))] {
         commands
             .spawn((
                 Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..hbox(6.0) },
@@ -820,9 +829,9 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
                 }
             });
     }
-    commands.spawn((abs(Some(16.0), None, None, Some(14.0)), scope.clone())).with_children(|p| {
+    commands.spawn((abs(Some(16.0), None, Some(if net.online { 126.0 } else { 100.0 }), None), scope.clone())).with_children(|p| {
         p.spawn(hbox(6.0)).with_children(|p| {
-            keycap(p, settings.ctl(crate::settings::Ctl::Move));
+            control_keys(p, settings, crate::settings::Ctl::Move);
             p.spawn(hud_text("бегать", SMALL, HUD_TEXT));
             p.spawn(gap(8.0));
             keycap(p, settings.name(Bind::Action));
@@ -959,9 +968,10 @@ fn hud(
         let screen_h = cam.logical_viewport_size().map_or(720.0, |s| s.y) / k;
         // под кольцом у ног (без прыжка, чтобы не скакала); у нижнего края экрана — над именем
         let below = cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y - 3.0, 0.0)).ok().map(|v| (v, v.y / k + 2.0));
-        let above = || cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0)).ok().map(|v| (v, v.y / k - size.y - 2.0));
+        let above = || cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 41.0, 0.0)).ok().map(|v| (v, v.y / k - size.y - 2.0));
         if let Some((v, top)) = below.filter(|(_, top)| top + size.y < screen_h - 2.0).or_else(above) {
-            node.left = Val::Px(v.x / k - size.x / 2.0);
+            let width = cam.logical_viewport_size().map_or(1280.0, |s| s.x) / k;
+            node.left = Val::Px((v.x / k - size.x / 2.0).clamp(4.0, (width - size.x - 4.0).max(4.0)));
             node.top = Val::Px(top);
         }
     }
@@ -986,7 +996,8 @@ fn hud(
         if text.0 != p.name {
             text.0 = p.name.clone();
         }
-        let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
+        let height = if p.slot == net.slot { 40.0 } else { 30.0 };
+        let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + height, 0.0);
         if let Ok(v) = cam.world_to_viewport(cgt, world) {
             node.left = Val::Px(v.x / k);
             node.top = Val::Px(v.y / k);
@@ -1294,7 +1305,7 @@ fn wardrobe(
                 // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
                 p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
                     wardrobe_row(p, 0, row == 0, (6, Vec2::new(60.0, 60.0)), CHARACTERS.len(), c, |p, i| {
-                        look_node(p, &art, (i, 0), SMALL_K, 0, false, None, ());
+                        p.spawn((art.face(i), Node { width: Val::Px(54.0), height: Val::Px(54.0), ..default() }));
                         // чужой чушпан: квадратик цвета того игрока
                         for (k, &(_, j)) in others.iter().filter(|o| o.0 as usize == i).enumerate() {
                             p.spawn((
@@ -1313,6 +1324,16 @@ fn wardrobe(
     ui.shown = Some(key);
 }
 
+#[derive(Component, Clone)]
+struct WardrobeCell(bool);
+
+fn hover_wardrobe(mut cells: Query<(&WardrobeCell, &bevy::ui::RelativeCursorPosition, &mut BorderColor)>) {
+    for (cell, cursor, mut border) in &mut cells {
+        let color = if cell.0 { STAMP } else if cursor.cursor_over() { T_TEAL } else { Color::NONE };
+        border.set_if_neq(BorderColor::all(color));
+    }
+}
+
 /// Ряд гардероба: ◀ сетка клеток ▶. Выбранная клетка в красной рамке; размеры от выбора не зависят.
 fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, cell): (u16, Vec2), n: usize, chosen: usize, mut fill: impl FnMut(&mut ChildSpawnerCommands, usize)) {
     let id = W0 + row;
@@ -1328,6 +1349,8 @@ fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, c
                         BackgroundColor(if on { KEY } else { Color::NONE }),
                         BorderColor::all(if on { STAMP } else { Color::NONE }),
                         Hot(id, Act::Pick(i)),
+                        OwnLook,
+                        WardrobeCell(on),
                     ))
                     .with_children(|p| fill(p, i));
                 }
@@ -1371,6 +1394,20 @@ mod tests {
 
     fn joined(slot: u8) -> Joined {
         Joined { slot, name: format!("игрок{slot}"), character: slot, hat: 0 }
+    }
+
+    #[test]
+    fn shove_points_at_victim_and_respects_cooldown() {
+        let mut sim = LobbySim::new(Night::default());
+        sim.join(&joined(0));
+        sim.join(&joined(1));
+        sim.players[0].pos = Vec2::new(60.0, -50.0);
+        sim.players[1].pos = Vec2::new(48.0, -50.0);
+        let push = |slot| Intent { action: slot == 0, ..default() };
+        let fx = sim.step(push, 1.0 / 60.0);
+        assert!(fx.contains(&Fx::Push { slot: 0, dir: Vec2::NEG_X, hit: true }));
+        assert!(sim.players[1].vel.x < 0.0);
+        assert!(!sim.step(push, 1.0 / 60.0).iter().any(|e| matches!(e, Fx::Push { .. })));
     }
 
     #[test]
@@ -1455,6 +1492,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<HintKey>();
     r.comp::<HintText>();
     r.comp::<Reflection>();
+    r.comp::<WardrobeCell>();
     r.comp::<WardrobeRoot>();
     r.comp::<WardrobePanel>();
     r.comp::<WardrobeFigure>();

@@ -93,6 +93,9 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
             b.face = it.mv.normalize();
         }
         let v = if b.dash > 0.0 {
+            if b.dash == DASH_T {
+                c.shove(b.dash_dir);
+            }
             b.dash -= dt;
             b.dash_dir * DASH_V
         } else {

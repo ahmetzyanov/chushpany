@@ -8,7 +8,6 @@ use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
-use crate::palette;
 use crate::scenery;
 
 const G: Game = Game::Kucha;
@@ -59,14 +58,11 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     let scope = DespawnOnExit(G);
     let n = roster.len();
     scenery::backdrop(&mut commands, G.info().key, scope.clone());
-    // куча песка (field/4) и макушка — золотое кольцо; совок воткнут рядом
-    commands.spawn((art.prop(Sheet::Field, 4, PILE.x * 2.2), Transform::from_translation(CENTER.extend(3.0)), scope.clone()));
-    commands.spawn((
-        Sprite { image: art.ring_hd.clone(), color: palette::LAMP.with_alpha(0.8), custom_size: Some(TOP * 2.0), ..default() },
-        Transform::from_translation(CENTER.extend(3.05)),
-        scope.clone(),
-    ));
-    commands.spawn((art.prop(Sheet::Actors2, 3, 14.0), Transform::from_translation((CENTER + Vec2::new(16.0, 6.0)).extend(3.1)), scope.clone()));
+    // В hill.svg обе границы концентричны. За подножием ещё по 6 единиц на тень и камни.
+    let hill = Sprite { image: art.hill.clone(), custom_size: Some((PILE + Vec2::splat(6.0)) * 2.0), ..default() };
+    commands.spawn((hill, Transform::from_translation(CENTER.extend(3.0)), scope.clone()));
+    let rim = Sprite { image: art.ring_hd.clone(), color: crate::ui::KEY, custom_size: Some(TOP * 2.0), ..default() };
+    commands.spawn((rim, Transform::from_translation(CENTER.extend(3.05)), scope.clone()));
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU + 0.3;
         let p = CENTER + Vec2::new(a.cos() * 120.0, a.sin() * 30.0);

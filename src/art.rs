@@ -71,6 +71,10 @@ pub struct Art {
     pub icons_grid: Handle<TextureAtlasLayout>,
     /// Афиши по `GameInfo.key` и «victory».
     pub posters: HashMap<&'static str, Handle<Image>>,
+    pub rope: Handle<Image>,
+    pub hill: Handle<Image>,
+    pub goal: Handle<Image>,
+    pub ticket: Handle<Image>,
     pub wordmark: Handle<Image>,
     /// Мазок кисти (белый) под выбранной строкой и главной кнопкой.
     pub brush: Handle<Image>,
@@ -84,6 +88,7 @@ pub struct Art {
 pub const K: [u8; 3] = [0x1e, 0x1a, 0x22];
 
 pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLayout>, ld: &mut ArtLoader) -> Art {
+    let wordmark = ld.load("wordmark.png", true);
     let grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(240), 4, 3, None, None));
     let cast = CHARACTERS.iter().map(|c| ld.load(&format!("cast/{}.webp", c.key), true)).collect();
     let props = Sheet::ALL.iter().map(|s| ld.load(&format!("props/{}.webp", s.file()), true)).collect();
@@ -101,7 +106,6 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         posters.insert(key, ld.load(&format!("posters/{key}.webp"), true));
     }
     posters.insert("victory", ld.load("posters/victory.webp", true));
-    let wordmark = ld.load("wordmark.png", true);
     let brush = ld.load("brush.png", false);
     let soft_shadow = images.add(soft_ellipse(64, 24, false));
     let ring_hd = images.add(soft_ellipse(128, 44, true));
@@ -124,6 +128,10 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         icons,
         icons_grid,
         posters,
+        rope: ld.load("rope.png", true),
+        hill: ld.load("hill.png", true),
+        goal: ld.load("goal.png", true),
+        ticket: ld.load("ticket.png", true),
         wordmark,
         brush,
         soft_shadow,
@@ -269,6 +277,16 @@ pub fn carry_pose(character: usize, flip: bool) -> Vec2 {
 }
 
 impl Art {
+    /// Отрезаем нужную длину от мотка (8 px на единицу мира), не растягивая витки.
+    pub fn rope(&self, length: f32) -> Sprite {
+        Sprite {
+            image: self.rope.clone(),
+            custom_size: Some(Vec2::new(length, 3.5)),
+            rect: Some(Rect::new(0.0, 0.0, length * 8.0, 28.0)),
+            ..default()
+        }
+    }
+
     /// Ячейка листа реквизита размером `size` единиц мира (ячейка квадратная, предмет в центре).
     pub fn prop(&self, sheet: Sheet, cell: usize, size: f32) -> Sprite {
         Sprite {

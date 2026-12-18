@@ -475,12 +475,8 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                         p.spawn(grow());
                         for col in 0..2 {
                             p.spawn((
-                                Node {
-                                    width: Val::Px(120.0),
-                                    justify_content: JustifyContent::Center,
-                                    border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
-                                    ..default()
-                                },
+                                Node { width: Val::Px(108.0), height: Val::Px(24.0), ..key_shape() },
+                                OwnLook,
                                 BackgroundColor(KEY),
                                 BorderColor::all(INK),
                                 SlotBox(i, col),
@@ -649,7 +645,7 @@ pub fn settings_update(
     }
     for (b, mut bg) in &mut slots {
         bg.0 = if ui.capture == Some((b.0, b.1)) {
-            STAMP
+            T_MINT
         } else if sel.0 == R_KEYS + b.0 && ui.col == b.1 {
             MARKER
         } else {

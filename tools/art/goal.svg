@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="320" viewBox="0 0 32 40">
+  <!-- Линия ворот проходит по x=4 между y=5 и y=35. Мел на полу под ящиками. -->
+  <g fill="none" stroke="#ffe7b1" stroke-linecap="round">
+    <path opacity=".5" stroke-width="1.1" d="M4 5L3.8 16 4.3 25 4 35M4 4.8C35 5 35 35 4 35"/>
+    <path opacity=".35" stroke-width=".36" d="M3.1 9L3.6 32M6 5.6Q19 6 24 13M27.7 19Q28 30 14 34"/>
+    <path opacity=".6" stroke-width=".65" stroke-dasharray="6 1 3 .6" d="M4.1 6V34M4 5C35 5 35 35 4 35"/>
+    <path opacity=".65" stroke-width=".8" d="M17 19.5l2.5 1M17.3 21l1.6-2.1"/>
+  </g>
+</svg>

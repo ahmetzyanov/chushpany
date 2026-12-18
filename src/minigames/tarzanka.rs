@@ -287,9 +287,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     }
     commands.spawn((CraneLight, Sprite::from_color(palette::RED, Vec2::new(1.5, 1.5)), Transform::from_xyz(121.0, 83.0, 1.0), scope.clone()));
     for j in 0..tz.ropes.len() {
-        commands
-            .spawn((RopeLine(j), Sprite::from_color(Color::srgb(1.0, 0.86, 0.6), Vec2::new(1.4, ROPE_L)), Transform::from_xyz(0.0, 0.0, 9.0), scope.clone()))
-            .with_child((Sprite::from_color(palette::INK, Vec2::new(2.6, ROPE_L)), Transform::from_xyz(0.0, 0.0, -0.01)));
+        commands.spawn((RopeLine(j), art.rope(ROPE_L), Transform::from_xyz(0.0, 0.0, 9.0), scope.clone()));
         // кольцо на балке
         let a = tz.ropes[j].anchor;
         commands.spawn((art.prop(Sheet::Rigging, 5, 11.0), Transform::from_translation((a + Vec2::new(0.0, -1.0)).extend(9.5)), scope.clone()));
@@ -644,7 +642,7 @@ fn catcher_press(tz: &mut Tz, me: usize, rope: usize, catch: bool, sfx: &mut Mes
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync(
     tz: Option<Res<Tz>>,
-    roster: Res<Roster>,
+    settings: Res<crate::settings::Settings>,
     mut hud: ResMut<HudLine>,
     mut critters: Query<(&TzP, &mut Transform, &mut Critter)>,
     mut ropes: Query<(&RopeLine, &mut Transform), Without<TzP>>,
@@ -692,7 +690,7 @@ fn sync(
         let mid = tz.ropes[r.0].anchor + tz.dir(r.0, now) * (ROPE_L / 2.0);
         tf.translation.x = mid.x;
         tf.translation.y = mid.y;
-        tf.rotation = Quat::from_rotation_z(th);
+        tf.rotation = Quat::from_rotation_z(th - std::f32::consts::FRAC_PI_2);
     }
     for (h, mut tf, mut v) in &mut hooks {
         let Some(rope) = tz.ropes.get(h.0) else { continue };
@@ -800,8 +798,13 @@ fn sync(
     // HUD
     let me = tz.human.unwrap_or(0);
     if let Some(p) = tz.ps.get(me) {
+        use crate::settings::Bind;
+        let prompt;
         let role = match p.st {
-            St::Catcher(_) => "ловец: Пробел ловит, Shift нет",
+            St::Catcher(_) => {
+                prompt = format!("ловец: {} ловит, {} нет", settings.name(Bind::Action), settings.name(Bind::Alt));
+                &prompt
+            }
             St::Queue => {
                 if tz.pending.is_some() {
                     "ждём смену"
@@ -812,7 +815,10 @@ fn sync(
             St::Hang { .. } => "отпускай на зелёном",
             St::Fly { .. } => "летишь!",
             St::Fall { .. } => "падаешь!",
-            St::Impaled { .. } => "на арматуре: жми Пробел",
+            St::Impaled { .. } => {
+                prompt = format!("на арматуре: жми {}", settings.name(Bind::Action));
+                &prompt
+            }
             St::Finish { .. } | St::Return { .. } => "обратно в очередь",
         };
         let s = if tz.banner > 0.0 { format!("СМЕНА РОЛЕЙ! {} очк.", p.score) } else { format!("{} очк. · {}", p.score, role) };
@@ -820,7 +826,6 @@ fn sync(
             hud.0 = s;
         }
     }
-    let _ = roster;
 }
 
 pub fn plugin(app: &mut App) {

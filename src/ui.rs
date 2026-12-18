@@ -218,10 +218,6 @@ pub enum Act {
 #[require(RelativeCursorPosition, Outline = Outline::new(Val::Px(2.0), Val::ZERO, Color::NONE))]
 pub struct Hot(pub usize, pub Act);
 
-/// Строка без мазка (товар на полке): выбранная — золотая рамка вокруг, текст остаётся светлым.
-#[derive(Component, Clone)]
-pub struct NoBrush;
-
 /// Кнопка рисует наведение сама (карточки игр): `paint_rows` её рамку не трогает.
 #[derive(Component, Clone)]
 pub struct OwnLook;
@@ -315,7 +311,7 @@ pub fn ico_text(p: &mut ChildSpawnerCommands, icon: Icon, s: impl Into<String>, 
 pub fn dress_brushes(
     mut commands: Commands,
     art: Option<Res<crate::art::Art>>,
-    rows: Query<(Entity, &Row), (Added<Row>, Without<NoBrush>)>,
+    rows: Query<(Entity, &Row), Added<Row>>,
     brushes: Query<(Entity, &Brush), Without<ImageNode>>,
     icons: Query<(Entity, &Ico), Without<ImageNode>>,
 ) {
@@ -405,22 +401,38 @@ pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
     keycap_with(p, key, ());
 }
 
+/// У каждого направления своя клавиша, в том числе после переназначения.
+pub fn control_keys(p: &mut ChildSpawnerCommands, settings: &crate::settings::Settings, ctl: crate::settings::Ctl) {
+    use crate::settings::{Bind, Ctl};
+    if ctl == Ctl::Move {
+        p.spawn(hbox(2.0)).with_children(|p| {
+            for bind in [Bind::Up, Bind::Left, Bind::Down, Bind::Right] {
+                keycap(p, settings.name(bind));
+            }
+        });
+    } else {
+        keycap(p, settings.ctl(ctl));
+    }
+}
+
+pub fn key_shape() -> Node {
+    Node {
+        min_width: Val::Px(26.0),
+        height: Val::Px(27.0),
+        padding: UiRect::horizontal(Val::Px(5.0)),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
+        border_radius: BorderRadius::all(Val::Px(5.0)),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
 /// Клавиша, у надписи которой своя метка (чтобы менять надпись на лету).
 pub fn keycap_with(p: &mut ChildSpawnerCommands, key: impl Into<String>, label: impl Bundle) {
-    p.spawn((
-        Node {
-            padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
-            min_width: Val::Px(22.0),
-            justify_content: JustifyContent::Center,
-            border: UiRect { left: Val::Px(1.5), right: Val::Px(1.5), top: Val::Px(1.5), bottom: Val::Px(3.0) },
-            border_radius: BorderRadius::all(Val::Px(4.0)),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BackgroundColor(KEY),
-        BorderColor::all(INK),
-    ))
-    .with_child((Text::new(key), TextFont { weight: FontWeight(750), ..font(SMALL) }, TextColor(INK), label));
+    p.spawn((key_shape(), BackgroundColor(KEY), BorderColor::all(INK)))
+        .with_child((Text::new(key), TextFont { weight: FontWeight(800), ..font(15.0) }, TextColor(INK), label));
 }
 
 /// Строка подсказок на бумаге: «[клавиша] что делает  [клавиша] что делает».
@@ -445,7 +457,7 @@ pub fn paint_rows(
     mut brush: Query<&mut ImageNode, (With<Brush>, Without<RowText>)>,
     mut row_icons: Query<(&RowText, &mut ImageNode, Has<OnDark>), Without<Brush>>,
 ) {
-    // выбранная строка с мазком — тушью; без мазка (`NoBrush`) цвет как у невыбранной
+    // На оранжевом мазке текст и значки печатаются тушью.
     let lit_brush = brushes.iter().any(|(b, _)| b.0 == sel.0);
     let on_brush = |row: usize| row == sel.0 && lit_brush;
     for (t, mut img, dark) in &mut row_icons {
@@ -480,7 +492,7 @@ pub fn paint_rows(
     for (h, rcp, mut o, kids) in &mut hot {
         let over = rcp.cursor_over();
         // мазок кнопки оранжевеет и под мышью, и когда её строка выбрана с клавиатуры
-        let lit = over || h.0 == sel.0;
+        let lit = over || (h.0 == sel.0 && h.1 == Act::Ok);
         // у кнопки с мазком наведение красит мазок в оранжевый; строке наведение и так даёт мазок; у остальных — рамка
         let mut painted = false;
         for k in kids.into_iter().flatten() {

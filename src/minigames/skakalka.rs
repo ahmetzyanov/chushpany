@@ -15,7 +15,7 @@ const G: Game = Game::Skakalka;
 const GROUND: f32 = -60.0;
 const HANDS: Vec2 = Vec2::new(150.0, -44.0);
 /// Радиус размаха: внизу верёвка у земли.
-const SWING: f32 = 17.0;
+const SWING: f32 = HANDS.y - GROUND;
 const JUMP_V: f32 = 100.0;
 const GRAVITY: f32 = 480.0;
 /// В воздухе, если выше этого.
@@ -189,14 +189,16 @@ fn rope(st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform)>) {
     for (b, mut tf) in &mut q {
         let u = (b.0 as f32 + 0.5) / SEGMENTS as f32;
         let x = -HANDS.x + u * 2.0 * HANDS.x;
-        let sag = (PI * u).sin();
-        let y = HANDS.y + SWING * sag * c;
-        // отрезок по касательной, чуть внахлёст: шнур без ступенек
+        // Все прыгуны стоят в пределах ±100. В нижней точке весь этот участок касается
+        // земли одновременно, к рукам верёвка уходит по плавной дуге.
+        let tip = (x.abs() - 100.0).max(0.0) / (HANDS.x - 100.0);
+        let y = HANDS.y + SWING * (1.0 - tip * tip) * c;
         let seg = 2.0 * HANDS.x / SEGMENTS as f32;
-        let slope = SWING * c * PI * (PI * u).cos() / (2.0 * HANDS.x);
+        let slope = -2.0 * SWING * c * tip * x.signum() / (HANDS.x - 100.0);
         tf.translation = Vec3::new(x, y, if s > 0.0 { 15.0 } else { 5.0 });
         tf.rotation = Quat::from_rotation_z(slope.atan());
-        tf.scale.x = seg * (1.0 + slope * slope).sqrt() + 0.8;
+        tf.scale.x = seg * (1.0 + slope * slope).sqrt() + 0.5;
+        tf.scale.y = 0.9 + 0.26 * s;
     }
 }
 

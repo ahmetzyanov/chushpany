@@ -337,6 +337,7 @@ fn logic(
             let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
             pl.dash = DASH_T;
             pl.dash_dir = dir;
+            c.shove(dir);
             pl.cd = COOLDOWN;
             sfx.write(Sfx::Whoosh);
         }

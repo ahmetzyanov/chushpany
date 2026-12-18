@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="28" viewBox="0 0 2048 28">
+  <defs>
+    <pattern id="twist" width="19" height="28" patternUnits="userSpaceOnUse">
+      <rect y="1" width="19" height="26" fill="#211914"/>
+      <path fill="#9b512d" d="M0 5H19V23H0Z"/>
+      <path fill="#e49e54" d="M0 4H19V15L14 20H0Z"/>
+      <path fill="#ffe0a0" d="M0 5H19V10L0 9Z"/>
+      <path fill="#542f23" d="M3 2Q14 11 12 25L17 25Q17 10 7 2Z"/>
+      <path fill="#fff0bc" d="M9 4L13 5L17 13Z"/>
+    </pattern>
+  </defs>
+  <rect width="2048" height="28" fill="url(#twist)"/>
+</svg>

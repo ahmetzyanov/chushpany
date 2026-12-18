@@ -287,9 +287,20 @@ pub struct Critter {
     /// Время в текущей анимации.
     pub t: f32,
     pub last_anim: Anim,
+    /// Жест поверх ходьбы. Двигается рисунок, точка опоры и коллизии остаются на месте.
+    shove: Option<(Vec2, f32)>,
     pub character: usize,
     pub hat: usize,
 }
+
+impl Critter {
+    pub fn shove(&mut self, dir: Vec2) {
+        self.shove = Some((dir, 0.0));
+    }
+}
+
+#[derive(Component, Clone)]
+pub(crate) struct ShoveArc;
 
 /// Повесьте на сущность, чтобы z считался из y (вид сверху). spawn_critter вешает сам.
 #[derive(Component, Clone)]
@@ -339,6 +350,7 @@ pub fn spawn_critter_look(
             carry_prop: false,
             t: 0.0,
             last_anim: Anim::Idle,
+            shove: None,
             character,
             hat,
         },
@@ -349,6 +361,7 @@ pub fn spawn_critter_look(
     e.with_children(|p| {
         p.spawn((CritterShadow, Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(15.0, 4.6)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
         if let Some((_, col)) = player {
+            p.spawn((ShoveArc, art.prop(Sheet::Fx, 5, 16.0), Transform::from_xyz(0.0, 0.0, 0.1), Visibility::Hidden));
             p.spawn((CritterMarker, Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.1)));
         }
         p.spawn((CritterBody, art.chushpan(character, frame::IDLE), FOOT, Transform::default()));
@@ -389,6 +402,7 @@ fn animate_critters(
             Option<&CritterProp>,
             Option<&CritterMud>,
             Option<&CritterBucket>,
+            Has<ShoveArc>,
             &mut Visibility,
         ),
         Without<Critter>,
@@ -410,11 +424,28 @@ fn animate_critters(
         if c.anim == Anim::Hidden {
             continue;
         }
-        let flip = c.facing_left;
+        let mut flip = c.facing_left;
+        let mut lean = 0.0;
+        let mut reach = Vec2::ZERO;
+        if let Some((dir, elapsed)) = c.shove {
+            if elapsed >= 0.24 || !matches!(c.anim, Anim::Idle | Anim::Run) {
+                c.shove = None;
+            } else {
+                c.shove = Some((dir, elapsed + dt));
+                if dir.x.abs() > 0.1 {
+                    flip = dir.x < 0.0;
+                }
+                // Быстрый выпад плечом, затем более медленный возврат.
+                let amount = (0.45 + elapsed * 10.0).min(1.0) * ((0.24 - elapsed) / 0.16).min(1.0);
+                reach = dir * amount;
+                lean = -0.26 * reach.x;
+            }
+        }
         let bucket_on = c.player != usize::MAX && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
         // дышат и моргают вразнобой
         let phase = (c.player.min(16) as f32 * 1.7 + c.character as f32 * 0.9) % TAU;
         let fr = match c.anim {
+            _ if reach.length_squared() > 0.1 => frame::RUN + 2,
             Anim::Idle | Anim::Hidden => frame::IDLE,
             Anim::Run => frame::RUN + (t / 0.075) as usize % 6,
             Anim::Carry => frame::CARRY,
@@ -439,10 +470,12 @@ fn animate_critters(
             _ => {}
         }
         // точка на теле с учётом «дыхания» (растяжение от ног)
-        let on_body = |p: Vec2| body + p * scale;
+        body += reach * 1.5;
+        let turn = Rot2::radians(lean);
+        let on_body = |p: Vec2| body + turn * (p * scale);
 
         for child in children.iter() {
-            let Ok((mut tf, mut sprite, is_body, is_hat, is_prop, is_mud, is_bucket, mut cvis)) = parts.get_mut(child) else { continue };
+            let Ok((mut tf, mut sprite, is_body, is_hat, is_prop, is_mud, is_bucket, arc, mut cvis)) = parts.get_mut(child) else { continue };
             if is_body.is_some() {
                 sprite.flip_x = flip;
                 if let Some(a) = &mut sprite.texture_atlas
@@ -453,11 +486,21 @@ fn animate_critters(
                 tf.translation.x = body.x;
                 tf.translation.y = body.y;
                 tf.scale = scale.extend(1.0);
+                tf.rotation = Quat::from_rotation_z(lean);
+            } else if arc {
+                let show = reach.length_squared() > 0.2;
+                set_vis(&mut cvis, show);
+                if show {
+                    let at = Vec2::Y * 9.0 + reach * 10.0;
+                    tf.translation = at.extend(0.1);
+                    tf.rotation = Quat::from_rotation_z(reach.to_angle());
+                    sprite.color = Color::WHITE.with_alpha(reach.length().min(1.0));
+                }
             } else if is_hat.is_some() {
                 let (at, rot, _, _) = hat_pose(c.character, c.hat, fr, flip);
                 sprite.flip_x = flip;
                 tf.translation = on_body(at).extend(tf.translation.z);
-                tf.rotation = Quat::from_rotation_z(rot);
+                tf.rotation = Quat::from_rotation_z(rot + lean);
                 set_vis(&mut cvis, !bucket_on);
             } else if is_prop.is_some() {
                 set_vis(&mut cvis, c.anim == Anim::Carry && c.carry_prop);
@@ -471,7 +514,7 @@ fn animate_critters(
                 let (at, rot, _, _) = hat_pose(c.character, 4, fr, flip);
                 sprite.flip_x = flip;
                 tf.translation = on_body(at).extend(tf.translation.z);
-                tf.rotation = Quat::from_rotation_z(rot);
+                tf.rotation = Quat::from_rotation_z(rot + lean);
             }
         }
     }
@@ -727,6 +770,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Critter>();
     r.comp::<YSort>();
     r.comp::<CritterBody>();
+    r.comp::<ShoveArc>();
     r.comp::<CritterHat>();
     r.comp::<CritterProp>();
     r.comp::<CritterShadow>();

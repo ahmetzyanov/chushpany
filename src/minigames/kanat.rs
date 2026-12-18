@@ -19,8 +19,9 @@ const WIN_AT: f32 = 34.0;
 const DECAY: f32 = 3.0;
 const PULL: f32 = 7.0;
 const PUDDLE_W: f32 = 40.0;
-const GAP: f32 = 18.0;
-const STEP: f32 = 15.0;
+const GAP: f32 = 32.0;
+const STEP: f32 = 19.0;
+const GRIP: f32 = GROUND + 7.5;
 
 #[derive(Resource, Clone)]
 struct St {
@@ -70,12 +71,13 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     for s in [-1.0, 1.0] {
         commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 10.0)), Transform::from_xyz(s * WIN_AT, GROUND - 3.0, 2.2), scope.clone()));
     }
-    commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 6.0)), Transform::from_xyz(0.0, GROUND - 3.0, 2.2), scope.clone()));
-    // канат: светлая пенька в тёмной обводке; посередине флажок
-    commands
-        .spawn((Rope, Sprite::from_color(Color::srgb(0.88, 0.7, 0.47), Vec2::new(10.0, 1.4)), Transform::from_xyz(0.0, GROUND + 9.0, 20.0), scope.clone()))
-        .with_child((Sprite::from_color(palette::INK, Vec2::new(10.0, 2.6)), Transform::from_xyz(0.0, 0.0, -0.01)));
-    commands.spawn((Ribbon, art.prop(Sheet::Teams, 9, 16.0), Transform::from_xyz(0.0, GROUND + 14.0, 21.0), scope.clone()));
+    // Неподвижная середина и флажок, привязанный за верхний шнур к канату.
+    for i in -3..=4 {
+        commands.spawn((Sprite::from_color(crate::ui::PAPER, Vec2::new(0.8, 2.8)), Transform::from_xyz(0.0, GRIP + i as f32 * 5.0, 2.2), scope.clone()));
+    }
+    let length = 2.0 * GAP + n.saturating_sub(2) as f32 * STEP + 16.0;
+    commands.spawn((Rope, art.rope(length), Transform::from_xyz(0.0, GRIP, 20.0), scope.clone()));
+    commands.spawn((Ribbon, art.prop(Sheet::Teams, 9, 18.0), Transform::from_xyz(0.0, GRIP - 5.6, 21.0), scope.clone()));
     let team = split_teams(n, &mut rng);
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
@@ -162,10 +164,10 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 }
 
 /// Шеренги стоят по канату; проигравшие съезжают в лужу.
-fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mut Transform, &mut Critter)>, mut rope: Query<&mut Transform, (With<Rope>, Without<Puller>, Without<Ribbon>)>, mut ribbon: Query<&mut Transform, (With<Ribbon>, Without<Puller>, Without<Rope>)>) {
+fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mut Transform, &mut Critter)>, mut rope: Query<(&mut Transform, &mut Sprite), (With<Rope>, Without<Puller>, Without<Ribbon>)>, mut ribbon: Query<&mut Transform, (With<Ribbon>, Without<Puller>, Without<Rope>)>) {
     let Some(st) = st else { return };
     let r = st.rope.clamp(-WIN_AT - 6.0, WIN_AT + 6.0);
-    let mut span = (0.0f32, 0.0f32);
+    let mut span = (f32::INFINITY, f32::NEG_INFINITY);
     for (p, mut tf, mut c) in &mut q {
         let t = st.team[p.i];
         let lost = st.winner.is_some_and(|w| w != t);
@@ -173,19 +175,23 @@ fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mu
         let since = st.end.at.map(|a| clock.elapsed - a).unwrap_or(0.0);
         let (x, y) = if lost {
             // съезжают к луже
-            let slide = (since * 60.0).min(GAP + p.k as f32 * STEP - 4.0);
-            (x - side(t) * slide, GROUND - if p.k == 0 { 3.0 } else { 0.0 })
+            let slide = (since * 3.0).min(1.0);
+            let bank = side(t) * (p.k as f32 * 8.0 - 12.0);
+            let depth = if p.k % 2 == 0 { -5.0 } else { 3.0 };
+            (x + (bank - x) * slide, GROUND + depth * slide)
         } else {
             (x, GROUND)
         };
         tf.translation = Vec3::new(x, y, 10.0 + p.k as f32 * 0.1);
         c.anim = if lost { Anim::Fail } else if st.winner.is_some() { Anim::Win } else if st.power[p.i] > 0.8 { Anim::Run } else { Anim::Idle };
-        span.0 = span.0.min(x - 4.0);
-        span.1 = span.1.max(x + 4.0);
+        span.0 = span.0.min(x - 8.0);
+        span.1 = span.1.max(x + 8.0);
     }
-    if let Ok(mut tf) = rope.single_mut() {
+    if let Ok((mut tf, mut sprite)) = rope.single_mut() {
         tf.translation.x = (span.0 + span.1) * 0.5;
-        tf.scale.x = ((span.1 - span.0) / 10.0).max(0.1);
+        let width = span.1 - span.0;
+        sprite.custom_size = Some(Vec2::new(width, 3.5));
+        sprite.rect = Some(Rect::new(0.0, 0.0, width * 8.0, 28.0));
     }
     if let Ok(mut tf) = ribbon.single_mut() {
         tf.translation.x = r;

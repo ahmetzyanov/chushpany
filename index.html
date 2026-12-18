@@ -6,45 +6,50 @@
   <title>Чушпаны</title>
   <!-- trunk: собрать крейт в WASM профилем web (Cargo.toml) и сжать wasm-opt -Oz -->
   <link data-trunk rel="icon" href="assets/icon.png" />
-  <link data-trunk rel="copy-file" href="assets/fonts/unifont.otf" />
+  <link data-trunk rel="copy-file" href="assets/fonts/GolosText.ttf" />
+  <link data-trunk rel="copy-file" href="assets/fonts/RussoOne.ttf" />
+  <!-- Обложку, логотип и мазок публикует тот же хук Trunk, что и графику игры. -->
   <link data-trunk rel="rust" data-bin="chushpany" data-cargo-profile="web" data-wasm-opt="z" />
   <style>
-    /* та же бумажка на двери подъезда, что и в игре */
-    @font-face { font-family: Unifont; src: url("unifont.otf"); }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #120f17; }
+    @font-face { font-family: Golos; src: url("GolosText.ttf"); font-weight: 100 900; font-display: swap; }
+    @font-face { font-family: Russo; src: url("RussoOne.ttf"); font-display: swap; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #091416; }
     canvas { display: block; outline: none; }
     #start {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      background: #120f17; font: 16px Unifont, monospace; color: #1e1a22; user-select: none;
+      position: fixed; inset: 0; z-index: 1; display: grid; align-items: center;
+      background: linear-gradient(90deg, #061317c9, transparent 66%), #102529 url("art-maps-cover.webp") center / cover;
+      color: #ffeac0; font: 650 clamp(14px, 2.4vmin, 20px) Golos, sans-serif; user-select: none;
     }
-    .note {
-      position: relative; width: min(440px, 86vw); padding: 28px 32px 22px; text-align: center;
-      background: #fff1c4; border: 4px solid #1e1a22; box-shadow: 8px 8px 0 #1e1a22; transform: rotate(-1deg);
-    }
-    .note::before {
-      content: ""; position: absolute; top: -14px; left: 50%; width: 96px; height: 24px;
-      margin-left: -48px; background: #d8c89a; opacity: .9; transform: rotate(2deg);
-    }
-    h1 { margin: 0; font: 64px Unifont, monospace; letter-spacing: 2px; text-shadow: 4px 4px 0 #c83c32; }
-    .sub { color: #75665c; margin: 4px 0 18px; font-size: 12px; }
-    .bar { height: 16px; border: 2px solid #1e1a22; background: #fff1c4; }
-    .bar i { display: block; height: 100%; width: 0; background: #1e1a22; transition: width .2s; }
-    #status { margin: 8px 0 0; color: #75665c; font-size: 12px; }
+    .note { width: min(46vw, 86vh, 680px); margin-left: 6vw; text-align: center; transform: rotate(-3deg); }
+    h1 { margin: 0; }
+    h1 img { width: 100%; height: auto; display: block; }
+    .sub { color: #ffbf42; font: 1.1em Russo, sans-serif; letter-spacing: .14em; text-transform: uppercase; }
+    .sub::before, .sub::after { content: "★"; margin: 0 .7em; }
+    .bar, button { width: 78%; margin: 8% auto 0; }
+    .bar { height: .65em; background: #102529; border: 2px solid #091416; transform: skewX(-12deg); }
+    .bar i { display: block; height: 100%; width: 0; background: #ffbf42; transition: width .2s; }
+    #status, .hint { margin: 1em 0 0; text-shadow: 2px 2px #091416; }
     button {
-      display: none; width: 100%; padding: 6px 0; font: 32px Unifont, monospace; cursor: pointer;
-      color: #fff1c4; background: #c83c32; border: 4px solid #1e1a22; box-shadow: 4px 4px 0 #1e1a22;
+      display: none; position: relative; isolation: isolate; cursor: pointer; border: 0; padding: .65em 1em;
+      background: none; color: #091416; font: 1.55em Russo, sans-serif; text-transform: uppercase;
     }
-    button:hover, button:focus-visible { background: #1e1a22; outline: none; }
-    .ready .bar, .ready #status { display: none; }
-    .ready button { display: block; }
-    .hint { margin-top: 14px; font-size: 12px; color: #75665c; }
-    /* беда: ☠ вместо полоски и одна подсказка, что сделать */
-    #skull { display: none; font: 64px/1 Unifont, monospace; text-shadow: 4px 4px 0 #c83c32; }
-    .fail .bar { display: none; }
+    button::before { content: ""; position: absolute; inset: 0 -4%; z-index: -1; background: #ffbf42; mask: url("art-brush.png") center / 100% 100%; }
+    button:hover::before, button:focus-visible::before { background: #ff6c2e; }
+    button:focus-visible { outline: none; }
+    button:focus-visible::after { content: " ›"; position: absolute; margin-left: .4em; }
+    .ready .bar, .ready #status, .fail .bar, .fail .hint { display: none; }
+    .ready button, .crash button { display: block; }
+    .hint { font-size: .85em; }
+    #skull { display: none; color: #ff816b; font-size: 3em; }
     .fail #skull { display: block; }
-    .fail #status { color: #1e1a22; font-size: 16px; }
-    .crash button { display: block; margin-top: 8px; }
-    kbd { padding: 0 4px; border: 2px solid #1e1a22; background: #d8c89a; font: inherit; }
+    kbd { padding: 0 .3em; background: #ffeac0; border-radius: 4px; text-shadow: none; }
+    @media (max-aspect-ratio: 1/1) {
+      #start { background-position: 72% center; align-items: end; padding-bottom: 12vh; background-image: linear-gradient(transparent 15%, #061317ed 80%), url("art-maps-cover.webp"); }
+      .note { width: 86vw; margin: 0 auto; }
+    }
+    @media (max-height: 420px) { .note { font-size: 12px; } .sub { font-size: .85em; } }
+    @media (max-width: 540px) { button { font-size: 1.25em; } }
+    @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
   </style>
   <script>
     // Браузер не даёт играть звук до первого нажатия: запоминаем все AudioContext
@@ -133,11 +138,11 @@
 <body>
   <div id="start">
     <div class="note" id="note">
-      <h1>ЧУШПАНЫ</h1>
-      <div class="sub">ночные игрища двора дома 14</div>
+      <h1><img src="art-wordmark.png" width="1164" height="333" alt="Чушпаны"></h1>
+      <div class="sub">Ночные игрища</div>
       <div class="bar"><i id="fill"></i></div>
       <div id="skull" role="img" aria-label="беда">☠</div>
-      <div id="status">Загрузка…</div>
+      <div id="status" role="status">Загрузка…</div>
       <button id="play">Играть</button>
       <div class="hint">Нужна клавиатура или геймпад</div>
     </div>
