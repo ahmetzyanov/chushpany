@@ -1,9 +1,12 @@
 //! Настройки: громкость (общая, музыка, звуки), счётчики FPS и пинга, клавиши, имя и сервер для игры по сети.
 //! Хранятся текстом «ключ=значение»: на компьютере в файле, в браузере в localStorage.
+use bevy::ecs::schedule::SystemCondition;
 use bevy::prelude::*;
+use bevy::window::{PresentMode, PrimaryWindow};
+use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::audio::{AudioSettings, Sfx};
-use crate::flow::MenuInput;
+use crate::flow::{AppState, MenuInput};
 use crate::ui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,6 +97,11 @@ pub struct Settings {
     pub sfx: f32,
     pub show_fps: bool,
     pub show_ping: bool,
+    /// Кадры по экрану. Выкл — кадры сразу, без очереди на обновление экрана: меньше задержка, возможны разрывы.
+    /// В браузере кадры всегда по экрану (`requestAnimationFrame`), строки нет.
+    pub vsync: bool,
+    /// Не больше стольких кадров в секунду; 0 — без лимита. Значения — `CAPS`.
+    pub fps_cap: u16,
     /// По две клавиши на действие, в порядке `Bind::ALL`.
     pub keys: Keys,
     /// Имя в игре по сети (пусто — имя зверька).
@@ -106,7 +114,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), look: String::new() }
+        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, vsync: true, fps_cap: 0, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), look: String::new() }
     }
 }
 
@@ -137,7 +145,10 @@ impl Settings {
     }
 
     fn to_text(&self) -> String {
-        let mut s = format!("volume={}\nmusic={}\nsfx={}\nfps={}\nping={}\nname={}\nid={}\nlook={}\n", self.volume, self.music, self.sfx, self.show_fps as u8, self.show_ping as u8, self.name, self.id, self.look);
+        let mut s = format!(
+            "volume={}\nmusic={}\nsfx={}\nfps={}\nping={}\nvsync={}\nfps_cap={}\nname={}\nid={}\nlook={}\n",
+            self.volume, self.music, self.sfx, self.show_fps as u8, self.show_ping as u8, self.vsync as u8, self.fps_cap, self.name, self.id, self.look
+        );
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(|k| format!("{k:?}")).unwrap_or_default()).collect();
             s.push_str(&format!("{}={}\n", b.key(), ks.join(",")));
@@ -156,6 +167,8 @@ impl Settings {
                 "sfx" => s.sfx = v.parse::<f32>().unwrap_or(s.sfx).clamp(0.0, 1.0),
                 "fps" => s.show_fps = v == "1",
                 "ping" => s.show_ping = v == "1",
+                "vsync" => s.vsync = v != "0",
+                "fps_cap" => s.fps_cap = v.parse().ok().filter(|c| CAPS.contains(c)).unwrap_or(0),
                 "name" => s.name = v.chars().take(12).collect(),
                 "id" if v.bytes().all(|b| b.is_ascii_hexdigit()) => s.id = v.to_string(),
                 "look" => s.look = v.to_string(),
@@ -238,7 +251,7 @@ impl Plugin for SettingsPlugin {
             .init_resource::<NetStats>()
             .init_resource::<SettingsUi>()
             .add_systems(Startup, spawn_stats)
-            .add_systems(Update, (apply_volume.run_if(resource_changed::<Settings>), update_stats));
+            .add_systems(Update, (apply_volume.run_if(resource_changed::<Settings>), apply_frames.run_if(resource_changed::<Settings>.or_eager(state_changed::<AppState>)), update_stats));
         if self.persist {
             app.add_systems(Update, save.run_if(resource_changed::<Settings>));
         }
@@ -249,6 +262,36 @@ fn apply_volume(s: Res<Settings>, mut audio: ResMut<AudioSettings>) {
     audio.master = s.volume;
     audio.music = s.music;
     audio.sfx = s.sfx;
+}
+
+/// Лимит кадров на выбор; 0 — без лимита.
+const CAPS: [u16; 4] = [0, 30, 60, 120];
+
+/// VSync — режим показа окна; лимит — пауза между кадрами в цикле winit (он же работает и в браузере,
+/// но выше частоты экрана браузер кадров не даст), в меню — не больше 60, в фоне — 15. Без окна (`--headless`) нечего менять.
+fn apply_frames(s: Res<Settings>, state: Res<State<AppState>>, mut windows: Query<&mut Window, With<PrimaryWindow>>, winit: Option<ResMut<WinitSettings>>) {
+    let present = if s.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    for mut w in &mut windows {
+        if w.present_mode != present {
+            w.present_mode = present;
+        }
+    }
+    let Some(mut winit) = winit else { return };
+    // бегают чушпаны только в подвале и мини-игре, на остальных экранах больше 60 кадров ни к чему
+    let play = matches!(state.get(), AppState::Lobby | AppState::MiniGame);
+    let cap = if play || (1..=60).contains(&s.fps_cap) { s.fps_cap } else { 60 };
+    let mode = match cap {
+        0 => UpdateMode::Continuous,
+        // ждём только таймер: нажатия не будят цикл раньше срока, а копятся до кадра
+        n => UpdateMode::Reactive { wait: std::time::Duration::from_secs_f64(1.0 / n as f64), react_to_device_events: false, react_to_user_events: false, react_to_window_events: false },
+    };
+    // окно не в фокусе (свёрнуто, под другими): 15 кадров, чтобы не жечь батарею. По сети это как
+    // короткие зависания подряд: на кадр по 4 такта и 4 нажатия, игра идёт дальше
+    let low = UpdateMode::reactive_low_power(std::time::Duration::from_secs_f64(1.0 / 15.0));
+    if (winit.focused_mode, winit.unfocused_mode) != (mode, low) {
+        winit.focused_mode = mode;
+        winit.unfocused_mode = low;
+    }
 }
 
 fn save(s: Res<Settings>) {
@@ -331,7 +374,9 @@ const R_MUSIC: usize = ROW0 + 1;
 const R_SFX: usize = ROW0 + 2;
 const R_FPS: usize = ROW0 + 3;
 const R_PING: usize = ROW0 + 4;
-const R_KEYS: usize = ROW0 + 5;
+const R_VSYNC: usize = ROW0 + 5;
+const R_CAP: usize = ROW0 + 6;
+const R_KEYS: usize = ROW0 + 7;
 const R_RESET: usize = R_KEYS + 7;
 const R_DONE: usize = R_RESET + 1;
 
@@ -364,6 +409,10 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                 value_row(p, R_SFX, "Звуки");
                 value_row(p, R_FPS, "Счётчик FPS");
                 value_row(p, R_PING, "Пинг");
+                if !WEB {
+                    value_row(p, R_VSYNC, "VSync");
+                }
+                value_row(p, R_CAP, "Лимит FPS");
                 p.spawn(rule());
                 p.spawn(text_center("Клавиши: Enter или клик по ячейке — и жми новую", SMALL, INK_SOFT));
                 for (i, b) in Bind::ALL.iter().enumerate() {
@@ -394,6 +443,14 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                 p.spawn((text_center("", SMALL, INK_SOFT), SetHint));
             });
         });
+}
+
+const WEB: bool = cfg!(target_arch = "wasm32");
+
+/// Следующий лимит по кругу: шаг `d` = ±1.
+fn next_cap(cap: u16, d: i32) -> u16 {
+    let i = CAPS.iter().position(|c| *c == cap).unwrap_or(0) as i32;
+    CAPS[(i + d).rem_euclid(CAPS.len() as i32) as usize]
 }
 
 /// Строка «Название   ◀ значение ▶».
@@ -451,10 +508,16 @@ pub fn settings_update(
         let i = sel.0 - ROW0;
         if input.up {
             sel.0 = ROW0 + (i + rows - 1) % rows;
+            if WEB && sel.0 == R_VSYNC {
+                sel.0 -= 1;
+            }
             sfx.write(Sfx::Click);
         }
         if input.down {
             sel.0 = ROW0 + (i + 1) % rows;
+            if WEB && sel.0 == R_VSYNC {
+                sel.0 += 1;
+            }
             sfx.write(Sfx::Click);
         }
         let d = input.right as i32 - input.left as i32;
@@ -475,6 +538,8 @@ pub fn settings_update(
                 }
                 R_FPS => s.show_fps = !s.show_fps,
                 R_PING => s.show_ping = !s.show_ping,
+                R_VSYNC => s.vsync = !s.vsync,
+                R_CAP => s.fps_cap = next_cap(s.fps_cap, d),
                 _ if key_row => ui.col = if d > 0 { 1 } else { 0 },
                 _ => {}
             }
@@ -489,6 +554,8 @@ pub fn settings_update(
             match sel.0 {
                 R_FPS => s.show_fps = !s.show_fps,
                 R_PING => s.show_ping = !s.show_ping,
+                R_VSYNC => s.vsync = !s.vsync,
+                R_CAP => s.fps_cap = next_cap(s.fps_cap, 1),
                 R_RESET => s.keys = DEFAULT_KEYS,
                 R_DONE => close(&mut commands, &mut ui, &mut sel, &roots),
                 _ if key_row => ui.capture = Some((sel.0 - R_KEYS, ui.col)),
@@ -511,6 +578,9 @@ pub fn settings_update(
                 R_MUSIC => bar(s.music),
                 R_SFX => bar(s.sfx),
                 R_FPS => onoff(s.show_fps).to_string(),
+                R_VSYNC => onoff(s.vsync).to_string(),
+                R_CAP if s.fps_cap == 0 => "нет".to_string(),
+                R_CAP => s.fps_cap.to_string(),
                 _ => onoff(s.show_ping).to_string(),
             }
         } else if let Some(sl) = slot {
@@ -549,10 +619,14 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, name: "Ёжик".into(), id: "00ff".into(), look: "krysa,pom".into(), ..default() };
+        let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, vsync: false, fps_cap: 120, name: "Ёжик".into(), id: "00ff".into(), look: "krysa,pom".into(), ..default() };
         s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(s.ctl(Ctl::Move), "WASD");
         assert_eq!(s.ctl(Ctl::Action), "L");
+        // старый файл без строк про кадры — как было: VSync, без лимита; чужое число лимита не берём
+        assert!(Settings::from_text("volume=1").vsync);
+        assert_eq!(Settings::from_text("fps_cap=75").fps_cap, 0);
+        assert_eq!((next_cap(0, -1), next_cap(120, 1), next_cap(30, 1)), (120, 0, 60));
     }
 }
