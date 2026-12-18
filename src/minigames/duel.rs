@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -14,6 +14,8 @@ use crate::scenery;
 const G: Game = Game::Duel;
 const GROUND: f32 = -68.0;
 const FENCE_Y: f32 = -40.0;
+/// Банка стоит на верхней планке забора с карты.
+const CAN_Y: f32 = FENCE_Y + 14.0;
 const WINDOW: Vec2 = Vec2::new(0.0, 24.0);
 const SHOTS: u32 = 5;
 /// После сигнала ждём выстрелов столько.
@@ -84,32 +86,20 @@ fn new_shot(st: &mut St, rng: &mut GameRng) {
     st.foul.iter_mut().for_each(|f| *f = false);
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // окно бабы Зины: рама, тёмное стекло, свет, кошка
-    commands.spawn((Sprite::from_color(palette::PANEL, Vec2::new(44.0, 34.0)), Transform::from_translation(WINDOW.extend(5.0)), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::INK, Vec2::new(36.0, 26.0)), Transform::from_translation(WINDOW.extend(5.1)), scope.clone()));
-    commands.spawn((Light, Sprite::from_color(palette::LAMP, Vec2::new(32.0, 22.0)), Transform::from_translation(WINDOW.extend(5.2)), Visibility::Hidden, scope.clone()));
-    commands.spawn((Sprite::from_color(palette::PANEL, Vec2::new(2.0, 26.0)), Transform::from_translation(WINDOW.extend(5.3)), scope.clone()));
-    let cat = art::make(
-        &mut images,
-        &["k......k", "kk....kk", "kkkkkkkk", "kgkkkkgk", "kkkkkkkk", ".kkkkkk.", "..kkkk..", ".kkkkkk.", "kkkkkkkk"],
-        &[('k', [0x0e, 0x0c, 0x10]), ('g', [0x8f, 0xd0, 0x7a])],
-    );
-    commands.spawn((Cat, Sprite { image: cat, ..default() }, Transform::from_translation((WINDOW + Vec2::new(-8.0, -5.0)).extend(5.4)), Visibility::Hidden, scope.clone()));
-    // забор с банками
-    commands.spawn((Sprite::from_color(Color::srgb(0.55, 0.42, 0.32), Vec2::new(300.0, 4.0)), Transform::from_xyz(0.0, FENCE_Y, 6.0), scope.clone()));
-    for x in (-148..150).step_by(12) {
-        commands.spawn((Sprite::from_color(Color::srgb(0.45, 0.34, 0.27), Vec2::new(3.0, 14.0)), Transform::from_xyz(x as f32, FENCE_Y - 6.0, 5.9), scope.clone()));
-    }
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // окно бабы Зины (тёмное, после сигнала — светлое) и кошка в нём; забор — на карте
+    commands.spawn((art.prop(Sheet::Garden, 11, 64.0), Transform::from_translation(WINDOW.extend(5.0)), scope.clone()));
+    commands.spawn((Light, art.prop(Sheet::Garden, 10, 64.0), Transform::from_translation(WINDOW.extend(5.1)), Visibility::Hidden, scope.clone()));
+    commands.spawn((Cat, art.prop(Sheet::Actors2, 10, 35.0), Transform::from_translation((WINDOW + Vec2::new(0.0, -4.0)).extend(5.4)), Visibility::Hidden, scope.clone()));
     let spacing = (270.0 / n as f32).min(36.0);
     for i in 0..n {
         let x = ((i as f32 - (n as f32 - 1.0) / 2.0) * spacing).round();
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, GROUND));
         commands.entity(e).insert((Shooter(i), scope.clone()));
-        commands.spawn((Can(i), Sprite { image: art.can.clone(), ..default() }, Transform::from_xyz(x, FENCE_Y + 4.0, 6.5), scope.clone()));
+        commands.spawn((Can(i), art.prop(Sheet::Garden, 9, 12.8), Transform::from_xyz(x, CAN_Y, 6.5), scope.clone()));
     }
     let mut st = St { phase: Phase::Wait, t: 0.0, fire_at: 0.0, fake_at: None, shot: 0, took: vec![None; n], foul: vec![false; n], score: vec![0; n], best: vec![None; n], end: End::default() };
     new_shot(&mut st, &mut rng);
@@ -247,7 +237,7 @@ fn look(st: Option<Res<St>>, mut light: Query<&mut Visibility, (With<Light>, Wit
     }
     for (c, mut tf) in &mut cans {
         let hit = st.phase != Phase::Wait && st.took[c.0].is_some();
-        tf.translation.y = if hit { FENCE_Y - 6.0 } else { FENCE_Y + 4.0 };
+        tf.translation.y = if hit { FENCE_Y - 12.0 } else { CAN_Y };
         tf.rotation = if hit { Quat::from_rotation_z(1.4) } else { Quat::IDENTITY };
     }
 }

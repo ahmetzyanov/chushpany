@@ -33,6 +33,8 @@ const HOLD_BETRAY: f32 = 1.0;
 /// На сколько ступеней уезжает диван при подставе (2 этажа).
 const DROP: f32 = 12.0;
 const BONUS: i32 = 3;
+/// Бетон ступеней — в тон полу на рисунке подъезда.
+const STEP: Color = Color::srgb(0.46, 0.43, 0.37);
 
 #[derive(Default, Clone)]
 struct Team {
@@ -208,8 +210,10 @@ fn setup(
     roster: Res<Roster>,
     mut images: ResMut<Assets<Image>>,
     dart: Option<Res<DivanArt>>,
+    mut ld: ResMut<art::ArtLoader>,
     mut rng: ResMut<GameRng>,
 ) {
+    let wall = ld.map("divan");
     let dart = match dart {
         Some(d) => d.clone(),
         None => {
@@ -240,36 +244,25 @@ fn setup(
     scenery::stars(&mut commands, scope.clone(), 5, 30, 90.0, -0.9);
 
     for t in 0..2 {
-        let mut lcg = scenery::Lcg(31 + t as u64 * 17);
         commands
             .spawn((HalfRoot(t), Transform::from_xyz(half_x(t), ANCHOR, 0.0), Visibility::default(), scope.clone()))
             .with_children(|p| {
                 let roof = (FLOORS - 1) as f32 * FH + 52.0;
+                // стены этажей — рисунок подъезда: в каждой половине листа три этажа по ~314 px
+                let row_h = 941.0 / 3.0;
+                for f in 0..FLOORS {
+                    let row = (2 - f % 3) as f32;
+                    let x0 = t as f32 * 836.0;
+                    p.spawn((
+                        Sprite { image: wall.clone(), rect: Some(Rect::new(x0, row * row_h, x0 + 836.0, (row + 1.0) * row_h)), custom_size: Some(Vec2::new(160.0, FH)), ..default() },
+                        Transform::from_xyz(80.0, f as f32 * FH + FH / 2.0, 1.0),
+                    ));
+                }
                 // подвал
                 lrect(p, 0.0, -80.0, 160.0, 80.0, Color::srgb(0.17, 0.14, 0.19), 0.5);
                 // стены: внизу краска, сверху побелка
                 for f in 0..FLOORS {
                     let y = f as f32 * FH;
-                    let h = if f + 1 == FLOORS { roof - y } else { FH };
-                    lrect(p, 0.0, y, 160.0, h, Color::srgb(0.74, 0.72, 0.76), 1.0);
-                    let paint = if t == 0 { Color::srgb(0.30, 0.47, 0.42) } else { Color::srgb(0.31, 0.43, 0.54) };
-                    lrect(p, 0.0, y, 160.0, 26.0, paint, 1.01);
-                    // дизеринг на границе краски
-                    p.spawn((
-                        Sprite { image: dart.dither.clone(), color: paint, flip_x: f % 2 == 1, ..default() },
-                        Transform::from_xyz(80.0, y + 26.5, 1.02),
-                    ));
-                    // окно на пролёте
-                    lrect(p, 68.0, y + 30.0, 24.0, 18.0, Color::srgb(0.36, 0.33, 0.4), 1.1);
-                    let lit = lcg.next() < 0.3;
-                    lrect(p, 70.0, y + 32.0, 9.0, 14.0, if lit { DUSK } else { NIGHT }, 1.11);
-                    lrect(p, 81.0, y + 32.0, 9.0, 14.0, if lit { DUSK } else { NIGHT }, 1.11);
-                    // двери квартир на площадках
-                    for &dx in &[6.0, 138.0] {
-                        lrect(p, dx, y, 16.0, 26.0, Color::srgb(0.29, 0.23, 0.23), 1.2);
-                        lrect(p, dx + 1.0, y, 14.0, 25.0, RUST, 1.21);
-                        lrect(p, dx + if dx < 80.0 { 11.0 } else { 2.0 }, y + 12.0, 2.0, 2.0, LAMP, 1.22);
-                    }
                     // табличка с номером этажа
                     lrect(p, 26.0, y + 36.0, 9.0, 9.0, INK, 1.3);
                     lrect(p, 27.0, y + 37.0, 7.0, 7.0, CREAM, 1.31);
@@ -278,10 +271,10 @@ fn setup(
                         Transform::from_xyz(30.5, y + 40.5, 1.32),
                     ));
                     // плиты площадок (кроме пролёта)
-                    lrect(p, 0.0, y - 5.0, LX0, 5.0, CURB, 2.0);
-                    lrect(p, LX0 + SPAN, y - 5.0, 160.0 - LX0 - SPAN, 5.0, CURB, 2.0);
-                    lrect(p, 0.0, y - 5.0, LX0, 1.0, ASPHALT, 2.01);
-                    lrect(p, LX0 + SPAN, y - 5.0, 160.0 - LX0 - SPAN, 1.0, ASPHALT, 2.01);
+                    lrect(p, 0.0, y - 5.0, LX0, 5.0, STEP, 2.0);
+                    lrect(p, LX0 + SPAN, y - 5.0, 160.0 - LX0 - SPAN, 5.0, STEP, 2.0);
+                    lrect(p, 0.0, y - 5.0, LX0, 1.0, INK, 2.01);
+                    lrect(p, LX0 + SPAN, y - 5.0, 160.0 - LX0 - SPAN, 1.0, INK, 2.01);
                     // пролёт
                     if f + 1 < FLOORS {
                         let dir = if f % 2 == 0 { 1.0 } else { -1.0 };
@@ -290,9 +283,9 @@ fn setup(
                         // дальний марш (влево) темнее, чтобы марши не путались
                         let far = dir < 0.0;
                         let (c_step, c_edge, c_under, c_rail) = if far {
-                            (Color::srgb(0.55, 0.53, 0.6), Color::srgb(0.7, 0.68, 0.72), Color::srgb(0.4, 0.38, 0.45), Color::srgb(0.3, 0.2, 0.2))
+                            (Color::srgb(0.22, 0.25, 0.24), Color::srgb(0.36, 0.38, 0.34), Color::srgb(0.13, 0.16, 0.16), Color::srgb(0.25, 0.16, 0.12))
                         } else {
-                            (CURB, CREAM, Color::srgb(0.48, 0.45, 0.52), Color::srgb(0.42, 0.22, 0.2))
+                            (STEP, Color::srgb(0.86, 0.78, 0.6), Color::srgb(0.27, 0.26, 0.23), Color::srgb(0.55, 0.27, 0.15))
                         };
                         let zf = if far { -0.5 } else { 0.0 };
                         for j in 0..STEPS as usize {
@@ -304,7 +297,7 @@ fn setup(
                             // перила: стойки и поручень ступеньками (у дальнего марша — за спиной)
                             let px = if dir > 0.0 { x + 2.0 } else { x + sw - 3.0 };
                             let zr = if far { 1.5 } else { 9.0 };
-                            lrect(p, px, top, 1.0, 22.0, if far { Color::srgb(0.35, 0.32, 0.4) } else { INK }, zr);
+                            lrect(p, px, top, 1.0, 22.0, if far { Color::srgb(0.16, 0.2, 0.2) } else { INK }, zr);
                             lrect(p, x, top + 22.0, sw, 2.0, c_rail, zr + 0.01);
                         }
                     }
@@ -335,7 +328,7 @@ fn setup(
     }
 
     for t in 0..2 {
-        commands.spawn((Sofa(t), Sprite { image: dart.sofa.clone(), ..default() }, Transform::from_xyz(0.0, 0.0, 11.0), scope.clone()));
+        commands.spawn((Sofa(t), art.prop(art::Sheet::Street, 5, 46.0), Transform::from_xyz(0.0, 0.0, 11.0), scope.clone()));
     }
     for i in 0..n {
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(half_x(st.ps[i].team) + 20.0, ANCHOR));
@@ -739,7 +732,7 @@ fn visuals(
     }
     for (r, mut tf) in &mut roots {
         if let Some(tm) = st.teams.get(r.0) {
-            tf.translation.y = (ANCHOR - tm.cam).round();
+            tf.translation.y = ANCHOR - tm.cam;
         }
     }
 
@@ -753,14 +746,14 @@ fn visuals(
         let base = Vec2::new(half_x(k), ANCHOR - tm.cam);
         let tilt = dir * (FH / SPAN).atan() * ease + tm.wob * 0.05;
         let riding = tm.ride > 0.0;
-        let lift = if riding { 2.0 } else { 18.0 + sh * 0.5 };
+        let lift = if riding { 6.0 } else { 24.0 + sh * 0.5 };
         let c = base + pos + Vec2::new(0.0, lift);
         sofa_pose[k] = (c, tilt, dir);
     }
     for (s, mut tf) in &mut sofas {
         let Some(&(c, tilt, dir)) = sofa_pose.get(s.0) else { continue };
-        tf.translation.x = c.x.round();
-        tf.translation.y = c.y.round();
+        tf.translation.x = c.x;
+        tf.translation.y = c.y;
         tf.rotation = Quat::from_rotation_z(tilt);
         tf.scale.x = if dir < 0.0 { -1.0 } else { 1.0 };
     }
@@ -779,7 +772,7 @@ fn visuals(
         let base = Vec2::new(half_x(k), ANCHOR - tm.cam);
         if p.traitor {
             let w = base + p.stay;
-            tf.translation = Vec3::new(w.x.round(), w.y.round(), 10.5);
+            tf.translation = Vec3::new(w.x, w.y, 10.5);
             c.facing_left = p.stay_facing_left;
             c.anim = if now - p.betray_t < 1.6 { Anim::Win } else { Anim::Idle };
         } else {
@@ -792,14 +785,14 @@ fn visuals(
                 // едут вниз верхом на диване
                 let along = Vec2::new(tilt.cos(), tilt.sin()) * slot_offset(slot, active.len()) * 0.8;
                 let w = sc + along + Vec2::new(0.0, 6.0);
-                tf.translation = Vec3::new(w.x.round(), w.y.round(), 11.5 + slot as f32 * 0.01);
+                tf.translation = Vec3::new(w.x, w.y, 11.5 + slot as f32 * 0.01);
                 c.anim = Anim::Fail;
             } else {
                 let fl = (tm.shown.clamp(0.0, TOP) / STEPS).floor().min((FLOORS - 2) as f32);
                 let x = (pos.x + off).clamp(2.0, 158.0);
                 let y = stair_y(fl, dir, x) + p.lift * 2.0;
                 let w = base + Vec2::new(x, y);
-                tf.translation = Vec3::new(w.x.round(), w.y.round(), 10.0 + slot as f32 * 0.01);
+                tf.translation = Vec3::new(w.x, w.y, 10.0 + slot as f32 * 0.01);
                 c.facing_left = dir < 0.0;
                 c.carry_prop = false;
                 c.anim = if tm.stun > 0.0 { Anim::Fail } else { Anim::Carry };
@@ -825,7 +818,7 @@ fn visuals(
             if let Some((_, pos)) = carriers_pos.iter().find(|(i, _)| *i == hb.0) {
                 let w = (hold / HOLD_BETRAY).min(1.0) * 14.0;
                 sp.custom_size = Some(Vec2::new(w.max(1.0), 2.0));
-                tf.translation = Vec3::new((pos.x - 7.0 + w / 2.0).round(), pos.y - 4.0, 45.0);
+                tf.translation = Vec3::new(pos.x - 7.0 + w / 2.0, pos.y - 4.0, 45.0);
                 *vis = Visibility::Visible;
                 continue;
             }
@@ -837,7 +830,7 @@ fn visuals(
     let phase = ((st.next_beat - st.t) / BEAT).clamp(0.0, 1.0);
     for (m, mut tf) in &mut marks {
         let cx = half_x(m.0) + 80.0;
-        tf.translation.x = (cx + m.1 * (4.0 + 36.0 * phase)).round();
+        tf.translation.x = cx + m.1 * (4.0 + 36.0 * phase);
     }
     for (b, mut sp) in &mut boxes {
         let tm = &st.teams[b.0];

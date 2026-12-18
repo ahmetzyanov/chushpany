@@ -2,9 +2,10 @@
 name = "chushpany"
 version = "0.1.0"
 edition = "2024"
+build = "build.rs"
 
 [dependencies]
-bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "audio", "default_font", "debug"] }
+bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "audio", "default_font", "debug", "webp"] }
 rand = "0.9"
 
 # Игра по сети на компьютере: WebSocket к серверу подвалов
@@ -29,6 +30,13 @@ opt-level = 3
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# Замеры и частые проверки: как релиз, но без LTO и с инкрементальной сборкой — минута вместо трёх с половиной
+[profile.perf]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
 
 # Веб: меньше .wasm (trunk собирает с этим профилем, см. index.html)
 [profile.web]

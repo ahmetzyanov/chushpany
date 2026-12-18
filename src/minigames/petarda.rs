@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -33,7 +33,6 @@ struct St {
     next: f32,
     out_at: Vec<Option<f32>>,
     end: End,
-    cracker: Handle<Image>,
 }
 
 impl St {
@@ -61,21 +60,20 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, cracker.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU;
         let p = Vec2::new(0.0, -50.0) + Vec2::new(a.cos() * 80.0, a.sin() * 24.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
     }
-    let cracker = art::make(&mut images, &["..y.", "..k.", ".kk.", "krrk", "kwwk", "krrk", "krrk", ".kk."], &[('k', art::K), ('r', [0xd8, 0x40, 0x40]), ('w', [0xf0, 0xec, 0xe6]), ('y', [0xff, 0xd6, 0x6b])]);
-    commands.spawn((Cracker, Sprite { image: cracker.clone(), ..default() }, Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
+    commands.spawn((Cracker, art.prop(Sheet::Field, 2, 13.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
     let holder = rng.int(0, n as i32) as usize;
     let fuse = fuse_for(n, &mut rng);
-    commands.insert_resource(St { holder: Some(holder), fuse, giver: None, next: 0.0, out_at: vec![None; n], end: End::default(), cracker });
+    commands.insert_resource(St { holder: Some(holder), fuse, giver: None, next: 0.0, out_at: vec![None; n], end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
 }
@@ -207,7 +205,7 @@ fn cracker(
     };
     *vis = Visibility::Inherited;
     let shake = if st.fuse < 1.5 { (time.elapsed_secs() * 40.0).sin().signum() } else { 0.0 };
-    tf.translation = (pos(htf) + Vec2::new(shake, 24.0)).round().extend(40.0);
+    tf.translation = (pos(htf) + Vec2::new(shake, 26.0)).extend(40.0);
     let rate = if st.fuse < 1.5 { 0.9 } else { 0.35 };
     if fx.0.chance(rate) {
         let v = Vec2::new(fx.0.range(-25.0, 25.0), fx.0.range(10.0, 40.0));

@@ -3,9 +3,8 @@
 use bevy::prelude::*;
 
 use super::kit::*;
-use super::shashlyk::Canvas;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -27,8 +26,6 @@ struct St {
     score: Vec<i32>,
     spawn_t: f32,
     end: End,
-    imgs: [Handle<Image>; 3],
-    splat: Handle<Image>,
 }
 
 /// Падающее: 0 ягода, 1 гроздь, 2 жук.
@@ -61,32 +58,10 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, shadows.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // шелковица: ствол и крона во весь верх, ягоды в листве
-    commands.spawn((Sprite::from_color(scenery_bark(), Vec2::new(14.0, 70.0)), Transform::from_xyz(0.0, GROUND + 35.0, 3.0), scope.clone()));
-    let mut c = Canvas::new(330, 70);
-    let mut r = scenery::Lcg(9);
-    for k in 0..26 {
-        let x = (k as f32 * 13.0 + r.next() * 8.0) as i32;
-        let y = 28 + (r.next() * 14.0) as i32;
-        let rad = 16 + (r.next() * 10.0) as i32;
-        c.ellipse(x, y, rad, rad * 2 / 3, [0x2f, 0x55, 0x38]);
-    }
-    for _ in 0..500 {
-        let (x, y) = ((r.next() * 330.0) as i32, (r.next() * 70.0) as i32);
-        if c.alpha(x, y) > 0 {
-            c.set(x, y, if r.next() < 0.8 { [0x3f, 0x7d, 0x5a] } else { [0x4a, 0x24, 0x48] });
-        }
-    }
-    c.outline(art::K);
-    commands.spawn((Sprite { image: c.image(&mut images), ..default() }, Transform::from_xyz(0.0, 55.0, 4.0), scope.clone()));
-    let berry = art::make(&mut images, &[".k.", "kpk", "kpk", ".k."], &[('k', art::K), ('p', [0x5a, 0x24, 0x58])]);
-    let bunch = art::make(&mut images, &["..k..", ".kpk.", "kpppk", "kpppk", ".kpk.", "..k.."], &[('k', art::K), ('p', [0x8a, 0x3a, 0x88])]);
-    let bug = art::make(&mut images, &["k...k", ".kbk.", "kbbbk", "kbbbk", ".kkk."], &[('k', art::K), ('b', [0x8a, 0x5a, 0x2a])]);
-    let splat = art::make(&mut images, &["p.p.p", ".ppp.", "pp.pp"], &[('p', [0x5a, 0x24, 0x58])]);
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     let spacing = (260.0 / n as f32).min(36.0);
     for i in 0..n {
         let x = ((i as f32 - (n as f32 - 1.0) / 2.0) * spacing).round();
@@ -94,13 +69,9 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         commands.entity(e).insert((Picker(i), scope.clone())).remove::<YSort>();
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| t.translation.z = 10.0 + i as f32 * 0.05);
     }
-    commands.insert_resource(St { score: vec![0; n], spawn_t: 0.6, end: End::default(), imgs: [berry, bunch, bug], splat });
+    commands.insert_resource(St { score: vec![0; n], spawn_t: 0.6, end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
-}
-
-fn scenery_bark() -> Color {
-    Color::srgb(0.36, 0.26, 0.22)
 }
 
 /// Время, за которое падающее с (y, vy) опустится до высоты `to`.
@@ -111,7 +82,7 @@ fn time_to(y: f32, vy: f32, to: f32) -> f32 {
     (vy + (vy * vy + 2.0 * GRAV * (y - to)).sqrt()) / GRAV
 }
 
-fn spawn(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut rng: ResMut<GameRng>) {
+fn spawn(mut commands: Commands, art: Res<Art>, time: Res<Time>, clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut rng: ResMut<GameRng>) {
     if st.end.over() || clock.left() < 1.2 {
         return;
     }
@@ -127,7 +98,7 @@ fn spawn(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, roster
     let x = rng.range(-X_MAX + 6.0, X_MAX - 6.0).round();
     let y = rng.range(32.0, 46.0).round();
     commands
-        .spawn((Fall { kind, vy: 0.0, age: 0.0 }, Sprite { image: st.imgs[kind as usize].clone(), ..default() }, Transform::from_xyz(x, y, 20.0), DespawnOnExit(G)))
+        .spawn((Fall { kind, vy: 0.0, age: 0.0 }, art.prop(Sheet::Field, 9 + kind as usize, 22.4), Transform::from_xyz(x, y, 20.0), DespawnOnExit(G)))
         .with_children(|c| {
             c.spawn((FallShadow, Sprite::from_color(Color::srgba(0.07, 0.05, 0.09, 0.5), Vec2::new(5.0, 1.0)), Transform::from_xyz(0.0, GROUND - y, -15.0)));
         });
@@ -136,6 +107,7 @@ fn spawn(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, roster
 #[allow(clippy::too_many_arguments)]
 fn logic(
     mut commands: Commands,
+    art: Res<Art>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
@@ -192,7 +164,7 @@ fn logic(
         if y <= GROUND {
             commands.entity(*e).despawn();
             if f.kind != 2 {
-                commands.spawn((Particle { vel: Vec2::ZERO, life: 2.0, gravity: 0.0 }, Sprite { image: st.splat.clone(), ..default() }, Transform::from_xyz(x, GROUND - 1.0, 3.5)));
+                commands.spawn((Particle { vel: Vec2::ZERO, life: 2.0, gravity: 0.0 }, art.prop(Sheet::Fx, 3, 9.0), Transform::from_xyz(x, GROUND - 1.0, 3.5)));
                 sfx.write(Sfx::Splat);
             }
         }

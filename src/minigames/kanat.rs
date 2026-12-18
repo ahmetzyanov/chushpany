@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::Art;
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -64,16 +64,18 @@ fn side(team: u8) -> f32 {
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     // лужа посередине и отметки мелом
-    commands.spawn((Sprite::from_color(palette::PUDDLE, Vec2::new(PUDDLE_W, 8.0)), Transform::from_xyz(0.0, GROUND - 2.0, 2.0), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::PUDDLE_LIGHT, Vec2::new(PUDDLE_W - 10.0, 2.0)), Transform::from_xyz(-3.0, GROUND - 1.0, 2.1), scope.clone()));
+    commands.spawn((art.prop(Sheet::Field, 5, PUDDLE_W * 1.45), Transform::from_xyz(0.0, GROUND - 2.0, 2.0), scope.clone()));
     for s in [-1.0, 1.0] {
         commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 10.0)), Transform::from_xyz(s * WIN_AT, GROUND - 3.0, 2.2), scope.clone()));
     }
     commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 6.0)), Transform::from_xyz(0.0, GROUND - 3.0, 2.2), scope.clone()));
-    commands.spawn((Rope, Sprite::from_color(Color::srgb(0.85, 0.75, 0.55), Vec2::new(10.0, 1.0)), Transform::from_xyz(0.0, GROUND + 9.0, 20.0), scope.clone()));
-    commands.spawn((Ribbon, Sprite::from_color(palette::RED, Vec2::new(2.0, 5.0)), Transform::from_xyz(0.0, GROUND + 7.0, 21.0), scope.clone()));
+    // канат: светлая пенька в тёмной обводке; посередине флажок
+    commands
+        .spawn((Rope, Sprite::from_color(Color::srgb(0.88, 0.7, 0.47), Vec2::new(10.0, 1.4)), Transform::from_xyz(0.0, GROUND + 9.0, 20.0), scope.clone()))
+        .with_child((Sprite::from_color(palette::INK, Vec2::new(10.0, 2.6)), Transform::from_xyz(0.0, 0.0, -0.01)));
+    commands.spawn((Ribbon, art.prop(Sheet::Teams, 9, 16.0), Transform::from_xyz(0.0, GROUND + 14.0, 21.0), scope.clone()));
     let team = split_teams(n, &mut rng);
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
@@ -176,17 +178,17 @@ fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mu
         } else {
             (x, GROUND)
         };
-        tf.translation = Vec3::new(x.round(), y, 10.0 + p.k as f32 * 0.1);
+        tf.translation = Vec3::new(x, y, 10.0 + p.k as f32 * 0.1);
         c.anim = if lost { Anim::Fail } else if st.winner.is_some() { Anim::Win } else if st.power[p.i] > 0.8 { Anim::Run } else { Anim::Idle };
         span.0 = span.0.min(x - 4.0);
         span.1 = span.1.max(x + 4.0);
     }
     if let Ok(mut tf) = rope.single_mut() {
-        tf.translation.x = ((span.0 + span.1) * 0.5).round();
+        tf.translation.x = (span.0 + span.1) * 0.5;
         tf.scale.x = ((span.1 - span.0) / 10.0).max(0.1);
     }
     if let Ok(mut tf) = ribbon.single_mut() {
-        tf.translation.x = r.round();
+        tf.translation.x = r;
     }
 }
 

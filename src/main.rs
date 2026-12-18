@@ -193,9 +193,10 @@ fn main() {
     }
     if cfg.screenshots.is_some() {
         app.add_systems(Update, screenshots);
-        if headless {
-            app.add_systems(PostStartup, offscreen_camera);
-        }
+    }
+    // без окна камера рисует в картинку: для снимков и для замера (`CHUSHPANY_PERF=1`, картинка 2560×1440 — как окно 1280×720 на ретине)
+    if headless && (cfg.screenshots.is_some() || settings::perf_on()) {
+        app.add_systems(PostStartup, offscreen_camera);
     }
     app.run();
 }
@@ -228,15 +229,17 @@ fn screenshots(
 #[derive(Resource)]
 struct Offscreen(Handle<Image>);
 
-fn offscreen_camera(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut cams: Query<(Entity, &mut Projection), With<Camera2d>>) {
-    let img = Image::new_target_texture(1280, 720, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
+fn offscreen_camera(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut ui_scale: ResMut<UiScale>, mut cams: Query<(Entity, &mut Projection), With<Camera2d>>) {
+    let k: u32 = if settings::perf_on() { 2 } else { 1 };
+    ui_scale.0 = k as f32;
+    let img = Image::new_target_texture(1280 * k, 720 * k, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
     let h = images.add(img);
     for (e, mut p) in &mut cams {
         commands.entity(e).insert((bevy::camera::RenderTarget::Image(h.clone().into()), IsDefaultUiCamera));
         // как pixel_perfect при окне 1280×720: 1 пиксель игры = 4 пикселя картинки
         if let Projection::Orthographic(o) = &mut *p {
             o.scaling_mode = bevy::camera::ScalingMode::WindowSize;
-            o.scale = 0.25;
+            o.scale = 0.25 / k as f32;
         }
     }
     commands.insert_resource(Offscreen(h));

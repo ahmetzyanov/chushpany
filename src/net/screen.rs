@@ -114,7 +114,7 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
     let invite = fields.invite;
     let code = fields.code.clone();
     let scope = DespawnOnExit(AppState::Net);
-    crate::scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    crate::scenery::backdrop(&mut commands, "cellar", scope.clone());
     commands.spawn((root_center(), scope)).with_children(|p| {
         p.spawn(panel(480.0)).with_children(|p| {
             tape(p);

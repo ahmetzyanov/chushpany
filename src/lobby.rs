@@ -6,7 +6,7 @@
 //! у всех игроков по сети подвал считается одинаково, новичку его отдают снимком (`encode`).
 use bevy::prelude::*;
 
-use crate::art::{Art, CHARACTERS, HAT_ROOM, HATS, hat_offset, hat_rect};
+use crate::art::{Art, Sheet, CHARACTERS, HAT_ROOM, HATS};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
@@ -17,22 +17,25 @@ use crate::settings::{Bind, Settings};
 use crate::ui::*;
 
 const SPEED: f32 = 72.0;
+// Пол и предметы — по карте подвала (assets/art/maps/cellar): стена кончается на y = −18.
 const AREA_MIN: Vec2 = Vec2::new(-148.0, -84.0);
-const AREA_MAX: Vec2 = Vec2::new(148.0, 40.0);
+const AREA_MAX: Vec2 = Vec2::new(148.0, -18.0);
 /// Куда встают пришедшие: у лестницы справа.
-const SPAWN: Vec2 = Vec2::new(116.0, 6.0);
+const SPAWN: Vec2 = Vec2::new(122.0, -36.0);
 /// Зона у двери во двор.
-const DOOR_MIN: Vec2 = Vec2::new(100.0, 24.0);
-const DOOR_MAX: Vec2 = Vec2::new(138.0, 40.0);
-const BOARD: Vec2 = Vec2::new(-122.0, 40.0);
-const MIRROR: Vec2 = Vec2::new(-80.0, 40.0);
-const FRIDGE: Vec2 = Vec2::new(-38.0, 40.0);
-const SWITCH: Vec2 = Vec2::new(86.0, 40.0);
-const MATTRESS_MIN: Vec2 = Vec2::new(-148.0, -84.0);
-const MATTRESS_MAX: Vec2 = Vec2::new(-104.0, -62.0);
+const DOOR_MIN: Vec2 = Vec2::new(104.0, -30.0);
+const DOOR_MAX: Vec2 = Vec2::new(140.0, -18.0);
+const BOARD: Vec2 = Vec2::new(62.0, -18.0);
+const MIRROR: Vec2 = Vec2::new(-42.0, -18.0);
+const FRIDGE: Vec2 = Vec2::new(-1.0, -18.0);
+/// Вентиль на трубе гасит свет.
+const SWITCH: Vec2 = Vec2::new(-126.0, -18.0);
+/// Шина-батут в левом нижнем углу.
+const MATTRESS_MIN: Vec2 = Vec2::new(-138.0, -84.0);
+const MATTRESS_MAX: Vec2 = Vec2::new(-108.0, -70.0);
 /// Ворота на левой и правой стене: по y от и до.
-const GOAL: (f32, f32) = (-34.0, 2.0);
-const BALL_START: Vec2 = Vec2::new(0.0, -16.0);
+const GOAL: (f32, f32) = (-66.0, -36.0);
+const BALL_START: Vec2 = Vec2::new(0.0, -52.0);
 /// Радиус «рядом с предметом».
 const NEAR: f32 = 16.0;
 const COUNTDOWN: f32 = 3.0;
@@ -415,7 +418,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, reflection, hud, copy_link, board, wardrobe).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, reflection, hud, pin_signs, copy_link, board, wardrobe).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -474,12 +477,12 @@ pub fn solo(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     sim
 }
 
-fn enter(mut commands: Commands, net: Res<Net>, cfg: Res<Config>) {
+fn enter(mut commands: Commands, art: Res<Art>, net: Res<Net>, cfg: Res<Config>) {
     if net.online {
         // сервер ждёт «все в подвале», чтобы пустить тех, кто пришёл во время ночи
         commands.queue(|w: &mut World| crate::net::report_in_lobby(w));
     }
-    spawn_scene(&mut commands);
+    spawn_scene(&mut commands, &art);
     if cfg.autoplay {
         commands.spawn((StateTimer(0.3), DespawnOnExit(AppState::Lobby)));
     }
@@ -556,87 +559,23 @@ struct Dark;
 struct LampLight;
 
 /// Прямоугольник в мировых координатах (центр).
-fn r(commands: &mut Commands, x: f32, y: f32, w: f32, h: f32, color: Color, z: f32) {
-    commands.spawn((Sprite::from_color(color, Vec2::new(w, h)), Transform::from_xyz(x, y, z), DespawnOnExit(AppState::Lobby)));
-}
-
-fn spawn_scene(commands: &mut Commands) {
-    let concrete = Color::srgb(0.27, 0.24, 0.28);
-    let wall = Color::srgb(0.20, 0.17, 0.22);
-    // пол плиткой: шахматка двух серых
-    r(commands, 0.0, -20.0, 320.0, 140.0, concrete, 0.0);
-    for gx in 0..20 {
-        for gy in 0..9 {
-            if (gx + gy) % 2 == 0 {
-                r(commands, -152.0 + gx as f32 * 16.0, -82.0 + gy as f32 * 16.0, 16.0, 16.0, Color::srgb(0.25, 0.22, 0.26), 0.01);
-            }
-        }
-    }
-    // задняя стена, плинтус, трубы
-    r(commands, 0.0, 69.0, 320.0, 42.0, wall, 0.1);
-    r(commands, 0.0, 48.0, 320.0, 2.0, palette::INK, 0.12);
-    r(commands, 0.0, 82.0, 320.0, 4.0, palette::RUST, 0.2);
-    r(commands, 0.0, 76.0, 320.0, 3.0, palette::STEEL_BLUE, 0.2);
-    for x in [-140.0, -60.0, 30.0, 140.0] {
-        r(commands, x, 79.0, 4.0, 10.0, palette::INK, 0.21);
-    }
-    // ворота из ящиков у боковых стен
+fn spawn_scene(commands: &mut Commands, art: &Art) {
+    let scope = DespawnOnExit(AppState::Lobby);
+    crate::scenery::backdrop(commands, "cellar", scope.clone());
+    // ворота у боковых стен: сетка и ящики-штанги
     for side in [-1.0f32, 1.0] {
-        let x = side * 156.0;
-        r(commands, x, (GOAL.0 + GOAL.1) / 2.0, 8.0, GOAL.1 - GOAL.0, Color::srgb(0.15, 0.13, 0.17), 0.3);
-        for y in [GOAL.0 - 3.0, GOAL.1 + 3.0] {
-            r(commands, x - side * 2.0, y, 12.0, 6.0, palette::RUST, 0.31);
-            r(commands, x - side * 2.0, y - 1.0, 12.0, 1.0, Color::srgb(0.48, 0.23, 0.19), 0.32);
-        }
-        // сетка: точки через одну
-        let mut y = GOAL.0;
-        while y < GOAL.1 {
-            r(commands, x - side * 3.0, y, 1.0, 1.0, palette::CURB, 0.33);
-            y += 3.0;
+        let x = side * 154.0;
+        commands.spawn((Sprite::from_color(palette::INK.with_alpha(0.45), Vec2::new(10.0, GOAL.1 - GOAL.0)), Transform::from_xyz(x, (GOAL.0 + GOAL.1) / 2.0, 0.3), scope.clone()));
+        for y in [GOAL.0 - 4.0, GOAL.1 + 4.0] {
+            commands.spawn((art.prop(Sheet::Street, 11, 14.0), Transform::from_xyz(x - side * 2.0, y, 0.31), scope.clone()));
         }
     }
-    // доска объявлений
-    r(commands, BOARD.x, 66.0, 34.0, 24.0, Color::srgb(0.62, 0.45, 0.30), 0.4);
-    for (dx, dy, c) in [(-8.0, 3.0, palette::CREAM), (6.0, 5.0, palette::LAMP), (-2.0, -5.0, palette::CREAM), (9.0, -4.0, palette::SKY_BLUE)] {
-        r(commands, BOARD.x + dx, 66.0 + dy, 10.0, 8.0, c, 0.41);
-    }
-    // зеркало в рамке
-    r(commands, MIRROR.x, 66.0, 20.0, 30.0, palette::INK, 0.4);
-    r(commands, MIRROR.x, 66.0, 16.0, 26.0, Color::srgb(0.55, 0.72, 0.80), 0.41);
-    r(commands, MIRROR.x - 4.0, 70.0, 2.0, 12.0, Color::srgb(0.80, 0.90, 0.95), 0.42);
-    // холодильник «ЗИЛ»
-    r(commands, FRIDGE.x, 62.0, 22.0, 38.0, palette::INK, 0.4);
-    r(commands, FRIDGE.x, 62.0, 20.0, 36.0, palette::CREAM, 0.41);
-    r(commands, FRIDGE.x, 70.0, 20.0, 1.0, palette::CURB, 0.42);
-    r(commands, FRIDGE.x + 7.0, 64.0, 2.0, 8.0, palette::CURB, 0.42);
-    r(commands, FRIDGE.x - 5.0, 77.0, 6.0, 2.0, palette::RED, 0.42);
-    // лампочка на проводе
-    r(commands, 20.0, 82.0, 1.0, 14.0, palette::INK, 0.4);
-    r(commands, 20.0, 73.0, 5.0, 5.0, palette::LAMP, 0.41);
-    commands.spawn((Sprite::from_color(Color::srgba(1.0, 0.85, 0.4, 0.06), Vec2::new(150.0, 120.0)), Transform::from_xyz(20.0, 10.0, 0.05), LampLight, DespawnOnExit(AppState::Lobby)));
-    // дверь во двор, табличка и коврик-зона
-    r(commands, 119.0, 64.0, 30.0, 32.0, palette::INK, 0.4);
-    r(commands, 119.0, 63.0, 26.0, 30.0, Color::srgb(0.36, 0.25, 0.20), 0.41);
-    r(commands, 128.0, 62.0, 2.0, 3.0, palette::LAMP, 0.42);
-    r(commands, 119.0, 84.0, 18.0, 5.0, palette::BIN_GREEN, 0.42);
-    r(commands, 119.0, 32.0, DOOR_MAX.x - DOOR_MIN.x, DOOR_MAX.y - DOOR_MIN.y, Color::srgb(0.42, 0.30, 0.22), 0.02);
-    r(commands, 119.0, 32.0, DOOR_MAX.x - DOOR_MIN.x - 4.0, DOOR_MAX.y - DOOR_MIN.y - 4.0, Color::srgb(0.50, 0.36, 0.26), 0.03);
-    // выключатель
-    r(commands, SWITCH.x, 62.0, 5.0, 7.0, palette::CREAM, 0.4);
-    r(commands, SWITCH.x, 63.0, 1.0, 3.0, palette::INK, 0.41);
-    // матрас-батут в полоску
     let (mc, ms) = ((MATTRESS_MIN + MATTRESS_MAX) / 2.0, MATTRESS_MAX - MATTRESS_MIN);
-    r(commands, mc.x, mc.y, ms.x + 2.0, ms.y + 2.0, palette::INK, 0.04);
-    r(commands, mc.x, mc.y, ms.x, ms.y, palette::CREAM, 0.05);
-    let mut x = MATTRESS_MIN.x + 2.0;
-    while x < MATTRESS_MAX.x {
-        r(commands, x, mc.y, 3.0, ms.y, palette::STEEL_BLUE, 0.06);
-        x += 7.0;
-    }
-    // разметка поля мелом
-    r(commands, 0.0, -16.0, 1.0, 100.0, Color::srgba(1.0, 1.0, 1.0, 0.15), 0.07);
+    commands.spawn((art.prop(Sheet::Teams, 11, ms.x * 1.2), Transform::from_xyz(mc.x, mc.y, 0.05), scope.clone()));
+    // тёплое пятно лампы; гаснет вместе со светом
+    commands.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(1.0, 0.75, 0.35, 0.1), custom_size: Some(Vec2::new(220.0, 150.0)), ..default() }, Transform::from_xyz(-72.0, 20.0, 0.06), LampLight, scope.clone()));
     // темнота при выключенном свете
-    commands.spawn((Sprite::from_color(Color::srgba(0.02, 0.01, 0.05, 0.86), Vec2::new(340.0, 200.0)), Transform::from_xyz(0.0, 0.0, 30.0), Visibility::Hidden, Dark, DespawnOnExit(AppState::Lobby)));
+    commands.spawn((Sprite::from_color(Color::srgba(0.02, 0.01, 0.05, 0.86), Vec2::new(340.0, 200.0)), Transform::from_xyz(0.0, 0.0, 30.0), Visibility::Hidden, Dark, scope));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -647,7 +586,6 @@ fn visuals(
     net: Res<Net>,
     mut fx: ResMut<LobbyFx>,
     mut rng: ResMut<FxRng>,
-    images: Res<LobbyArt>,
     mut avatars: Query<(Entity, &Avatar, &mut Transform, &mut Critter), Without<Glow>>,
     mut glows: Query<(Entity, &Glow, &mut Transform, &mut Visibility), (Without<Avatar>, Without<BallSprite>)>,
     mut ball: Query<&mut Transform, (With<BallSprite>, Without<Avatar>, Without<Glow>)>,
@@ -681,7 +619,7 @@ fn visuals(
         if p.slot == net.slot {
             commands.entity(e).insert(YouMarker);
         }
-        commands.spawn((Glow(p.slot), Sprite { image: art.ring.clone(), color: col, ..default() }, Transform::from_xyz(p.pos.x, p.pos.y, 31.0), Visibility::Hidden, scope.clone()));
+        commands.spawn((Glow(p.slot), Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(p.pos.x, p.pos.y, 31.0), Visibility::Hidden, scope.clone()));
     }
     for (_, a, mut tf, mut c) in &mut avatars {
         let Some(p) = sim.player(a.slot) else { continue };
@@ -708,9 +646,9 @@ fn visuals(
         *vis = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
     }
     if ball.is_empty() {
-        commands.spawn((BallSprite, Sprite { image: images.ball.clone(), ..default() }, Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone())).with_child((
-            Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), custom_size: Some(Vec2::new(12.0, 3.0)), ..default() },
-            Transform::from_xyz(0.0, -6.0, -0.2),
+        commands.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone())).with_child((
+            Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.55), custom_size: Some(Vec2::new(10.0, 3.0)), ..default() },
+            Transform::from_xyz(0.0, -5.0, -0.2),
         ));
     }
     for mut tf in &mut ball {
@@ -777,39 +715,14 @@ fn reflection(mut commands: Commands, art: Res<Art>, sim: Res<LobbySim>, net: Re
     let Some((c, h, left)) = want else { return };
     let (c, h) = (c as usize, h as usize);
     let tint = Color::srgba(1.0, 1.0, 1.0, 0.6);
-    // ноги у низа стекла, между стеклом и бликом
-    commands.spawn((Reflection((c as u8, h as u8, left)), Transform::from_xyz(MIRROR.x, 55.0, 0.415), Visibility::default(), DespawnOnExit(AppState::Lobby))).with_children(|p| {
-        p.spawn((Sprite { image: art.chars[c].clone(), color: tint, flip_x: left, ..default() }, Transform::from_xyz(0.0, 8.0, 0.0)));
-        if let Some(img) = &art.hats[h] {
-            p.spawn((Sprite { image: img.clone(), color: tint, flip_x: left, ..default() }, Transform::from_translation(hat_offset(c, h, left).extend(0.001))));
+    // ноги у низа стекла (зеркало на карте подвала)
+    commands.spawn((Reflection((c as u8, h as u8, left)), Transform::from_xyz(MIRROR.x, 26.0, 0.415).with_scale(Vec3::splat(0.85)), Visibility::default(), DespawnOnExit(AppState::Lobby))).with_children(|p| {
+        p.spawn((Sprite { color: tint, flip_x: left, ..art.chushpan(c, crate::art::frame::IDLE) }, crate::art::FOOT, Transform::default()));
+        if h > 0 {
+            let (at, rot, w, anchor) = crate::art::hat_pose(c, h, crate::art::frame::IDLE, left);
+            p.spawn((Sprite { color: tint, flip_x: left, ..art.prop(Sheet::Wardrobe, h - 1, w) }, anchor, Transform::from_translation(at.extend(0.001)).with_rotation(Quat::from_rotation_z(rot))));
         }
     });
-}
-
-#[derive(Resource, Clone)]
-pub struct LobbyArt {
-    ball: Handle<Image>,
-}
-
-pub fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    // футбольный: заплатки по краю и пятиугольник в середине, иначе с пяти шагов это просто точка
-    #[rustfmt::skip]
-    let grid = [
-        "...kkkkkk...",
-        "..kwwkkwwk..",
-        ".kwwwkkwwwk.",
-        "kkwwwwwwwwkk",
-        "kkkwwkkwwkkk",
-        "kwwwkkkkwwwk",
-        "kwwwkkkkwwwk",
-        "kwwwwkkwwwgk",
-        "kkkwwwwwwkkk",
-        ".kkwwwwwgkk.",
-        "..kkwkkgkk..",
-        "....kkkk....",
-    ];
-    let ball = crate::art::make(&mut images, &grid, &[('k', crate::art::K), ('w', [0xf0, 0xec, 0xe6]), ('g', [0xb8, 0xb2, 0xb6])]);
-    commands.insert_resource(LobbyArt { ball });
 }
 
 // ================================================================= надписи
@@ -836,7 +749,23 @@ struct HintText;
 #[require(bevy::ui::RelativeCursorPosition)]
 struct CopyLink(String);
 
-fn spawn_hud(commands: &mut Commands, net: &Net) {
+/// Вывеска над предметом подвала: мировая точка, куда её прибить.
+#[derive(Component, Clone)]
+struct Pin(Vec2);
+
+/// Вывески «зеркало», «доска», «во двор» — как бумажки на стене, над своими предметами.
+fn pin_signs(cams: Query<(&Camera, &GlobalTransform)>, ui_scale: Res<UiScale>, mut pins: Query<(&Pin, &mut Node)>) {
+    let Ok((cam, cgt)) = cams.single() else { return };
+    let k = ui_scale.0.max(0.01);
+    for (pin, mut node) in &mut pins {
+        if let Ok(v) = cam.world_to_viewport(cgt, pin.0.extend(0.0)) {
+            node.left = Val::Px(v.x / k);
+            node.top = Val::Px(v.y / k);
+        }
+    }
+}
+
+fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
         position_type: PositionType::Absolute,
@@ -849,7 +778,7 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         ..default()
     };
     commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone(), HudHead)).with_children(|p| {
-        p.spawn(hud_text("ПОДВАЛ", 32.0, HUD_TEXT));
+        p.spawn(hud_title("Подвал", 48.0, HUD_TEXT));
         if net.online {
             match crate::net::ws::invite_link(&net.code) {
                 Some(link) => {
@@ -864,7 +793,7 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
             p.spawn(hud_text("один, с ботами", SMALL, HUD_DIM));
         }
     });
-    commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_text("", 32.0, HUD_TEXT), HudScore));
+    commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_title("", 36.0, HUD_TEXT), HudScore));
     commands.spawn((abs(None, Some(16.0), Some(12.0), None), scope.clone())).with_child((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Right), HudPlayers));
     commands
         .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, None, Some(14.0)) }, scope.clone()))
@@ -872,6 +801,34 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
             p.spawn((hud_text("", SMALL, HUD_ACCENT), HudToast));
             p.spawn((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
         });
+    // вывески на предметах и клавиши слева снизу
+    for (at, label, icon) in [(Vec2::new(MIRROR.x, 52.0), "Зеркало", None), (Vec2::new(BOARD.x, 24.0), "Доска", None), (Vec2::new(119.0, 24.0), "Во двор", Some(Icon::Next))] {
+        commands
+            .spawn((
+                Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..hbox(6.0) },
+                UiTransform { translation: Val2::percent(-50.0, -50.0), rotation: Rot2::degrees(-3.0), ..default() },
+                BackgroundColor(T_GOLD),
+                Outline::new(Val::Px(2.0), Val::ZERO, T_INK),
+                BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO),
+                Pin(at),
+                scope.clone(),
+            ))
+            .with_children(|p| {
+                p.spawn(big(label, 15.0, T_INK));
+                if let Some(i) = icon {
+                    p.spawn(ico(i, 15.0, T_INK));
+                }
+            });
+    }
+    commands.spawn((abs(Some(16.0), None, None, Some(14.0)), scope.clone())).with_children(|p| {
+        p.spawn(hbox(6.0)).with_children(|p| {
+            keycap(p, settings.ctl(crate::settings::Ctl::Move));
+            p.spawn(hud_text("бегать", SMALL, HUD_TEXT));
+            p.spawn(gap(8.0));
+            keycap(p, settings.name(Bind::Action));
+            p.spawn(hud_text("толкнуть", SMALL, HUD_TEXT));
+        });
+    });
     // под ногами на тёмной плашке: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
     commands.spawn((
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)), ..hbox(6.0) },
@@ -926,7 +883,7 @@ fn hud(
     ui_scale: Res<UiScale>,
 ) {
     if heads.is_empty() {
-        spawn_hud(&mut commands, &net);
+        spawn_hud(&mut commands, &net, &settings);
     }
     toast.1 -= time.delta_secs();
     let me = sim.player(net.slot);
@@ -951,7 +908,7 @@ fn hud(
                 // что можно сделать — подсказка над головой
                 String::new()
             } else {
-                format!("{} — бегать · {act} — толкнуть · у двери во двор все вместе — начать ночь", settings.ctl(crate::settings::Ctl::Move))
+                String::new()
             }
         }
     };
@@ -1017,6 +974,7 @@ fn hud(
         if !tags.iter().any(|(_, t, _, _)| t.0 == p.slot) {
             commands.spawn((
                 Node { position_type: PositionType::Absolute, ..default() },
+                UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
                 hud_text(p.name.clone(), SMALL, HUD_TEXT),
                 NameTag(p.slot),
                 DespawnOnExit(AppState::Lobby),
@@ -1030,9 +988,7 @@ fn hud(
         }
         let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
         if let Ok(v) = cam.world_to_viewport(cgt, world) {
-            // ponytail: ширина имени на глаз (буква Unifont — полкегля), центровать точнее незачем
-            let w = p.name.chars().count() as f32 * SMALL / 2.0;
-            node.left = Val::Px(v.x / k - w / 2.0);
+            node.left = Val::Px(v.x / k);
             node.top = Val::Px(v.y / k);
         }
     }
@@ -1382,18 +1338,29 @@ fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, c
 
 /// Чушпан в шапке из картинок интерфейса: спрайт ×`k`, сверху запас `room` пикселей под шапку, ноги внизу.
 #[allow(clippy::too_many_arguments)]
+/// Чушпан в шапке для интерфейса: `k` — масштаб (px на пиксель старой сетки 16×16), `room` — запас сверху под шапку.
 fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize), k: f32, room: i32, left: bool, ring: Option<Color>, extra: impl Bundle) {
-    let top = room as f32;
-    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x * k), top: Val::Px(y * k), width: Val::Px(w * k), height: Val::Px(h * k), ..default() };
-    // кольцо (12×3) по центру ног торчит на 1,5 пикселя ниже
-    let below = if ring.is_some() { 2.0 } else { 0.0 };
-    p.spawn((Node { width: Val::Px(16.0 * k), height: Val::Px((top + 16.0 + below) * k), flex_shrink: 0.0, ..default() }, extra)).with_children(|p| {
+    let side = 16.0 * k * 1.3;
+    let u = side / crate::art::CELL;
+    let top = room as f32 * k * 0.5;
+    let (fx, fy) = (side * 0.5, top + side * 307.0 / 320.0);
+    let below = if ring.is_some() { 3.2 * u } else { 0.0 };
+    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x), top: Val::Px(y), width: Val::Px(w), height: Val::Px(h), ..default() };
+    p.spawn((Node { width: Val::Px(side), height: Val::Px(fy + below), flex_shrink: 0.0, ..default() }, extra)).with_children(|p| {
         if let Some(c) = ring {
-            p.spawn((ImageNode::new(art.ring.clone()).with_color(c), at(2.0, top + 14.5, 12.0, 3.0)));
+            let (w, h) = (18.0 * u, 6.2 * u);
+            p.spawn((ImageNode::new(art.ring_hd.clone()).with_color(c), at(fx - w / 2.0, fy - h / 2.0, w, h)));
         }
-        p.spawn((ImageNode { image: art.chars[ch].clone(), flip_x: left, ..default() }, at(0.0, top, 16.0, 16.0)));
-        if let (Some((a, size)), Some(img)) = (hat_rect(ch, hat, left), &art.hats[hat]) {
-            p.spawn((ImageNode { image: img.clone(), flip_x: left, ..default() }, at(a.x as f32, top + a.y as f32, size.x as f32, size.y as f32)));
+        p.spawn((ImageNode { flip_x: left, ..art.figure(ch, crate::art::frame::IDLE) }, at(0.0, top, side, side)));
+        if hat > 0 {
+            let (o, rot, w, anchor) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, left);
+            let size = w * u;
+            let (ax, ay) = (fx + o.x * u, fy - o.y * u);
+            p.spawn((
+                ImageNode { flip_x: left, ..art.prop_node(Sheet::Wardrobe, hat - 1) },
+                at(ax - (anchor.0.x + 0.5) * size, ay - (0.5 - anchor.0.y) * size, size, size),
+                UiTransform::from_rotation(Rot2::radians(-rot)),
+            ));
         }
     });
 }
@@ -1446,7 +1413,7 @@ mod tests {
         d.join(&joined(1));
         d.join(&joined(2));
         for p in &mut d.players {
-            p.pos = Vec2::new(119.0, 32.0);
+            p.pos = Vec2::new(122.0, -24.0);
         }
         d.leave(2);
         for _ in 0..(COUNTDOWN * 60.0) as usize + 2 {
@@ -1456,7 +1423,7 @@ mod tests {
         assert_eq!(d.host(), Some(1));
         // гол: мяч в левых воротах
         let mut g = LobbySim::new(Night::default());
-        g.ball = Vec2::new(-146.0, -16.0);
+        g.ball = Vec2::new(-146.0, -52.0);
         g.ball_v = Vec2::new(-200.0, 0.0);
         let fx = g.step(|_| Intent::default(), 1.0 / 60.0);
         assert_eq!(g.score, [1, 0]);
@@ -1469,6 +1436,7 @@ mod tests {
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Avatar>();
+    r.comp::<Pin>();
     r.comp::<Glow>();
     r.comp::<NameTag>();
     r.comp::<BallSprite>();
@@ -1495,5 +1463,4 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<LobbyFx>();
     r.res::<BoardUi>();
     r.res::<Toast>();
-    r.res::<LobbyArt>();
 }

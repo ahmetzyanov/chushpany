@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{self, Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -110,9 +110,6 @@ struct Fort {
 struct FortArt {
     digits: Vec<Handle<Image>>,
     plus: Handle<Image>,
-    sausage: Handle<Image>,
-    legs: [Handle<Image>; 2],
-    warn: Handle<Image>,
 }
 
 #[derive(Component, Clone)]
@@ -162,76 +159,7 @@ fn build_art(images: &mut Assets<Image>) -> FortArt {
     ];
     let digits = d.iter().map(|g| art::make(images, g, &[('w', w)])).collect();
     let plus = art::make(images, &["...", ".w.", "www", ".w.", "..."], &[('w', w)]);
-    let sausage = art::make(
-        images,
-        &["..kkkkkkkkkk..", ".krrwrrrrwrrk.", "tkrrrrwrrrrrkt", ".krrrrrrrwrrk.", "..kkkkkkkkkk.."],
-        &[('k', art::K), ('r', [0xc0, 0x5a, 0x5a]), ('w', [0xf2, 0xd0, 0xc0]), ('t', [0xe0, 0xd0, 0xa0])],
-    );
-    let pal: &[(char, [u8; 3])] = &[('k', art::K), ('w', w)];
-    // застрявший: зад с хвостом в форточке, задние лапы болтаются наружу
-    let legs_a = art::make(
-        images,
-        &[
-            "....kk......",
-            ".....kwk....",
-            "......kwk...",
-            ".kkkkkkwkkk.",
-            "kwwwwwwwwwwk",
-            "kwwwwwwwwwwk",
-            "kwwwwkwwwwwk",
-            "kwwwwkwwwwwk",
-            ".kwwwwwwwwk.",
-            "..kwk..kwk..",
-            "..kwk..kwk..",
-            "..kwk..kwk..",
-            ".kwwk..kwwk.",
-            ".kkk....kkk.",
-        ],
-        pal,
-    );
-    let legs_b = art::make(
-        images,
-        &[
-            "...kk.......",
-            "....kwk.....",
-            "......kwk...",
-            ".kkkkkkwkkk.",
-            "kwwwwwwwwwwk",
-            "kwwwwwwwwwwk",
-            "kwwwwkwwwwwk",
-            "kwwwwkwwwwwk",
-            ".kwwwwwwwwk.",
-            "..kwk..kwk..",
-            "..kwk...kwk.",
-            "..kwk....kwk",
-            ".kwwk...kwwk",
-            ".kkk.....kkk",
-        ],
-        pal,
-    );
-    let warn = art::make(images, &["kkk", "kyk", "kyk", "kyk", "kkk", "kyk", "kkk"], &[('k', art::K), ('y', [0xff, 0x6f, 0x59])]);
-    FortArt { digits, plus, sausage, legs: [legs_a, legs_b], warn }
-}
-
-/// Окно хрущёвки: рама, стёкла. (x,y) — левый нижний угол в мировых координатах.
-fn window(commands: &mut Commands, x: f32, y: f32, lit: bool) {
-    let s = DespawnOnExit(G);
-    let r = |commands: &mut Commands, x: f32, y: f32, w: f32, h: f32, c: Color, z: f32| {
-        commands.spawn((Sprite::from_color(c, Vec2::new(w, h)), Transform::from_xyz(x + w / 2.0, y + h / 2.0, z), s.clone()));
-    };
-    let frame = Color::srgb(0.86, 0.84, 0.80);
-    let glass = if lit { LAMP } else { Color::srgb(0.23, 0.25, 0.33) };
-    r(commands, x - 1.0, y - 3.0, 32.0, 3.0, CURB, 1.5); // отлив
-    r(commands, x, y, 30.0, 38.0, frame, 1.5);
-    r(commands, x + 2.0, y + 2.0, 12.0, 22.0, glass, 1.6);
-    r(commands, x + 16.0, y + 2.0, 12.0, 22.0, glass, 1.6);
-    r(commands, x + 2.0, y + 26.0, 12.0, 10.0, glass, 1.6);
-    r(commands, x + 16.0, y + 26.0, 12.0, 10.0, glass, 1.6);
-    if lit {
-        // занавеска
-        r(commands, x + 2.0, y + 2.0, 3.0, 22.0, CORAL, 1.61);
-        r(commands, x + 25.0, y + 2.0, 3.0, 22.0, CORAL, 1.61);
-    }
+    FortArt { digits, plus }
 }
 
 fn setup(
@@ -242,83 +170,22 @@ fn setup(
     fart: Option<Res<FortArt>>,
     mut rng: ResMut<GameRng>,
 ) {
-    let fart = match fart {
-        Some(f) => f.clone(),
-        None => {
-            let f = build_art(&mut images);
-            commands.insert_resource(f.clone());
-            f
-        }
-    };
+    if fart.is_none() {
+        commands.insert_resource(build_art(&mut images));
+    }
     let n = roster.len();
     let need = n.clamp(2, 4);
     let s = DespawnOnExit(G);
 
-    // небо и стена хрущёвки
-    scenery::sky(&mut commands, s.clone(), 320.0, 30.0, &[NIGHT, DUSK, PLUM], 0.0);
-    scenery::stars(&mut commands, s.clone(), 3, 14, 18.0, 0.1);
-    let wall = Color::srgb(0.62, 0.60, 0.66);
-    scenery::rect(&mut commands, s.clone(), 0.0, 14.0, 320.0, 140.0, wall, 1.0);
-    scenery::rect(&mut commands, s.clone(), 0.0, 12.0, 320.0, 3.0, PANEL_DARK, 1.05);
-    // швы панелей
-    let mut x = 0.0;
-    while x < 320.0 {
-        scenery::rect(&mut commands, s.clone(), x, 15.0, 1.0, 138.0, PANEL_DARK, 1.05);
-        x += 64.0;
-    }
-    for &yy in &[46.0, 100.0] {
-        scenery::rect(&mut commands, s.clone(), 0.0, yy, 320.0, 1.0, PANEL_DARK, 1.05);
-    }
-    // пятна сырости дизерингом
-    let mut lcg = scenery::Lcg(19);
-    for _ in 0..6 {
-        let cx = (lcg.next() * 300.0).floor();
-        let cy = 20.0 + (lcg.next() * 110.0).floor();
-        for k in 0..20 {
-            let dx = (k % 5) as f32 * 2.0 + ((k / 5) % 2) as f32;
-            let dy = (k / 5) as f32;
-            scenery::rect(&mut commands, s.clone(), cx + dx, cy + dy, 1.0, 1.0, Color::srgb(0.55, 0.53, 0.6), 1.06);
-        }
-    }
-    // цоколь и асфальт
-    let gy = 90.0 - GROUND; // экранный y земли
-    scenery::rect(&mut commands, s.clone(), 0.0, gy - 10.0, 320.0, 10.0, Color::srgb(0.45, 0.40, 0.42), 1.65);
-    scenery::rect(&mut commands, s.clone(), 0.0, gy - 10.0, 320.0, 1.0, PANEL_DARK, 1.66);
-    scenery::rect(&mut commands, s.clone(), 0.0, gy, 320.0, 180.0 - gy, ASPHALT, 1.3);
-    scenery::rect(&mut commands, s.clone(), 0.0, gy, 320.0, 1.0, CURB, 1.31);
-    for _ in 0..30 {
-        let x = (lcg.next() * 320.0).floor();
-        let y = gy + 3.0 + (lcg.next() * (176.0 - gy)).floor();
-        scenery::rect(&mut commands, s.clone(), x, y, 2.0, 1.0, ASPHALT_DARK, 1.31);
-    }
-
-    // окна: нижний ряд на уровне форточки, верхний ряд над ним
+    // стена хрущёвки — карта; посередине окно с открытой форточкой на нужной высоте (street/6)
+    scenery::backdrop(&mut commands, "fortochka", s.clone());
     let fb = fort_bottom(need);
-    let wy = fb - 26.0; // низ рамы целевого окна
-    for &cx in &[-128.0, -72.0, 44.0, 100.0] {
-        window(&mut commands, cx, wy, lcg.next() < 0.4);
-    }
-    for &cx in &[-128.0, -72.0, -8.0, 44.0, 100.0] {
-        window(&mut commands, cx, wy + 64.0, lcg.next() < 0.4);
-    }
-    // целевое окно с открытой форточкой (левая верхняя створка)
-    window(&mut commands, STACK_X - 8.0, wy, false);
-    let r = |commands: &mut Commands, x: f32, y: f32, w: f32, h: f32, c: Color, z: f32| {
-        commands.spawn((Sprite::from_color(c, Vec2::new(w, h)), Transform::from_xyz(x + w / 2.0, y + h / 2.0, z), DespawnOnExit(G)));
-    };
-    // проём форточки: тёплая кухня внутри
-    r(&mut commands, STACK_X - 7.0, fb - 1.0, 14.0, 12.0, INK, 1.69);
-    r(&mut commands, STACK_X - 6.0, fb, 12.0, 10.0, LAMP, 1.7);
-    r(&mut commands, STACK_X - 6.0, fb, 12.0, 2.0, AMBER, 1.71);
-    // открытая створка торчит наружу (видна ребром)
-    r(&mut commands, STACK_X - 12.0, fb - 1.0, 5.0, 13.0, INK, 1.72);
-    r(&mut commands, STACK_X - 11.0, fb, 3.0, 11.0, Color::srgb(0.86, 0.84, 0.80), 1.73);
-    r(&mut commands, STACK_X - 10.0, fb + 1.0, 1.0, 9.0, SKY_BLUE, 1.74);
+    commands.spawn((art.prop(Sheet::Street, 6, 52.0), Transform::from_xyz(STACK_X, fb + 12.0, 1.7), s.clone()));
     // колбаса в окне
-    commands.spawn((WindowSausage, Sprite { image: fart.sausage.clone(), ..default() }, Transform::from_xyz(STACK_X, fb + 4.5, 1.8), s.clone()));
+    commands.spawn((WindowSausage, Sprite { flip_x: true, ..art.prop(Sheet::Street, 7, 14.0) }, Transform::from_xyz(STACK_X + 1.0, fb + 6.0, 1.8).with_rotation(Quat::from_rotation_z(1.2)), s.clone()));
     // колбаса в лапах / на земле
-    commands.spawn((SausageSprite, Sprite { image: fart.sausage.clone(), ..default() }, Transform::from_xyz(0.0, 0.0, 14.0), Visibility::Hidden, s.clone()));
-    commands.spawn((Warn, Sprite { image: fart.warn.clone(), ..default() }, Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, s.clone()));
+    commands.spawn((SausageSprite, art.prop(Sheet::Street, 7, 14.0), Transform::from_xyz(0.0, 0.0, 14.0), Visibility::Hidden, s.clone()));
+    commands.spawn((Warn, art.prop(Sheet::Signals, 11, 13.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, s.clone()));
 
     // звери
     let mut ps = Vec::new();
@@ -328,7 +195,7 @@ fn setup(
         let x = home.clamp(-150.0, 150.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, GROUND));
         commands.entity(e).remove::<YSort>().insert((Beast(i), s.clone()));
-        commands.spawn((Legs(i), Sprite { image: fart.legs[0].clone(), color: roster.players[i].color, ..default() }, Transform::from_xyz(STACK_X, fb + 6.0, 1.9), Visibility::Hidden, s.clone()));
+        commands.spawn((Legs(i), art.prop(Sheet::Rigging, 8, 24.0), Transform::from_xyz(STACK_X, fb + 6.0, 1.9), Visibility::Hidden, s.clone()));
         ps.push(Pl {
             st: PS::Ground,
             pos: Vec2::new(x, GROUND),
@@ -883,7 +750,7 @@ fn logic(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn visuals(
     st: Option<Res<Fort>>,
-    fart: Option<Res<FortArt>>,
+    art: Res<Art>,
     roster: Res<Roster>,
     time: Res<Time>,
     mut beasts: Query<(&Beast, &mut Transform, &mut Critter), (Without<SausageSprite>, Without<Legs>, Without<Warn>)>,
@@ -893,7 +760,7 @@ fn visuals(
     mut warn: Query<(&mut Transform, &mut Visibility), (With<Warn>, Without<Beast>, Without<SausageSprite>, Without<Legs>, Without<WindowSausage>)>,
     mut prompt: Query<&mut Text, With<Prompt>>,
 ) {
-    let (Some(st), Some(fart)) = (st, fart) else { return };
+    let Some(st) = st else { return };
     let now = time.elapsed_secs();
     let ending = st.end_at.is_some();
     let worst = st.places.iter().copied().max().unwrap_or(0);
@@ -904,7 +771,7 @@ fn visuals(
             PS::Stack | PS::Jump { .. } => 10.0 + level.unwrap_or(0) as f32 * 0.3,
             _ => 12.0 + b.0 as f32 * 0.01,
         };
-        tf.translation = Vec3::new(p.pos.x.round(), p.pos.y.round(), z);
+        tf.translation = Vec3::new(p.pos.x, p.pos.y, z);
         tf.rotation = if p.st == PS::Stack { Quat::from_rotation_z(-st.sway * 0.12) } else { Quat::IDENTITY };
         c.carry_prop = false;
         c.facing_left = p.facing_left;
@@ -947,12 +814,12 @@ fn visuals(
     }
     if let Ok((mut tf, mut vis)) = sausage.single_mut() {
         if let Some((dp, _)) = st.dropped {
-            tf.translation = Vec3::new(dp.x.round(), dp.y.round(), 14.0);
+            tf.translation = Vec3::new(dp.x, dp.y, 14.0);
             tf.rotation = Quat::IDENTITY;
             *vis = Visibility::Inherited;
         } else if let (Phase::Grab, Some(top)) = (st.phase, st.top) {
             let pp = st.ps.get(top).map(|p| p.pos).unwrap_or_default();
-            tf.translation = Vec3::new(pp.x.round(), (pp.y + 19.0).round(), 14.0);
+            tf.translation = Vec3::new(pp.x, pp.y + 19.0, 14.0);
             tf.rotation = Quat::from_rotation_z(-st.sway * 0.12);
             *vis = Visibility::Inherited;
         } else {
@@ -966,9 +833,8 @@ fn visuals(
         *vis = if stuck { Visibility::Inherited } else { Visibility::Hidden };
         if stuck {
             let f = ((now * 7.0) as i32 % 2) as usize;
-            sp.image = fart.legs[f].clone();
-            sp.color = roster.players.get(l.0).map(|p| p.color).unwrap_or(Color::WHITE);
-            tf.translation = Vec3::new(STACK_X, fb + 4.0, 1.9);
+            art.set_prop(&mut sp, Sheet::Rigging, 8 + f);
+            tf.translation = Vec3::new(STACK_X, fb + 2.0, 1.9);
         }
     }
     // предупреждение о падении
@@ -978,7 +844,7 @@ fn visuals(
         if let (true, Some(tp)) = (danger, top) {
             let blink = (now * 10.0) as i32 % 2 == 0;
             *vis = if blink { Visibility::Inherited } else { Visibility::Hidden };
-            tf.translation = Vec3::new((tp.x + 10.0).round(), (tp.y + 22.0).round(), 40.0);
+            tf.translation = Vec3::new(tp.x + 10.0, tp.y + 22.0, 40.0);
         } else {
             *vis = Visibility::Hidden;
         }

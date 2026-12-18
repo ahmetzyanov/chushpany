@@ -55,10 +55,10 @@ pub fn after_tick(world: &mut World) {
 /// Сколько точек экрана в пикселе игры (как `flow::pixel_perfect`); без окна — 4, как у снимков.
 pub fn screen_k(world: &mut World) -> f32 {
     let mut q = world.query_filtered::<&Window, With<PrimaryWindow>>();
-    q.iter(world).next().map_or(4.0, |w| (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).floor().max(1.0))
+    q.iter(world).next().map_or(4.0, |w| (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).max(0.25))
 }
 
-/// До точки экрана: масштаб целый, поэтому спрайт на сетке экрана остаётся чётким.
+/// До точки экрана: спрайт не дрожит на полпикселя между кадрами.
 pub fn snap(v: Vec2, k: f32) -> Vec2 {
     (v * k).round() / k
 }

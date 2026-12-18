@@ -142,15 +142,6 @@ impl ShopItem {
     pub fn targeted(self) -> bool {
         !matches!(self, ShopItem::Energy)
     }
-    /// Картинка товара и её размер в интерфейсе (спрайты ×4).
-    fn icon(self, art: &Art) -> (Handle<Image>, f32, f32) {
-        match self {
-            ShopItem::Banana => (art.banana.clone(), 24.0, 20.0),
-            ShopItem::Bucket => (art.bucket.clone(), 40.0, 20.0),
-            ShopItem::Energy => (art.can.clone(), 16.0, 20.0),
-            ShopItem::Steal => (art.cap.clone(), 20.0, 20.0),
-        }
-    }
 }
 
 /// Итог одного испытания (серии раундов).
@@ -403,6 +394,8 @@ struct IntroReady(bool);
 #[derive(Component, Clone)]
 struct HudTimer;
 #[derive(Component, Clone)]
+struct CardPoster(usize);
+#[derive(Component, Clone)]
 struct HudBar;
 #[derive(Component, Clone)]
 struct HudRight;
@@ -424,10 +417,14 @@ impl Plugin for FlowPlugin {
             .init_resource::<ShopUi>()
             .init_resource::<Ready>()
             .init_resource::<Sel>()
-            .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art, crate::lobby::setup_art))
+            .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art))
             .add_systems(PreUpdate, (read_input, mouse_ui).chain().after(bevy::ui::UiSystems::Focus))
-            .add_systems(Update, (pixel_perfect, paint_rows.in_set(GameSet::Visual)))
-            .add_systems(Update, boot.run_if(in_state(AppState::Boot)))
+            .add_systems(Update, (pixel_perfect, (crate::ui::dress_brushes, paint_rows).chain().in_set(GameSet::Visual)))
+            .add_systems(First, crate::art::run_loader.run_if(resource_exists::<crate::art::ArtLoader>))
+            // заставка ждёт атласы: без них первый экран моргнул бы пустыми спрайтами
+            .add_systems(OnEnter(AppState::Boot), enter_boot)
+            .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot)))
+            .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>| ld.idle()))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
             .init_resource::<VoteUi>()
@@ -459,11 +456,12 @@ impl Plugin for FlowPlugin {
 }
 
 fn setup_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
+    // спрайтам и интерфейсу сглаживание краёв не нужно, а MSAA×4 — четыре сэмпла на точку экрана
+    commands.spawn((Camera2d, Msaa::Off));
     scenery::spawn_letterbox(&mut commands);
 }
 
-/// Пиксель-перфект: 1 пиксель игры = целое число физических пикселей экрана.
+/// Мир 320×180 вписан в окно целиком (рисованные карты и спрайты сглажены, целый масштаб им не нужен).
 /// Интерфейс свёрстан под окно 1280×720 и масштабируется вместе с окном (важно в браузере).
 fn pixel_perfect(
     windows: Query<&Window, (With<PrimaryWindow>, Changed<Window>)>,
@@ -472,7 +470,7 @@ fn pixel_perfect(
 ) {
     let Ok(w) = windows.single() else { return };
     ui_scale.0 = (w.width() / 1280.0).min(w.height() / 720.0).max(0.25);
-    let k = (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).floor().max(1.0);
+    let k = (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).max(0.25);
     for mut p in &mut cams {
         if let Projection::Orthographic(o) = &mut *p {
             o.scaling_mode = bevy::camera::ScalingMode::WindowSize;
@@ -487,14 +485,47 @@ fn tick_state_timers(time: Res<Time>, mut q: Query<&mut StateTimer>) {
     }
 }
 
-fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(crate::art::build_art(&mut images));
-    // «это ты»-стрелка живёт всю игру
-    let arrow = crate::art::make(&mut images, &["wwwww", ".www.", "..w.."], &[('w', [0xff, 0xd6, 0x6b])]);
-    commands.spawn((YouArrow, Sprite { image: arrow, ..default() }, Transform::from_xyz(0.0, 0.0, 60.0), Visibility::Hidden));
+fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layouts: ResMut<Assets<TextureAtlasLayout>>) {
+    let mut ld = crate::art::ArtLoader::new(&images);
+    let art = crate::art::build_art(&mut images, &mut layouts, &mut ld);
+    for m in SCREEN_MAPS {
+        ld.map(m);
+    }
+    // «это ты»-стрелка живёт всю игру: стрелка с вывесок, остриём вниз
+    let arrow = art.prop(crate::art::Sheet::Signals, 8, 10.0);
+    commands.spawn((YouArrow, arrow, Transform::from_xyz(0.0, 0.0, 60.0).with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)), Visibility::Hidden));
+    commands.insert_resource(art);
+    commands.insert_resource(ld);
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Загрузка: название и полоска, пока в фоне декодируются картинки.
+/// Фон игры (assets/art/maps): у лужи — затопленный двор, у заглушки — крыша.
+fn game_map(g: Game) -> &'static str {
+    match g.info().key {
+        "luzha" => "flood",
+        "none" => "roof",
+        k => k,
+    }
+}
+
+/// Фоны экранов вне мини-игр: грузятся на заставке и не выгружаются.
+const SCREEN_MAPS: [&str; 4] = ["cover", "cellar", "vyshibaly", "roof"];
+
+fn enter_boot(mut commands: Commands) {
+    commands
+        .spawn((root_center(), BackgroundColor(T_NIGHT), DespawnOnExit(AppState::Boot)))
+        .with_children(|p| {
+            p.spawn((big("Чушпаны", 96.0, T_GOLD), shadow(96.0, T_ORANGE)));
+            p.spawn((Node { width: Val::Px(360.0), height: Val::Px(8.0), margin: UiRect::top(Val::Px(18.0)), ..default() }, BackgroundColor(T_TEAL)))
+                .with_child((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_ORANGE), TimerBar));
+        });
+}
+
+fn boot_progress(ld: Res<crate::art::ArtLoader>, mut bars: Query<&mut Node, With<TimerBar>>) {
+    set_bar(&mut bars, ld.done as f32 / ld.total.max(1) as f32);
+}
+
 fn boot(
     mut commands: Commands,
     mut next: ResMut<NextState<AppState>>,
@@ -578,8 +609,7 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo
     ))
     .with_children(|p| {
         p.spawn((text(format!("{}.", place + 1), SMALL, place_color(place)), Node { width: Val::Px(24.0), ..default() }));
-        p.spawn(icon(art.chars[pl.character].clone(), ic, ic));
-        p.spawn(swatch(pl.color));
+        p.spawn((art.face(pl.character), Node { width: Val::Px(ic), height: Val::Px(ic), flex_shrink: 0.0, ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
         p.spawn(text(pl.name.clone(), SMALL, INK));
         if pl.you {
             stamp(p, "ты", INK);
@@ -593,10 +623,10 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo
 }
 
 /// Крышечки: число и значок.
-fn caps_label(p: &mut ChildSpawnerCommands, art: &Art, caps: i32) {
+fn caps_label(p: &mut ChildSpawnerCommands, caps: i32) {
     p.spawn(Node { width: Val::Px(56.0), justify_content: JustifyContent::FlexEnd, ..hbox(6.0) }).with_children(|p| {
         p.spawn(text(caps.to_string(), SMALL, INK));
-        p.spawn(icon(art.cap.clone(), 20.0, 20.0));
+        p.spawn(ico(Icon::Cap, 18.0, T_ORANGE));
     });
 }
 
@@ -616,8 +646,14 @@ fn trial_stamps(p: &mut ChildSpawnerCommands, mstate: &MatchState, pips: bool) {
         stamp(p, format!("{} / {}", mstate.round + 1, mstate.total), INK_SOFT);
     }
     if pips && mstate.repeats > 1 {
-        let s: String = (0..mstate.repeats).map(|k| if k <= mstate.sub { '●' } else { '○' }).collect();
-        p.spawn(text(s, 16.0, INK));
+        for k in 0..mstate.repeats {
+            let on = k <= mstate.sub;
+            p.spawn((
+                Node { width: Val::Px(10.0), height: Val::Px(10.0), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() },
+                BackgroundColor(if on { T_ORANGE } else { Color::NONE }),
+                BorderColor::all(INK),
+            ));
+        }
     }
 }
 
@@ -649,8 +685,8 @@ struct ReadyFace(usize);
 #[derive(Component, Clone)]
 struct ReadyOver(usize);
 
-fn check_icon(art: &Art, i: usize) -> impl Bundle {
-    (ImageNode { color: INK_GREEN, ..ImageNode::new(art.check.clone()) }, Node { width: Val::Px(14.0), height: Val::Px(12.0), display: Display::None, flex_shrink: 0.0, ..default() }, ReadyTick(i))
+fn check_icon(i: usize) -> impl Bundle {
+    (Ico(Icon::Check, INK_GREEN), Node { width: Val::Px(16.0), height: Val::Px(16.0), display: Display::None, flex_shrink: 0.0, ..default() }, ReadyTick(i))
 }
 
 /// Люди, которых ждут: ботов не ждут, в одиночной игре ждать некого — пусто.
@@ -670,10 +706,10 @@ fn ready_strip(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster) {
             let pl = &roster.players[i];
             p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|p| {
                 p.spawn(Node { height: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|p| {
-                    p.spawn(check_icon(art, i));
+                    p.spawn(check_icon(i));
                     p.spawn((text("…", SMALL, INK_SOFT), ReadyDots(i)));
                 });
-                p.spawn((ImageNode::new(art.chars[pl.character].clone()), Node { width: Val::Px(32.0), height: Val::Px(32.0), ..default() }, ReadyFace(i)));
+                p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color), ReadyFace(i)));
                 p.spawn(text(pl.name.clone(), SMALL, if pl.you { INK } else { INK_SOFT }));
             });
         }
@@ -684,7 +720,7 @@ fn ready_strip(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster) {
 fn ready_over(commands: &mut Commands, art: &Art, critter: Entity, i: usize) {
     commands.entity(critter).with_child((
         ReadyOver(i),
-        Sprite { image: art.check.clone(), color: Color::srgb_u8(0x8f, 0xd0, 0x7a), ..default() },
+        Sprite { image: art.icons.clone(), texture_atlas: Some(TextureAtlas { layout: art.icons_grid.clone(), index: Icon::Check as usize }), color: T_MINT, custom_size: Some(Vec2::splat(12.0)), ..default() },
         Transform::from_xyz(0.0, 26.0, 0.6),
         Visibility::Hidden,
     ));
@@ -722,42 +758,25 @@ const MENU_ITEMS: &[&str] = if WEB { &["Одиночная игра", "Игра 
 #[derive(Component, Clone)]
 struct MenuToast;
 
-fn enter_menu(mut commands: Commands, art: Res<Art>, mut rng: ResMut<FxRng>, mut sel: ResMut<Sel>, net: Res<Net>) {
+fn enter_menu(mut commands: Commands, art: Res<Art>, mut sel: ResMut<Sel>, net: Res<Net>) {
     sel.0 = 0;
     let scope = DespawnOnExit(AppState::Menu);
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // зверьё во дворе
-    let mut picks: Vec<usize> = (0..CHARACTERS.len()).collect();
-    rng.0.shuffle(&mut picks);
-    for (n, &c) in picks.iter().take(6).enumerate() {
-        let x = -130.0 + n as f32 * 52.0 + rng.0.range(-6.0, 6.0);
-        let y = -30.0 - rng.0.range(0.0, 40.0);
-        let hat = rng.0.int(0, HATS.len() as i32) as usize;
-        let e = spawn_critter_look(&mut commands, &art, c, hat, 0, None, Vec2::new(x, y));
-        let anim = [Anim::Idle, Anim::Sleep, Anim::Idle, Anim::Win, Anim::Idle, Anim::Sleep][n];
-        commands.entity(e).insert(scope.clone());
-        commands.entity(e).entry::<Critter>().and_modify(move |mut c| {
-            c.anim = anim;
-            c.facing_left = n % 2 == 1;
-        });
-    }
-    commands.spawn((root_center(), scope)).with_children(|p| {
-        // объявление на подъезде: поверх окон панельки голый заголовок не читается
-        p.spawn(panel(520.0)).with_children(|p| {
-            tape(p);
-            p.spawn(title("ЧУШПАНЫ", 96.0));
-            // «№» нет в подмножестве Unifont
-            p.spawn(text_center("ночные игрища двора дома 14", SMALL, INK_SOFT));
-            p.spawn(rule());
-            for (i, s) in MENU_ITEMS.iter().enumerate() {
-                row_button(p, i, *s, 32.0, Color::NONE);
-            }
-            // почему выкинуло из игры по сети
-            let why = if let crate::net::Phase::Failed(s) = &net.phase { s.clone() } else { String::new() };
-            p.spawn((text_center(why, SMALL, STAMP), MenuToast));
-        });
+    scenery::backdrop(&mut commands, "cover", scope.clone());
+    // слева — вывеска и строки, справа на обложке — енот
+    let col = Node { position_type: PositionType::Absolute, left: Val::Px(64.0), top: Val::Px(70.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() };
+    commands.spawn((col, scope)).with_children(|p| {
+        p.spawn((ImageNode::new(art.wordmark.clone()), Node { width: Val::Px(440.0), height: Val::Px(126.0), ..default() }));
+        p.spawn((big("ночные игрища", 18.0, T_GOLD), Node { margin: UiRect::new(Val::Px(70.0), Val::ZERO, Val::Px(-6.0), Val::Px(22.0)), align_self: AlignSelf::Start, ..default() }));
+        for (i, s) in MENU_ITEMS.iter().enumerate() {
+            dark_row(p, i, Some(MENU_ICONS[i]), *s, 26.0);
+        }
+        // почему выкинуло из игры по сети
+        let why = if let crate::net::Phase::Failed(s) = &net.phase { s.clone() } else { String::new() };
+        p.spawn((hud_text(why, SMALL, HUD_BAD), MenuToast));
     });
 }
+
+const MENU_ICONS: [Icon; 5] = [Icon::Play, Icon::People, Icon::Book, Icon::Gear, Icon::Close];
 
 #[derive(Component, Clone)]
 struct HelpOverlay;
@@ -1052,9 +1071,12 @@ const VOTE_OPTS: usize = 3;
 const BOT_FOLLOW: f32 = 0.75;
 /// Карточки игр внизу экрана, общие для ларька и голосования (пиксели интерфейса 1280×720,
 /// верх от середины экрана — как и мир, иначе чушпаны в высоком окне не дойдут до карточек).
-const CARD_W: f32 = 360.0;
-const CARD_GAP: f32 = 24.0;
-const CARDS_TOP: f32 = 600.0;
+const CARD_W: f32 = 340.0;
+const CARD_GAP: f32 = 36.0;
+/// Карточки голосования (раскладка 1280×720): верх, высота афиши; под ними (мир) встают проголосовавшие.
+const VOTE_CARDS: (f32, f32, f32) = (150.0, 180.0, -44.0);
+/// То же в ларьке: выше полка товаров.
+const SHOP_CARDS: (f32, f32, f32) = (316.0, 110.0, -62.0);
 /// Скорость чушпана, идущего к карточке (пиксели мира в секунду).
 const VOTER_SPEED: f32 = 110.0;
 
@@ -1178,82 +1200,102 @@ fn spin_steps(tied: &[usize], winner: usize) -> (Vec<(usize, f32)>, f32) {
 }
 
 /// Где встаёт `slot`-й проголосовавший над карточкой `k` из `opts` (мир): по пять в ряд, второй ряд позади.
-/// Над, а не под: значок подлянки над головой не должен уходить под карточку.
-fn card_spot(k: usize, opts: usize, slot: usize) -> Vec2 {
+/// Под карточкой: второй ряд ниже первого.
+fn card_spot(k: usize, opts: usize, slot: usize, y0: f32) -> Vec2 {
     let cx = (k as f32 - (opts as f32 - 1.0) / 2.0) * (CARD_W + CARD_GAP) / 4.0;
     let (row, col) = (slot / 5, slot % 5);
-    Vec2::new(cx + (col as f32 - 2.0) * 16.0 + (row % 2) as f32 * 8.0, -58.0 + row as f32 * 14.0)
+    Vec2::new(cx + (col as f32 - 2.0) * 16.0 + (row % 2) as f32 * 8.0, y0 - row as f32 * 14.0)
 }
 
-/// Карточки игр внизу экрана. `row0` — строка меню первой карточки (мышь выбирает и голосует).
-fn spawn_cards(commands: &mut Commands, scope: impl Bundle + Clone, options: &[Game], row0: usize) {
+/// Карточки-афиши игр. `row0` — строка меню первой карточки (мышь выбирает и голосует).
+fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, options: &[Game], row0: usize, top: f32, poster_h: f32) {
     let wrap = Node {
         position_type: PositionType::Absolute,
-        top: Val::Percent(50.0),
-        margin: UiRect::top(Val::Px(CARDS_TOP - 360.0)),
+        top: Val::Px(top),
         width: Val::Percent(100.0),
         justify_content: JustifyContent::Center,
         column_gap: Val::Px(CARD_GAP),
         ..default()
     };
+    // афиша 576×864, на карточке — середина под 336×230
+    let crop_h = 576.0 * poster_h / (CARD_W - 24.0);
+    let crop = Rect::new(0.0, 360.0 - crop_h / 2.0, 576.0, 360.0 + crop_h / 2.0);
     commands.spawn((wrap, scope)).with_children(|p| {
         for (k, g) in options.iter().enumerate() {
             let info = g.info();
             p.spawn((
-                Node { width: Val::Px(CARD_W), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)), border: UiRect::all(Val::Px(4.0)), ..default() },
+                Node { width: Val::Px(CARD_W), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: UiRect::all(Val::Px(12.0)), border: UiRect::all(Val::Px(3.0)), ..default() },
                 BackgroundColor(PAPER),
                 BorderColor::all(INK),
-                BoxShadow::new(INK, Val::Px(4.0), Val::Px(4.0), Val::ZERO, Val::ZERO),
+                BoxShadow::new(T_INK, Val::Px(6.0), Val::Px(6.0), Val::ZERO, Val::ZERO),
                 Card(k),
                 Hot(row0 + k, Act::Ok),
             ))
             .with_children(|p| {
-                p.spawn(hbox(10.0)).with_children(|p| {
-                    p.spawn((text(info.mode.icon(), 32.0, INK_SOFT), CardText(k, true)));
-                    p.spawn((text(info.title, 32.0, INK), CardText(k, false)));
+                let poster = art.posters.get(info.key).cloned().unwrap_or_default();
+                p.spawn((ImageNode { image: poster, rect: Some(crop), ..default() }, Node { width: Val::Percent(100.0), height: Val::Px(poster_h), ..default() }, CardPoster(k)));
+                p.spawn((big(info.title, 26.0, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
+                p.spawn(hbox(6.0)).with_children(|p| {
+                    p.spawn((ico(mode_icon(info.mode), 16.0, INK), CardText(k, true)));
+                    p.spawn((text(info.mode.label(), SMALL, INK_SOFT), CardText(k, true)));
                 });
-                p.spawn((text_center(info.rules, SMALL, INK_SOFT), CardText(k, true)));
                 p.spawn((
-                    Node { position_type: PositionType::Absolute, left: Val::Percent(6.0), right: Val::Percent(6.0), top: Val::Percent(48.0), height: Val::Px(4.0), display: Display::None, ..default() },
+                    Node { position_type: PositionType::Absolute, left: Val::Percent(6.0), right: Val::Percent(6.0), top: Val::Percent(48.0), height: Val::Px(5.0), display: Display::None, ..default() },
                     BackgroundColor(STAMP),
                     CardStrike(k),
                 ));
                 p.spawn((
-                    Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Percent(28.0), justify_content: JustifyContent::Center, display: Display::None, ..default() },
+                    Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Percent(30.0), justify_content: JustifyContent::Center, display: Display::None, ..default() },
                     CardWin(k),
                 ))
                 .with_children(|p| {
-                    p.spawn((Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)), border: UiRect::all(Val::Px(4.0)), ..default() }, BackgroundColor(PAPER), BorderColor::all(STAMP)))
-                        .with_child(text("Играем!", 32.0, STAMP));
+                    p.spawn((Node { padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)), border: UiRect::all(Val::Px(3.0)), ..default() }, BackgroundColor(PAPER), BorderColor::all(STAMP)))
+                        .with_child(big("Играем!", 30.0, STAMP));
                 });
             });
         }
     });
 }
 
+/// Значок режима игры.
+pub fn mode_icon(m: Mode) -> Icon {
+    match m {
+        Mode::Ffa => Icon::Duel,
+        Mode::CoopBetray => Icon::Heart,
+        Mode::Teams => Icon::Teams,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn enter_vote(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
+fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::ArtLoader>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
     let scope = DespawnOnExit(AppState::Vote);
     let n = roster.len();
     let options = vote_options(&mstate.schedule, &mut rng);
     vote_start(&mut ui, options, &roster, if cfg.monkey { 3.0 } else if cfg.autoplay { 0.3 } else { VOTE_T }, &mut rng);
     sel.0 = 0;
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, "vyshibaly", scope.clone());
     for i in 0..n {
-        let home = Vec2::new(-140.0 + 280.0 * (i as f32 + 0.5) / n as f32, -6.0).round();
+        let home = Vec2::new(-140.0 + 280.0 * (i as f32 + 0.5) / n as f32, -72.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, home);
         commands.entity(e).insert((scope.clone(), Voter { i, home, pos: home }));
     }
-    let top = Node { position_type: PositionType::Absolute, top: Val::Percent(50.0), margin: UiRect::top(Val::Px(-340.0)), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() };
+    // заголовок прямо на картинке двора, как в ките: эйбрау золотом, крупный Russo
+    let top = Node { position_type: PositionType::Absolute, top: Val::Px(22.0), width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() };
     commands.spawn((top, scope.clone())).with_children(|p| {
-        p.spawn(panel(560.0)).with_children(|p| {
-            tape(p);
-            p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| trial_stamps(p, &mstate, false));
-            p.spawn(title("Во что играем?", 48.0));
-            timer_bar(p, 360.0);
-        });
+        p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| trial_stamps(p, &mstate, false));
+        p.spawn(hud_title("Во что играем?", 56.0, PAPER));
+        timer_bar(p, 360.0);
     });
-    spawn_cards(&mut commands, scope, &ui.options, 0);
+    spawn_cards(&mut commands, &art, scope, &ui.options, 0, VOTE_CARDS.0, VOTE_CARDS.1);
+    // карты кандидатов грузятся, пока голосуют; прочие сыгранные отпускаем (каждая ~6 МБ видеопамяти)
+    let mut keep: Vec<&str> = SCREEN_MAPS.into_iter().chain(["island"]).collect();
+    for g in &ui.options {
+        keep.push(game_map(*g));
+    }
+    ld.keep_maps(&keep);
+    for g in &ui.options {
+        ld.map(game_map(*g));
+    }
 }
 
 /// Выбор карточки на отдельном экране голосования: ←→ и Enter или клик.
@@ -1358,14 +1400,15 @@ fn vote_logic(
 }
 
 /// Чушпаны идут к карточкам, за которые проголосовали; у победившей — радуются.
-fn walk_voters(time: Res<Time>, ui: Res<VoteUi>, mut q: Query<(&mut Voter, &mut Transform, &mut Critter)>) {
+fn walk_voters(time: Res<Time>, ui: Res<VoteUi>, state: Res<State<AppState>>, mut q: Query<(&mut Voter, &mut Transform, &mut Critter)>) {
     let dt = time.delta_secs();
+    let y0 = if *state.get() == AppState::Shop { SHOP_CARDS.2 } else { VOTE_CARDS.2 };
     let opts = ui.options.len();
     let won = |k: usize| ui.winner == Some(k) && ui.since >= ui.win_at;
     for (mut v, mut tf, mut c) in &mut q {
         let vote = ui.votes.get(v.i).copied().flatten();
         let target = match vote {
-            Some(k) => card_spot(k, opts, ui.order.iter().filter(|&&j| ui.votes[j] == Some(k)).position(|&j| j == v.i).unwrap_or(0)),
+            Some(k) => card_spot(k, opts, ui.order.iter().filter(|&&j| ui.votes[j] == Some(k)).position(|&j| j == v.i).unwrap_or(0), y0),
             None => v.home,
         };
         let d = target - v.pos;
@@ -1379,8 +1422,8 @@ fn walk_voters(time: Res<Time>, ui: Res<VoteUi>, mut q: Query<(&mut Voter, &mut 
             v.pos = target;
             c.anim = if vote.is_some_and(won) { Anim::Win } else { Anim::Idle };
         }
-        tf.translation.x = v.pos.x.round();
-        tf.translation.y = v.pos.y.round();
+        tf.translation.x = v.pos.x;
+        tf.translation.y = v.pos.y;
     }
 }
 
@@ -1395,6 +1438,7 @@ fn paint_cards(
     mut texts: Query<(&CardText, &mut TextColor)>,
     mut strikes: Query<(&CardStrike, &mut Node), Without<CardWin>>,
     mut wins: Query<(&CardWin, &mut Node), Without<CardStrike>>,
+    mut posters: Query<(&CardPoster, &mut ImageNode)>,
 ) {
     let row0 = if *state.get() == AppState::Shop { SHOP_GAMES } else { 0 };
     let picking = ui.winner.is_none() && !ui.sent && roster.me().is_some();
@@ -1405,7 +1449,7 @@ fn paint_cards(
         let normal = (PAPER, INK, INK, INK_SOFT, false, false);
         let out = (PAPER.with_alpha(0.35), INK.with_alpha(0.35), INK_SOFT, INK_SOFT, true, false);
         match ui.winner {
-            None if chosen == Some(k) => (INK, INK, PAPER, PAPER, false, false),
+            None if chosen == Some(k) => (MARKER, T_ORANGE, INK, INK, false, false),
             None => normal,
             Some(w) if ui.since >= ui.win_at => if k == w { (MARKER, INK, INK, INK, false, true) } else { out },
             Some(_) if !ui.tied.contains(&k) => out,
@@ -1428,6 +1472,12 @@ fn paint_cards(
     }
     for (w, mut n) in &mut wins {
         n.display = show(look(w.0).5);
+    }
+    for (c, mut img) in &mut posters {
+        let a = if look(c.0).4 { 0.35 } else { 1.0 };
+        if img.color.alpha() != a {
+            img.color = Color::WHITE.with_alpha(a);
+        }
     }
 }
 
@@ -1494,14 +1544,14 @@ fn enter_intro(
             tape(p);
             p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
                 trial_stamps(p, &mstate, true);
-                stamp(p, info.mode.icon(), mode_color(info.mode));
+                p.spawn(ico(mode_icon(info.mode), 22.0, mode_color(info.mode)));
             });
             p.spawn(title(info.title, 48.0));
             if first {
                 // правило — одна фраза; клавиши — клавишами; беда — значком
                 p.spawn(text_center(info.rules, 16.0, INK));
                 controls_list(p, &info, &settings);
-                p.spawn(text_center(format!("☠ {}", info.fail), SMALL, STAMP));
+                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| ico_text(p, Icon::Skull, info.fail, SMALL, STAMP));
                 p.spawn(gap(4.0));
                 primary_button(p, "Готов!", IntroButton);
                 timer_bar(p, 240.0);
@@ -1518,8 +1568,7 @@ fn enter_intro(
                         let pl = &roster.players[i];
                         p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.0), ..default() }).with_children(|p| {
                             p.spawn(text(format!("+{got}"), SMALL, if got > 0 { INK_GREEN } else { INK_SOFT }));
-                            p.spawn(icon(art.chars[pl.character].clone(), 32.0, 32.0));
-                            p.spawn((Node { width: Val::Px(16.0), height: Val::Px(4.0), ..default() }, BackgroundColor(pl.color)));
+                            p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
                         });
                     }
                 });
@@ -1569,7 +1618,10 @@ fn intro_update(
     set_bar(&mut bars, 0.0);
     let sec = t.0.ceil() as i32;
     if let Ok(mut b) = btn.single_mut() {
-        b.0 = format!("{}…", sec.max(1));
+        let s = format!("{}…", sec.max(1));
+        if b.0 != s {
+            b.0 = s;
+        }
     }
     if let Ok(mut b) = num.single_mut() {
         let s = sec.max(1).to_string();
@@ -1622,17 +1674,18 @@ fn prank_icons(
         commands.entity(e).insert(PrankDone);
         let mine: Vec<ShopItem> = want.iter().filter(|&&(b, it, t)| if it.targeted() { t == c.player } else { b == c.player }).map(|x| x.1).filter(|&it| it != ShopItem::Steal).collect();
         for (k, it) in mine.iter().enumerate() {
-            let img = match it {
-                ShopItem::Banana => art.banana.clone(),
-                ShopItem::Bucket => art.bucket.clone(),
-                _ => art.can.clone(),
+            let badge = Sprite {
+                image: art.badges.clone(),
+                texture_atlas: Some(TextureAtlas { layout: art.badges_grid.clone(), index: *it as usize }),
+                custom_size: Some(Vec2::splat(12.0)),
+                ..default()
             };
-            let x = (k as f32 - (mine.len() as f32 - 1.0) / 2.0) * 12.0;
-            let tf = Transform::from_xyz(x.round(), 30.0, 0.5);
+            let x = (k as f32 - (mine.len() as f32 - 1.0) / 2.0) * 13.0;
+            let tf = Transform::from_xyz(x, 30.0, 0.5);
             if shop {
-                commands.entity(e).with_child((PrankIcon, Sprite { image: img, ..default() }, tf, DespawnOnExit(AppState::Shop)));
+                commands.entity(e).with_child((PrankIcon, badge, tf, DespawnOnExit(AppState::Shop)));
             } else {
-                commands.entity(e).with_child((PrankIcon, Sprite { image: img, ..default() }, tf, DespawnOnExit(AppState::Intro)));
+                commands.entity(e).with_child((PrankIcon, badge, tf, DespawnOnExit(AppState::Intro)));
             }
         }
     }
@@ -1662,11 +1715,11 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
     sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.total));
     // слева сверху: название и где мы
     commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone())).with_children(|p| {
-        p.spawn(hud_text(info.title, 32.0, HUD_TEXT));
+        p.spawn(hud_title(info.title, 34.0, HUD_TEXT));
         p.spawn(hbox(8.0)).with_children(|p| {
-            p.spawn(hud_text(sub, SMALL, HUD_TEXT));
+            p.spawn(hud_title(sub, SMALL, HUD_ACCENT));
             if mstate.is_final() {
-                p.spawn(hud_text("×2", SMALL, HUD_BAD));
+                p.spawn(hud_title("×2", SMALL, HUD_BAD));
             }
         });
     });
@@ -1674,8 +1727,8 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
     commands
         .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(6.0), None) }, scope.clone()))
         .with_children(|p| {
-            p.spawn((hud_text("", 48.0, HUD_TEXT), HudTimer));
-            p.spawn((Node { width: Val::Px(160.0), height: Val::Px(10.0), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(INK), BorderColor::all(INK)))
+            p.spawn((hud_title("", 44.0, HUD_TEXT), HudTimer));
+            p.spawn((Node { width: Val::Px(150.0), height: Val::Px(7.0), ..default() }, BackgroundColor(T_INK.with_alpha(0.7))))
                 .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(HUD_ACCENT), HudBar));
         });
     // справа сверху: счёт мини-игры
@@ -1718,13 +1771,17 @@ fn hud_update(
 ) {
     let left = clock.left().ceil() as i32;
     let hurry = left <= 5;
+    // текст меняем, только когда сменилась секунда: иначе раскладка шрифта каждый кадр
     if let Ok((mut t, mut c)) = timer.single_mut() {
-        t.0 = left.to_string();
-        c.0 = if hurry { HUD_BAD } else { HUD_TEXT };
+        let s = format!("{}:{:02}", left / 60, left % 60);
+        if t.0 != s {
+            t.0 = s;
+        }
+        c.set_if_neq(TextColor(if hurry { HUD_BAD } else { HUD_TEXT }));
     }
     if let Ok((mut n, mut bg)) = bar.single_mut() {
         n.width = Val::Percent(100.0 * clock.left() / clock.limit.max(0.001));
-        bg.0 = if hurry { HUD_BAD } else { HUD_ACCENT };
+        bg.set_if_neq(BackgroundColor(if hurry { HUD_BAD } else { HUD_ACCENT }));
     }
     if let Ok(mut t) = right.single_mut() {
         if t.0 != hud.0 {
@@ -1925,10 +1982,11 @@ fn standings(roster: &Roster) -> Vec<usize> {
 fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut ready: ResMut<Ready>) {
     ready.reset(roster.len());
     let scope = DespawnOnExit(AppState::Results);
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
     let Some(sum) = mstate.last.clone() else { return };
+    // итоги — на фоне только что сыгранной игры
+    scenery::backdrop(&mut commands, game_map(sum.game.unwrap_or(Game::None)), scope.clone());
     let n = roster.len();
-    // зверьки в ряд по местам, ниже таблицы
+    // чушпаны в ряд по местам, ниже таблицы
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&i| sum.places[i]);
     let waited = waited(&roster);
@@ -1949,7 +2007,7 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
         "Все справились одинаково, беды не случилось.".to_string()
     } else {
         let names: Vec<String> = sum.losers.iter().map(|&l| roster.players[l].name.clone()).collect();
-        format!("☠ Беда! {} {}", names.join(" и "), info.fail)
+        format!("Беда! {} {}", names.join(" и "), info.fail)
     };
     let series = mstate.sub_places.len() > 1;
     commands
@@ -1988,14 +2046,20 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                             p.spawn((text(pts.to_string(), SMALL, INK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
                         }
                         p.spawn((text(format!("+{g}"), SMALL, if g > 0 { INK_GREEN } else { INK_SOFT }), TextLayout::justify(Justify::Right), Node { width: Val::Px(40.0), ..default() }));
-                        caps_label(p, &art, caps);
+                        caps_label(p, caps);
                         if waited.contains(&i) {
-                            p.spawn(check_icon(&art, i));
+                            p.spawn(check_icon(i));
                         }
                     });
                 }
-                p.spawn(text_center(loser_line, SMALL, STAMP));
-                primary_button(p, if mstate.is_final() { "К пьедесталу ▶" } else { "Дальше ▶" }, ());
+                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
+                    if sum.losers.is_empty() {
+                        p.spawn(text_center(loser_line, SMALL, INK_SOFT));
+                    } else {
+                        ico_text(p, Icon::Skull, loser_line, SMALL, STAMP);
+                    }
+                });
+                primary_button(p, if mstate.is_final() { "К пьедесталу" } else { "Дальше" }, ());
                 timer_bar(p, 240.0);
                 ready_strip(p, &art, &roster);
             });
@@ -2079,6 +2143,7 @@ struct ShopChipText(usize);
 fn enter_shop(
     mut commands: Commands,
     art: Res<Art>,
+    mut ld: ResMut<crate::art::ArtLoader>,
     mut roster: ResMut<Roster>,
     mut pranks: ResMut<PendingPranks>,
     mut rng: ResMut<GameRng>,
@@ -2101,28 +2166,13 @@ fn enter_shop(
     // следующая игра: голосованием; с `--game` она уже в расписании — одна карточка
     let options = if mstate.schedule.len() > mstate.round { vec![mstate.current()] } else { vote_options(&mstate.schedule, &mut rng) };
     vote_start(&mut vote, options, &roster, if cfg.monkey { 6.0 } else if cfg.autoplay { 0.5 } else { SHOP_T }, &mut rng);
-    // ларёк справа сверху, под ним асфальт: туда встают у карточек
-    scenery::sky(&mut commands, scope.clone(), 320.0, 92.0, &[palette::NIGHT, palette::DUSK, palette::PLUM], 0.0);
-    scenery::stars(&mut commands, scope.clone(), 3, 30, 40.0, 0.1);
-    scenery::rect(&mut commands, scope.clone(), 0.0, 92.0, 320.0, 88.0, palette::ASPHALT, 0.2);
-    scenery::rect(&mut commands, scope.clone(), 190.0, 12.0, 110.0, 76.0, palette::BIN_GREEN, 1.0);
-    scenery::rect(&mut commands, scope.clone(), 186.0, 6.0, 118.0, 8.0, palette::RED, 1.1);
-    for i in 0..8 {
-        scenery::rect(&mut commands, scope.clone(), 186.0 + i as f32 * 15.0, 14.0, 7.0, 6.0, palette::CREAM, 1.1);
+    for g in &vote.options {
+        ld.map(game_map(*g));
     }
-    scenery::rect(&mut commands, scope.clone(), 202.0, 26.0, 86.0, 38.0, palette::LAMP, 1.2);
-    scenery::rect(&mut commands, scope.clone(), 204.0, 28.0, 82.0, 34.0, Color::srgb(0.96, 0.8, 0.45), 1.21);
-    for (k, img) in [art.banana.clone(), art.bucket.clone(), art.can.clone(), art.cap.clone()].into_iter().enumerate() {
-        commands.spawn((Sprite { image: img, ..default() }, Transform::from_translation((scenery::screen_to_world(218.0 + k as f32 * 18.0, 50.0)).extend(1.3)), scope.clone()));
-    }
-    scenery::rect(&mut commands, scope.clone(), 190.0, 64.0, 110.0, 4.0, palette::INK, 1.25);
-    // продавец — крыса в окошке
-    let e = spawn_critter_look(&mut commands, &art, 2, 1, 0, None, scenery::screen_to_world(245.0, 64.0));
-    commands.entity(e).insert(scope.clone()).remove::<YSort>();
-    commands.entity(e).entry::<Transform>().and_modify(|mut t| t.translation.z = 1.22);
-    // покупатели толпятся у прилавка, проголосовал — идёт к карточке
+    // ларёк — экран интерфейса на ночном фоне; покупатели стоят внизу, проголосовал — идёт под карточку
+    commands.spawn((Sprite::from_color(T_NIGHT, Vec2::new(320.0, 180.0)), Transform::default(), scope.clone()));
     for i in 0..n {
-        let home = scenery::screen_to_world(200.0 + (i % 5) as f32 * 22.0 + (i / 5) as f32 * 11.0, 98.0 + (i / 5) as f32 * 8.0);
+        let home = Vec2::new(-140.0 + 280.0 * (i as f32 + 0.5) / n as f32, -78.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, home);
         commands.entity(e).insert((scope.clone(), Voter { i, home, pos: home }));
     }
@@ -2155,61 +2205,59 @@ fn enter_shop(
     commands
         .spawn((Node { position_type: PositionType::Absolute, top: Val::Px(0.0), left: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Px(6.0), ..default() }, BackgroundColor(INK), scope.clone()))
         .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(MARKER), TimerBar));
-    let wrap = Node { position_type: PositionType::Absolute, top: Val::Percent(50.0), left: Val::Px(24.0), margin: UiRect::top(Val::Px(-336.0)), ..default() };
+    let wrap = Node { position_type: PositionType::Absolute, top: Val::Px(22.0), left: Val::Px(60.0), right: Val::Px(60.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() };
     commands.spawn((wrap, scope.clone())).with_children(|p| {
-        p.spawn(panel(680.0)).with_children(|p| {
-            tape(p);
-            p.spawn(hbox(8.0)).with_children(|p| {
-                p.spawn((text("Ларёк «У Сёмы»", 32.0, INK), shadow(32.0, TITLE_SHADOW)));
-                p.spawn(grow());
-                p.spawn((text(me.to_string(), 32.0, INK), ShopCaps));
-                p.spawn(icon(art.cap.clone(), 20.0, 20.0));
-            });
-            // товары: иконка, слово, что делает, цена; клик — купить
-            p.spawn(hbox(8.0)).with_children(|p| {
-                for (k, it) in ShopItem::ALL.iter().enumerate() {
-                    let (img, w, h) = it.icon(&art);
+        p.spawn(hbox(10.0)).with_children(|p| {
+            p.spawn(hud_title("Ларёк", 44.0, PAPER));
+            p.spawn(grow());
+            p.spawn(ico(Icon::Cap, 30.0, T_GOLD));
+            p.spawn((hud_title(me.to_string(), 36.0, PAPER), ShopCaps));
+        });
+        // полка: картинка товара, слово и цена; клик — купить
+        p.spawn(hbox(16.0)).with_children(|p| {
+            for (k, it) in ShopItem::ALL.iter().enumerate() {
+                p.spawn((
+                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.0), padding: UiRect::all(Val::Px(8.0)), border: UiRect::bottom(Val::Px(3.0)), ..default() },
+                    BackgroundColor(T_INK.with_alpha(0.6)),
+                    BorderColor::all(T_ORANGE),
+                    Row(k),
+                    Hot(k, Act::Ok),
+                ))
+                .with_children(|p| {
+                    let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: k };
+                    p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(92.0), height: Val::Px(92.0), ..default() }));
+                    p.spawn(hbox(8.0)).with_children(|p| {
+                        p.spawn((text(it.name(), 16.0, PAPER), RowText(k, false), ShopName(k), OnDark));
+                        p.spawn(ico(Icon::Cap, 16.0, T_GOLD));
+                        p.spawn((text("", 16.0, PAPER), ShopPrice(k), RowText(k, false), OnDark));
+                    });
+                    p.spawn((text_center(it.desc(), SMALL, HUD_DIM), RowText(k, true), OnDark));
                     p.spawn((
-                        Node { width: Val::Px(150.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(3.0), padding: UiRect::all(Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), ..default() },
-                        BackgroundColor(Color::NONE),
-                        BorderColor::all(INK),
-                        Row(k),
-                        Hot(k, Act::Ok),
+                        Node { position_type: PositionType::Absolute, top: Val::Px(6.0), right: Val::Px(6.0), padding: UiRect::axes(Val::Px(6.0), Val::Px(0.0)), border: UiRect::all(Val::Px(2.0)), display: Display::None, ..default() },
+                        BackgroundColor(PAPER),
+                        BorderColor::all(STAMP),
+                        UiTransform::from_rotation(Rot2::degrees(-8.0)),
+                        ShopGot(k),
                     ))
-                    .with_children(|p| {
-                        p.spawn(icon(img, w, h));
-                        p.spawn((text_center(it.name(), 16.0, INK), RowText(k, false), ShopName(k)));
-                        p.spawn((text_center(it.desc(), SMALL, INK_SOFT), RowText(k, true)));
-                        p.spawn(chip(MARKER, INK)).with_children(|p| {
-                            p.spawn((text("", SMALL, INK), ShopPrice(k)));
-                            p.spawn(icon(art.cap.clone(), 20.0, 20.0));
-                        });
-                        p.spawn((
-                            Node { position_type: PositionType::Absolute, top: Val::Px(-10.0), right: Val::Px(-8.0), padding: UiRect::axes(Val::Px(4.0), Val::Px(0.0)), border: UiRect::all(Val::Px(2.0)), display: Display::None, ..default() },
-                            BackgroundColor(PAPER),
-                            BorderColor::all(STAMP),
-                            ShopGot(k),
-                        ))
-                        .with_child(text("твоё", SMALL, STAMP));
-                    });
+                    .with_child(big("твоё", SMALL, STAMP));
+                });
+            }
+        });
+        // кому: мордочки соперников, жмутся мышью или ←→
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(8.0) }).with_children(|p| {
+            for i in 0..n {
+                if Some(i) == human {
+                    continue;
                 }
-            });
-            // кому: фишки соперников, жмутся мышью или ←→
-            p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(6.0) }).with_children(|p| {
-                for i in 0..n {
-                    if Some(i) == human {
-                        continue;
-                    }
-                    let pl = &roster.players[i];
-                    p.spawn((chip(Color::NONE, INK), ShopChip(i), Hot(usize::MAX, Act::Pick(i)))).with_children(|p| {
-                        p.spawn(swatch(pl.color));
-                        p.spawn((text("", SMALL, INK), ShopChipText(i)));
-                    });
-                }
-            });
+                let pl = &roster.players[i];
+                p.spawn((chip(PAPER, INK), ShopChip(i), Hot(usize::MAX, Act::Pick(i)))).with_children(|p| {
+                    p.spawn((art.face(pl.character), Node { width: Val::Px(26.0), height: Val::Px(26.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+                    p.spawn((text("", SMALL, INK), ShopChipText(i)));
+                });
+            }
         });
     });
-    spawn_cards(&mut commands, scope, &vote.options, SHOP_GAMES);
+    spawn_cards(&mut commands, &art, scope, &vote.options, SHOP_GAMES, SHOP_CARDS.0, SHOP_CARDS.1);
 }
 
 fn apply_purchase(roster: &mut Roster, pranks: &mut PendingPranks, buyer: usize, item: ShopItem, target: usize) -> String {
@@ -2341,7 +2389,7 @@ fn shop_update(
         rt.1 = ui.used[h] || caps < ui.price(h, it);
     }
     for (c, mut bg) in &mut chips {
-        bg.0 = if c.0 == ui.target { MARKER } else { Color::NONE };
+        bg.0 = if c.0 == ui.target { MARKER } else { PAPER };
     }
     for (g, mut node) in &mut got {
         node.display = if ui.mine == Some(g.0) { Display::Flex } else { Display::None };
@@ -2367,8 +2415,8 @@ fn shop_update(
 
 /// По сети через минуту все сами возвращаются в подвал.
 const PODIUM_NET_T: f32 = 60.0;
-/// Сдвиг пьедестала вправо (экранные пиксели): слева таблица итогов шириной ~125.
-const PODIUM_DX: f32 = 70.0;
+/// Плиты пьедестала по местам (раскладка 1280×720): центр, верх, высота.
+const PODIUM: [(f32, f32, f32); 3] = [(640.0, 470.0, 140.0), (390.0, 520.0, 110.0), (890.0, 540.0, 100.0)];
 
 #[allow(clippy::too_many_arguments)]
 fn enter_podium(
@@ -2387,33 +2435,25 @@ fn enter_podium(
     sel.0 = 0;
     mstate.matches_played += 1;
     sfx.write(Sfx::Win);
-    // рассвет над гаражами
-    scenery::sky(&mut commands, scope.clone(), 320.0, 120.0, &[palette::DUSK, palette::PLUM, palette::CORAL, palette::PEACH, palette::LAMP], 0.0);
-    scenery::rect(&mut commands, scope.clone(), 140.0 + PODIUM_DX, 100.0, 40.0, 20.0, palette::CREAM, 0.1);
-    scenery::rect(&mut commands, scope.clone(), 0.0, 120.0, 320.0, 60.0, palette::ASPHALT, 0.2);
-    // гаражи: в центре выше всех; сдвинуты вправо, чтобы второе место не пряталось за таблицей
-    let garages = [(100.0, 80.0, 40.0, palette::STEEL_BLUE), (140.0, 60.0, 40.0, palette::RUST), (180.0, 90.0, 40.0, palette::BIN_GREEN)];
-    for (x, top, w, col) in garages {
-        let x = x + PODIUM_DX;
-        scenery::rect(&mut commands, scope.clone(), x, top, w, 140.0 - top, Color::srgb(0.48, 0.42, 0.40), 1.0);
-        scenery::rect(&mut commands, scope.clone(), x + 4.0, top + 10.0, w - 8.0, 130.0 - top, col, 1.01);
-        scenery::rect(&mut commands, scope.clone(), x - 2.0, top - 2.0, w + 4.0, 3.0, Color::srgb(0.29, 0.23, 0.23), 1.02);
-    }
+    // рассвет на крыше; тройка на пьедестале (плиты — интерфейс, чушпаны стоят на них в мире)
+    scenery::backdrop(&mut commands, "roof", scope.clone());
     let order = standings(&roster);
-    let spots = [(160.0, 58.0), (120.0, 78.0), (200.0, 88.0)];
+    let mut rest = 0;
     for (k, &i) in order.iter().enumerate() {
         let (pos, anim) = if k < 3 {
-            (scenery::screen_to_world(spots[k].0 + PODIUM_DX, spots[k].1), Anim::Win)
+            let (cx, top, _) = PODIUM[k];
+            (Vec2::new((cx - 640.0) / 4.0, (360.0 - top) / 4.0), Anim::Win)
         } else {
-            // справа внизу: слева панель итогов
-            (scenery::screen_to_world(300.0 - (k - 3) as f32 * 24.0, 168.0), Anim::Sleep)
+            // остальные спят по краям крыши
+            let (side, j) = (rest % 2, rest / 2);
+            rest += 1;
+            (Vec2::new(if side == 0 { -1.0 } else { 1.0 } * (106.0 + j as f32 * 18.0), -70.0 - (j % 2) as f32 * 6.0), Anim::Sleep)
         };
         let e = spawn_critter(&mut commands, &art, &roster, i, pos);
         commands.entity(e).insert(scope.clone()).remove::<YSort>();
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
         commands.entity(e).entry::<Transform>().and_modify(|mut t| t.translation.z = 10.0);
     }
-    let winner = &roster.players[order[0]];
     let mut table = String::new();
     for (k, &i) in order.iter().enumerate() {
         let p = &roster.players[i];
@@ -2423,35 +2463,67 @@ fn enter_podium(
     if cfg.autoplay {
         println!("MATCH_RESULT {}", table.replace('\n', " | "));
     }
-    commands
-        .spawn((
-            Node { width: Val::Percent(100.0), height: Val::Percent(100.0), position_type: PositionType::Absolute, flex_direction: FlexDirection::Row, padding: UiRect::axes(Val::Px(24.0), Val::Px(22.0)), ..default() },
-            scope.clone(),
-        ))
-        .with_children(|p| {
-            p.spawn(panel(470.0)).with_children(|p| {
-                tape(p);
-                p.spawn(title("РАССВЕТ", 48.0));
-                p.spawn(text_center(if winner.you { "Главный на районе — ты!" } else { "Главный на районе" }, SMALL, INK_SOFT));
-                p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(12.0) }).with_children(|p| {
-                    p.spawn(icon(art.chars[winner.character].clone(), 32.0, 32.0));
-                    p.spawn(title(winner.name.clone(), 32.0));
-                });
-                p.spawn(rule());
-                for (k, &i) in order.iter().enumerate() {
-                    let pl = &roster.players[i];
-                    player_row(p, &art, roster.len(), pl, k, &[], |p| caps_label(p, &art, pl.caps));
-                }
-                p.spawn(gap(4.0));
-                row_button(p, 0, "В подвал ▶", 32.0, INK);
-                row_button(p, 1, if net.online { "Выйти из подвала" } else { "В меню" }, SMALL, Color::NONE);
-                // по сети: кто готов и сколько до подвала
-                if net.online {
-                    timer_bar(p, 240.0);
-                }
-                ready_strip(p, &art, &roster);
-            });
+    let full = || Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() };
+    commands.spawn((Node { top: Val::Px(26.0), row_gap: Val::Px(2.0), ..full() }, scope.clone())).with_children(|p| {
+        p.spawn(hbox(8.0)).with_children(|p| {
+            p.spawn(ico(Icon::Star, 18.0, T_INK));
+            p.spawn(big("Рассвет", 18.0, T_INK));
+            p.spawn(ico(Icon::Star, 18.0, T_INK));
         });
+        p.spawn((big("Король двора", 76.0, T_INK), shadow(76.0, T_ORANGE)));
+    });
+    // плиты пьедестала: место, имя, крышечки; первая — золотая
+    for (k, &i) in order.iter().take(3).enumerate() {
+        let (cx, top, h) = PODIUM[k];
+        let pl = &roster.players[i];
+        let gold = k == 0;
+        let (bg, fg) = if gold { (T_GOLD, T_INK) } else { (T_NIGHT, PAPER) };
+        commands
+            .spawn((
+                Node { position_type: PositionType::Absolute, left: Val::Px(cx - 120.0), top: Val::Px(top), width: Val::Px(240.0), height: Val::Px(h), padding: UiRect::all(Val::Px(14.0)), column_gap: Val::Px(14.0), align_items: AlignItems::Start, ..default() },
+                BackgroundColor(bg),
+                Outline::new(Val::Px(3.0), Val::ZERO, T_INK),
+                BoxShadow::new(T_INK, Val::Px(6.0), Val::Px(6.0), Val::ZERO, Val::ZERO),
+                scope.clone(),
+            ))
+            .with_children(|p| {
+                p.spawn((Text::new((k + 1).to_string()), display(52.0), TextColor(fg)));
+                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|p| {
+                    p.spawn(big(pl.name.clone(), 20.0, fg));
+                    p.spawn(hbox(6.0)).with_children(|p| {
+                        p.spawn(ico(Icon::Cap, 18.0, if gold { T_INK } else { T_GOLD }));
+                        p.spawn(text(pl.caps.to_string(), 16.0, fg));
+                        if pl.you {
+                            p.spawn(chip(T_ORANGE, T_INK)).with_child(big("ты", SMALL, T_INK));
+                        }
+                    });
+                });
+            });
+    }
+    // внизу: остальные места мордочками, кнопки, по сети — кто готов
+    commands.spawn((Node { bottom: Val::Px(14.0), row_gap: Val::Px(8.0), ..full() }, scope.clone())).with_children(|p| {
+        p.spawn(hbox(10.0)).with_children(|p| {
+            for (k, &i) in order.iter().enumerate().skip(3) {
+                let pl = &roster.players[i];
+                p.spawn(chip(if pl.you { T_ORANGE } else { PAPER }, T_INK)).with_children(|p| {
+                    p.spawn(text((k + 1).to_string(), SMALL, T_INK));
+                    p.spawn((art.face(pl.character), Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() }));
+                    p.spawn(ico(Icon::Cap, 14.0, T_INK));
+                    p.spawn(text(pl.caps.to_string(), SMALL, T_INK));
+                });
+            }
+        });
+        p.spawn(Node { width: Val::Percent(100.0), padding: UiRect::horizontal(Val::Px(30.0)), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }).with_children(|p| {
+            dark_row(p, 1, Some(Icon::Back), if net.online { "Выйти из подвала" } else { "В меню" }, 18.0);
+            if net.online {
+                p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|p| {
+                    timer_bar(p, 240.0);
+                    ready_strip(p, &art, &roster);
+                });
+            }
+            dark_row(p, 0, Some(Icon::Next), "Ещё ночь", 26.0);
+        });
+    });
     // по сети через минуту все сами возвращаются в подвал
     commands.spawn((StateTimer(if cfg.autoplay { 1.5 } else if net.online { PODIUM_NET_T } else { 1.0e9 }), scope));
 }
@@ -2601,6 +2673,7 @@ mod tests {
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<IntroButton>();
+    r.comp::<CardPoster>();
     r.comp::<CountNum>();
     r.comp::<TimerBar>();
     r.comp::<ReadyTick>();

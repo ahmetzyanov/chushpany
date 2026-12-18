@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -89,14 +89,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, ball_look.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // линия посередине мелом
-    for y in (-84..-18).step_by(4) {
-        commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 2.0)), Transform::from_xyz(0.0, y as f32, 2.0), scope.clone()));
-    }
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // линия посередине — мелом на карте
     let team = split_teams(n, &mut rng);
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
@@ -110,14 +107,13 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         commands.entity(e).insert((b, scope.clone()));
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = left);
     }
-    let ball = art::make(&mut images, &[".kkk.", "krrwk", "krrrk", "krrrk", ".kkk."], &[('k', art::K), ('r', [0xd8, 0x40, 0x40]), ('w', [0xff, 0xf1, 0xc4])]);
     let balls: &[Vec2] = if n <= 3 { &[Vec2::new(-30.0, -52.0)] } else { &[Vec2::new(-30.0, -52.0), Vec2::new(30.0, -52.0)] };
     for &p in balls {
         commands
             .spawn((BallC { st: Ball::Free, vel: Vec2::ZERO, stuck: 0.0 }, Transform::from_translation(p.extend(9.0)), Visibility::default(), scope.clone()))
             .with_children(|c| {
-                c.spawn((Sprite { image: art.shadow.clone(), color: Color::srgba(1.0, 1.0, 1.0, 0.3), custom_size: Some(Vec2::new(6.0, 2.0)), ..default() }, Transform::from_xyz(0.0, -1.0, -0.1)));
-                c.spawn((BallSprite, Sprite { image: ball.clone(), ..default() }, Transform::from_xyz(0.0, 3.0, 0.1)));
+                c.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.55), custom_size: Some(Vec2::new(7.0, 2.4)), ..default() }, Transform::from_xyz(0.0, -1.0, -0.1)));
+                c.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(0.0, 3.0, 0.1)));
             });
     }
     commands.insert_resource(St { team, out_at: vec![None; n], hits: vec![0; n], catches: vec![0; n], catch: vec![(0.0, 0.0); n], hold: vec![0.0; n], winner: None, end: End::default() });
@@ -322,7 +318,7 @@ fn ball_look(balls: Query<(&BallC, &Children)>, mut q: Query<&mut Transform, Wit
         };
         for c in children.iter() {
             if let Ok(mut tf) = q.get_mut(c) {
-                tf.translation.y = h.round();
+                tf.translation.y = h;
             }
         }
     }

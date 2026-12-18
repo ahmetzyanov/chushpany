@@ -3,9 +3,8 @@
 use bevy::prelude::*;
 
 use super::kit::*;
-use super::shashlyk::Canvas;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -37,8 +36,10 @@ struct St {
     score: Vec<i32>,
     spawn_t: f32,
     end: End,
-    imgs: [Handle<Image>; 3],
 }
+
+/// Размер ячейки норы и её жильца.
+const HOLE: f32 = 25.6;
 
 fn hole_pos(k: usize) -> Vec2 {
     let (c, r) = (k % COLS, k / COLS);
@@ -65,36 +66,22 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, moles.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // огород: земля и борозды
-    commands.spawn((Sprite::from_color(palette::MUD, Vec2::new(312.0, 72.0)), Transform::from_xyz(0.0, -52.0, 1.5), scope.clone()));
-    for r in 0..ROWS {
-        let y = hole_pos(r * COLS).y;
-        commands.spawn((Sprite::from_color(Color::srgb(0.36, 0.29, 0.23), Vec2::new(300.0, 3.0)), Transform::from_xyz(0.0, y - 4.0, 1.6), scope.clone()));
-        for x in (-148..150).step_by(9) {
-            commands.spawn((Sprite::from_color(palette::GRASS, Vec2::new(2.0, 3.0)), Transform::from_xyz(x as f32 + (r * 3) as f32, y + 6.0, 1.7), scope.clone()));
-        }
-    }
-    let mut c = Canvas::new(13, 6);
-    c.ellipse(6, 3, 6, 2, [0x2a, 0x20, 0x1a]);
-    let hole = c.image(&mut images);
-    let mole = art::make(&mut images, &[".kkkk.", "kbbbbk", "kbwbwk", "kbppbk", "kbbbbk"], &[('k', art::K), ('b', [0x5a, 0x48, 0x52]), ('w', [0xff, 0xff, 0xff]), ('p', [0xf5, 0xb3, 0xa6])]);
-    let gold = art::make(&mut images, &[".kkkk.", "kyyyyk", "kywywk", "kyppyk", "kyyyyk"], &[('k', art::K), ('y', [0xff, 0xd6, 0x6b]), ('w', [0xff, 0xff, 0xff]), ('p', [0xf5, 0xb3, 0xa6])]);
-    let hedgehog = art::make(&mut images, &["k.k.k.", "kkkkkk", "kssssk", "kswsbk", "kssspk"], &[('k', art::K), ('s', [0x7a, 0x6a, 0x5a]), ('w', [0xff, 0xff, 0xff]), ('b', [0x1e, 0x1a, 0x22]), ('p', [0xf5, 0xb3, 0xa6])]);
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // норы и кто в них — по раскладке arena.js: ячейка 8% ширины поля
     for k in 0..COLS * ROWS {
         let p = hole_pos(k);
-        commands.spawn((Sprite { image: hole.clone(), ..default() }, Transform::from_translation(p.extend(1.8)), scope.clone()));
-        commands.spawn((Mole(k), Sprite { image: mole.clone(), ..default() }, Transform::from_translation((p + Vec2::new(0.0, 3.0)).extend(1.9)), Visibility::Hidden, scope.clone()));
+        commands.spawn((art.prop(Sheet::Garden, 0, HOLE), Transform::from_translation(p.extend(1.8)), scope.clone()));
+        commands.spawn((Mole(k), art.prop(Sheet::Garden, 2, HOLE), Transform::from_translation(p.extend(1.9)), Visibility::Hidden, scope.clone()));
     }
     for i in 0..n {
         let x = -130.0 + 260.0 * (i as f32 + 0.5) / n as f32;
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, -64.0 + (i % 2) as f32 * 20.0).round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
     }
-    commands.insert_resource(St { holes: vec![Hole::default(); COLS * ROWS], score: vec![0; n], spawn_t: 0.4, end: End::default(), imgs: [mole, gold, hedgehog] });
+    commands.insert_resource(St { holes: vec![Hole::default(); COLS * ROWS], score: vec![0; n], spawn_t: 0.4, end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
 }
@@ -204,7 +191,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 }
 
 /// Кто вылез — виден, первые 0,1 с поднимается из норы.
-fn moles(st: Option<Res<St>>, mut q: Query<(&Mole, &mut Sprite, &mut Transform, &mut Visibility)>) {
+fn moles(st: Option<Res<St>>, art: Res<Art>, mut q: Query<(&Mole, &mut Sprite, &mut Transform, &mut Visibility)>) {
     let Some(st) = st else { return };
     for (m, mut s, mut tf, mut vis) in &mut q {
         let h = st.holes[m.0];
@@ -213,9 +200,10 @@ fn moles(st: Option<Res<St>>, mut q: Query<(&Mole, &mut Sprite, &mut Transform, 
             continue;
         }
         *vis = Visibility::Inherited;
-        s.image = st.imgs[h.kind as usize - 1].clone();
+        let (sheet, cell) = [(Sheet::Garden, 2), (Sheet::Garden, 3), (Sheet::Actors2, 11)][h.kind as usize - 1];
+        art.set_prop(&mut s, sheet, cell);
         let rise = (h.age / 0.1).min(1.0).min(h.left / 0.1);
-        tf.translation.y = (hole_pos(m.0).y - 3.0 + 6.0 * rise).round();
+        tf.translation.y = hole_pos(m.0).y - 3.0 + 9.0 * rise;
     }
 }
 

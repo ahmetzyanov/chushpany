@@ -3,12 +3,12 @@
 use bevy::prelude::*;
 
 use super::kit::*;
-use super::shashlyk::Canvas;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
+use crate::palette;
 use crate::scenery;
 
 const G: Game = Game::Kucha;
@@ -55,35 +55,25 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, crown.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // куча: кольца песка от тёмного к светлому, крапинки
-    let (w, h) = (PILE.x as i32 * 2 + 3, PILE.y as i32 * 2 + 3);
-    let mut c = Canvas::new(w, h);
-    let rings: [(f32, [u8; 3]); 4] = [(1.0, [0xb8, 0x93, 0x5a]), (0.75, [0xcf, 0xa9, 0x6a]), (0.5, [0xe0, 0xbd, 0x7c]), (TOP.x / PILE.x, [0xf0, 0xd2, 0x92])];
-    for (k, col) in rings {
-        c.ellipse(w / 2, h / 2, (PILE.x * k) as i32, (PILE.y * k) as i32, col);
-    }
-    let mut r = scenery::Lcg(5);
-    for _ in 0..120 {
-        let a = r.next() * std::f32::consts::TAU;
-        let d = r.next().sqrt() * 0.95;
-        c.set(w / 2 + (a.cos() * d * PILE.x) as i32, h / 2 + (a.sin() * d * PILE.y) as i32, [0x9a, 0x78, 0x48]);
-    }
-    commands.spawn((Sprite { image: c.image(&mut images), ..default() }, Transform::from_translation(CENTER.extend(3.0)), scope.clone()));
-    // совок и ведёрко на макушке
-    let shovel = art::make(&mut images, &["..k", ".k.", "rr.", "rr."], &[('k', art::K), ('r', [0xd8, 0x40, 0x40])]);
-    commands.spawn((Sprite { image: shovel, ..default() }, Transform::from_translation((CENTER + Vec2::new(6.0, 2.0)).extend(3.1)), scope.clone()));
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // куча песка (field/4) и макушка — золотое кольцо; совок воткнут рядом
+    commands.spawn((art.prop(Sheet::Field, 4, PILE.x * 2.2), Transform::from_translation(CENTER.extend(3.0)), scope.clone()));
+    commands.spawn((
+        Sprite { image: art.ring_hd.clone(), color: palette::LAMP.with_alpha(0.8), custom_size: Some(TOP * 2.0), ..default() },
+        Transform::from_translation(CENTER.extend(3.05)),
+        scope.clone(),
+    ));
+    commands.spawn((art.prop(Sheet::Actors2, 3, 14.0), Transform::from_translation((CENTER + Vec2::new(16.0, 6.0)).extend(3.1)), scope.clone()));
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU + 0.3;
         let p = CENTER + Vec2::new(a.cos() * 120.0, a.sin() * 30.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.clamp(MIN, MAX).round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
     }
-    let crown_img = art::make(&mut images, &["y.y.y", "yyyyy", "kkkkk"], &[('k', art::K), ('y', [0xff, 0xd6, 0x6b])]);
-    commands.spawn((Crown, Sprite { image: crown_img, ..default() }, Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
+    commands.spawn((Crown, art.prop(Sheet::Wardrobe, 4, 11.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
     commands.insert_resource(St { score: vec![0.0; n], end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
@@ -156,7 +146,7 @@ fn crown(critters: Query<(&Body, &Transform), Without<Crown>>, mut q: Query<(&mu
     let Ok((mut tf, mut vis)) = q.single_mut() else { return };
     let kings: Vec<Vec2> = critters.iter().map(|(_, t)| pos(t)).filter(|&p| on_top(p)).collect();
     if let [k] = kings[..] {
-        tf.translation = (k + Vec2::new(0.0, 26.0)).round().extend(40.0);
+        tf.translation = (k + Vec2::new(0.0, 26.0)).extend(40.0);
         *vis = Visibility::Inherited;
     } else {
         *vis = Visibility::Hidden;

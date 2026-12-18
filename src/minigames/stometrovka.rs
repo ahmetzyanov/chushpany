@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -74,25 +74,22 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, hurdles.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     let lane = (72.0 / n as f32).min(14.0);
     // ларёк у финиша
-    commands.spawn((Sprite::from_color(palette::BIN_GREEN, Vec2::new(30.0, 30.0)), Transform::from_xyz(144.0, -4.0, 1.5), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::RED, Vec2::new(34.0, 5.0)), Transform::from_xyz(144.0, 12.0, 1.6), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::LAMP, Vec2::new(20.0, 10.0)), Transform::from_xyz(144.0, -2.0, 1.6), scope.clone()));
+    commands.spawn((art.prop(Sheet::Garden, 7, 42.0), Transform::from_xyz(140.0, 8.0, 1.5), scope.clone()));
     // старт и финиш мелом
     for x in [START_X, FINISH_X] {
         commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(2.0, lane * n as f32 + 4.0)), Transform::from_xyz(x, -86.0 + lane * n as f32 / 2.0, 1.6), scope.clone()));
     }
-    let hurdle = art::make(&mut images, &["kkkkk", "kwwwk", "kkkkk", "k...k", "k...k"], &[('k', art::K), ('w', [0xf0, 0xec, 0xe6])]);
     for i in 0..n {
         let y = (-84.0 + lane * (n - 1 - i) as f32).round();
-        commands.spawn((Sprite::from_color(palette::ASPHALT_DARK, Vec2::new(FINISH_X - START_X + 20.0, 1.0)), Transform::from_xyz((START_X + FINISH_X) / 2.0, y - 2.0, 1.55), scope.clone()));
+        commands.spawn((Sprite::from_color(palette::INK.with_alpha(0.45), Vec2::new(FINISH_X - START_X + 20.0, 0.8)), Transform::from_xyz((START_X + FINISH_X) / 2.0, y - 2.0, 1.55), scope.clone()));
         for (k, &d) in HURDLES.iter().enumerate() {
-            commands.spawn((Hurdle { i, k }, Sprite { image: hurdle.clone(), ..default() }, Transform::from_xyz(x_of(d), y + 2.0, 10.0 + (n - i) as f32 * 0.1 - 0.05), scope.clone()));
+            commands.spawn((Hurdle { i, k }, art.prop(Sheet::Garden, 6, 13.4), Transform::from_xyz(x_of(d), y + 2.0, 10.0 + (n - i) as f32 * 0.1 - 0.05), scope.clone()));
         }
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(START_X, y));
         commands
@@ -176,8 +173,8 @@ fn logic(
             sfx.write(if st.finished == 0 { Sfx::Win } else { Sfx::Coin });
             st.finished += 1;
         }
-        tf.translation.x = x_of(r.d).round();
-        tf.translation.y = (r.lane_y + r.h).round();
+        tf.translation.x = x_of(r.d);
+        tf.translation.y = r.lane_y + r.h;
         c.anim = if r.trip > 0.0 { Anim::Fail } else if r.v > 0.5 || r.h > 0.0 { Anim::Run } else { Anim::Idle };
         c.facing_left = false;
     }

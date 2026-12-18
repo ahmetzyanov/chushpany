@@ -8,6 +8,7 @@ use crate::art::{Art, CHARACTERS};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
+use crate::palette;
 use crate::scenery;
 
 const G: Game = Game::Skakalka;
@@ -70,7 +71,7 @@ pub fn plugin(app: &mut App) {
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     // крутят двое со двора, не из игроков
     let used: Vec<usize> = roster.players.iter().map(|p| p.character).collect();
     let mut spare = (0..CHARACTERS.len()).filter(|c| !used.contains(c));
@@ -89,7 +90,9 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = i % 2 == 1);
     }
     for k in 0..SEGMENTS {
-        commands.spawn((RopeBit(k), Sprite::from_color(Color::srgb(0.95, 0.45, 0.4), Vec2::new(5.0, 1.0)), Transform::default(), scope.clone()));
+        commands
+            .spawn((RopeBit(k), Sprite::from_color(Color::srgb(1.0, 0.61, 0.32), Vec2::new(1.0, 1.3)), Transform::default(), scope.clone()))
+            .with_child((Sprite::from_color(palette::INK, Vec2::new(1.0, 2.6)), Transform::from_xyz(0.0, 0.0, -0.01)));
     }
     commands.insert_resource(St { phase: 0.0, jumps: vec![0; n], out_at: vec![None; n], end: End::default() });
     commands.insert_resource(Brains(vec![Brain { turn: -1, err: 0.0 }; n]));
@@ -129,7 +132,7 @@ fn logic(
                 j.vy = 0.0;
             }
         }
-        tf.translation.y = (GROUND + j.h).round();
+        tf.translation.y = GROUND + j.h;
         c.anim = if j.h > 0.0 { Anim::Run } else { Anim::Idle };
     }
     let before = st.phase;
@@ -188,7 +191,12 @@ fn rope(st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform)>) {
         let x = -HANDS.x + u * 2.0 * HANDS.x;
         let sag = (PI * u).sin();
         let y = HANDS.y + SWING * sag * c;
-        tf.translation = Vec3::new(x.round(), y.round(), if s > 0.0 { 15.0 } else { 5.0 });
+        // отрезок по касательной, чуть внахлёст: шнур без ступенек
+        let seg = 2.0 * HANDS.x / SEGMENTS as f32;
+        let slope = SWING * c * PI * (PI * u).cos() / (2.0 * HANDS.x);
+        tf.translation = Vec3::new(x, y, if s > 0.0 { 15.0 } else { 5.0 });
+        tf.rotation = Quat::from_rotation_z(slope.atan());
+        tf.scale.x = seg * (1.0 + slope * slope).sqrt() + 0.8;
     }
 }
 

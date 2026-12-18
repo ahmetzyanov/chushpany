@@ -1,49 +1,77 @@
-//! Интерфейс: шрифт Unifont с кириллицей и общий стиль.
+//! Интерфейс по UI-киту двора (DESIGN.md, docs/design/style.css).
 //!
-//! Стиль «объявления на подъезде»: карточки — кремовая бумага, тушь, полоска скотча,
-//! жёлтый маркер для выбранного и своего, красная печать для беды. Никаких полупрозрачных
-//! плашек. HUD поверх игры — голые надписи с жёсткой тенью, как на аркадных автоматах.
+//! Шрифты: Golos Text — текст и клавиши, Russo One — заголовки, кнопки, таймер (заглавными).
+//! Символов, которых в них нет (☠ ▶ ✓ …), хватает из Unifont — он последний в списке шрифтов.
+//! Цвета — токены кита: тушь, ночь, бумага, оранжевый, золото, мята, красный.
+//! Карточки — бумага с обводкой тушью и жёсткой тенью; выбранная строка — мазок кисти.
 //!
 //! Меню устроены одинаково: строки `Row(i)` подсвечиваются, когда `Sel.0 == i`;
 //! всё, что можно нажать мышью, помечено `Hot(строка, действие)` (см. `flow::mouse_ui`).
 use bevy::prelude::*;
-use bevy::text::FontSize;
+use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::RelativeCursorPosition;
 
-pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/unifont.otf");
+pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
+const DISPLAY_BYTES: &[u8] = include_bytes!("../assets/fonts/RussoOne.ttf");
+const SYMBOL_BYTES: &[u8] = include_bytes!("../assets/fonts/unifont.otf");
+/// Russo One — заголовки и кнопки.
+pub const DISPLAY: Handle<Font> = bevy::asset::uuid_handle!("5d481171-06bc-4a40-92c9-2eab7ed91e3d");
+/// Unifont — запасной для значков, которых нет в основных шрифтах.
+const SYMBOLS: Handle<Font> = bevy::asset::uuid_handle!("a8027e08-395c-4942-b0d7-43460cf2bb39");
 
-/// Подменяем встроенный шрифт на Unifont: в нём есть кириллица и он пиксельный.
+/// Встроенный шрифт — Golos Text; рядом Russo One и запасной Unifont.
 pub fn install_font(mut fonts: ResMut<Assets<Font>>) {
     let _ = fonts.insert(AssetId::default(), Font::from_bytes(FONT_BYTES.to_vec()));
+    let _ = fonts.insert(&DISPLAY, Font::from_bytes(DISPLAY_BYTES.to_vec()));
+    let _ = fonts.insert(&SYMBOLS, Font::from_bytes(SYMBOL_BYTES.to_vec()));
 }
 
 const fn c(r: u8, g: u8, b: u8) -> Color {
     Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+// токены кита
+pub const T_INK: Color = c(0x09, 0x14, 0x16);
+pub const T_NIGHT: Color = c(0x10, 0x25, 0x29);
+pub const T_TEAL: Color = c(0x2d, 0x66, 0x69);
+pub const T_ORANGE: Color = c(0xff, 0x6c, 0x2e);
+pub const T_GOLD: Color = c(0xff, 0xbf, 0x42);
+pub const T_MINT: Color = c(0xa9, 0xde, 0xb7);
+pub const T_RED: Color = c(0xff, 0x81, 0x6b);
 // бумага
-pub const PAPER: Color = c(0xff, 0xf1, 0xc4);
-pub const PAPER_LINE: Color = c(0xe3, 0xcf, 0x9c);
-pub const TAPE: Color = c(0xd8, 0xc8, 0x9a);
-pub const INK: Color = c(0x1e, 0x1a, 0x22);
-pub const INK_SOFT: Color = c(0x75, 0x66, 0x5c);
-pub const MARKER: Color = c(0xff, 0xd6, 0x6b);
-pub const STAMP: Color = c(0xc8, 0x3c, 0x32);
-pub const INK_GREEN: Color = c(0x2f, 0x7a, 0x4a);
-pub const INK_BLUE: Color = c(0x2f, 0x5f, 0x8a);
-pub const KEY: Color = c(0xfb, 0xf7, 0xee);
+pub const PAPER: Color = c(0xff, 0xea, 0xc0);
+pub const PAPER_LINE: Color = c(0xd9, 0xc0, 0x8e);
+pub const TAPE: Color = c(0xe8, 0xd6, 0xa4);
+pub const INK: Color = T_INK;
+pub const INK_SOFT: Color = c(0x5c, 0x55, 0x45);
+pub const MARKER: Color = T_GOLD;
+/// Беда на бумаге (печать, ошибка).
+pub const STAMP: Color = c(0x90, 0x2e, 0x1a);
+pub const INK_GREEN: Color = T_TEAL;
+pub const INK_BLUE: Color = c(0x2a, 0x55, 0x7a);
+pub const KEY: Color = c(0xff, 0xf4, 0xdc);
 // поверх игры
-pub const HUD_TEXT: Color = c(0xff, 0xf1, 0xc4);
-pub const HUD_DIM: Color = c(0xc4, 0xb8, 0xcc);
-pub const HUD_ACCENT: Color = c(0xff, 0xd6, 0x6b);
-pub const HUD_BAD: Color = c(0xff, 0x6f, 0x59);
-pub const TITLE_SHADOW: Color = c(0xff, 0x6f, 0x59);
+pub const HUD_TEXT: Color = PAPER;
+pub const HUD_DIM: Color = c(0xc1, 0xc3, 0xaf);
+pub const HUD_ACCENT: Color = T_GOLD;
+pub const HUD_BAD: Color = T_RED;
+pub const TITLE_SHADOW: Color = T_ORANGE;
 
-/// Мелкий текст: пояснения, подсказки, HUD. Unifont рисован под 16, но 16 в интерфейсе 1280×720 — крупно.
-pub const SMALL: f32 = 12.0;
+/// Мелкий текст: пояснения, подсказки, HUD (в раскладке 1280×720).
+pub const SMALL: f32 = 13.0;
 
+fn stack(h: Handle<Font>) -> FontSource {
+    FontSource::List(vec![FontSource::Handle(h), FontSource::Handle(SYMBOLS)])
+}
+
+/// Golos Text, полужирный: в 1280×720 тонкий текст на тёмном фоне не читается.
 pub fn font(size: f32) -> TextFont {
-    TextFont { font_size: FontSize::Px(size), ..default() }
+    TextFont { font: stack(Handle::default()), font_size: FontSize::Px(size), weight: FontWeight(650), ..default() }
+}
+
+/// Russo One: заголовки, кнопки, таймер.
+pub fn display(size: f32) -> TextFont {
+    TextFont { font: stack(DISPLAY), font_size: FontSize::Px(size), ..default() }
 }
 
 /// Текстовый узел интерфейса.
@@ -56,19 +84,29 @@ pub fn text_center(s: impl Into<String>, size: f32, color: Color) -> impl Bundle
     (Text::new(s), font(size), TextColor(color), TextLayout::justify(Justify::Center))
 }
 
-/// Тень в два пикселя шрифта.
-pub fn shadow(size: f32, color: Color) -> TextShadow {
-    TextShadow { offset: Vec2::splat((size / 16.0).round().max(2.0)), color }
+/// Надпись Russo заглавными.
+pub fn big(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (Text::new(s.into().to_uppercase()), display(size), TextColor(color), TextLayout::justify(Justify::Center))
 }
 
-/// Заголовок на бумаге: тушь с красной тенью, как на афише.
+/// Жёсткая тень, как в ките (2–3 px вниз-вправо).
+pub fn shadow(size: f32, color: Color) -> TextShadow {
+    TextShadow { offset: Vec2::splat((size / 14.0).round().clamp(2.0, 4.0)), color }
+}
+
+/// Заголовок на бумаге: Russo тушью с оранжевой тенью.
 pub fn title(s: impl Into<String>, size: f32) -> impl Bundle {
-    (text_center(s, size, INK), shadow(size, TITLE_SHADOW))
+    (big(s, size, INK), shadow(size, TITLE_SHADOW))
 }
 
 /// Надпись поверх игры: светлая с тёмной тенью, читается на любом фоне.
 pub fn hud_text(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (text(s, size, color), shadow(size.min(32.0), INK))
+}
+
+/// Заголовок поверх игры: Russo с тенью тушью.
+pub fn hud_title(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (Text::new(s.into().to_uppercase()), display(size), TextColor(color), shadow(size, INK))
 }
 
 /// Полноэкранный корень, содержимое по центру.
@@ -99,20 +137,19 @@ pub fn grow() -> Node {
     Node { flex_grow: 1.0, ..default() }
 }
 
-/// Карточка-объявление: бумага, рамка тушью, жёсткая тень. Скотч сверху — `tape`.
-pub fn panel(width: f32) -> (Node, BackgroundColor, BorderColor, BoxShadow) {
+/// Карточка: бумага, обводка тушью и жёсткая тень (`.paper` кита). Скотч сверху — `tape`.
+pub fn panel(width: f32) -> (Node, BackgroundColor, Outline, BoxShadow) {
     (
         Node {
             width: Val::Px(width),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(Val::Px(24.0), Val::Px(20.0)),
+            padding: UiRect::axes(Val::Px(28.0), Val::Px(22.0)),
             row_gap: Val::Px(8.0),
-            border: UiRect::all(Val::Px(4.0)),
             ..default()
         },
         BackgroundColor(PAPER),
-        BorderColor::all(INK),
-        BoxShadow::new(INK, Val::Px(8.0), Val::Px(8.0), Val::ZERO, Val::ZERO),
+        Outline::new(Val::Px(3.0), Val::ZERO, INK),
+        BoxShadow::new(INK, Val::Px(9.0), Val::Px(10.0), Val::ZERO, Val::ZERO),
     )
 }
 
@@ -197,31 +234,133 @@ pub struct RowText(pub usize, pub bool);
 #[derive(Resource, Default)]
 pub struct Sel(pub usize);
 
+/// Мазок кисти под кнопкой или выбранной строкой: картинку (art.brush) ставит `dress_brushes`.
+#[derive(Component)]
+pub struct Brush(pub Color);
+
+/// Мазок строки меню `.0`: виден, когда строка выбрана.
+#[derive(Component)]
+pub struct RowBrush(pub usize);
+
+/// Строка меню на тёмном фоне (без бумаги): невыбранная — светлыми буквами.
+#[derive(Component)]
+pub struct OnDark;
+
+fn brush_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Percent(-4.0),
+        right: Val::Percent(-9.0),
+        top: Val::Percent(-12.0),
+        bottom: Val::Percent(-12.0),
+        ..default()
+    }
+}
+
+/// Значок из полосы icons.png (белые, красятся цветом). Порядок — как в tools/art.cjs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    Star,
+    Cap,
+    Play,
+    Solo,
+    People,
+    Book,
+    Gear,
+    Next,
+    Back,
+    Check,
+    Close,
+    Audio,
+    Mute,
+    Full,
+    Pause,
+    Skull,
+    Duel,
+    Teams,
+    Heart,
+    Clock,
+    Menu,
+}
+
+/// Узел-значок: картинку ставит `dress_brushes` (помощникам интерфейса не нужен `Art`).
+#[derive(Component)]
+pub struct Ico(pub Icon, pub Color);
+
+/// Значок размером `size` px.
+pub fn ico(icon: Icon, size: f32, color: Color) -> impl Bundle {
+    (Ico(icon, color), Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() })
+}
+
+/// Значок и текст рядом: «☠ беда», «⚔ все против всех».
+pub fn ico_text(p: &mut ChildSpawnerCommands, icon: Icon, s: impl Into<String>, size: f32, color: Color) {
+    p.spawn(hbox(size * 0.35)).with_children(|p| {
+        p.spawn(ico(icon, size * 1.15, color));
+        p.spawn(text(s, size, color));
+    });
+}
+
+/// Строке меню — мазок кисти первым ребёнком (рисуется под текстом); кисти — картинку.
+pub fn dress_brushes(
+    mut commands: Commands,
+    art: Option<Res<crate::art::Art>>,
+    rows: Query<(Entity, &Row), Added<Row>>,
+    brushes: Query<(Entity, &Brush), Without<ImageNode>>,
+    icons: Query<(Entity, &Ico), Without<ImageNode>>,
+) {
+    let Some(art) = art else { return };
+    for (e, i) in &icons {
+        let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: i.0 as usize };
+        commands.entity(e).insert(ImageNode::from_atlas_image(art.icons.clone(), atlas).with_color(i.1));
+    }
+    for (e, r) in &rows {
+        let b = commands.spawn((brush_node(), ImageNode::new(art.brush.clone()).with_color(T_ORANGE), RowBrush(r.0), Visibility::Hidden)).id();
+        commands.entity(e).insert_children(0, &[b]);
+    }
+    for (e, b) in &brushes {
+        commands.entity(e).insert(ImageNode::new(art.brush.clone()).with_color(b.0));
+    }
+}
+
 /// Строка-кнопка меню. `border` — рамка, видная и без выбора (у главной кнопки экрана).
 pub fn row_button(p: &mut ChildSpawnerCommands, row: usize, label: impl Into<String>, size: f32, border: Color) {
     p.spawn((
-        Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(2.0)), justify_content: JustifyContent::Center, border: UiRect::all(Val::Px(2.0)), ..default() },
+        Node { padding: UiRect::axes(Val::Px(18.0), Val::Px(3.0)), justify_content: JustifyContent::Center, border: UiRect::all(Val::Px(2.0)), ..default() },
         BackgroundColor(Color::NONE),
         BorderColor::all(border),
         Row(row),
         Hot(row, Act::Ok),
     ))
-    .with_child((text_center(label, size, INK), RowText(row, false)));
+    .with_child((big(label, size, INK), RowText(row, false)));
 }
 
-/// Главная кнопка экрана («Готов!», «Дальше»): красная, с тенью.
+/// Строка меню на тёмном фоне: значок и надпись Russo светлым, выбранная — тушью на мазке.
+pub fn dark_row(p: &mut ChildSpawnerCommands, row: usize, icon: Option<Icon>, label: impl Into<String>, size: f32) {
+    p.spawn((Node { padding: UiRect::axes(Val::Px(18.0), Val::Px(4.0)), align_self: AlignSelf::Start, ..hbox(size * 0.5) }, Row(row), Hot(row, Act::Ok)))
+        .with_children(|p| {
+            if let Some(i) = icon {
+                p.spawn((ico(i, size * 0.9, PAPER), RowText(row, false), OnDark));
+            }
+            p.spawn((Text::new(label.into().to_uppercase()), display(size), TextColor(PAPER), RowText(row, false), OnDark));
+        });
+}
+
+/// Главная кнопка экрана («Готов!», «Дальше»): Russo тушью на золотом мазке.
 pub fn primary_button(p: &mut ChildSpawnerCommands, label: impl Into<String>, marker: impl Bundle) {
     p.spawn((
-        Node { padding: UiRect::axes(Val::Px(24.0), Val::Px(4.0)), justify_content: JustifyContent::Center, border: UiRect::all(Val::Px(4.0)), align_self: AlignSelf::Center, ..default() },
-        BackgroundColor(STAMP),
-        BorderColor::all(INK),
-        BoxShadow::new(INK, Val::Px(4.0), Val::Px(4.0), Val::ZERO, Val::ZERO),
+        Node { padding: UiRect::axes(Val::Px(34.0), Val::Px(10.0)), justify_content: JustifyContent::Center, align_self: AlignSelf::Center, ..default() },
         Hot(usize::MAX, Act::Ok),
     ))
-    .with_child((text_center(label, 32.0, PAPER), marker));
+    .with_children(|p| {
+        p.spawn((brush_node(), Brush(T_GOLD)));
+        p.spawn(hbox(12.0)).with_children(|p| {
+            p.spawn((big(label, 28.0, INK), marker));
+            p.spawn(ico(Icon::Next, 22.0, INK));
+        });
+    });
 }
 
-/// Клавиша: светлая крышка, рамка тушью, толстый низ.
+/// Клавиша (`kbd` кита): светлая крышка, тонкая рамка тушью, толстый низ, скруглённая.
 pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
     keycap_with(p, key, ());
 }
@@ -230,15 +369,18 @@ pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
 pub fn keycap_with(p: &mut ChildSpawnerCommands, key: impl Into<String>, label: impl Bundle) {
     p.spawn((
         Node {
-            padding: UiRect::axes(Val::Px(6.0), Val::ZERO),
-            border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
+            padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+            min_width: Val::Px(22.0),
+            justify_content: JustifyContent::Center,
+            border: UiRect { left: Val::Px(1.5), right: Val::Px(1.5), top: Val::Px(1.5), bottom: Val::Px(3.0) },
+            border_radius: BorderRadius::all(Val::Px(4.0)),
             flex_shrink: 0.0,
             ..default()
         },
         BackgroundColor(KEY),
         BorderColor::all(INK),
     ))
-    .with_child((text(key, SMALL, INK), label));
+    .with_child((Text::new(key), TextFont { weight: FontWeight(750), ..font(SMALL) }, TextColor(INK), label));
 }
 
 /// Строка подсказок на бумаге: «[клавиша] что делает  [клавиша] что делает».
@@ -252,20 +394,50 @@ pub fn hints(p: &mut ChildSpawnerCommands, items: &[(String, &str)]) {
         });
 }
 
-/// Подсветка выбранной строки и наведённых кнопок.
+/// Подсветка выбранной строки (мазок кисти) и наведённых кнопок. Меняет только то, что поменялось.
 pub fn paint_rows(
     sel: Res<Sel>,
-    mut rows: Query<(&Row, &mut BackgroundColor)>,
-    mut texts: Query<(&RowText, &mut TextColor)>,
-    mut hot: Query<(&RelativeCursorPosition, &mut Outline), With<Hot>>,
+    mut brushes: Query<(&RowBrush, &mut Visibility)>,
+    mut texts: Query<(&RowText, &mut TextColor, Has<OnDark>)>,
+    mut hot: Query<(&RelativeCursorPosition, &mut Outline, Option<&Children>), With<Hot>>,
+    mut brush: Query<&mut ImageNode, (With<Brush>, Without<RowText>)>,
+    mut row_icons: Query<(&RowText, &mut ImageNode, Has<OnDark>), Without<Brush>>,
 ) {
-    for (r, mut bg) in &mut rows {
-        bg.0 = if r.0 == sel.0 { INK } else { Color::NONE };
+    for (t, mut img, dark) in &mut row_icons {
+        let col = if t.0 == sel.0 || !dark { INK } else { PAPER };
+        if img.color != col {
+            img.color = col;
+        }
     }
-    for (t, mut c) in &mut texts {
-        c.0 = if t.0 == sel.0 { PAPER } else if t.1 { INK_SOFT } else { INK };
+    for (b, mut v) in &mut brushes {
+        v.set_if_neq(if b.0 == sel.0 { Visibility::Inherited } else { Visibility::Hidden });
     }
-    for (rcp, mut o) in &mut hot {
-        o.color = if rcp.cursor_over() { STAMP } else { Color::NONE };
+    for (t, mut c, dark) in &mut texts {
+        let col = match (t.0 == sel.0, t.1, dark) {
+            (true, _, _) => INK,
+            (false, true, false) => INK_SOFT,
+            (false, true, true) => HUD_DIM,
+            (false, false, false) => INK,
+            (false, false, true) => PAPER,
+        };
+        c.set_if_neq(TextColor(col));
+    }
+    for (rcp, mut o, kids) in &mut hot {
+        let over = rcp.cursor_over();
+        // у кнопки с мазком наведение красит мазок в оранжевый, у остальных — рамка
+        let mut painted = false;
+        for k in kids.into_iter().flatten() {
+            if let Ok(mut img) = brush.get_mut(*k) {
+                let col = if over { T_ORANGE } else { T_GOLD };
+                if img.color != col {
+                    img.color = col;
+                }
+                painted = true;
+            }
+        }
+        let oc = if over && !painted { T_ORANGE } else { Color::NONE };
+        if o.color != oc {
+            o.color = oc;
+        }
     }
 }

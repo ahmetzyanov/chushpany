@@ -251,7 +251,12 @@ impl Plugin for SettingsPlugin {
             .init_resource::<NetStats>()
             .init_resource::<SettingsUi>()
             .add_systems(Startup, spawn_stats)
-            .add_systems(Update, (apply_volume.run_if(resource_changed::<Settings>), apply_frames.run_if(resource_changed::<Settings>.or_eager(state_changed::<AppState>)), update_stats));
+            .add_systems(Update, (apply_volume.run_if(resource_changed::<Settings>), apply_frames.run_if(resource_changed::<Settings>.or_eager(state_changed::<AppState>)), update_stats, perf_log.run_if(perf_on)));
+        if perf_on() {
+            app.add_systems(First, |mut t: ResMut<PerfMain>| t.0 = Some(bevy::platform::time::Instant::now()))
+                .add_systems(Last, |mut t: ResMut<PerfMain>| t.1 = t.0.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0))
+                .init_resource::<PerfMain>();
+        }
         if self.persist {
             app.add_systems(Update, save.run_if(resource_changed::<Settings>));
         }
@@ -270,7 +275,9 @@ const CAPS: [u16; 4] = [0, 30, 60, 120];
 /// VSync — режим показа окна; лимит — пауза между кадрами в цикле winit (он же работает и в браузере,
 /// но выше частоты экрана браузер кадров не даст), в меню — не больше 60, в фоне — 15. Без окна (`--headless`) нечего менять.
 fn apply_frames(s: Res<Settings>, state: Res<State<AppState>>, mut windows: Query<&mut Window, With<PrimaryWindow>>, winit: Option<ResMut<WinitSettings>>) {
-    let present = if s.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    // замер (`CHUSHPANY_PERF=1`): без vsync и без лимита — сколько кадров машина вытянет
+    let perf = perf_on();
+    let present = if s.vsync && !perf { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
     for mut w in &mut windows {
         if w.present_mode != present {
             w.present_mode = present;
@@ -279,7 +286,7 @@ fn apply_frames(s: Res<Settings>, state: Res<State<AppState>>, mut windows: Quer
     let Some(mut winit) = winit else { return };
     // бегают чушпаны только в подвале и мини-игре, на остальных экранах больше 60 кадров ни к чему
     let play = matches!(state.get(), AppState::Lobby | AppState::MiniGame);
-    let cap = if play || (1..=60).contains(&s.fps_cap) { s.fps_cap } else { 60 };
+    let cap = if perf { 0 } else if play || (1..=60).contains(&s.fps_cap) { s.fps_cap } else { 60 };
     let mode = match cap {
         0 => UpdateMode::Continuous,
         // ждём только таймер: нажатия не будят цикл раньше срока, а копятся до кадра
@@ -292,6 +299,49 @@ fn apply_frames(s: Res<Settings>, state: Res<State<AppState>>, mut windows: Quer
         winit.focused_mode = mode;
         winit.unfocused_mode = low;
     }
+}
+
+pub fn perf_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CHUSHPANY_PERF").is_some())
+}
+
+/// Замер кадров: каждые 5 с в лог — экран, игра, среднее, 99-й перцентиль и худший кадр.
+/// Начало кадра в основном мире и сколько он занял (мс) — для разбора всплесков.
+#[derive(Resource, Default)]
+struct PerfMain(Option<bevy::platform::time::Instant>, f32);
+
+fn perf_log(main: Res<PerfMain>, state: Res<State<AppState>>, game: Res<State<crate::minigames::Game>>, mut acc: Local<(Vec<f32>, f32, String)>, mut last: Local<Option<bevy::platform::time::Instant>>) {
+    // настоящие часы: в автоигре `Time<Real>` идёт ровным шагом 1/60
+    let now = bevy::platform::time::Instant::now();
+    let dt = last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
+    let tag = format!("{:?}/{:?}", state.get(), game.get());
+    if acc.2 != tag {
+        perf_print(&mut acc);
+        acc.2 = tag;
+        return; // первый кадр экрана — загрузка сцены, его не считаем
+    }
+    acc.0.push(dt * 1000.0);
+    acc.1 += dt;
+    if dt > 1.0 / 120.0 {
+        println!("SPIKE {:<24} #{} {:.2}ms (прошлый кадр мира {:.2}ms)", acc.2, acc.0.len(), dt * 1000.0, main.1);
+    }
+    if acc.1 >= 5.0 {
+        perf_print(&mut acc);
+    }
+}
+
+fn perf_print(acc: &mut (Vec<f32>, f32, String)) {
+    let mut v = std::mem::take(&mut acc.0);
+    acc.1 = 0.0;
+    if v.len() < 30 {
+        return;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    let avg = v.iter().sum::<f32>() / n as f32;
+    let over = v.iter().filter(|&&x| x > 1000.0 / 120.0).count();
+    println!("PERF {:<24} n={n:<5} fps={:<6.0} avg={avg:.2}ms p99={:.2}ms max={:.2}ms >8.3ms:{over}", acc.2, 1000.0 / avg, v[n * 99 / 100], v[n - 1]);
 }
 
 fn save(s: Res<Settings>) {
@@ -348,7 +398,10 @@ fn update_stats(
         parts.push("игра у игроков разошлась: выйдите в меню и зайдите снова".into());
     }
     if let Ok(mut t) = q.single_mut() {
-        t.0 = parts.join("  ·  ");
+        let s = parts.join("  ·  ");
+        if t.0 != s {
+            t.0 = s;
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{self, Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -39,7 +39,6 @@ struct St {
     stools: Vec<Vec2>,
     taken: Vec<Option<usize>>,
     end: End,
-    stool: Handle<Image>,
     note: Handle<Image>,
 }
 
@@ -76,28 +75,17 @@ pub fn plugin(app: &mut App) {
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    let bench = art::make(
-        &mut images,
-        &["kkkkkkkkkkkkkkkkkkkkkk", "kwwwwwwwwwwwwwwwwwwwwk", "kddddddddddddddddddddk", "kkkkkkkkkkkkkkkkkkkkkk", ".k..................k.", ".k..................k."],
-        &[('k', art::K), ('w', [0xa8, 0x57, 0x4a]), ('d', [0x7a, 0x3a, 0x30])],
-    );
-    commands.spawn((Sprite { image: bench, ..default() }, Transform::from_xyz(110.0, -11.0, 2.0), scope.clone()));
-    let boom = art::make(
-        &mut images,
-        &["...kkkkkk...", "...k....k...", "kkkkkkkkkkkk", "kgggkyykgggk", "kgkgkyykgkgk", "kgggkkkkgggk", "kkkkkkkkkkkk"],
-        &[('k', art::K), ('g', [0x8b, 0x8a, 0xa0]), ('y', [0xff, 0xd6, 0x6b])],
-    );
-    commands.spawn((Boombox, Sprite { image: boom, ..default() }, Transform::from_xyz(110.0, -3.0, 2.1), scope.clone()));
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // магнитола на сцене гаража (field/0)
+    commands.spawn((Boombox, art.prop(Sheet::Field, 0, 40.0), Transform::from_xyz(0.0, 12.0, 2.1), scope.clone()));
     for i in 0..n {
         let x = -120.0 + 240.0 * (i as f32 + 0.5) / n as f32;
         let y = -50.0 + if i % 2 == 0 { 12.0 } else { -12.0 };
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y).round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
     }
-    let stool = art::make(&mut images, &["kkkkkkkkk", "kwwwwwwwk", "kkkkkkkkk", ".k.....k.", ".k.....k.", ".k.....k."], &[('k', art::K), ('w', [0xd9, 0x9a, 0x5a])]);
     let note = art::make(&mut images, &[".kk", ".k.", ".k.", "kk.", "kk."], &[('k', [0xff, 0xf1, 0xc4])]);
-    commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: rng.range(1.5, 3.0), seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), stool, note });
+    commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: rng.range(1.5, 3.0), seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), note });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = "Играет магнитола — гуляем".into();
 }
@@ -132,6 +120,7 @@ fn logic(
     mut hud: ResMut<HudLine>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
     stools: Query<Entity, With<Stool>>,
+    art: Res<Art>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let mut list = sorted(&mut q);
@@ -172,7 +161,7 @@ fn logic(
                 commands
                     .spawn((Stool, Transform::from_xyz(p.x, p.y, 9.0), Visibility::default(), YSort { base: 9.5 }, DespawnOnExit(G)))
                     .with_children(|c| {
-                        c.spawn((Sprite { image: st.stool.clone(), ..default() }, Transform::from_xyz(0.0, 60.0 + idx as f32 * 4.0, 0.1), StoolBody));
+                        c.spawn((art.prop(Sheet::Field, 1, 25.6), Transform::from_xyz(0.0, 60.0 + idx as f32 * 4.0, 0.1), StoolBody));
                     });
             }
             st.phase = Phase::Drop;
@@ -273,7 +262,7 @@ fn stool_fall(st: Option<Res<St>>, mut q: Query<&mut Transform, With<StoolBody>>
     let Some(st) = st else { return };
     let k = if st.phase == Phase::Drop { (1.0 - st.t / FALL_T).max(0.0) } else { 0.0 };
     for mut tf in &mut q {
-        tf.translation.y = (3.0 + 70.0 * k * k).round();
+        tf.translation.y = 3.0 + 70.0 * k * k;
     }
 }
 

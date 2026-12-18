@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{self, Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -283,293 +283,14 @@ struct BowlDigit(usize, u8);
 
 #[derive(Resource, Clone)]
 struct ShArt {
-    sausage: Handle<Image>,
-    dog: [Handle<Image>; 4],
     digits: Vec<Handle<Image>>,
 }
 
-// ---------------------------------------------------------------- спрайты
-
-fn sausage_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(10, 5);
-    c.rect(1, 1, 8, 3, [0xc0, 0x5a, 0x44]);
-    c.rect(2, 1, 6, 1, [0xe8, 0x8a, 0x6a]);
-    c.set(4, 3, [0x7a, 0x3a, 0x30]);
-    c.set(6, 3, [0x7a, 0x3a, 0x30]);
-    c.outline(art::K);
-    c.image(images)
-}
-
-/// Дворняга сбоку, морда вправо. frame: 0,1 бег, 2 бросок (пасть открыта), 3 лежит.
-fn dog_img(images: &mut Assets<Image>, frame: u8) -> Handle<Image> {
-    let mut c = Canvas::new(34, 22);
-    let a = [0xa8, 0x82, 0x58]; // шерсть
-    let d = [0x6b, 0x52, 0x3a]; // пятна, уши
-    let b = [0xd0, 0xb4, 0x8a]; // пузо
-    let n = [0x2a, 0x20, 0x22];
-    let red = rgb(palette::RED);
-    let lie = frame == 3;
-    let dy = if lie { 4 } else { 0 };
-    // хвост
-    if lie {
-        c.rect(2, 13, 5, 2, a);
-    } else {
-        for k in 0..4 {
-            c.rect(3 + k, 5 + k, 2, 2, a);
-        }
-    }
-    // туловище
-    c.rect(6, 8 + dy, 17, 7, a);
-    c.rect(8, 13 + dy, 13, 2, b);
-    c.rect(10, 8 + dy, 6, 3, d);
-    c.rect(17, 11 + dy, 3, 2, d);
-    // голова
-    let hy = if frame == 2 { 5 } else { 3 } + dy;
-    c.rect(21, hy, 8, 8, a);
-    c.rect(28, hy + 3, 4, 4, a);
-    c.rect(31, hy + 3, 1, 2, n); // нос
-    c.rect(20, hy - 1, 3, 6, d); // ухо
-    c.set(26, hy + 2, [255, 255, 255]);
-    c.set(27, hy + 2, n);
-    // брови злые
-    c.set(25, hy + 1, n);
-    c.set(26, hy + 1, n);
-    if frame == 2 {
-        // пасть открыта, зубы
-        c.rect(27, hy + 7, 5, 2, [0x8a, 0x2a, 0x30]);
-        c.set(28, hy + 7, [255, 255, 255]);
-        c.set(30, hy + 7, [255, 255, 255]);
-        c.rect(26, hy + 9, 6, 1, a);
-    } else {
-        c.rect(27, hy + 7, 4, 1, n);
-    }
-    // ошейник с обрывком цепи
-    c.rect(20, hy + 4, 2, 5, red);
-    c.set(19, hy + 9, rgb(palette::CURB));
-    c.set(18, hy + 10, rgb(palette::CURB));
-    // лапы
-    if !lie {
-        let (o1, o2) = match frame {
-            0 => (0, 1),
-            1 => (1, 0),
-            _ => (-1, 1),
-        };
-        for (x, o) in [(7, o1), (11, o2), (17, o2), (21, o1)] {
-            c.rect(x + o, 15, 2, 5, a);
-            c.rect(x + o, 19, 2, 1, d);
-        }
-    } else {
-        c.rect(24, 18, 6, 2, a);
-    }
-    c.outline(art::K);
-    c.image(images)
-}
-
-fn mangal_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(34, 22);
-    let steel = [0x3a, 0x35, 0x40];
-    let steel_l = [0x5b, 0x56, 0x6a];
-    // ножки
-    c.rect(4, 13, 2, 8, steel);
-    c.rect(28, 13, 2, 8, steel);
-    c.rect(15, 13, 2, 6, steel);
-    // короб
-    c.rect(2, 5, 30, 9, steel_l);
-    c.rect(2, 5, 30, 1, rgb(palette::CURB));
-    for x in (5..30).step_by(5) {
-        c.rect(x, 9, 2, 2, steel);
-    }
-    // угли
-    c.rect(3, 3, 28, 3, [0x6a, 0x22, 0x20]);
-    c.dither(3, 3, 28, 3, rgb(palette::AMBER), 0);
-    c.dither(4, 3, 26, 1, rgb(palette::RED), 1);
-    // шампуры
-    for x in [6, 13, 20, 27] {
-        c.rect(x, 2, 1, 4, rgb(palette::CURB));
-    }
-    c.outline(art::K);
-    c.image(images)
-}
-
-fn kennel_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(30, 28);
-    let wood = [0x8a, 0x5e, 0x3c];
-    let wood_d = [0x6a, 0x46, 0x2c];
-    c.rect(3, 11, 24, 16, wood);
-    for y in (13..27).step_by(4) {
-        c.rect(3, y, 24, 1, wood_d);
-    }
-    // крыша
-    for k in 0..10 {
-        c.rect(14 - k - 1, 2 + k, 2 * k + 4, 1, rgb(palette::RUST));
-    }
-    c.rect(1, 11, 28, 2, [0x7a, 0x3a, 0x30]);
-    // лаз
-    c.rect(10, 16, 10, 11, [0x1e, 0x1a, 0x22]);
-    c.rect(11, 15, 8, 1, [0x1e, 0x1a, 0x22]);
-    // табличка
-    c.rect(11, 12, 8, 2, rgb(palette::CREAM));
-    c.outline(art::K);
-    c.image(images)
-}
-
-fn bowl_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(18, 8);
-    c.rect(1, 2, 16, 3, [0x9a, 0xa4, 0xb0]);
-    c.rect(3, 5, 12, 2, [0x6a, 0x74, 0x80]);
-    c.rect(2, 1, 14, 1, [0xd0, 0xd8, 0xe0]);
-    c.outline(art::K);
-    c.image(images)
-}
-
-fn rug_img(images: &mut Assets<Image>, col: Color) -> Handle<Image> {
-    let mut c = Canvas::new(30, 18);
-    let t = rgb(col);
-    let dark = [(t[0] as f32 * 0.6) as u8, (t[1] as f32 * 0.6) as u8, (t[2] as f32 * 0.6) as u8];
-    c.rect(0, 0, 30, 18, dark);
-    c.dither(2, 2, 26, 14, t, 0);
-    c.rect(2, 2, 26, 1, t);
-    c.rect(2, 15, 26, 1, t);
-    c.image(images)
-}
-
-fn team_ring_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(20, 7);
-    for x in 4..16 {
-        c.set(x, 0, [255, 255, 255]);
-        c.set(x, 6, [255, 255, 255]);
-    }
-    for (x, y) in [(2, 1), (3, 1), (16, 1), (17, 1), (1, 2), (18, 2), (0, 3), (19, 3), (1, 4), (18, 4), (2, 5), (3, 5), (16, 5), (17, 5)] {
-        c.set(x, y, [255, 255, 255]);
-    }
-    c.image(images)
-}
-
-fn bush_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(24, 18);
-    let g = [0x3f, 0x6a, 0x40];
-    c.ellipse(12, 10, 10, 6, g);
-    c.ellipse(8, 7, 5, 4, g);
-    c.ellipse(15, 6, 6, 4, g);
-    c.dither(4, 3, 16, 6, rgb(palette::BIN_GREEN), 0);
-    c.set(7, 6, rgb(palette::RED));
-    c.set(15, 9, rgb(palette::RED));
-    c.set(11, 4, rgb(palette::RED));
-    c.outline(art::K);
-    c.image(images)
-}
-
-fn mark_img(images: &mut Assets<Image>) -> Handle<Image> {
-    let mut c = Canvas::new(5, 10);
-    c.rect(1, 1, 3, 5, rgb(palette::RED));
-    c.rect(1, 7, 3, 2, rgb(palette::RED));
-    c.outline(art::K);
-    c.image(images)
-}
-
-/// Задник: небо, панельки за забором, забор, трава соседского участка.
-fn backdrop(images: &mut Assets<Image>, sh: &Sh) -> Handle<Image> {
-    let mut c = Canvas::new(320, 180);
-    let mut r = crate::scenery::Lcg(31);
-    // небо
-    let bands = [palette::NIGHT, palette::DUSK, palette::PLUM];
-    for (i, col) in bands.iter().enumerate() {
-        c.rect(0, i as i32 * 8, 320, 9, rgb(*col));
-        if i > 0 {
-            c.dither(0, i as i32 * 8 - 1, 320, 1, rgb(*col), 0);
-        }
-    }
-    for _ in 0..25 {
-        let x = (r.next() * 320.0) as i32;
-        let y = (r.next() * 14.0) as i32;
-        c.set(x, y, rgb(palette::CREAM));
-    }
-    // дома вдали
-    let pd = rgb(palette::PANEL_DARK);
-    for (x, y, w) in [(4, 6, 60), (80, 10, 44), (190, 4, 70), (270, 12, 50)] {
-        c.rect(x, y, w, 30 - y, pd);
-        let mut yy = y + 3;
-        while yy < 24 {
-            let mut xx = x + 3;
-            while xx < x + w - 3 {
-                if r.next() < 0.3 {
-                    c.rect(xx, yy, 3, 2, rgb(palette::LAMP));
-                }
-                xx += 6;
-            }
-            yy += 5;
-        }
-    }
-    // забор
-    let wood = [0x7a, 0x5a, 0x40];
-    let wood_l = [0x94, 0x70, 0x50];
-    let wood_d = [0x4a, 0x36, 0x2a];
-    c.rect(0, 26, 320, 18, wood_d);
-    let mut x = 0;
-    while x < 320 {
-        let top = 22 + (r.next() * 3.0) as i32;
-        c.rect(x, top, 6, 44 - top, wood);
-        c.rect(x, top, 1, 44 - top, wood_l);
-        c.set(x + 2, top - 1, wood);
-        c.set(x + 3, top - 1, wood);
-        x += 7;
-    }
-    c.rect(0, 29, 320, 2, wood_d);
-    c.rect(0, 39, 320, 2, wood_d);
-    // трава
-    let grass = [0x52, 0x6e, 0x38];
-    let grass_d = [0x42, 0x5c, 0x30];
-    let grass_l = rgb(palette::GRASS);
-    c.rect(0, 44, 320, 136, grass);
-    c.rect(0, 44, 320, 2, grass_d);
-    for _ in 0..500 {
-        let x = (r.next() * 320.0) as i32;
-        let y = 46 + (r.next() * 134.0) as i32;
-        let col = if r.next() < 0.5 { grass_d } else { grass_l };
-        c.set(x, y, col);
-        if r.next() < 0.3 {
-            c.set(x, y - 1, col);
-        }
-    }
-    // одуванчики
-    for _ in 0..18 {
-        let x = (r.next() * 320.0) as i32;
-        let y = 50 + (r.next() * 128.0) as i32;
-        c.set(x, y, rgb(palette::CREAM));
-    }
-    let to_scr = |p: Vec2| -> (i32, i32) { ((p.x + 160.0).round() as i32, (90.0 - p.y).round() as i32) };
-    // вытоптанная земля у мангала и тропинка к будке
-    let (mx, my) = to_scr(sh.mangal);
-    let mud = rgb(palette::MUD);
-    for yy in -14i32..=14 {
-        for xx in -30..=30 {
-            let f = (xx * xx) as f32 / 900.0 + (yy * yy) as f32 / 196.0;
-            if f < 0.65 {
-                c.set(mx + xx, my + yy, mud);
-            } else if f < 1.0 && (xx + yy).rem_euclid(2) == 0 {
-                c.set(mx + xx, my + yy, mud);
-            }
-        }
-    }
-    let (kx, ky) = to_scr(sh.kennel);
-    for k in 0..40 {
-        let t = k as f32 / 40.0;
-        let px = (kx as f32 + (mx - kx) as f32 * t) as i32;
-        let py = (ky as f32 + (my - ky) as f32 * t) as i32;
-        if k % 2 == 0 {
-            c.dither(px - 2, py - 1, 4, 3, mud, 0);
-        }
-    }
-    // отсвет углей (дизеринг)
-    for yy in -22i32..=22 {
-        for xx in -40..=40 {
-            let f = (xx * xx) as f32 / 1600.0 + (yy * yy) as f32 / 484.0;
-            if f < 1.0 && f > 0.5 && (xx + yy).rem_euclid(3) == 0 {
-                c.set(mx + xx, my + yy, [0xa0, 0x80, 0x48]);
-            }
-        }
-    }
-    c.image(images)
+/// Точка опоры предмета реквизита: на 10% выше низа ячейки (ноги, ножки, дно).
+const BASE: Anchor = Anchor(Vec2::new(0.0, -0.4));
+/// Сосиска (actors2/7).
+fn sausage(art: &Art, size: f32) -> Sprite {
+    art.prop(Sheet::Actors2, 7, size)
 }
 
 // ---------------------------------------------------------------- раскладка
@@ -666,41 +387,29 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
     }
 
     let scope = DespawnOnExit(G);
-    let bg = backdrop(&mut images, &sh);
-    commands.spawn((Sprite::from_image(bg), Transform::from_xyz(0.0, 0.0, 0.0), scope.clone()));
-
-    let sausage = sausage_img(&mut images);
-    let dog = [dog_img(&mut images, 0), dog_img(&mut images, 1), dog_img(&mut images, 2), dog_img(&mut images, 3)];
+    crate::scenery::backdrop(&mut commands, "shashlyk", scope.clone());
     let digits = digit_images(&mut images);
-    let ring = team_ring_img(&mut images);
-    let mark = mark_img(&mut images);
 
     // мангал и сосиски на нём
-    let mimg = mangal_img(&mut images);
-    commands.spawn((Sprite::from_image(mimg), Anchor::BOTTOM_CENTER, Transform::from_translation(mangal.extend(10.0)), YSort { base: 10.0 }, scope.clone())).with_children(|p| {
+    commands.spawn((art.prop(Sheet::Street, 8, 44.0), BASE, Transform::from_translation(mangal.extend(10.0)), YSort { base: 10.0 }, scope.clone())).with_children(|p| {
         for k in 0..STOCK_MAX {
             let x = -12.0 + k as f32 * 6.0;
-            p.spawn((MangalSausage(k), Sprite { image: sausage.clone(), ..default() }, Transform::from_xyz(x, 18.0 + (k % 2) as f32, 0.1).with_rotation(Quat::from_rotation_z(1.2))));
+            p.spawn((MangalSausage(k), sausage(&art, 10.0), Transform::from_xyz(x, 20.0 + (k % 2) as f32, 0.1).with_rotation(Quat::from_rotation_z(1.2))));
         }
     });
-    // будка
-    let kimg = kennel_img(&mut images);
-    commands.spawn((Sprite::from_image(kimg), Anchor::BOTTOM_CENTER, Transform::from_translation(kennel.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
-    // кусты
-    let bimg = bush_img(&mut images);
+    // будка и кусты
+    commands.spawn((art.prop(Sheet::Street, 9, 42.0), BASE, Transform::from_translation(kennel.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
     for b in &bushes {
-        commands.spawn((Sprite::from_image(bimg.clone()), Anchor::BOTTOM_CENTER, Transform::from_translation(b.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
+        commands.spawn((art.prop(Sheet::Street, 10, 38.0), BASE, Transform::from_translation(b.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
     }
-    // миски команд
-    let bowl = bowl_img(&mut images);
+    // миски команд на ковриках (цвета листов совпадают с TEAM_COLORS)
     for (t, b) in bowls.iter().enumerate() {
-        let rug = rug_img(&mut images, TEAM_COLORS[t % 4]);
-        commands.spawn((Sprite::from_image(rug), Transform::from_translation(b.extend(2.0)), scope.clone()));
-        commands.spawn((Sprite::from_image(bowl.clone()), Transform::from_translation((*b + Vec2::new(0.0, -2.0)).extend(3.0)), scope.clone())).with_children(|p| {
+        commands.spawn((art.prop(Sheet::Rigging, t % 4, 34.0), Transform::from_translation(b.extend(2.0)), scope.clone()));
+        commands.spawn((art.prop(Sheet::Teams, t % 4, 26.0), Transform::from_translation((*b + Vec2::new(0.0, -1.0)).extend(3.0)), scope.clone())).with_children(|p| {
             for k in 0..8 {
                 let x = [-4.0, 3.0, -1.0, 5.0, -5.0, 1.0, -2.0, 4.0][k];
                 let y = [2.0, 2.0, 4.0, 4.0, 5.0, 6.0, 7.0, 8.0][k];
-                p.spawn((BowlSausage(t, k as i32), Sprite { image: sausage.clone(), ..default() }, Transform::from_xyz(x, y, 0.1 + k as f32 * 0.01), Visibility::Hidden));
+                p.spawn((BowlSausage(t, k as i32), sausage(&art, 8.0), Transform::from_xyz(x, y, 0.1 + k as f32 * 0.01), Visibility::Hidden));
             }
         });
         for d in 0..2u8 {
@@ -708,25 +417,25 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
             commands.spawn((BowlDigit(t, d), Sprite { image: digits[0].clone(), color: TEAM_COLORS[t % 4], ..default() }, Transform::from_xyz(x, b.y + 14.0, 30.0), scope.clone()));
         }
     }
-    // собака
+    // собака (actors2/4–6: стоит, рычит, бросается)
     commands
-        .spawn((DogSprite, Sprite::from_image(dog[3].clone()), Anchor::BOTTOM_CENTER, Transform::from_translation(sh.dog.pos.extend(10.0)), YSort { base: 10.0 }, Visibility::default(), scope.clone()))
+        .spawn((DogSprite, art.prop(Sheet::Actors2, 4, 40.0), BASE, Transform::from_translation(sh.dog.pos.extend(10.0)), YSort { base: 10.0 }, Visibility::default(), scope.clone()))
         .with_children(|p| {
-            p.spawn((Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), custom_size: Some(Vec2::new(24.0, 4.0)), ..default() }, Transform::from_xyz(0.0, 1.0, -0.2)));
-            p.spawn((DogMark, Sprite::from_image(mark), Transform::from_xyz(8.0, 30.0, 1.0), Visibility::Hidden));
+            p.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(26.0, 6.0)), ..default() }, Transform::from_xyz(0.0, 1.0, -0.2)));
+            p.spawn((DogMark, art.prop(Sheet::Signals, 7, 13.0), Transform::from_xyz(8.0, 32.0, 1.0), Visibility::Hidden));
         });
     // зверьки
     for i in 0..n {
         let e = spawn_critter(&mut commands, &art, &roster, i, sh.ps[i].pos);
         let t = sh.ps[i].team;
         commands.entity(e).insert((ShP(i), scope.clone())).with_children(|p| {
-            p.spawn((Sprite { image: ring.clone(), color: TEAM_COLORS[t % 4], ..default() }, Transform::from_xyz(0.0, 0.0, -0.15)));
-            p.spawn((CarrySausage(i), Sprite { image: sausage.clone(), ..default() }, Transform::from_xyz(0.0, 22.0, 0.4), Visibility::Hidden));
+            p.spawn((Sprite { image: art.ring_hd.clone(), color: TEAM_COLORS[t % 4], custom_size: Some(Vec2::new(23.0, 8.0)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.15)));
+            p.spawn((CarrySausage(i), sausage(&art, 11.0), Transform::from_xyz(0.0, 24.0, 0.4), Visibility::Hidden));
             p.spawn((StealBar(i, false), Sprite::from_color(palette::INK, Vec2::new(14.0, 3.0)), Transform::from_xyz(0.0, 28.0, 0.5), Visibility::Hidden));
             p.spawn((StealBar(i, true), Sprite::from_color(palette::LAMP, Vec2::new(12.0, 1.0)), Transform::from_xyz(0.0, 28.0, 0.6), Visibility::Hidden));
         });
     }
-    commands.insert_resource(ShArt { sausage, dog, digits });
+    commands.insert_resource(ShArt { digits });
     commands.insert_resource(sh);
 }
 
@@ -928,10 +637,10 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut sh: ResM
 
 // ---------------------------------------------------------------- логика
 
-fn drop_sausage(commands: &mut Commands, sh: &mut Sh, art: &ShArt, pos: Vec2) {
+fn drop_sausage(commands: &mut Commands, sh: &mut Sh, art: &Art, pos: Vec2) {
     let pos = pos.clamp(MIN + Vec2::splat(4.0), MAX - Vec2::splat(4.0));
     let e = commands
-        .spawn((Sprite { image: art.sausage.clone(), ..default() }, Transform::from_translation(pos.round().extend(9.0)), YSort { base: 9.5 }, DespawnOnExit(G)))
+        .spawn((sausage(art, 10.0), Transform::from_translation(pos.extend(9.0)), YSort { base: 9.5 }, DespawnOnExit(G)))
         .id();
     sh.ground.push((pos, e));
 }
@@ -966,7 +675,7 @@ fn logic(
     roster: Res<Roster>,
     mut effects: ResMut<Effects>,
     mut sh: ResMut<Sh>,
-    sart: Res<ShArt>,
+    art: Res<Art>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
@@ -1095,7 +804,7 @@ fn logic(
                 // бросить сосиску (можно передать напарнику)
                 sh.ps[i].carrying = false;
                 let fwd = Vec2::new(if sh.ps[i].facing_left { -8.0 } else { 8.0 }, -2.0);
-                drop_sausage(&mut commands, &mut sh, &sart, pos + fwd);
+                drop_sausage(&mut commands, &mut sh, &art, pos + fwd);
                 sfx.write(Sfx::Click);
             } else if let Some(k) = sh.ground.iter().position(|g| g.0.distance(pos) < 11.0) {
                 let (_, e) = sh.ground.swap_remove(k);
@@ -1163,11 +872,11 @@ fn logic(
     }
 
     // собака
-    dog_update(&mut commands, &mut sh, &sart, &mut effects, &mut rng, &mut sfx, dt);
+    dog_update(&mut commands, &mut sh, &art, &mut effects, &mut rng, &mut sfx, dt);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dog_update(commands: &mut Commands, sh: &mut Sh, sart: &ShArt, effects: &mut Effects, rng: &mut GameRng, sfx: &mut MessageWriter<Sfx>, dt: f32) {
+fn dog_update(commands: &mut Commands, sh: &mut Sh, art: &Art, effects: &mut Effects, rng: &mut GameRng, sfx: &mut MessageWriter<Sfx>, dt: f32) {
     let speed = sh.dog_speed();
     let anger = sh.anger();
     sh.dog.bark_cd -= dt;
@@ -1222,7 +931,7 @@ fn dog_update(commands: &mut Commands, sh: &mut Sh, sart: &ShArt, effects: &mut 
                 let vp = sh.ps[v].pos;
                 if sh.ps[v].carrying {
                     sh.ps[v].carrying = false;
-                    drop_sausage(commands, sh, sart, vp + Vec2::new(rng.range(-6.0, 6.0), rng.range(-6.0, 4.0)));
+                    drop_sausage(commands, sh, art, vp + Vec2::new(rng.range(-6.0, 6.0), rng.range(-6.0, 4.0)));
                 }
                 sh.ps[v].dragged = true;
                 sh.ps[v].steal_t = 0.0;
@@ -1317,6 +1026,7 @@ fn dog_update(commands: &mut Commands, sh: &mut Sh, sart: &ShArt, effects: &mut 
 fn sync(
     sh: Option<Res<Sh>>,
     sart: Option<Res<ShArt>>,
+    art: Res<Art>,
     effects: Res<Effects>,
     roster: Res<Roster>,
     mut hud: ResMut<HudLine>,
@@ -1335,8 +1045,8 @@ fn sync(
     let worst = sh.score.iter().copied().min().unwrap_or(0);
     for (p, mut tf, mut c) in &mut critters {
         let Some(st) = sh.ps.get(p.0) else { continue };
-        tf.translation.x = st.pos.x.round();
-        tf.translation.y = st.pos.y.round();
+        tf.translation.x = st.pos.x;
+        tf.translation.y = st.pos.y;
         c.facing_left = st.facing_left;
         c.carry_prop = false;
         c.anim = if over {
@@ -1362,16 +1072,18 @@ fn sync(
         *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
     }
     if let Ok((mut tf, mut sp)) = dog.single_mut() {
-        tf.translation.x = sh.dog.pos.x.round();
-        tf.translation.y = sh.dog.pos.y.round();
+        tf.translation.x = sh.dog.pos.x;
+        tf.translation.y = sh.dog.pos.y;
+        // пёс на листе смотрит вправо
         sp.flip_x = sh.dog.facing_left;
         let f = match sh.dog.mode {
-            DogMode::Windup | DogMode::Lunge | DogMode::Drag => 2,
-            _ if sh.dog.moving => ((sh.dog.anim_t / 0.12) as usize) % 2,
-            _ if sh.dog.target.is_some() => 0,
-            _ => 3,
+            DogMode::Windup => 5,
+            DogMode::Lunge | DogMode::Drag => 6,
+            _ if sh.dog.moving => [4, 6][((sh.dog.anim_t / 0.16) as usize) % 2],
+            _ if sh.dog.target.is_some() => 5,
+            _ => 4,
         };
-        sp.image = sart.dog[f].clone();
+        art.set_prop(&mut sp, Sheet::Actors2, f);
         // злая собака краснеет
         let a = sh.anger();
         sp.color = Color::srgb(1.0, 1.0 - a * 0.25, 1.0 - a * 0.3);
@@ -1408,7 +1120,7 @@ fn sync(
         if b.1 {
             let k = (st / STEAL_TIME).clamp(0.0, 1.0);
             tf.scale.x = k.max(0.01);
-            tf.translation.x = (-6.0 * (1.0 - k)).round();
+            tf.translation.x = -6.0 * (1.0 - k);
         }
     }
     // HUD
@@ -1437,7 +1149,7 @@ fn digit_layout(sh: Option<Res<Sh>>, mut digits: Query<(&BowlDigit, &mut Transfo
         let Some(b) = sh.bowls.get(d.0) else { continue };
         let s = sh.score.get(d.0).copied().unwrap_or(0);
         let x = if s < 10 { b.x } else { b.x + if d.1 == 0 { -3.0 } else { 3.0 } };
-        tf.translation.x = x.round();
+        tf.translation.x = x;
     }
 }
 

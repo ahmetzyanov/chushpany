@@ -5,7 +5,8 @@ use bevy::prelude::*;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::art::{hat_offset, Art};
+use crate::art::{carry_pose, cell_point, frame, hat_pose, Art, Sheet, CELL, FOOT};
+use bevy::sprite::Anchor;
 use crate::audio::Sfx;
 use crate::palette;
 
@@ -346,20 +347,23 @@ pub fn spawn_critter_look(
         Visibility::default(),
     ));
     e.with_children(|p| {
-        p.spawn((CritterShadow, Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
+        p.spawn((CritterShadow, Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(15.0, 4.6)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
         if let Some((_, col)) = player {
-            p.spawn((CritterMarker, Sprite { image: art.ring.clone(), color: col, ..default() }, Transform::from_xyz(0.0, 0.0, -0.1)));
+            p.spawn((CritterMarker, Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.1)));
         }
-        p.spawn((CritterBody, Sprite { image: art.chars[character].clone(), ..default() }, Transform::from_xyz(0.0, 8.0, 0.0)));
-        if let Some(h) = &art.hats[hat] {
-            p.spawn((CritterHat, Sprite { image: h.clone(), ..default() }, Transform::from_translation(hat_offset(character, hat, false).extend(0.2))));
+        p.spawn((CritterBody, art.chushpan(character, frame::IDLE), FOOT, Transform::default()));
+        if hat > 0 {
+            let (at, rot, w, anchor) = hat_pose(character, hat, frame::IDLE, false);
+            p.spawn((CritterHat, art.prop(Sheet::Wardrobe, hat - 1, w), anchor, Transform::from_translation(at.extend(0.003)).with_rotation(Quat::from_rotation_z(rot))));
         }
-        for k in 0..mess.min(4) {
-            let off = [Vec2::new(-3., 5.), Vec2::new(3., 3.), Vec2::new(0., 9.), Vec2::new(-4., 11.)][k as usize];
-            p.spawn((CritterMud(k), Sprite { image: art.mud.clone(), ..default() }, Transform::from_translation(off.extend(0.1))));
+        if mess > 0 {
+            // след беды: свой у каждого чушпана, с каждой бедой чуть крупнее
+            let size = CELL * (0.28 + 0.04 * (mess.min(4) - 1) as f32);
+            p.spawn((CritterMud(mess), art.prop(Sheet::Traces, character, size), Transform::from_translation(cell_point(59.0, 78.0, false).extend(0.002))));
         }
-        p.spawn((CritterProp, Sprite { image: art.crate_box.clone(), ..default() }, Transform::from_xyz(0.0, 22.0, 0.3), Visibility::Hidden));
-        p.spawn((CritterBucket, Sprite { image: art.bucket.clone(), ..default() }, Transform::from_xyz(0.0, 13.0, 0.35), Visibility::Hidden));
+        p.spawn((CritterProp, art.prop(Sheet::Street, 11, CELL * 0.6), Anchor(Vec2::new(0.0, 0.5 - 0.89)), Transform::from_translation(carry_pose(character, false).extend(0.004)), Visibility::Hidden));
+        let (at, _, w, anchor) = hat_pose(character, 4, frame::IDLE, false);
+        p.spawn((CritterBucket, art.prop(Sheet::Wardrobe, 9, w * 1.1), anchor, Transform::from_translation(at.extend(0.0035)), Visibility::Hidden));
     });
     e.id()
 }
@@ -390,6 +394,7 @@ fn animate_critters(
         Without<Critter>,
     >,
 ) {
+    use std::f32::consts::TAU;
     let dt = time.delta_secs();
     for (mut c, children, mut vis) in &mut critters {
         if c.anim != c.last_anim {
@@ -398,79 +403,85 @@ fn animate_critters(
         }
         c.t += dt;
         let t = c.t;
-        let frame = (t / 0.13) as i32;
-        *vis = if c.anim == Anim::Hidden { Visibility::Hidden } else { Visibility::Inherited };
-        let flip = c.facing_left;
-        let bucket_on = c.player != usize::MAX
-            && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
-        let lying = matches!(c.anim, Anim::Fail | Anim::Sleep) && !(c.anim == Anim::Fail && t < 0.5);
-
-        // смещение тела
-        let (mut body, mut rot) = (Vec2::new(0.0, 8.0), 0.0f32);
-        match c.anim {
-            Anim::Idle => body.y += if frame % 8 < 4 { 0.0 } else { -1.0 },
-            Anim::Run => body.y += (frame % 2) as f32,
-            Anim::Carry => body.y += if frame % 4 < 2 { 0.0 } else { -1.0 },
-            Anim::Fail => {
-                if t < 0.5 {
-                    body.x += if frame % 2 == 0 { 1.0 } else { -1.0 };
-                } else {
-                    rot = if flip { -1.0 } else { 1.0 } * std::f32::consts::FRAC_PI_2;
-                    body.y = 7.0;
-                }
-            }
-            Anim::Win => {
-                let hop = [0., 3., 5., 6., 6., 5., 3., 0., 0., 0.];
-                body.y += hop[(frame.rem_euclid(10)) as usize];
-            }
-            Anim::Sleep => {
-                rot = std::f32::consts::FRAC_PI_2;
-                body.y = 7.0;
-            }
-            Anim::Hidden => {}
+        let want = if c.anim == Anim::Hidden { Visibility::Hidden } else { Visibility::Inherited };
+        if *vis != want {
+            *vis = want;
         }
+        if c.anim == Anim::Hidden {
+            continue;
+        }
+        let flip = c.facing_left;
+        let bucket_on = c.player != usize::MAX && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
+        // дышат и моргают вразнобой
+        let phase = (c.player.min(16) as f32 * 1.7 + c.character as f32 * 0.9) % TAU;
+        let fr = match c.anim {
+            Anim::Idle | Anim::Hidden => frame::IDLE,
+            Anim::Run => frame::RUN + (t / 0.075) as usize % 6,
+            Anim::Carry => frame::CARRY,
+            Anim::Fail if t < 0.45 => frame::TRIP,
+            Anim::Fail => frame::DOWN,
+            Anim::Win => frame::WIN,
+            Anim::Sleep => frame::SLEEP,
+        };
+        let lying = matches!(fr, frame::DOWN | frame::SLEEP | frame::TRIP);
+
+        // смещение и «дыхание» тела
+        let (mut body, mut scale) = (Vec2::ZERO, Vec2::ONE);
+        match c.anim {
+            Anim::Idle => scale.y = 1.0 + 0.022 * (t * TAU / 2.1 + phase).sin(),
+            Anim::Sleep => scale.y = 1.0 + 0.03 * (t * TAU / 3.4 + phase).sin(),
+            Anim::Carry => body.y = -0.6 * (t * TAU / 0.5).sin().max(0.0),
+            Anim::Fail if t < 0.45 => body.x = if (t / 0.06) as i32 % 2 == 0 { 0.6 } else { -0.6 },
+            Anim::Win => {
+                let hop = [0., 2.4, 4., 4.8, 4.8, 4., 2.4, 0., 0., 0.];
+                body.y = hop[((t / 0.13) as usize) % 10];
+            }
+            _ => {}
+        }
+        // точка на теле с учётом «дыхания» (растяжение от ног)
+        let on_body = |p: Vec2| body + p * scale;
 
         for child in children.iter() {
             let Ok((mut tf, mut sprite, is_body, is_hat, is_prop, is_mud, is_bucket, mut cvis)) = parts.get_mut(child) else { continue };
             if is_body.is_some() {
                 sprite.flip_x = flip;
+                if let Some(a) = &mut sprite.texture_atlas
+                    && a.index != fr
+                {
+                    a.index = fr;
+                }
                 tf.translation.x = body.x;
                 tf.translation.y = body.y;
-                tf.rotation = Quat::from_rotation_z(rot);
+                tf.scale = scale.extend(1.0);
             } else if is_hat.is_some() {
-                let base = hat_offset(c.character, c.hat, flip);
+                let (at, rot, _, _) = hat_pose(c.character, c.hat, fr, flip);
                 sprite.flip_x = flip;
-                if c.anim == Anim::Fail && t >= 0.5 {
-                    // шапка слетела и лежит рядом
-                    let q = ((t - 0.5) * 8.0).min(4.0);
-                    let side = if flip { -1.0 } else { 1.0 };
-                    tf.translation.x = side * (8.0 + q * 2.0);
-                    tf.translation.y = (base.y - 4.0 - q * 4.0).max(2.0);
-                    tf.rotation = Quat::from_rotation_z(side * -0.4);
-                } else if c.anim == Anim::Sleep {
-                    tf.translation.x = -10.0;
-                    tf.translation.y = 3.0;
-                    tf.rotation = Quat::IDENTITY;
-                } else {
-                    tf.translation.x = base.x + body.x;
-                    tf.translation.y = base.y + (body.y - 8.0);
-                    tf.rotation = Quat::IDENTITY;
-                }
-                *cvis = if bucket_on { Visibility::Hidden } else { Visibility::Inherited };
+                tf.translation = on_body(at).extend(tf.translation.z);
+                tf.rotation = Quat::from_rotation_z(rot);
+                set_vis(&mut cvis, !bucket_on);
             } else if is_prop.is_some() {
-                *cvis = if c.anim == Anim::Carry && c.carry_prop { Visibility::Inherited } else { Visibility::Hidden };
-                tf.translation.y = 22.0 + (body.y - 8.0);
-            } else if let Some(m) = is_mud {
-                let offs = [Vec2::new(-3., 5.), Vec2::new(3., 3.), Vec2::new(0., 9.), Vec2::new(-4., 11.)];
-                let o = offs[(m.0 as usize).min(3)];
-                *cvis = if lying { Visibility::Hidden } else { Visibility::Inherited };
-                tf.translation.x = if flip { -o.x } else { o.x } + body.x;
-                tf.translation.y = o.y + (body.y - 8.0);
+                set_vis(&mut cvis, c.anim == Anim::Carry && c.carry_prop);
+                tf.translation = on_body(carry_pose(c.character, flip)).extend(tf.translation.z);
+            } else if is_mud.is_some() {
+                set_vis(&mut cvis, !lying);
+                sprite.flip_x = flip;
+                tf.translation = on_body(cell_point(59.0, 78.0, flip)).extend(tf.translation.z);
             } else if is_bucket.is_some() {
-                *cvis = if bucket_on && !lying { Visibility::Inherited } else { Visibility::Hidden };
-                tf.translation.y = 13.0 + (body.y - 8.0);
+                set_vis(&mut cvis, bucket_on);
+                let (at, rot, _, _) = hat_pose(c.character, 4, fr, flip);
+                sprite.flip_x = flip;
+                tf.translation = on_body(at).extend(tf.translation.z);
+                tf.rotation = Quat::from_rotation_z(rot);
             }
         }
+    }
+}
+
+/// Видимость без лишних изменений (иначе Bevy каждый кадр пересчитывает видимость всего дерева).
+fn set_vis(v: &mut Visibility, on: bool) {
+    let want = if on { Visibility::Inherited } else { Visibility::Hidden };
+    if *v != want {
+        *v = want;
     }
 }
 
@@ -499,30 +510,18 @@ fn critter_fx(
                 let dir = if c.facing_left { 1.0 } else { -1.0 };
                 spawn_particle(&mut commands, p + Vec2::new(dir * 5.0, 1.0), Vec2::new(dir * 10.0, 6.0), palette::CURB, 0.35, 0.0, z - 1.0, 1.0);
             }
-            Anim::Fail if c.t > 0.5 => {
-                // кружащие звёздочки рисуем как короткоживущие частицы по кругу
-                for n in 0..3 {
-                    let g = c.t * 6.0 + n as f32 * 2.09;
-                    let pos = p + Vec2::new(6.0 * g.cos(), 12.0 + 2.5 * g.sin());
-                    commands.spawn((
-                        Particle { vel: Vec2::ZERO, life: 0.13, gravity: 0.0 },
-                        Sprite { image: art.star.clone(), ..default() },
-                        Transform::from_translation(pos.extend(z)),
-                    ));
-                }
-            }
             Anim::Sleep if rng.0.chance(0.25) => {
                 commands.spawn((
                     Particle { vel: Vec2::new(4.0, 10.0), life: 1.2, gravity: 0.0 },
-                    Sprite { image: art.zzz.clone(), ..default() },
-                    Transform::from_translation((p + Vec2::new(6.0, 10.0)).extend(z)),
+                    Sprite { image: art.zzz.clone(), custom_size: Some(Vec2::new(5.5, 5.0)), ..default() },
+                    Transform::from_translation((p + Vec2::new(if c.facing_left { -7.0 } else { 7.0 }, 12.0)).extend(z)),
                 ));
             }
             Anim::Win => {
                 for _ in 0..2 {
                     let col = *[palette::LAMP, palette::RED, palette::SKY_BLUE].get(rng.0.int(0, 3) as usize).unwrap();
                     let v = Vec2::new(rng.0.range(-30.0, 30.0), rng.0.range(30.0, 70.0));
-                    spawn_particle(&mut commands, p + Vec2::new(0.0, 14.0), v, col, 1.2, 90.0, z, 1.0);
+                    spawn_particle(&mut commands, p + Vec2::new(0.0, 18.0), v, col, 1.2, 90.0, z, 1.2);
                 }
             }
             _ => {}
@@ -675,8 +674,8 @@ fn you_arrow(
             let mine = if lobby { marked } else { Some(c.player) == human };
             if mine && c.anim != Anim::Hidden {
                 // над тем местом, где чушпан нарисован в этом кадре (сглаженным или предсказанным)
-                let bob = ((time.elapsed_secs() * 4.0).sin() * 1.5).round();
-                atf.translation = Vec3::new(tf.translation.x, tf.translation.y + 26.0 + bob, 60.0);
+                let bob = (time.elapsed_secs() * 4.0).sin() * 1.5;
+                atf.translation = Vec3::new(tf.translation.x, tf.translation.y + CELL + 3.0 + bob, 60.0);
                 found = true;
             }
         }

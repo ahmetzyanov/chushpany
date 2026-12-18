@@ -52,9 +52,11 @@ const SHRINK: f32 = 1.2;
 /// Фонарь (мир): свет на асфальте и отражение в воде.
 const LAMP_POS: Vec2 = Vec2::new(118.0, 44.0);
 
-const TEX_W: usize = 320;
 const LUT_N: usize = 512;
-const TEX_H: usize = 180;
+/// Точек на краю острова (сетка суши и полосы берега).
+const RIM: usize = 160;
+/// Кружков ряби на воде одновременно.
+const RIPPLES: usize = 10;
 
 #[derive(Resource, Clone)]
 struct Puddle {
@@ -75,9 +77,6 @@ struct Puddle {
     out_at: Vec<Option<f32>>,
     done_at: Option<f32>,
     sent: bool,
-    tex: Handle<Image>,
-    /// Статичный слой асфальта (RGBA).
-    base: Vec<[u8; 4]>,
     /// Капли-кружки на воде: центр, возраст.
     ripples: Vec<(Vec2, f32)>,
     ripple_acc: f32,
@@ -175,104 +174,29 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (render_water, floaters, wet_rings).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn px(c: Color) -> [u8; 4] {
-    let s = c.to_srgba();
-    [(s.red * 255.0).round() as u8, (s.green * 255.0).round() as u8, (s.blue * 255.0).round() as u8, 255]
-}
-
-fn mix(a: [u8; 4], b: [u8; 4], k: f32) -> [u8; 4] {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
-    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
-}
-
-fn hash(x: i32, y: i32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263);
-    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
-    ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
-}
-
-fn tex_to_world(x: usize, y: usize) -> Vec2 {
-    Vec2::new(x as f32 - 159.5, 89.5 - y as f32)
-}
-
-/// Асфальт: крапинки, трещины, классики мелом, свет фонаря.
-fn build_base(rng: &mut GameRng) -> Vec<[u8; 4]> {
-    let asph = px(palette::ASPHALT);
-    let dark = px(palette::ASPHALT_DARK);
-    let curb = px(palette::CURB);
-    let chalk = px(palette::CREAM);
-    let lamp = px(palette::LAMP);
-    let mut b = vec![asph; TEX_W * TEX_H];
-    for y in 0..TEX_H {
-        for x in 0..TEX_W {
-            let h = hash(x as i32, y as i32);
-            let i = y * TEX_W + x;
-            if h < 0.07 {
-                b[i] = dark;
-            } else if h > 0.995 {
-                b[i] = curb;
-            }
-        }
-    }
-    // трещины: случайные блуждания
-    for _ in 0..7 {
-        let mut p = Vec2::new(rng.range(20.0, 300.0), rng.range(20.0, 160.0));
-        let mut a = rng.range(0.0, std::f32::consts::TAU);
-        for _ in 0..rng.int(12, 30) {
-            a += rng.range(-0.6, 0.6);
-            p += Vec2::new(a.cos(), a.sin());
-            let (x, y) = (p.x as i32, p.y as i32);
-            if x >= 0 && y >= 0 && (x as usize) < TEX_W && (y as usize) < TEX_H {
-                b[y as usize * TEX_W + x as usize] = dark;
-            }
-        }
-    }
-    // классики мелом (прерывистые линии)
-    let ox = 118;
-    let oy = 96;
-    let cells = [(0, 0, 12, 10), (0, 10, 12, 10), (-6, 20, 12, 10), (6, 20, 12, 10), (0, 30, 12, 10), (-6, 40, 12, 10), (6, 40, 12, 10)];
-    for (cx, cy, w, h) in cells {
-        let (x0, y0) = (ox + cx, oy - cy);
-        for k in 0..=w {
-            for yy in [y0, y0 - h] {
-                if hash(x0 + k, yy) > 0.25 {
-                    b[(yy as usize) * TEX_W + (x0 + k) as usize] = chalk;
-                }
-            }
-        }
-        for k in 0..=h {
-            for xx in [x0, x0 + w] {
-                if hash(xx, y0 - k) > 0.25 {
-                    b[((y0 - k) as usize) * TEX_W + xx as usize] = chalk;
-                }
-            }
-        }
-    }
-    // свет фонаря дизерингом
-    let lit = mix(asph, lamp, 0.3);
-    let lit_dark = mix(dark, lamp, 0.25);
-    for y in 0..TEX_H {
-        for x in 0..TEX_W {
-            let p = tex_to_world(x, y) - LAMP_POS;
-            let d = (p.x / 1.4).hypot(p.y);
-            let i = y * TEX_W + x;
-            let pat = (x + y) % 2 == 0;
-            let pat3 = (x + 2 * y) % 5 == 0;
-            if d < 18.0 && pat || d < 30.0 && pat3 {
-                b[i] = if b[i] == dark { lit_dark } else { lit };
-            }
-        }
-    }
-    b
-}
-
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+#[allow(clippy::too_many_arguments)]
+fn setup(
+    mut commands: Commands,
+    art: Res<Art>,
+    roster: Res<Roster>,
+    mut ld: ResMut<art::ArtLoader>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut rng: ResMut<GameRng>,
+    mut hud: ResMut<HudLine>,
+) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    let base = build_base(&mut rng);
-    let data: Vec<u8> = base.iter().flatten().copied().collect();
-    let tex = images.add(art::rgba_image(TEX_W as u32, TEX_H as u32, data));
-    commands.spawn((Backdrop, Sprite { image: tex.clone(), ..default() }, Transform::from_xyz(0.0, 0.0, 0.0), scope.clone()));
+    // вода — картинка, суша — та же картинка острова, вырезанная по краю из симуляции (render_puddle)
+    crate::scenery::backdrop(&mut commands, "flood", scope.clone());
+    let island = meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
+    let shore = meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
+    commands.spawn((Backdrop, Mesh2d(island.clone()), MeshMaterial2d(materials.add(ColorMaterial::from(ld.map("island")))), Transform::from_xyz(0.0, 0.0, 1.0), scope.clone()));
+    commands.spawn((Backdrop, Mesh2d(shore.clone()), MeshMaterial2d(materials.add(ColorMaterial::default())), Transform::from_xyz(0.0, 0.0, 1.5), scope.clone()));
+    for k in 0..RIPPLES {
+        commands.spawn((Ripple(k), art.prop(art::Sheet::Fx, 8, 10.0), Transform::from_xyz(0.0, 0.0, 2.0), Visibility::Hidden, scope.clone()));
+    }
+    commands.insert_resource(PuddleView { island, shore });
 
     let center = Vec2::new(0.0, -6.0);
     let mut pud = Puddle {
@@ -289,40 +213,13 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         out_at: vec![None; n],
         done_at: None,
         sent: false,
-        tex,
-        base,
         ripples: Vec::new(),
         ripple_acc: 0.0,
     };
     plan_step(&mut pud, &mut rng);
 
-    // фонарь сверху: столб и плафон
-    let lamp = art::make(
-        &mut images,
-        &[".kkkkk.", "kyyyyyk", "kyccyyk", "kyyyyyk", ".kkkkk.", "...k...", "..kkk.."],
-        &[('k', art::K), ('y', [0xff, 0xd6, 0x6b]), ('c', [0xff, 0xf1, 0xc4])],
-    );
-    commands.spawn((Sprite { image: lamp, ..default() }, Transform::from_xyz(LAMP_POS.x, LAMP_POS.y + 3.0, 8.0), scope.clone()));
-    // скамейка в воде слева сверху и урна справа снизу
-    let bench = art::make(
-        &mut images,
-        &["kkkkkkkkkkkkkkkkkk", "kwwwwwwwwwwwwwwwwk", "kddddddddddddddddk", "kwwwwwwwwwwwwwwwwk", "kddddddddddddddddk", "kkkkkkkkkkkkkkkkkk", ".kk............kk."],
-        &[('k', art::K), ('w', [0xa8, 0x57, 0x4a]), ('d', [0x7a, 0x3a, 0x30])],
-    );
-    commands.spawn((Sprite { image: bench, ..default() }, Transform::from_xyz(-128.0, 66.0, 8.0), scope.clone()));
-    let bin = art::make(
-        &mut images,
-        &[".kkkkkk.", "kggggggk", "kgkkkkgk", "kgkddkgk", "kgkkkkgk", "kggggggk", ".kkkkkk."],
-        &[('k', art::K), ('g', [0x3f, 0x7d, 0x5a]), ('d', [0x2a, 0x26, 0x2e])],
-    );
-    commands.spawn((Sprite { image: bin, ..default() }, Transform::from_xyz(140.0, -72.0, 8.0), scope.clone()));
-
-    // фантики и листья в воде
-    let wrap_a = art::make(&mut images, &["k.kkk.k", ".krrrk.", "k.kkk.k"], &[('k', art::K), ('r', [0xff, 0x6f, 0x59])]);
-    let wrap_b = art::make(&mut images, &["k.kkk.k", ".kyyyk.", "k.kkk.k"], &[('k', art::K), ('y', [0xff, 0xd6, 0x6b])]);
-    let leaf_a = art::make(&mut images, &[".kkk.", "kgggk", ".kggk", "..kk."], &[('k', art::K), ('g', [0x7a, 0x9a, 0x4a])]);
-    let leaf_b = art::make(&mut images, &[".kkk.", "kaaak", ".kaak", "..kk."], &[('k', art::K), ('a', [0xe0, 0xa9, 0x4a])]);
-    let looks = [wrap_a, wrap_b, leaf_a, leaf_b];
+    // фантики, крышечки и перья в воде
+    let looks = [(art::Sheet::Traces, 0, 9.0), (art::Sheet::Wardrobe, 7, 5.0), (art::Sheet::Traces, 1, 9.0), (art::Sheet::Traces, 0, 8.0)];
     for k in 0..14 {
         let mut p = Vec2::ZERO;
         for _ in 0..40 {
@@ -331,10 +228,10 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
                 break;
             }
         }
-        let img = looks[k % looks.len()].clone();
+        let (sheet, cell, size) = looks[k % looks.len()];
         commands.spawn((
             Floater { vel: Vec2::new(rng.range(-3.0, 3.0), rng.range(-2.0, 2.0)), phase: rng.range(0.0, 6.28) },
-            Sprite { image: img, flip_x: rng.chance(0.5), ..default() },
+            Sprite { flip_x: rng.chance(0.5), color: Color::srgba(1.0, 1.0, 1.0, 0.85), ..art.prop(sheet, cell, size) },
             Transform::from_xyz(p.x.round(), p.y.round(), 3.0),
             scope.clone(),
         ));
@@ -750,11 +647,28 @@ fn bots(
     }
 }
 
-/// Перерисовка воды в текстуре каждый кадр.
-fn render_water(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>) {
+/// Сетки острова и берега. В тени предсказания хэндлы есть, а `Assets<Mesh>` нет: перерисовка там не идёт.
+#[derive(Resource, Clone)]
+struct PuddleView {
+    island: Handle<Mesh>,
+    shore: Handle<Mesh>,
+}
+
+#[derive(Component, Clone)]
+struct Ripple(usize);
+
+/// Остров и берег по краю из симуляции: ~160 точек на кадр вместо пересчёта картинки 320×180 на процессоре.
+fn render_water(
+    time: Res<Time>,
+    clock: Res<RoundClock>,
+    mut pud: ResMut<Puddle>,
+    view: Option<Res<PuddleView>>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut rng: ResMut<GameRng>,
+    mut ripples: Query<(&Ripple, &mut Transform, &mut Sprite, &mut Visibility)>,
+) {
     let dt = time.delta_secs();
     pud.t += dt;
-    let t = pud.t;
     let now = clock.elapsed;
     // новые капли-кружки
     pud.ripple_acc += dt;
@@ -772,100 +686,79 @@ fn render_water(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>
         r.1 += dt;
     }
     pud.ripples.retain(|r| r.1 < 0.9);
-
-    let water = px(palette::PUDDLE);
-    let light = px(palette::PUDDLE_LIGHT);
-    let deep = mix(px(palette::PUDDLE), px(palette::INK), 0.35);
-    let wet = px(palette::ASPHALT_DARK);
-    let foam = px(palette::SKY_BLUE);
-    let lamp = px(palette::LAMP);
-    let cream = px(palette::CREAM);
-    let red = px(palette::RED);
-    let sky = px(palette::NIGHT);
-    let warn = pud.warning(now) && pud.done_at.is_none();
-    let blink = (now * 5.0).fract() < 0.5;
-    let (nc, nr) = (pud.to_c, pud.to_r);
-    let (cc, cr) = (pud.center, pud.radius);
-    let lut = pud.lut();
-    let mut buf: Vec<u8> = Vec::with_capacity(TEX_W * TEX_H * 4);
-    for y in 0..TEX_H {
-        for x in 0..TEX_W {
-            let p = tex_to_world(x, y);
-            let i = y * TEX_W + x;
-            let e = Puddle::edge_lut(p, cc, cr, &lut);
-            let chk = (x + y) % 2 == 0;
-            let col = if e > 0.0 {
-                // вода
-                let lp = p - LAMP_POS;
-                let ld = (lp.x / 1.6).hypot(lp.y);
-                let mut c = if e < 1.3 {
-                    foam
-                } else if e < 3.0 {
-                    if chk { light } else { water }
-                } else if e > 34.0 {
-                    deep
-                } else if e > 28.0 && chk {
-                    deep
-                } else {
-                    water
-                };
-                if e >= 3.0 {
-                    // рябь: полосы вдоль берега бегут наружу
-                    let w = (e * 0.8 - t * 2.4).sin();
-                    if e < 16.0 && w > 0.93 && chk && hash(x as i32, y as i32) > 0.25 {
-                        c = light;
-                    }
-                    // отражение неба тёмными пятнами
-                    let s = ((p.x * 0.05 + t * 0.3).sin() + (p.y * 0.09 - t * 0.2).sin()) * 0.5;
-                    if s > 0.8 && (x + 2 * y) % 3 == 0 {
-                        c = sky;
-                    }
-                    // отражение фонаря: дрожащий столб света
-                    let shimmer = (p.y * 0.7 + t * 6.0).sin() * 1.5;
-                    let col_d = (lp.x - shimmer).abs();
-                    if lp.y < 6.0 && lp.y > -40.0 && col_d < 3.0 - (-lp.y) * 0.04 && (x + y) % 2 == 0 {
-                        c = if col_d < 1.0 { cream } else { lamp };
-                    } else if ld < 22.0 && (x + y) % 2 == 0 && hash(x as i32, y as i32 + (t * 6.0) as i32) > 0.93 {
-                        c = lamp;
-                    }
-                }
-                c
-            } else if e > -2.5 {
-                wet
-            } else {
-                let mut c = pud.base[i];
-                if warn {
-                    let en = Puddle::edge_lut(p, nc, nr, &lut);
-                    if en > 0.0 && en < 1.3 && blink {
-                        c = if (x / 2 + y / 2) % 2 == 0 { red } else { cream };
-                    } else if en > 0.0 && chk {
-                        c = wet;
-                    }
-                }
-                c
-            };
-            buf.extend_from_slice(&col);
-        }
+    for (r, mut tf, mut sprite, mut vis) in &mut ripples {
+        let Some(&(p, age)) = pud.ripples.get(r.0) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let k = age / 0.9;
+        *vis = Visibility::Inherited;
+        tf.translation = p.extend(2.0);
+        tf.scale = Vec3::new(0.5 + k * 1.1, (0.5 + k * 1.1) * 0.6, 1.0);
+        sprite.color = Color::srgba(0.75, 0.95, 1.0, 0.55 * (1.0 - k));
     }
-    // кружки от капель
-    for &(c, age) in &pud.ripples {
-        let r = 1.0 + age * 7.0;
-        let steps = (r * 6.0) as i32 + 6;
-        for k in 0..steps {
-            let a = k as f32 / steps as f32 * std::f32::consts::TAU;
-            let q = c + Vec2::new(a.cos() * r * 1.4, a.sin() * r * 0.7);
-            let (tx, ty) = ((q.x + 160.0) as i32, (90.0 - q.y) as i32);
-            if tx < 0 || ty < 0 || tx >= TEX_W as i32 || ty >= TEX_H as i32 {
+
+    let (Some(view), Some(meshes)) = (view, meshes.as_mut()) else { return };
+    let lut = pud.lut();
+    let (c, r) = (pud.center, pud.radius);
+    let rim = |c: Vec2, r: f32, k: usize, d: f32| {
+        let a = -std::f32::consts::PI + k as f32 / RIM as f32 * std::f32::consts::TAU;
+        let rr = (r * lut[k * LUT_N / RIM] + d).max(0.0);
+        c + Vec2::new(a.cos() * rr * ASPECT, a.sin() * rr)
+    };
+    let uv = |p: Vec2| [(p.x + 160.0) / 320.0, (90.0 - p.y) / 180.0];
+
+    // суша: веер от центра
+    let mut pos = vec![[c.x, c.y, 0.0]];
+    let mut uvs = vec![uv(c)];
+    let mut idx = vec![];
+    for k in 0..RIM {
+        let p = rim(c, r, k, 0.0);
+        pos.push([p.x, p.y, 0.0]);
+        uvs.push(uv(p));
+        idx.extend_from_slice(&[0, 1 + k as u32, 1 + ((k + 1) % RIM) as u32]);
+    }
+    if let Some(mut m) = meshes.get_mut(&view.island) {
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        m.insert_indices(bevy::mesh::Indices::U32(idx));
+    }
+
+    // берег: мокрая кайма внутри, светлая кромка и бирюзовый отблеск снаружи; перед сжатием — пунктир будущего края
+    let mut pos: Vec<[f32; 3]> = vec![];
+    let mut col: Vec<[f32; 4]> = vec![];
+    let mut idx: Vec<u32> = vec![];
+    let mut band = |c: Vec2, r: f32, d0: f32, d1: f32, c0: [f32; 4], c1: [f32; 4], dash: bool| {
+        for k in 0..RIM {
+            if dash && (k / 3) % 2 == 1 {
                 continue;
             }
-            if pud.water(q) > 2.0 {
-                let o = (ty as usize * TEX_W + tx as usize) * 4;
-                buf[o..o + 4].copy_from_slice(&light);
+            let n = (k + 1) % RIM;
+            let base = pos.len() as u32;
+            for (p, cc) in [(rim(c, r, k, d0), c0), (rim(c, r, k, d1), c1), (rim(c, r, n, d0), c0), (rim(c, r, n, d1), c1)] {
+                pos.push([p.x, p.y, 0.0]);
+                col.push(cc);
             }
+            idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
         }
+    };
+    const INK: [f32; 4] = [0.035, 0.08, 0.086, 0.55];
+    const CLEAR: [f32; 4] = [0.035, 0.08, 0.086, 0.0];
+    const PAPER: [f32; 4] = [1.0, 0.918, 0.753, 1.0];
+    const TEAL: [f32; 4] = [0.66, 0.87, 0.85, 0.7];
+    const TEAL_CLEAR: [f32; 4] = [0.66, 0.87, 0.85, 0.0];
+    band(c, r, -3.5, -0.4, CLEAR, INK, false);
+    band(c, r, -0.4, 0.7, PAPER, PAPER, false);
+    band(c, r, 0.7, 3.0, TEAL, TEAL_CLEAR, false);
+    if pud.warning(now) && pud.done_at.is_none() {
+        let blink = (now * 5.0).fract() < 0.5;
+        let hot = if blink { [1.0, 0.506, 0.42, 1.0] } else { PAPER };
+        band(pud.to_c, pud.to_r, -0.6, 0.6, hot, hot, true);
     }
-    if let Some(mut img) = images.get_mut(&pud.tex) {
-        img.data = Some(buf);
+    if let Some(mut m) = meshes.get_mut(&view.shore) {
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+        m.insert_indices(bevy::mesh::Indices::U32(idx));
     }
 }
 
@@ -882,7 +775,7 @@ fn floaters(time: Res<Time>, pud: Res<Puddle>, mut q: Query<(&mut Floater, &mut 
         }
         tf.translation.x += f.vel.x * dt;
         tf.translation.y += f.vel.y * dt + (t * 1.5 + f.phase).sin() * 0.02;
-        tf.rotation = Quat::from_rotation_z(((t * 0.8 + f.phase).sin() * 0.25 * 4.0).round() / 4.0);
+        tf.rotation = Quat::from_rotation_z((t * 0.8 + f.phase).sin() * 0.25);
         *vis = if pud.water(tf.translation.truncate()) > 1.0 { Visibility::Inherited } else { Visibility::Hidden };
     }
 }
@@ -893,21 +786,23 @@ fn wet_rings(time: Res<Time>, art: Res<Art>, mut q: Query<(&mut WetRing, &mut Sp
     for (mut r, mut s, mut tf) in &mut q {
         r.t = (r.t + dt) % 1.2;
         let k = r.t / 1.2;
-        if s.image != art.ring {
-            *s = Sprite { image: art.ring.clone(), ..default() };
+        if s.image != art.ring_hd {
+            *s = Sprite { image: art.ring_hd.clone(), custom_size: Some(Vec2::new(18.0, 6.2)), ..default() };
         }
-        s.color = Color::srgba(0.62, 0.83, 0.9, 0.9 * (1.0 - k));
-        let sc = (1.2 + k * 1.2 * 4.0).round() / 4.0;
+        s.color = Color::srgba(0.66, 0.87, 0.85, 0.9 * (1.0 - k));
+        let sc = 1.0 + k * 1.3;
         tf.scale = Vec3::new(sc, sc, 1.0);
     }
 }
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.res::<PuddleView>();
     r.comp::<Pl>();
     r.comp::<Floater>();
     r.comp::<WetRing>();
     r.comp::<Backdrop>();
+    r.comp::<Ripple>();
     r.res::<Puddle>();
     r.res::<Brains>();
 }

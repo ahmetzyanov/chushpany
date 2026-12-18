@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -43,12 +43,11 @@ struct Pochta {
     carpet_banner: f32,
     done_at: Option<f32>,
     sent: bool,
-    spot_imgs: Vec<Handle<Image>>,
-    pigeon: [Handle<Image>; 2],
-    splat: Handle<Image>,
-    spot: Handle<Image>,
-    blob: Handle<Image>,
 }
+
+/// Размер голубя (actors2/8–9) и пятна помёта (fx/3).
+const PIGEON: f32 = 22.0;
+const SPLAT: f32 = 12.0;
 
 #[derive(Component, Clone)]
 struct Pl {
@@ -120,215 +119,17 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (body_spots, splats, idle_pigeons).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn px(c: Color) -> [u8; 4] {
-    let s = c.to_srgba();
-    [(s.red * 255.0).round() as u8, (s.green * 255.0).round() as u8, (s.blue * 255.0).round() as u8, 255]
-}
-
-fn mix(a: [u8; 4], b: [u8; 4], k: f32) -> [u8; 4] {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
-    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
-}
-
 fn hash(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263);
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
 
-/// Двор сверху: газон с бордюром наверху, асфальт, люк, мел, старые пятна, свет фонаря.
-fn build_yard(rng: &mut GameRng) -> Vec<u8> {
-    const TW: usize = 320;
-    const TH: usize = 180;
-    let asph = px(palette::ASPHALT);
-    let dark = px(palette::ASPHALT_DARK);
-    let curb = px(palette::CURB);
-    let grass = px(palette::GRASS);
-    let grass_d = mix(px(palette::GRASS), px(palette::INK), 0.3);
-    let ink = px(palette::INK);
-    let chalk = px(palette::CREAM);
-    let white = [0xf4, 0xf0, 0xe8, 255];
-    let lamp = px(palette::LAMP);
-    let mut b = vec![asph; TW * TH];
-    let put = |b: &mut Vec<[u8; 4]>, x: i32, y: i32, c: [u8; 4]| {
-        if x >= 0 && y >= 0 && (x as usize) < TW && (y as usize) < TH {
-            b[y as usize * TW + x as usize] = c;
-        }
-    };
-    for y in 0..TH as i32 {
-        for x in 0..TW as i32 {
-            let h = hash(x, y);
-            if y < 12 {
-                // газон
-                let c = if h < 0.3 || (x + y) % 2 == 0 && h < 0.5 { grass_d } else { grass };
-                put(&mut b, x, y, c);
-            } else if y < 15 {
-                put(&mut b, x, y, if y == 14 { dark } else { curb });
-            } else if h < 0.07 {
-                put(&mut b, x, y, dark);
-            } else if h > 0.995 {
-                put(&mut b, x, y, curb);
-            }
-        }
-    }
-    // столбики забора на газоне
-    for x in (6..320).step_by(22) {
-        for y in 2..9 {
-            put(&mut b, x, y, ink);
-            put(&mut b, x + 1, y, ink);
-        }
-    }
-    // люк
-    let (mx, my) = (62.0f32, 140.0f32);
-    for y in 0..TH as i32 {
-        for x in 0..TW as i32 {
-            let d = ((x as f32 - mx) / 1.3).hypot(y as f32 - my);
-            if d < 7.5 {
-                let c = if d > 6.3 { ink } else if (x + y) % 3 == 0 { dark } else { mix(asph, ink, 0.3) };
-                put(&mut b, x, y, c);
-            }
-        }
-    }
-    // трещины
-    for _ in 0..6 {
-        let mut p = Vec2::new(rng.range(20.0, 300.0), rng.range(25.0, 165.0));
-        let mut a = rng.range(0.0, std::f32::consts::TAU);
-        for _ in 0..rng.int(10, 26) {
-            a += rng.range(-0.6, 0.6);
-            p += Vec2::new(a.cos(), a.sin());
-            put(&mut b, p.x as i32, p.y as i32, dark);
-        }
-    }
-    // мелом: солнышко и стрелка
-    let (sx, sy) = (250.0f32, 140.0f32);
-    for k in 0..40 {
-        let a = k as f32 / 40.0 * std::f32::consts::TAU;
-        put(&mut b, (sx + a.cos() * 6.0) as i32, (sy + a.sin() * 6.0) as i32, chalk);
-    }
-    for k in 0..8 {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        for r in [9.0f32, 10.0, 11.0] {
-            put(&mut b, (sx + a.cos() * r) as i32, (sy + a.sin() * r) as i32, chalk);
-        }
-    }
-    for x in 120..150 {
-        if x % 4 != 3 {
-            put(&mut b, x, 40, chalk);
-        }
-    }
-    for k in 0..4 {
-        put(&mut b, 149 - k, 40 - k, chalk);
-        put(&mut b, 149 - k, 40 + k, chalk);
-    }
-    // старые подарки на асфальте
-    for _ in 0..10 {
-        let x = rng.int(10, 310);
-        let y = rng.int(20, 175);
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (-1, 0), (1, 1), (2, -1)] {
-            if hash(x + dx, y + dy) > 0.3 {
-                put(&mut b, x + dx, y + dy, white);
-            }
-        }
-    }
-    // свет фонаря дизерингом (фонарь справа сверху)
-    let (lx, ly) = (282.0f32, 24.0f32);
-    for y in 15..TH as i32 {
-        for x in 0..TW as i32 {
-            let d = ((x as f32 - lx) / 1.4).hypot(y as f32 - ly);
-            let i = y as usize * TW + x as usize;
-            if d < 16.0 && (x + y) % 2 == 0 || d < 30.0 && (x + 2 * y) % 5 == 0 {
-                b[i] = mix(b[i], lamp, 0.3);
-            }
-        }
-    }
-    b.into_iter().flatten().collect()
-}
-
-/// Белый эллипс с дизерингом и сплошным ободком: тень-мишень, красится через Sprite.color.
-fn spot_image(rx: f32, ry: f32) -> Image {
-    let w = (rx * 2.0).ceil() as usize + 1;
-    let h = (ry * 2.0).ceil() as usize + 1;
-    let mut d = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let dx = (x as f32 + 0.5 - w as f32 / 2.0) / rx.max(0.5);
-            let dy = (y as f32 + 0.5 - h as f32 / 2.0) / ry.max(0.5);
-            let r = dx.hypot(dy);
-            let on = r <= 1.0 && (r > 0.78 || (x + y) % 2 == 0);
-            if on {
-                let i = (y * w + x) * 4;
-                d[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-            }
-        }
-    }
-    art::rgba_image(w as u32, h as u32, d)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    let yard = images.add(art::rgba_image(320, 180, build_yard(&mut rng)));
-    commands.spawn((Sprite { image: yard, ..default() }, Transform::from_xyz(0.0, 0.0, 0.0), scope.clone()));
-    // фонарь (столб сверху)
-    let lamp = art::make(
-        &mut images,
-        &[".kkkkk.", "kyyyyyk", "kyccyyk", "kyyyyyk", ".kkkkk.", "...k...", "..kkk.."],
-        &[('k', art::K), ('y', [0xff, 0xd6, 0x6b]), ('c', [0xff, 0xf1, 0xc4])],
-    );
-    commands.spawn((Sprite { image: lamp, ..default() }, Transform::from_xyz(122.0, 69.0, 2.0), scope.clone()));
-    // скамейка на газоне
-    let bench = art::make(
-        &mut images,
-        &["kkkkkkkkkkkkkkkkkkkk", "kwwwwwwwwwwwwwwwwwwk", "kddddddddddddddddddk", "kwwwwwwwwwwwwwwwwwwk", "kkkkkkkkkkkkkkkkkkkk"],
-        &[('k', art::K), ('w', [0xa8, 0x57, 0x4a]), ('d', [0x7a, 0x3a, 0x30])],
-    );
-    commands.spawn((Sprite { image: bench, ..default() }, Transform::from_xyz(-100.0, 83.0, 2.0), scope.clone()));
-
-    let pal = [('k', art::K), ('a', [141, 155, 176]), ('b', [94, 107, 128]), ('g', [95, 174, 143]), ('o', [240, 138, 60]), ('w', [255, 255, 255])];
-    let up = art::make(
-        &mut images,
-        &[
-            "....kkk.........",
-            "...kbbbk........",
-            "...kbaabk.......",
-            "....kbaabk..kkk.",
-            "kk...kbaakkkaaak",
-            "kbkkkkaaagggawko",
-            ".kbbaaaaaagggkoo",
-            "..kbbaaaaaaaak..",
-            "...kkkaaaaakk...",
-            "......kkkkk.....",
-            "................",
-        ],
-        &pal,
-    );
-    let down = art::make(
-        &mut images,
-        &[
-            "................",
-            "................",
-            "............kkk.",
-            "...........kaaak",
-            "kk...kkkkkkgawko",
-            "kbkkkaaaaaagggoo",
-            ".kbbaaaaaaagggk.",
-            "..kbbaabbbaaak..",
-            "...kkkbaabakk...",
-            ".....kbaabk.....",
-            "......kkkk......",
-        ],
-        &pal,
-    );
-    let w = [0xf8, 0xf6, 0xee];
-    let c = [0xc9, 0xc4, 0xbc];
-    let spot = art::make(&mut images, &[".w.", "wwc", ".c."], &[('w', w), ('c', c)]);
-    let blob = art::make(&mut images, &[".w.", "www", "wwc", ".c."], &[('w', w), ('c', c)]);
-    let splat = art::make(&mut images, &["..w..w.", ".wwwww.", "wwwcwww", ".wcwww.", "..w...w"], &[('w', w), ('c', c)]);
-    let spot_imgs: Vec<Handle<Image>> = (1..=8).map(|k| {
-        let f = k as f32 / 8.0;
-        images.add(spot_image(SPOT_RX * f, SPOT_RY * f))
-    }).collect();
+    crate::scenery::backdrop(&mut commands, "pochta", scope.clone());
 
     // зверьки
     let cols = n.div_ceil(2).max(1);
@@ -345,7 +146,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         let x = -40.0 + k as f32 * 30.0 + rng.range(-6.0, 6.0);
         commands.spawn((
             IdlePigeon { t: rng.range(0.0, 3.0) },
-            Sprite { image: down.clone(), flip_x: k % 2 == 0, ..default() },
+            Sprite { flip_x: k % 2 == 0, ..art.prop(Sheet::Actors2, 9, PIGEON * 0.8) },
             Transform::from_xyz(x.round(), 82.0, 2.5),
             scope.clone(),
         ));
@@ -360,11 +161,6 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         carpet_banner: 0.0,
         done_at: None,
         sent: false,
-        spot_imgs,
-        pigeon: [up, down],
-        splat,
-        spot,
-        blob,
     });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = "Попаданий: 0".to_string();
@@ -376,14 +172,16 @@ struct IdlePigeon {
     t: f32,
 }
 
-fn idle_pigeons(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, st: Option<Res<Pochta>>, mut q: Query<(Entity, &mut IdlePigeon, &mut Transform, &mut Sprite)>) {
-    let Some(st) = st else { return };
+fn idle_pigeons(mut commands: Commands, art: Res<Art>, time: Res<Time>, clock: Res<RoundClock>, st: Option<Res<Pochta>>, mut q: Query<(Entity, &mut IdlePigeon, &mut Transform, &mut Sprite)>) {
+    if st.is_none() {
+        return;
+    }
     let dt = time.delta_secs();
     for (e, mut p, mut tf, mut s) in &mut q {
         p.t += dt;
         if clock.elapsed > 0.2 {
             // взлетают
-            s.image = st.pigeon[((p.t * 8.0) as usize) % 2].clone();
+            art.set_prop(&mut s, Sheet::Actors2, 8 + ((p.t * 8.0) as usize) % 2);
             tf.translation.y += 60.0 * dt;
             tf.translation.x += if s.flip_x { -40.0 } else { 40.0 } * dt;
             if tf.translation.y > 110.0 {
@@ -401,21 +199,22 @@ fn field_clamp(p: Vec2) -> Vec2 {
     p.clamp(FIELD_MIN, FIELD_MAX)
 }
 
-fn spawn_drop(commands: &mut Commands, st: &Pochta, target: Vec2, dur: f32) {
+fn spawn_drop(commands: &mut Commands, art: &Art, target: Vec2, dur: f32) {
     let t = target.round();
     commands
         .spawn((
             DropSpot { age: 0.0, dur },
-            Sprite { image: st.spot_imgs[0].clone(), color: Color::srgba(0.12, 0.1, 0.14, 0.5), ..default() },
+            Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.12, 0.1, 0.14, 0.5), custom_size: Some(Vec2::ZERO), ..default() },
             Transform::from_xyz(t.x, t.y, 4.0),
             DespawnOnExit(G),
         ))
         .with_children(|p| {
-            p.spawn((Blob, Sprite { image: st.blob.clone(), ..default() }, Transform::from_xyz(0.0, 60.0, 30.0), Visibility::Hidden));
+            p.spawn((Blob, art.prop(Sheet::Fx, 3, 7.0), Transform::from_xyz(0.0, 60.0, 30.0), Visibility::Hidden));
         });
 }
 
-fn spawn_pigeon(commands: &mut Commands, st: &Pochta, ground: Vec2, vel: Vec2, drops: u32, every: f32, first: f32, dur: f32) {
+#[allow(clippy::too_many_arguments)]
+fn spawn_pigeon(commands: &mut Commands, art: &Art, ground: Vec2, vel: Vec2, drops: u32, every: f32, first: f32, dur: f32) {
     commands
         .spawn((
             Pigeon { vel, next: if drops > 0 { Some(first) } else { None }, left: drops, every, dur, flap: ground.x * 0.1 },
@@ -424,13 +223,14 @@ fn spawn_pigeon(commands: &mut Commands, st: &Pochta, ground: Vec2, vel: Vec2, d
             DespawnOnExit(G),
         ))
         .with_children(|p| {
-            p.spawn((Sprite { image: st.pigeon[0].clone(), flip_x: vel.x < 0.0, ..default() }, Transform::from_xyz(0.0, ALT, 40.0), PigeonBody));
-            p.spawn((Sprite { image: st.spot_imgs[3].clone(), color: Color::srgba(0.12, 0.1, 0.14, 0.3), ..default() }, Transform::from_xyz(0.0, 0.0, 3.5)));
+            p.spawn((Sprite { flip_x: vel.x < 0.0, ..art.prop(Sheet::Actors2, 8, PIGEON) }, Transform::from_xyz(0.0, ALT, 40.0), PigeonBody));
+            p.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.35), custom_size: Some(Vec2::new(SPOT_RX, SPOT_RY)), ..default() }, Transform::from_xyz(0.0, 0.0, 3.5)));
         });
 }
 
 /// Расписание: одиночные капли, стаи с линиями, редкий ковровый налёт. Со временем плотнее.
-fn spawner(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<Pochta>, mut rng: ResMut<GameRng>, mut sfx: MessageWriter<Sfx>, players: Query<(&Pl, &Transform)>) {
+#[allow(clippy::too_many_arguments)]
+fn spawner(mut commands: Commands, art: Res<Art>, time: Res<Time>, clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<Pochta>, mut rng: ResMut<GameRng>, mut sfx: MessageWriter<Sfx>, players: Query<(&Pl, &Transform)>) {
     if st.done_at.is_some() || clock.limit - clock.elapsed < 1.3 {
         return;
     }
@@ -449,7 +249,7 @@ fn spawner(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, rost
             for _ in 0..count {
                 let off = Vec2::new(rng.range(-8.0, 8.0), rng.range(-5.0, 5.0));
                 let target = field_clamp(p + off);
-                spawn_drop(&mut commands, &st, target, rng.range(1.0, 1.15));
+                spawn_drop(&mut commands, &art, target, rng.range(1.0, 1.15));
             }
         }
     }
@@ -473,7 +273,7 @@ fn spawner(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, rost
             let g = Vec2::new(sx, y0) - dir * back + side * lat;
             let (drops, every) = if j == liner && rng.chance(0.5 + k * 0.4) { (rng.int(4, 8) as u32, 0.28) } else { (rng.int(0, 3) as u32, rng.range(0.5, 1.2)) };
             let first = rng.range(0.6, 1.6);
-            spawn_pigeon(&mut commands, &st, g, dir * speed, drops, every, first, 1.0);
+            spawn_pigeon(&mut commands, &art, g, dir * speed, drops, every, first, 1.0);
         }
         sfx.write(Sfx::Whoosh);
     }
@@ -493,13 +293,14 @@ fn spawner(mut commands: Commands, time: Res<Time>, clock: Res<RoundClock>, rost
             }
             let y = FIELD_MIN.y + 6.0 + r as f32 * (FIELD_MAX.y - FIELD_MIN.y - 12.0) / (rows - 1) as f32;
             let g = Vec2::new(sx - rng.range(0.0, 14.0), y);
-            spawn_pigeon(&mut commands, &st, g, dir * 80.0, 12, rng.range(0.38, 0.5), rng.range(0.3, 0.6), 1.2);
+            spawn_pigeon(&mut commands, &art, g, dir * 80.0, 12, rng.range(0.38, 0.5), rng.range(0.3, 0.6), 1.2);
         }
         sfx.write(Sfx::Honk);
     }
 }
 
-fn pigeons(mut commands: Commands, time: Res<Time>, st: Res<Pochta>, mut q: Query<(Entity, &mut Pigeon, &mut Transform, &Children)>, mut bodies: Query<&mut Sprite, With<PigeonBody>>, mut sfx: MessageWriter<Sfx>, mut rng: ResMut<GameRng>) {
+#[allow(clippy::too_many_arguments)]
+fn pigeons(mut commands: Commands, art: Res<Art>, time: Res<Time>, st: Res<Pochta>, mut q: Query<(Entity, &mut Pigeon, &mut Transform, &Children)>, mut bodies: Query<&mut Sprite, With<PigeonBody>>, mut sfx: MessageWriter<Sfx>, mut rng: ResMut<GameRng>) {
     let dt = time.delta_secs();
     for (e, mut p, mut tf, children) in &mut q {
         p.flap += dt;
@@ -508,7 +309,7 @@ fn pigeons(mut commands: Commands, time: Res<Time>, st: Res<Pochta>, mut q: Quer
         tf.translation.y = g.y;
         for ch in children.iter() {
             if let Ok(mut s) = bodies.get_mut(ch) {
-                s.image = st.pigeon[((p.flap * 7.0) as usize) % 2].clone();
+                art.set_prop(&mut s, Sheet::Actors2, 8 + ((p.flap * 7.0) as usize) % 2);
             }
         }
         if g.x.abs() > 210.0 || g.y.abs() > 160.0 {
@@ -522,7 +323,7 @@ fn pigeons(mut commands: Commands, time: Res<Time>, st: Res<Pochta>, mut q: Quer
                 let target = g + p.vel * p.dur;
                 let inside = target.x > FIELD_MIN.x - 4.0 && target.x < FIELD_MAX.x + 4.0 && target.y > FIELD_MIN.y - 4.0 && target.y < FIELD_MAX.y + 4.0;
                 if inside {
-                    spawn_drop(&mut commands, &st, field_clamp(target), p.dur);
+                    spawn_drop(&mut commands, &art, field_clamp(target), p.dur);
                     p.left = p.left.saturating_sub(1);
                     if rng.chance(0.15) {
                         sfx.write(Sfx::Click);
@@ -540,6 +341,7 @@ fn pigeons(mut commands: Commands, time: Res<Time>, st: Res<Pochta>, mut q: Quer
 #[allow(clippy::too_many_arguments)]
 fn drops(
     mut commands: Commands,
+    art: Res<Art>,
     time: Res<Time>,
     mut st: ResMut<Pochta>,
     mut effects: ResMut<Effects>,
@@ -557,8 +359,7 @@ fn drops(
         }
         d.age += dt;
         let k = (d.age / d.dur).clamp(0.0, 1.0);
-        let idx = ((k * 8.0) as usize).min(7);
-        s.image = st.spot_imgs[idx].clone();
+        s.custom_size = Some(Vec2::new(SPOT_RX, SPOT_RY) * 2.0 * (0.15 + 0.85 * k));
         let left = d.dur - d.age;
         s.color = if left < 0.35 && (d.age * 14.0) as i32 % 2 == 0 {
             Color::srgba(1.0, 0.44, 0.35, 0.9)
@@ -569,7 +370,7 @@ fn drops(
             if let Ok((mut btf, mut bvis)) = blobs.get_mut(ch) {
                 if left < 0.3 {
                     *bvis = Visibility::Inherited;
-                    btf.translation.y = (left.max(0.0) / 0.3 * 70.0).round() + 2.0;
+                    btf.translation.y = left.max(0.0) / 0.3 * 70.0 + 2.0;
                 } else {
                     *bvis = Visibility::Hidden;
                 }
@@ -578,7 +379,7 @@ fn drops(
         if d.age >= d.dur {
             let c = tf.translation.truncate();
             commands.entity(e).despawn();
-            commands.spawn((GroundSplat { t: 0.0 }, Sprite { image: st.splat.clone(), ..default() }, Transform::from_xyz(c.x, c.y, 4.5), DespawnOnExit(G)));
+            commands.spawn((GroundSplat { t: 0.0 }, art.prop(Sheet::Fx, 3, SPLAT), Transform::from_xyz(c.x, c.y, 4.5), DespawnOnExit(G)));
             burst(&mut commands, &mut rng, c + Vec2::new(0.0, 1.0), Color::srgb(0.97, 0.96, 0.93), 5, 35.0, 24.0);
             for (pe, mut pl, ptf) in &mut players {
                 let dp = ptf.translation.truncate() - c;
@@ -597,7 +398,7 @@ fn drops(
                     if pl.spots < 14 {
                         pl.spots += 1;
                         let off = Vec2::new(rng.range(-5.0, 5.0).round(), rng.range(-4.0, 5.0).round());
-                        let ch = commands.spawn((BodySpot { off }, Sprite { image: st.spot.clone(), ..default() }, Transform::from_xyz(off.x, off.y + 8.0, 0.25))).id();
+                        let ch = commands.spawn((BodySpot { off }, art.prop(Sheet::Fx, 3, 5.0), Transform::from_xyz(off.x, off.y + 8.0, 0.25))).id();
                         commands.entity(pe).add_child(ch);
                     }
                 }
@@ -801,8 +602,8 @@ fn body_spots(critters: Query<(&Critter, &Children)>, mut spots: Query<(&BodySpo
             if let Ok((sp, mut tf, mut s)) = spots.get_mut(ch) {
                 let o = Vec2::new(if flip { -sp.off.x } else { sp.off.x }, sp.off.y);
                 let r = Vec2::from_angle(rot).rotate(o);
-                tf.translation.x = (body.x + r.x).round();
-                tf.translation.y = (body.y + r.y).round();
+                tf.translation.x = body.x + r.x;
+                tf.translation.y = body.y + r.y;
                 tf.rotation = Quat::from_rotation_z(rot);
                 s.flip_x = flip;
             }

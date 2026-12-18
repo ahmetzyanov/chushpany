@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::{on_screen, playing, Game};
-use crate::art::{rgba_image, Art, K};
+use crate::art::{rgba_image, Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -98,19 +98,6 @@ struct SweepFx {
     from: Vec2,
 }
 
-#[derive(Resource, Clone)]
-struct PArt {
-    back: Handle<Image>,
-    front: Handle<Image>,
-    angry: Handle<Image>,
-    broom: Handle<Image>,
-    pan: Handle<Image>,
-    eye: Handle<Image>,
-    bang: Handle<Image>,
-    grumble: Handle<Image>,
-    closed: Handle<Image>,
-    cone: Handle<Image>,
-}
 
 #[derive(Clone, Default)]
 struct BotMind {
@@ -126,185 +113,30 @@ struct BotMind {
 #[derive(Resource, Default, Clone)]
 struct Bots(Vec<BotMind>);
 
-// ---------------------------------------------------------------- рисовалка
+// ---------------------------------------------------------------- рисунок
 
-struct Cv {
-    w: i32,
-    h: i32,
-    d: Vec<[u8; 4]>,
-}
+/// Размер Палыча (ячейка actors2) и где центр ячейки относительно ног.
+const PALYCH_SIZE: f32 = 52.0;
+const PALYCH_UP: f32 = 18.0;
 
-impl Cv {
-    fn new(w: i32, h: i32) -> Self {
-        Cv { w, h, d: vec![[0, 0, 0, 0]; (w * h) as usize] }
-    }
-    fn px(&mut self, x: i32, y: i32, c: [u8; 3]) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.d[(y * self.w + x) as usize] = [c[0], c[1], c[2], 255];
-        }
-    }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
-        for yy in y..y + h {
-            for xx in x..x + w {
-                self.px(xx, yy, c);
-            }
-        }
-    }
-    fn solid(&self, x: i32, y: i32) -> bool {
-        x >= 0 && y >= 0 && x < self.w && y < self.h && self.d[(y * self.w + x) as usize][3] > 0
-    }
-    fn outlined(&self) -> Cv {
-        let mut o = Cv::new(self.w + 2, self.h + 2);
-        for y in 0..self.h {
-            for x in 0..self.w {
-                if self.solid(x, y) {
-                    o.d[((y + 1) * o.w + x + 1) as usize] = self.d[(y * self.w + x) as usize];
-                }
-            }
-        }
-        for y in 0..o.h {
-            for x in 0..o.w {
-                if o.solid(x, y) {
-                    continue;
-                }
-                if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| self.solid(x - 1 + dx, y - 1 + dy)) {
-                    o.d[(y * o.w + x) as usize] = [K[0], K[1], K[2], 255];
-                }
-            }
-        }
-        o
-    }
-    fn image(&self) -> Image {
-        rgba_image(self.w as u32, self.h as u32, self.d.iter().flatten().copied().collect())
-    }
-}
-
-const FUR: [u8; 3] = [122, 106, 90];
-const FUR_L: [u8; 3] = [168, 152, 128];
-const SKIN: [u8; 3] = [232, 180, 150];
-const MUST: [u8; 3] = [150, 140, 140];
-const COAT: [u8; 3] = [70, 78, 100];
-const COAT_L: [u8; 3] = [92, 102, 128];
-const VEST: [u8; 3] = [240, 138, 60];
-const STRIPE: [u8; 3] = [255, 241, 196];
-const PANTS: [u8; 3] = [50, 46, 58];
-const BOOT: [u8; 3] = [30, 26, 34];
-const STICK: [u8; 3] = [150, 110, 70];
-const TWIG: [u8; 3] = [200, 170, 90];
-
-/// Дворник 16×28. `front` — лицом к двору, `angry` — орёт.
-fn draw_palych(front: bool, angry: bool) -> Cv {
-    let mut c = Cv::new(16, 28);
-    // ушанка
-    c.rect(3, 0, 10, 2, FUR_L);
-    c.rect(2, 2, 12, 3, FUR);
-    c.rect(1, 4, 3, 6, FUR);
-    c.rect(12, 4, 3, 6, FUR);
-    if front {
-        c.rect(4, 5, 8, 6, SKIN);
-        c.rect(7, 2, 2, 2, [216, 64, 64]); // звёздочка-кокарда
-        if angry {
-            c.rect(5, 6, 2, 1, BOOT);
-            c.rect(9, 6, 2, 1, BOOT);
-            c.px(6, 7, BOOT);
-            c.px(9, 7, BOOT);
-            c.rect(6, 10, 4, 1, BOOT);
-        } else {
-            c.rect(5, 6, 2, 1, MUST);
-            c.rect(9, 6, 2, 1, MUST);
-            c.px(6, 7, BOOT);
-            c.px(9, 7, BOOT);
-        }
-        c.rect(7, 8, 2, 1, [216, 100, 90]);
-        c.rect(5, 9, 6, 1, MUST);
-        c.px(4, 10, MUST);
-        c.px(11, 10, MUST);
-    } else {
-        // затылок: мех ушанки и завязки
-        c.rect(4, 5, 8, 5, FUR);
-        c.rect(4, 9, 8, 2, SKIN);
-        c.rect(7, 5, 2, 3, FUR_L);
-    }
-    // ватник и жилет
-    c.rect(2, 11, 12, 10, COAT);
-    c.rect(0, 12, 2, 7, COAT);
-    c.rect(14, 12, 2, 7, COAT);
-    c.rect(0, 19, 2, 2, SKIN);
-    c.rect(14, 19, 2, 2, SKIN);
-    c.rect(4, 11, 8, 9, VEST);
-    c.rect(4, 15, 8, 1, STRIPE);
-    if front {
-        c.rect(7, 11, 2, 9, COAT_L);
-    } else {
-        c.rect(4, 17, 8, 1, STRIPE);
-    }
-    c.rect(2, 20, 12, 2, COAT_L);
-    c.rect(4, 22, 3, 4, PANTS);
-    c.rect(9, 22, 3, 4, PANTS);
-    c.rect(3, 26, 4, 2, BOOT);
-    c.rect(9, 26, 4, 2, BOOT);
-    c
-}
-
-fn build_art(images: &mut Assets<Image>) -> PArt {
-    let back = images.add(draw_palych(false, false).outlined().image());
-    let front = images.add(draw_palych(true, false).outlined().image());
-    let angry = images.add(draw_palych(true, true).outlined().image());
-    // метла 5×22: черенок и веник
-    let mut b = Cv::new(5, 22);
-    b.rect(2, 0, 1, 15, STICK);
-    b.rect(1, 15, 3, 1, [110, 74, 46]);
-    b.rect(0, 16, 5, 6, TWIG);
-    for x in [1, 3] {
-        b.rect(x, 17, 1, 5, [150, 120, 60]);
-    }
-    let broom = images.add(b.outlined().image());
-    // совок
-    let mut p = Cv::new(10, 6);
-    p.rect(0, 2, 8, 4, [150, 146, 156]);
-    p.rect(0, 2, 8, 1, [190, 186, 196]);
-    p.rect(8, 0, 2, 3, [216, 64, 64]);
-    let pan = images.add(p.outlined().image());
-    let eye = images.add(crate::art::grid_image(
-        &["..kkkkkkk..", ".kwwwwwwwk.", "kwwwkkkwwwk", "kwwkkkkkwwk", "kwwwkkkwwwk", ".kwwwwwwwk.", "..kkkkkkk.."],
-        &[('k', K), ('w', [255, 255, 255])],
-    ));
-    let bang = images.add(crate::art::grid_image(
-        &[".kkk.", "krrrk", "krrrk", "krrrk", "krrrk", ".krk.", ".kkk.", "krrrk", ".kkk."],
-        &[('k', K), ('r', [255, 111, 89])],
-    ));
-    let grumble = images.add(crate::art::grid_image(
-        &[
-            ".kkkkkkkkkkk.",
-            "kwwwwwwwwwwwk",
-            "kwkwkwwkwwkwk",
-            "kwkkkwkkkwkwk",
-            "kwkwkwwkwwwwk",
-            "kwwwwwwwwwkwk",
-            ".kkkwkkkkkkk.",
-            "...kk........",
-        ],
-        &[('k', K), ('w', [255, 241, 196])],
-    ));
-    let closed = images.add(crate::art::grid_image(&["k.......k", ".kkkkkkk.", "..k.k.k.."], &[('k', [140, 130, 150])]));
-    // конус взгляда: точечный дизеринг от Палыча вниз на весь двор
-    let (cw, ch) = (320u32, 128u32);
+/// Конус взгляда от Палыча вниз на весь двор: мягкий золотой клин.
+fn cone_image() -> Image {
+    let (cw, ch) = (160u32, 64u32);
     let mut d = vec![0u8; (cw * ch * 4) as usize];
-    let apex = (PALYCH.x + 160.0) as i32;
-    for y in 0..ch as i32 {
-        let half = 6 + y * 2;
-        for x in 0..cw as i32 {
-            let dx = (x - apex).abs();
-            let i = ((y as u32 * cw + x as u32) * 4) as usize;
-            if dx <= half && (x + y * 2) % 4 == 0 && y % 2 == 0 {
-                d[i..i + 4].copy_from_slice(&[255, 214, 107, 70]);
-            } else if (dx - half).abs() <= 0 && y % 2 == 0 {
-                d[i..i + 4].copy_from_slice(&[255, 214, 107, 150]);
-            }
+    let apex = (PALYCH.x + 160.0) / 2.0;
+    for y in 0..ch {
+        let half = 3.0 + y as f32;
+        for x in 0..cw {
+            let dx = (x as f32 + 0.5 - apex).abs();
+            let edge = (half - dx).clamp(0.0, 1.5) / 1.5;
+            let a = edge * (0.08 + 0.1 * (1.0 - y as f32 / ch as f32));
+            let i = ((y * cw + x) * 4) as usize;
+            d[i..i + 4].copy_from_slice(&[255, 191, 66, (a * 255.0) as u8]);
         }
     }
-    let cone = images.add(rgba_image(cw, ch, d));
-    PArt { back, front, angry, broom, pan, eye, bang, grumble, closed, cone }
+    let mut img = rgba_image(cw, ch, d);
+    img.sampler = bevy::image::ImageSampler::linear();
+    img
 }
 
 // ---------------------------------------------------------------- плагин
@@ -321,20 +153,11 @@ fn setup(
     mut commands: Commands,
     art: Res<Art>,
     roster: Res<Roster>,
-    existing: Option<Res<PArt>>,
     mut images: ResMut<Assets<Image>>,
     mut rng: ResMut<GameRng>,
 ) {
     let g = Game::Palych;
     let scope = DespawnOnExit(g);
-    let pa = match existing {
-        Some(a) => a.clone(),
-        None => {
-            let a = build_art(&mut images);
-            commands.insert_resource(a.clone());
-            a
-        }
-    };
     let n = roster.len();
     commands.insert_resource(PState { phase: Phase::Sweep, t: 0.0, dur: rng.range(2.2, 3.4), ..default() });
     commands.insert_resource(Bots(vec![BotMind::default(); n]));
@@ -349,14 +172,14 @@ fn setup(
             scope.clone(),
         ))
         .with_children(|p| {
-            p.spawn((Sprite { image: art.shadow.clone(), color: Color::srgba(1., 1., 1., 0.35), custom_size: Some(Vec2::new(16.0, 4.0)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
-            p.spawn((PalychBody, Sprite { image: pa.back.clone(), ..default() }, Transform::from_xyz(0.0, 15.0, 0.0)));
-            p.spawn((PalychBroom, Sprite { image: pa.broom.clone(), ..default() }, Transform::from_xyz(-8.0, 8.0, 0.1)));
-            p.spawn((PalychIcon, Sprite { image: pa.closed.clone(), ..default() }, Transform::from_xyz(0.0, 36.0, 30.0)));
+            p.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(22.0, 6.0)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
+            p.spawn((PalychBody, art.prop(Sheet::Actors2, 0, PALYCH_SIZE), Transform::from_xyz(0.0, PALYCH_UP, 0.0)));
+            p.spawn((PalychBroom, Transform::default(), Visibility::Hidden));
+            p.spawn((PalychIcon, art.prop(Sheet::Signals, 5, 19.0), Transform::from_xyz(0.0, 44.0, 30.0)));
         });
     commands.spawn((
         VisionCone,
-        Sprite { image: pa.cone.clone(), ..default() },
+        Sprite { image: images.add(cone_image()), custom_size: Some(Vec2::new(320.0, 128.0)), ..default() },
         Transform::from_xyz(0.0, FINISH_Y + 6.0 - 64.0, 3.0),
         Visibility::Hidden,
         scope.clone(),
@@ -370,110 +193,14 @@ fn setup(
     }
 }
 
-/// Двор: стена панельки с подъездом, тротуар, лавочка, урна, асфальт, меловые линии.
+/// Двор у подъезда — карта; поверх меловые линии старта и финиша.
 fn draw_scene(commands: &mut Commands, s: DespawnOnExit<Game>) {
-    use palette::*;
-    let wall_bottom = 90.0 - (FINISH_Y + 10.0); // экранная y низа стены
-    // небо полоской сверху (почти не видно за HUD)
-    scenery::sky(commands, s.clone(), 320.0, 8.0, &[NIGHT, DUSK], 0.0);
-    // стена
-    scenery::rect(commands, s.clone(), 0.0, 6.0, 320.0, wall_bottom - 6.0, PANEL, 0.5);
-    scenery::rect(commands, s.clone(), 0.0, 6.0, 320.0, 1.0, Color::srgb(0.65, 0.64, 0.72), 0.51);
-    let mut r = scenery::Lcg(31);
-    let mut y = 10.0;
-    while y < wall_bottom - 12.0 {
-        scenery::rect(commands, s.clone(), 0.0, y + 8.0, 320.0, 1.0, Color::srgb(0.46, 0.46, 0.55), 0.52);
-        let mut x = 6.0;
-        while x < 316.0 {
-            if !(x > 140.0 && x < 176.0) {
-                let lit = r.next() < 0.35;
-                scenery::rect(commands, s.clone(), x, y, 9.0, 6.0, if lit { LAMP } else { Color::srgb(0.23, 0.25, 0.33) }, 0.53);
-                if lit {
-                    scenery::rect(commands, s.clone(), x, y + 5.0, 9.0, 1.0, AMBER, 0.54);
-                }
-            }
-            x += 14.0;
-        }
-        y += 10.0;
-    }
-    // подъезд: проём, дверь, козырёк, лампочка, ступенька
-    let dx = 150.0;
-    let dtop = wall_bottom - 24.0;
-    scenery::rect(commands, s.clone(), dx - 2.0, dtop - 2.0, 24.0, 26.0, Color::srgb(0.29, 0.25, 0.31), 0.6);
-    scenery::rect(commands, s.clone(), dx, dtop, 20.0, 24.0, Color::srgb(0.17, 0.14, 0.19), 0.61);
-    scenery::rect(commands, s.clone(), dx + 2.0, dtop + 2.0, 7.0, 22.0, STEEL_BLUE, 0.62);
-    scenery::rect(commands, s.clone(), dx + 11.0, dtop + 2.0, 7.0, 22.0, STEEL_BLUE, 0.62);
-    scenery::rect(commands, s.clone(), dx + 3.0, dtop + 4.0, 5.0, 6.0, Color::srgb(0.6, 0.78, 0.85), 0.63);
-    scenery::rect(commands, s.clone(), dx + 12.0, dtop + 4.0, 5.0, 6.0, Color::srgb(0.6, 0.78, 0.85), 0.63);
-    scenery::rect(commands, s.clone(), dx + 8.0, dtop + 14.0, 1.0, 2.0, LAMP, 0.63);
-    scenery::rect(commands, s.clone(), dx - 6.0, dtop - 6.0, 32.0, 3.0, Color::srgb(0.36, 0.32, 0.38), 0.64);
-    scenery::rect(commands, s.clone(), dx - 6.0, dtop - 3.0, 32.0, 1.0, INK, 0.64);
-    scenery::rect(commands, s.clone(), dx + 8.0, dtop - 10.0, 4.0, 3.0, LAMP, 0.65);
-    // свет лампы на стене (дизеринг)
-    for yy in 0..8 {
-        for xx in -8..9 {
-            if (xx + yy) % 3 == 0 && xx * xx < (yy + 2) * (yy + 2) * 2 {
-                scenery::rect(commands, s.clone(), dx + 10.0 + xx as f32, dtop - 7.0 + yy as f32, 1.0, 1.0, Color::srgba(1.0, 0.88, 0.54, 0.35), 0.66);
-            }
-        }
-    }
-    // тротуар у дома
-    scenery::rect(commands, s.clone(), 0.0, wall_bottom, 320.0, 12.0, CURB, 0.7);
-    scenery::rect(commands, s.clone(), 0.0, wall_bottom + 11.0, 320.0, 2.0, Color::srgb(0.48, 0.45, 0.52), 0.71);
-    let mut x = 0.0;
-    while x < 320.0 {
-        scenery::rect(commands, s.clone(), x, wall_bottom, 1.0, 11.0, Color::srgb(0.53, 0.5, 0.57), 0.72);
-        x += 16.0;
-    }
-    scenery::rect(commands, s.clone(), dx - 4.0, wall_bottom, 28.0, 3.0, Color::srgb(0.7, 0.68, 0.74), 0.73);
-    // асфальт
-    let ay = wall_bottom + 13.0;
-    scenery::rect(commands, s.clone(), 0.0, ay, 320.0, 180.0 - ay, ASPHALT, 0.8);
-    let mut r2 = scenery::Lcg(17);
-    for _ in 0..110 {
-        let x = (r2.next() * 320.0).floor();
-        let y = ay + (r2.next() * (180.0 - ay)).floor();
-        scenery::rect(commands, s.clone(), x, y, 2.0, 1.0, ASPHALT_DARK, 0.81);
-    }
-    for (x, y) in [(40.0, 120.0), (250.0, 100.0), (200.0, 150.0)] {
-        for k in 0..7 {
-            scenery::rect(commands, s.clone(), x + k as f32 * 2.0, y + ((k * 3) % 4) as f32, 2.0, 1.0, INK, 0.82);
-        }
-    }
-    // лужица
-    scenery::rect(commands, s.clone(), 262.0, 128.0, 22.0, 6.0, PUDDLE, 0.83);
-    scenery::rect(commands, s.clone(), 266.0, 127.0, 14.0, 8.0, PUDDLE, 0.83);
-    scenery::rect(commands, s.clone(), 268.0, 129.0, 6.0, 1.0, PUDDLE_LIGHT, 0.84);
-    // финиш (у крыльца) и старт — меловые линии
-    let fy = 90.0 - FINISH_Y;
-    let sy = 90.0 - START_Y + 1.0;
-    let mut x = 2.0;
-    while x < 320.0 {
-        scenery::rect(commands, s.clone(), x, fy, 4.0, 1.0, CREAM, 0.86);
-        scenery::rect(commands, s.clone(), x, sy, 4.0, 1.0, Color::srgba(0.95, 0.94, 0.88, 0.7), 0.86);
-        x += 8.0;
-    }
-    // лавочка (сбоку) и урна
-    let bx = 236.0;
-    let by = wall_bottom - 1.0;
-    scenery::rect(commands, s.clone(), bx, by - 10.0, 34.0, 2.0, INK, 0.9);
-    scenery::rect(commands, s.clone(), bx + 1.0, by - 9.0, 32.0, 2.0, Color::srgb(0.66, 0.47, 0.28), 0.91);
-    scenery::rect(commands, s.clone(), bx + 1.0, by - 6.0, 32.0, 2.0, Color::srgb(0.66, 0.47, 0.28), 0.91);
-    scenery::rect(commands, s.clone(), bx, by - 2.0, 34.0, 3.0, INK, 0.9);
-    scenery::rect(commands, s.clone(), bx + 1.0, by - 1.0, 32.0, 1.0, Color::srgb(0.77, 0.59, 0.38), 0.91);
-    scenery::rect(commands, s.clone(), bx + 3.0, by + 1.0, 2.0, 5.0, INK, 0.9);
-    scenery::rect(commands, s.clone(), bx + 29.0, by + 1.0, 2.0, 5.0, INK, 0.9);
-    let ux = 210.0;
-    scenery::rect(commands, s.clone(), ux, by - 7.0, 9.0, 11.0, INK, 0.9);
-    scenery::rect(commands, s.clone(), ux + 1.0, by - 6.0, 7.0, 9.0, BIN_GREEN, 0.91);
-    scenery::rect(commands, s.clone(), ux + 1.0, by - 6.0, 7.0, 2.0, Color::srgb(0.37, 0.63, 0.47), 0.92);
-    // кусты по краям
-    for (x, w) in [(0.0, 26.0), (296.0, 24.0), (100.0, 18.0)] {
-        scenery::rect(commands, s.clone(), x, wall_bottom - 8.0, w, 10.0, Color::srgb(0.3, 0.42, 0.25), 0.88);
-        let mut xx = x;
-        while xx < x + w {
-            scenery::rect(commands, s.clone(), xx, wall_bottom - 9.0 + ((xx as i32 % 3) as f32), 3.0, 3.0, GRASS, 0.89);
-            xx += 4.0;
+    scenery::backdrop(commands, "palych", s.clone());
+    for (y, a) in [(FINISH_Y, 0.9), (START_Y - 1.0, 0.6)] {
+        let mut x = -158.0;
+        while x < 160.0 {
+            commands.spawn((Sprite::from_color(Color::srgba(1.0, 0.84, 0.55, a), Vec2::new(5.0, 0.8)), Transform::from_xyz(x + 2.5, y, 0.86), s.clone()));
+            x += 8.0;
         }
     }
 }
@@ -521,49 +248,43 @@ fn palych_logic(
 fn palych_visual(
     time: Res<Time>,
     st: Option<Res<PState>>,
-    pa: Option<Res<PArt>>,
+    art: Res<Art>,
     mut body: Query<(&mut Sprite, &mut Transform), (With<PalychBody>, Without<PalychBroom>, Without<PalychIcon>)>,
     mut broom: Query<(&mut Transform, &mut Visibility), (With<PalychBroom>, Without<PalychBody>, Without<PalychIcon>)>,
     mut icon: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PalychIcon>, Without<PalychBody>, Without<PalychBroom>)>,
     mut cone: Query<&mut Visibility, (With<VisionCone>, Without<PalychBroom>, Without<PalychIcon>)>,
 ) {
-    let (Some(st), Some(pa)) = (st, pa) else { return };
+    let Some(st) = st else { return };
     let tt = time.elapsed_secs();
     let Ok((mut bs, mut btf)) = body.single_mut() else { return };
-    let Ok((mut brtf, mut brvis)) = broom.single_mut() else { return };
+    let Ok((_, mut brvis)) = broom.single_mut() else { return };
     let Ok((mut is, mut itf, mut ivis)) = icon.single_mut() else { return };
     btf.translation.x = 0.0;
-    *brvis = Visibility::Inherited;
+    btf.rotation = Quat::IDENTITY;
+    *brvis = Visibility::Hidden;
     *ivis = Visibility::Inherited;
-    itf.translation.y = 36.0;
+    itf.translation.y = 44.0;
     let mut cone_on = false;
     match st.phase {
         Phase::Sweep | Phase::TurnBack => {
-            bs.image = pa.back.clone();
-            // метёт: метла качается
-            let a = (tt * 7.0).sin() * 0.5;
-            brtf.rotation = Quat::from_rotation_z(a);
-            brtf.translation = Vec3::new((-6.0 + a * 8.0).round(), 9.0, 0.1);
-            is.image = pa.closed.clone();
+            art.set_prop(&mut bs, Sheet::Actors2, if st.phase == Phase::TurnBack { 1 } else { 0 });
+            // метёт: качается в такт метле
+            btf.rotation = Quat::from_rotation_z((tt * 7.0).sin() * 0.05);
+            art.set_prop(&mut is, Sheet::Signals, 5);
         }
         Phase::Grumble { .. } => {
-            bs.image = pa.back.clone();
+            art.set_prop(&mut bs, Sheet::Actors2, if st.t > st.dur * 0.6 { 1 } else { 0 });
             // дёргается
             btf.translation.x = if ((st.t * 14.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
-            brtf.rotation = Quat::from_rotation_z(0.15);
-            brtf.translation = Vec3::new(-8.0, 9.0, 0.1);
-            is.image = pa.grumble.clone();
-            itf.translation.y = 37.0 + if ((st.t * 8.0) as i32) % 2 == 0 { 0.0 } else { 1.0 };
+            art.set_prop(&mut is, Sheet::Signals, 6);
+            itf.translation.y = 45.0 + if ((st.t * 8.0) as i32) % 2 == 0 { 0.0 } else { 1.0 };
         }
         Phase::Watch => {
-            bs.image = if st.angry > 0.0 { pa.angry.clone() } else { pa.front.clone() };
-            brtf.rotation = Quat::IDENTITY;
-            brtf.translation = Vec3::new(9.0, 9.0, 0.1);
+            art.set_prop(&mut bs, Sheet::Actors2, 2);
             if st.angry > 0.0 {
-                brtf.rotation = Quat::from_rotation_z(-0.9);
-                brtf.translation = Vec3::new(10.0, 18.0, 0.1);
+                btf.translation.x = if ((st.angry * 20.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
             }
-            is.image = if st.angry > 0.0 { pa.bang.clone() } else { pa.eye.clone() };
+            art.set_prop(&mut is, Sheet::Signals, if st.angry > 0.0 { 7 } else { 4 });
             cone_on = true;
         }
     }
@@ -579,7 +300,7 @@ fn move_players(
     mut commands: Commands,
     time: Res<Time>,
     intents: Res<Intents>,
-    pa: Res<PArt>,
+    art: Res<Art>,
     mut st: ResMut<PState>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -638,7 +359,7 @@ fn move_players(
             caught_any = true;
             commands.spawn((
                 SweepFx { player: pp.i, t: 0.0, from: PALYCH + Vec2::new(10.0, 12.0) },
-                Sprite { image: pa.broom.clone(), ..default() },
+                art.prop(Sheet::Rigging, 7, 22.0),
                 Transform::from_translation((PALYCH + Vec2::new(10.0, 12.0)).extend(28.0)),
                 DespawnOnExit(Game::Palych),
             ));
@@ -696,7 +417,7 @@ fn move_players(
 fn sweep_fx(
     mut commands: Commands,
     time: Res<Time>,
-    pa: Res<PArt>,
+    art: Res<Art>,
     mut fx: Query<(Entity, &mut SweepFx, &mut Transform, &mut Sprite), Without<PPlayer>>,
     players: Query<(&PPlayer, &Transform), Without<SweepFx>>,
 ) {
@@ -716,22 +437,22 @@ fn sweep_fx(
             // летит, крутясь
             let k = f.t / 0.3;
             let p = f.from.lerp(target + Vec2::new(8.0, 10.0), k);
-            tf.translation.x = p.x.round();
-            tf.translation.y = p.y.round();
+            tf.translation.x = p.x;
+            tf.translation.y = p.y;
             tf.rotation = Quat::from_rotation_z(f.t * 20.0);
         } else {
             // метёт рядом, а потом сверху — совок
             let a = ((f.t - 0.3) * 18.0).sin() * 0.6;
-            tf.translation.x = (target.x + 7.0).round();
-            tf.translation.y = (target.y + 10.0).round();
+            tf.translation.x = target.x + 7.0;
+            tf.translation.y = target.y + 10.0;
             tf.rotation = Quat::from_rotation_z(a + 0.3);
-            if f.t > 0.7 && sp.image != pa.pan {
-                sp.image = pa.pan.clone();
+            if f.t > 0.7 {
+                art.set_prop(&mut sp, Sheet::Actors2, 3);
             }
             if f.t > 0.7 {
                 tf.rotation = Quat::IDENTITY;
-                tf.translation.x = target.x.round();
-                tf.translation.y = (target.y - 3.0).round();
+                tf.translation.x = target.x;
+                tf.translation.y = target.y - 3.0;
             }
         }
     }
@@ -884,6 +605,6 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<VisionCone>();
     r.comp::<SweepFx>();
     r.res::<PState>();
-    r.res::<PArt>();
+
     r.res::<Bots>();
 }

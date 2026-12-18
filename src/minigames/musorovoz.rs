@@ -4,7 +4,8 @@
 use bevy::prelude::*;
 
 use super::{playing, Game};
-use crate::art::{rgba_image, Art, K};
+use crate::art::{Art, Sheet};
+use bevy::sprite::Anchor;
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -224,222 +225,19 @@ struct BotMind {
 #[derive(Resource, Default, Clone)]
 struct Bots(Vec<BotMind>);
 
-#[derive(Resource, Clone)]
-struct MArt {
-    truck: Handle<Image>,
-    /// [вид][урон]
-    covers: Vec<Vec<Handle<Image>>>,
-    rubble: Vec<Handle<Image>>,
-    arrow: Handle<Image>,
-    paw: Handle<Image>,
-    bang: Handle<Image>,
-}
-
-// ---------------------------------------------------------------- рисовалка
-
-/// Простой холст для пиксель-арта.
-struct Cv {
-    w: i32,
-    h: i32,
-    d: Vec<[u8; 4]>,
-}
-
-impl Cv {
-    fn new(w: i32, h: i32) -> Self {
-        Cv { w, h, d: vec![[0, 0, 0, 0]; (w * h) as usize] }
+impl CoverKind {
+    /// Целое, побитое и обломки — ячейки листов реквизита.
+    fn looks(self, dmg: usize) -> (Sheet, usize) {
+        let k = self.idx();
+        if dmg == 0 { (Sheet::Street, [1, 2, 3, 4][k]) } else { (Sheet::Teams, 4 + k) }
     }
-    fn px(&mut self, x: i32, y: i32, c: [u8; 3]) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.d[(y * self.w + x) as usize] = [c[0], c[1], c[2], 255];
-        }
+    fn rubble(self) -> (Sheet, usize) {
+        (Sheet::Signals, self.idx())
     }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
-        for yy in y..y + h {
-            for xx in x..x + w {
-                self.px(xx, yy, c);
-            }
-        }
+    /// Сторона квадрата ячейки в мире: предмет занимает ~80 % ячейки по ширине.
+    fn size(self) -> f32 {
+        self.half().x * 2.0 / 0.8
     }
-    fn solid(&self, x: i32, y: i32) -> bool {
-        x >= 0 && y >= 0 && x < self.w && y < self.h && self.d[(y * self.w + x) as usize][3] > 0
-    }
-    /// Добавляет тёмный контур в 1 пиксель вокруг (холст растёт на 2).
-    fn outlined(&self) -> Cv {
-        let mut o = Cv::new(self.w + 2, self.h + 2);
-        for y in 0..self.h {
-            for x in 0..self.w {
-                if self.solid(x, y) {
-                    o.d[((y + 1) * o.w + x + 1) as usize] = self.d[(y * self.w + x) as usize];
-                }
-            }
-        }
-        for y in 0..o.h {
-            for x in 0..o.w {
-                if o.solid(x, y) {
-                    continue;
-                }
-                let near = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| self.solid(x - 1 + dx, y - 1 + dy));
-                if near {
-                    o.d[(y * o.w + x) as usize] = [K[0], K[1], K[2], 255];
-                }
-            }
-        }
-        o
-    }
-    fn image(&self) -> Image {
-        rgba_image(self.w as u32, self.h as u32, self.d.iter().flatten().copied().collect())
-    }
-}
-
-fn rgb(c: Color) -> [u8; 3] {
-    let s = c.to_srgba();
-    [(s.red * 255.0) as u8, (s.green * 255.0) as u8, (s.blue * 255.0) as u8]
-}
-
-/// Рисует укрытие (без контура) нужного вида.
-fn draw_cover(kind: CoverKind) -> Cv {
-    let h = kind.half();
-    let (w, hh) = ((h.x * 2.0) as i32, (h.y * 2.0) as i32);
-    let mut c = Cv::new(w, hh);
-    match kind {
-        CoverKind::Bin => {
-            let g = rgb(palette::BIN_GREEN);
-            let gd = [47, 96, 70];
-            let gl = [95, 160, 120];
-            c.rect(0, 0, w, hh, g);
-            c.rect(0, hh - 3, w, 3, gd);
-            c.rect(1, 1, w - 2, 1, gl);
-            for x in (1..w).step_by(3) {
-                c.rect(x, 3, 1, hh - 6, gd);
-            }
-            c.rect(w / 2 - 2, 0, 4, 1, [30, 60, 44]);
-        }
-        CoverKind::Bench => {
-            let wood = [168, 120, 72];
-            let dark = [110, 74, 46];
-            c.rect(0, 0, w, hh, dark);
-            for y in [0, 3, 6] {
-                c.rect(0, y, w, 2, wood);
-                c.rect(1, y, w - 2, 1, [196, 150, 96]);
-            }
-            c.rect(2, 0, 2, hh, [70, 62, 72]);
-            c.rect(w - 4, 0, 2, hh, [70, 62, 72]);
-        }
-        CoverKind::Block => {
-            let top = [150, 146, 156];
-            let side = [110, 106, 118];
-            c.rect(0, 0, w, hh, top);
-            c.rect(0, hh - 4, w, 4, side);
-            for y in hh - 4..hh {
-                for x in 0..w {
-                    if (x + y) % 2 == 0 {
-                        c.px(x, y, [96, 92, 104]);
-                    }
-                }
-            }
-            c.px(3, 3, side);
-            c.px(9, 5, side);
-            c.px(5, 6, side);
-        }
-        CoverKind::Garage => {
-            let rust = rgb(palette::RUST);
-            let dark = [122, 64, 54];
-            c.rect(0, 0, w, hh, rust);
-            for x in (1..w).step_by(2) {
-                c.rect(x, 2, 1, hh - 4, dark);
-            }
-            c.rect(0, 0, w, 2, [196, 120, 96]);
-            c.rect(0, hh - 2, w, 2, [90, 50, 44]);
-            c.rect(w - 6, 3, 3, 4, rgb(palette::STEEL_BLUE));
-        }
-    }
-    c
-}
-
-/// Трещины: ломаная линия через укрытие.
-fn crack(c: &mut Cv, seed: i32) {
-    let col = [40, 34, 44];
-    let mut x = (c.w / 3 + seed * 3) % c.w.max(1);
-    let mut y = 0;
-    let mut k = seed;
-    while y < c.h {
-        c.px(x, y, col);
-        k = (k * 7 + 3) % 5;
-        x += [-1, 0, 1, 1, -1][k as usize];
-        x = x.clamp(0, c.w - 1);
-        y += 1;
-    }
-    let y2 = c.h / 2 + seed % 2;
-    for dx in 0..(c.w / 3) {
-        c.px(x - dx, y2 + dx % 2, col);
-    }
-}
-
-fn build_art(images: &mut Assets<Image>) -> MArt {
-    // грузовик: зад (кузов с бункером) справа, кабина слева
-    let (tw, th) = (70, 42);
-    let mut t = Cv::new(tw, th);
-    let cab = [232, 226, 214];
-    let dark = [60, 56, 66];
-    t.rect(0, 4, 18, th - 8, cab);
-    t.rect(1, 7, 4, th - 14, [58, 63, 85]);
-    t.rect(2, 8, 1, 5, [120, 140, 170]);
-    t.rect(8, 5, 9, 1, [250, 246, 236]);
-    t.rect(8, th - 6, 9, 1, [200, 194, 184]);
-    t.rect(7, 0, 3, 4, dark);
-    t.rect(7, th - 4, 3, 4, dark);
-    t.rect(18, 6, 2, th - 12, dark);
-    let g = rgb(palette::BIN_GREEN);
-    t.rect(20, 0, tw - 20, th, g);
-    t.rect(20, 0, tw - 20, 2, [95, 160, 120]);
-    t.rect(20, th - 2, tw - 20, 2, [47, 96, 70]);
-    for x in (23..56).step_by(5) {
-        t.rect(x, 2, 1, th - 4, [47, 96, 70]);
-    }
-    // бункер
-    t.rect(56, 2, 13, th - 4, [58, 52, 64]);
-    t.rect(57, 4, 11, th - 8, [40, 34, 44]);
-    for y in 0..th {
-        t.px(tw - 1, y, if (y / 2) % 2 == 0 { rgb(palette::LAMP) } else { [30, 26, 34] });
-    }
-    t.rect(tw - 3, 0, 2, 2, rgb(palette::AMBER));
-    t.rect(tw - 3, th - 2, 2, 2, rgb(palette::AMBER));
-    let truck = images.add(t.outlined().image());
-
-    let kinds = [CoverKind::Bin, CoverKind::Bench, CoverKind::Block, CoverKind::Garage];
-    let mut covers = Vec::new();
-    let mut rubble = Vec::new();
-    for kind in kinds {
-        let mut v = Vec::new();
-        let mut c = draw_cover(kind);
-        v.push(images.add(c.outlined().image()));
-        for dmg in 1..kind.hp() {
-            crack(&mut c, dmg * 2 + kind.idx() as i32);
-            v.push(images.add(c.outlined().image()));
-        }
-        covers.push(v);
-        // обломки: несколько кусочков того же цвета
-        let base = draw_cover(kind);
-        let mut r = Cv::new(base.w + 4, base.h + 2);
-        let pieces = [(0, 2, 4, 3), (5, 0, 3, 3), (9, 3, 4, 2), (3, 5, 3, 2), (12, 1, 3, 3)];
-        for (i, (x, y, w, h)) in pieces.iter().enumerate() {
-            let col = base.d[((i as i32 * 5) % (base.w * base.h).max(1)) as usize];
-            let col = [col[0], col[1], col[2]];
-            let x = x * r.w / 16;
-            r.rect(x, *y, *w, *h, col);
-        }
-        rubble.push(images.add(r.outlined().image()));
-    }
-    let arrow = images.add(crate::art::grid_image(
-        &["w....", "ww...", ".ww..", "..ww.", "..ww.", ".ww..", "ww...", "w...."],
-        &[('w', rgb(palette::LAMP))],
-    ));
-    let paw = images.add(crate::art::grid_image(&[".kkk.", "kwkwk", "kwwwk", ".kwk.", ".kwk."], &[('k', K), ('w', [240, 232, 220])]));
-    let bang = images.add(crate::art::grid_image(
-        &[".kkkkk.", "kyyyyyk", "kyykyyk", "kyykyyk", "kyykyyk", "kyyyyyk", "kyykyyk", "kyyyyyk", ".kkkkk."],
-        &[('k', K), ('y', rgb(palette::LAMP))],
-    ));
-    MArt { truck, covers, rubble, arrow, paw, bang }
 }
 
 // ---------------------------------------------------------------- плагин
@@ -458,24 +256,14 @@ fn setup(
     mut commands: Commands,
     art: Res<Art>,
     roster: Res<Roster>,
-    existing: Option<Res<MArt>>,
-    mut images: ResMut<Assets<Image>>,
     mut rng: ResMut<GameRng>,
 ) {
     let g = Game::Musorovoz;
     let scope = DespawnOnExit(g);
-    let ma = match existing {
-        Some(a) => a.clone(),
-        None => {
-            let a = build_art(&mut images);
-            commands.insert_resource(a.clone());
-            a
-        }
-    };
     let n = roster.len();
     commands.insert_resource(MState { next_wave_at: 1.6, out_wave: vec![None; n], ..default() });
     commands.insert_resource(Bots(vec![BotMind::default(); n]));
-    draw_yard(&mut commands, scope.clone());
+    scenery::backdrop(&mut commands, "musorovoz", scope.clone());
 
     // укрытия: не всем хватит
     let count = 3 + n / 2 + usize::from(n >= 7);
@@ -498,7 +286,8 @@ fn setup(
         // центр спрайта: тело симметрично, контур +1 со всех сторон
         commands.spawn((
             Cover { kind, pos: *p, hp: kind.hp(), hit_by: u32::MAX, shake: 0.0 },
-            Sprite { image: ma.covers[kind.idx()][0].clone(), ..default() },
+            { let (sh, cell) = kind.looks(0); art.prop(sh, cell, kind.size()) },
+            Anchor(Vec2::new(0.0, -0.18)),
             Transform::from_xyz(p.x, p.y, 10.0),
             YSort { base: 10.0 - kind.half().y * 0.01 },
             scope.clone(),
@@ -518,59 +307,6 @@ fn setup(
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((MPlayer { i, alive: true, caught_t: None, truck: None }, scope.clone()));
     }
-}
-
-/// Двор сверху: асфальт с крапинками, бордюры, газон по углам, люк, разметка.
-fn draw_yard(commands: &mut Commands, s: DespawnOnExit<Game>) {
-    use palette::*;
-    scenery::rect(commands, s.clone(), 0.0, 0.0, 320.0, 180.0, ASPHALT, 0.0);
-    // сверху край панельки и козырьки подъездов
-    scenery::rect(commands, s.clone(), 0.0, 0.0, 320.0, 16.0, PANEL_DARK, 0.1);
-    scenery::rect(commands, s.clone(), 0.0, 14.0, 320.0, 2.0, Color::srgb(0.29, 0.27, 0.36), 0.11);
-    for x in [40.0, 150.0, 260.0] {
-        scenery::rect(commands, s.clone(), x, 10.0, 22.0, 8.0, Color::srgb(0.36, 0.32, 0.38), 0.12);
-        scenery::rect(commands, s.clone(), x + 2.0, 11.0, 18.0, 2.0, Color::srgb(0.46, 0.42, 0.48), 0.13);
-    }
-    scenery::rect(commands, s.clone(), 0.0, 18.0, 320.0, 2.0, CURB, 0.1);
-    // газон по углам
-    for (x, y, w, h) in [(0.0, 20.0, 18.0, 22.0), (302.0, 20.0, 18.0, 22.0), (0.0, 156.0, 26.0, 24.0), (294.0, 156.0, 26.0, 24.0)] {
-        scenery::rect(commands, s.clone(), x, y, w, h, GRASS, 0.2);
-        let mut yy = y;
-        while yy < y + h {
-            let mut xx = x + (yy as i32 % 2) as f32;
-            while xx < x + w {
-                if ((xx as i32) * 7 + (yy as i32) * 3) % 5 == 0 {
-                    scenery::rect(commands, s.clone(), xx, yy, 1.0, 1.0, Color::srgb(0.38, 0.5, 0.25), 0.21);
-                }
-                xx += 2.0;
-            }
-            yy += 1.0;
-        }
-    }
-    // крапинки асфальта
-    let mut r = scenery::Lcg(23);
-    for _ in 0..140 {
-        let x = (r.next() * 320.0).floor();
-        let y = 20.0 + (r.next() * 160.0).floor();
-        scenery::rect(commands, s.clone(), x, y, 2.0, 1.0, ASPHALT_DARK, 0.3);
-    }
-    // трещины
-    for (x, y) in [(60.0, 70.0), (230.0, 120.0), (120.0, 150.0)] {
-        for k in 0..8 {
-            scenery::rect(commands, s.clone(), x + k as f32 * 2.0, y + ((k * 3) % 4) as f32, 2.0, 1.0, INK, 0.31);
-        }
-    }
-    // выцветшая парковочная разметка снизу
-    let mut x = 60.0;
-    while x < 270.0 {
-        scenery::rect(commands, s.clone(), x, 166.0, 1.0, 12.0, Color::srgba(0.95, 0.94, 0.88, 0.35), 0.32);
-        x += 24.0;
-    }
-    // люк
-    scenery::rect(commands, s.clone(), 196.0, 58.0, 10.0, 8.0, Color::srgb(0.24, 0.22, 0.27), 0.33);
-    scenery::rect(commands, s.clone(), 197.0, 57.0, 8.0, 10.0, Color::srgb(0.24, 0.22, 0.27), 0.33);
-    scenery::rect(commands, s.clone(), 198.0, 60.0, 6.0, 1.0, ASPHALT_DARK, 0.34);
-    scenery::rect(commands, s.clone(), 198.0, 63.0, 6.0, 1.0, ASPHALT_DARK, 0.34);
 }
 
 // ---------------------------------------------------------------- общая геометрия
@@ -677,7 +413,7 @@ fn waves(
     mut commands: Commands,
     clock: Res<RoundClock>,
     time: Res<Time>,
-    ma: Res<MArt>,
+    art: Res<Art>,
     mut st: ResMut<MState>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -707,7 +443,8 @@ fn waves(
             let ang = lane.d().y.atan2(lane.d().x);
             commands.spawn((
                 Truck { id: st.truck_id, lane, lead, speed: 215.0 + 50.0 * k, passed: Vec::new(), passengers: 0, caught: 0, bump: 0.0 },
-                Sprite { image: ma.truck.clone(), ..default() },
+                // кузов спереди по ходу (машина сдаёт задом), колёсами вниз на любой полосе
+                Sprite { flip_y: lane.horiz && lane.dir < 0.0, ..art.prop(Sheet::Street, 0, 86.0) },
                 Transform::from_xyz(center.x, center.y, 30.0).with_rotation(Quat::from_rotation_z(ang)),
                 DespawnOnExit(Game::Musorovoz),
             ));
@@ -796,12 +533,12 @@ fn waves(
     }
     let cl = cover_list(&covers, None);
     for lane in lanes {
-        spawn_warn(&mut commands, &ma, lane, dur, wave, &cl);
+        spawn_warn(&mut commands, &art, lane, dur, wave, &cl);
     }
 }
 
 /// Предупреждающая полоса: мигающая заливка, пунктир по краям, стрелки, тени укрытий, «!» у въезда.
-fn spawn_warn(commands: &mut Commands, ma: &MArt, lane: Lane, dur: f32, wave: u32, covers: &[(Vec2, Vec2, bool)]) {
+fn spawn_warn(commands: &mut Commands, art: &Art, lane: Lane, dur: f32, wave: u32, covers: &[(Vec2, Vec2, bool)]) {
     let len = if lane.horiz { W } else { H };
     let center = lane.point(0.0, lane.c);
     let size = if lane.horiz { Vec2::new(len, LANE_HALF * 2.0) } else { Vec2::new(LANE_HALF * 2.0, len) };
@@ -830,7 +567,7 @@ fn spawn_warn(commands: &mut Commands, ma: &MArt, lane: Lane, dur: f32, wave: u3
             while s < len / 2.0 {
                 p.spawn((
                     WarnArrow(s),
-                    Sprite { image: ma.arrow.clone(), ..default() },
+                    art.prop(Sheet::Signals, 8, 10.0),
                     Transform::from_xyz(0.0, 0.0, 0.3).with_rotation(Quat::from_rotation_z(ang)),
                 ));
                 s += 30.0;
@@ -838,7 +575,7 @@ fn spawn_warn(commands: &mut Commands, ma: &MArt, lane: Lane, dur: f32, wave: u3
             // «!» у въезда
             let entry = lane.point(lane.s_start() + 14.0, 0.0);
             let entry = if lane.horiz { Vec2::new(entry.x, 0.0) } else { Vec2::new(0.0, entry.y) };
-            p.spawn((Sprite { image: ma.bang.clone(), ..default() }, Transform::from_xyz(entry.x.round(), entry.y.round(), 0.5)));
+            p.spawn((art.prop(Sheet::Signals, 11, 14.0), Transform::from_xyz(entry.x.round(), entry.y.round(), 0.5)));
         });
     // тени укрытий в этой полосе — где можно спрятаться
     for (pos, half, ok) in covers {
@@ -881,8 +618,8 @@ fn warn_fx(
                 let s = (a.0 + len / 2.0 + clock.elapsed * 40.0).rem_euclid(len) - len / 2.0;
                 let p = w.lane.point(s, 0.0);
                 let p = if w.lane.horiz { Vec2::new(p.x, 0.0) } else { Vec2::new(0.0, p.y) };
-                tf.translation.x = p.x.round();
-                tf.translation.y = p.y.round();
+                tf.translation.x = p.x;
+                tf.translation.y = p.y;
             }
         }
     }
@@ -894,7 +631,7 @@ fn warn_fx(
 fn trucks(
     mut commands: Commands,
     time: Res<Time>,
-    ma: Res<MArt>,
+    art: Res<Art>,
     mut st: ResMut<MState>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -929,7 +666,8 @@ fn trucks(
                 t.bump = 0.15;
                 let kind = c.kind;
                 if c.hp <= 0 {
-                    sprite.image = ma.rubble[kind.idx()].clone();
+                    let (sh, cell) = kind.rubble();
+                    *sprite = art.prop(sh, cell, kind.size());
                     sfx.write(Sfx::Hit);
                     burst(&mut commands, &mut rng, c.pos, palette::CURB, 14, 70.0, 25.0);
                     let col = match kind {
@@ -941,9 +679,8 @@ fn trucks(
                     burst(&mut commands, &mut rng, c.pos, col, 12, 80.0, 25.0);
                 } else {
                     let dmg = (kind.hp() - c.hp) as usize;
-                    if let Some(h) = ma.covers[kind.idx()].get(dmg) {
-                        sprite.image = h.clone();
-                    }
+                    let (sh, cell) = kind.looks(dmg);
+                    *sprite = art.prop(sh, cell, kind.size());
                     sfx.write(Sfx::Thud);
                     burst(&mut commands, &mut rng, c.pos, palette::CURB, 6, 50.0, 25.0);
                 }
@@ -980,8 +717,8 @@ fn trucks(
         }
         let shake = if t.bump > 0.0 { if ((t.bump * 40.0) as i32) % 2 == 0 { 1.0 } else { -1.0 } } else { 0.0 };
         let center = lane.point(t.lead - TRUCK_LEN / 2.0, lane.c + shake);
-        tf.translation.x = center.x.round();
-        tf.translation.y = center.y.round();
+        tf.translation.x = center.x;
+        tf.translation.y = center.y;
         if t.lead > lane.s_end() {
             commands.entity(e).despawn();
         }
@@ -993,7 +730,6 @@ fn caught_follow(
     mut commands: Commands,
     time: Res<Time>,
     art: Res<Art>,
-    ma: Res<MArt>,
     mut tq: Query<(&mut Truck, &Transform), Without<MPlayer>>,
     mut players: Query<(&mut MPlayer, &mut Transform, &mut Critter), Without<Truck>>,
     mut paws: Query<(&mut PawSprite, &mut Transform), (Without<MPlayer>, Without<Truck>)>,
@@ -1009,8 +745,8 @@ fn caught_follow(
                 if ct < CAUGHT_SHOW {
                     let lane = t.lane;
                     let p = lane.point(t.lead + 2.0, lane.lat(tf.translation.truncate()));
-                    tf.translation.x = p.x.round();
-                    tf.translation.y = p.y.round();
+                    tf.translation.x = p.x;
+                    tf.translation.y = p.y;
                     crit.anim = Anim::Fail;
                 } else {
                     crit.anim = Anim::Hidden;
@@ -1025,12 +761,12 @@ fn caught_follow(
                     commands.entity(e).with_children(|p| {
                         p.spawn((
                             Passenger,
-                            Sprite { image: art.chars[info].clone(), ..default() },
+                            art.chushpan(info, crate::art::frame::WIN),
                             Transform::from_translation(local).with_rotation(inv),
                         ));
                         p.spawn((
                             PawSprite { t: k * 0.07 },
-                            Sprite { image: ma.paw.clone(), ..default() },
+                            art.prop(Sheet::Rigging, 10, 9.0),
                             Transform::from_translation(local + inv * Vec3::new(6.0, 8.0, 0.1)).with_rotation(inv),
                         ));
                     });
@@ -1344,5 +1080,4 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<PawSprite>();
     r.res::<MState>();
     r.res::<Bots>();
-    r.res::<MArt>();
 }

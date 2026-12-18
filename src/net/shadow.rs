@@ -57,6 +57,10 @@ impl Reg {
     pub fn res<T: Resource + Component<Mutability = Mutable> + Clone>(&mut self) {
         self.0.push(Box::new(ResKind::<T>(|r| r.clone())));
     }
+    /// Ресурс, который не меняется после запуска (картинки): копируется один раз.
+    pub fn res_const<T: Resource + Component<Mutability = Mutable> + Clone>(&mut self) {
+        self.0.push(Box::new(ConstKind::<T>(std::marker::PhantomData)));
+    }
 }
 
 struct CompKind<T: Component> {
@@ -120,6 +124,18 @@ impl<T: Resource + Component<Mutability = Mutable>> Kind for ResKind<T> {
     }
 }
 
+struct ConstKind<T>(std::marker::PhantomData<T>);
+
+impl<T: Resource + Component<Mutability = Mutable> + Clone> Kind for ConstKind<T> {
+    fn copy_in(&mut self, main: &mut World, sh: &mut World, _: &mut EntityHashMap<Entity>) {
+        if !sh.contains_resource::<T>()
+            && let Some(r) = main.get_resource::<T>()
+        {
+            sh.insert_resource(r.clone());
+        }
+    }
+}
+
 /// Родитель–ребёнок: в тени связь с копией родителя.
 struct Parents(Option<QueryState<(Entity, &'static ChildOf), Without<Particle>>>);
 
@@ -166,7 +182,7 @@ fn registry() -> Reg {
     r.0.push(Box::new(States));
     r.0.push(Box::new(ResKind::<Net>(net_view)));
     r.res::<crate::settings::Settings>();
-    r.res::<crate::art::Art>();
+    r.res_const::<crate::art::Art>();
     crate::common::sim_types(&mut r);
     crate::flow::sim_types(&mut r);
     crate::lobby::sim_types(&mut r);

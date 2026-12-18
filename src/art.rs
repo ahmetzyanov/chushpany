@@ -1,8 +1,12 @@
-//! Пиксельные спрайты: собираются при запуске из текстовых сеток (как в сеттинге).
-use bevy::asset::RenderAssetUsages;
-use bevy::image::Image;
+//! Графика. Рисованная (docs/design → assets/art, встроена в бинарник): чушпаны, реквизит, фоны, афиши,
+//! пиктограммы — грузится в фоне (`ArtLoader`). Пиксельные спрайты из текстовых сеток остались для мелочей мини-игр.
+use std::collections::{HashMap, VecDeque};
+
+use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
+use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::sprite::Anchor;
 
 pub use crate::art_data::{CHARACTERS, HATS};
 
@@ -47,84 +51,432 @@ pub fn make(images: &mut Assets<Image>, grid: &[&str], pal: &[(char, [u8; 3])]) 
 /// Все общие спрайты игры.
 #[derive(Resource, Clone)]
 pub struct Art {
-    pub chars: Vec<Handle<Image>>,
-    /// None для «Без шапки».
-    pub hats: Vec<Option<Handle<Image>>>,
-    pub hat_sizes: Vec<UVec2>,
-    pub star: Handle<Image>,
+    /// Атласы чушпанов 4×3 (кадры — `frame`), в порядке `CHARACTERS`.
+    pub cast: Vec<Handle<Image>>,
+    /// Сетка 4×3 ячеек 240 px: атласы чушпанов и листы реквизита.
+    pub grid: Handle<TextureAtlasLayout>,
+    /// Листы реквизита в порядке `Sheet`.
+    pub props: Vec<Handle<Image>>,
+    /// Портреты 3×2 (два листа по шесть, порядок `CHARACTERS`).
+    pub portraits: [Handle<Image>; 2],
+    pub portrait_grid: Handle<TextureAtlasLayout>,
+    /// Товары ларька 2×2 в порядке `ShopItem`.
+    pub goods: Handle<Image>,
+    pub goods_grid: Handle<TextureAtlasLayout>,
+    /// Малые метки товаров у цели, 4×1.
+    pub badges: Handle<Image>,
+    pub badges_grid: Handle<TextureAtlasLayout>,
+    /// Пиктограммы `ui::Icon`, белые — красятся цветом узла.
+    pub icons: Handle<Image>,
+    pub icons_grid: Handle<TextureAtlasLayout>,
+    /// Афиши по `GameInfo.key` и «victory».
+    pub posters: HashMap<&'static str, Handle<Image>>,
+    pub wordmark: Handle<Image>,
+    /// Мазок кисти (белый) под выбранной строкой и главной кнопкой.
+    pub brush: Handle<Image>,
+    /// Мягкая тень под ногами и кольцо игрока (белое, красится цветом игрока).
+    pub soft_shadow: Handle<Image>,
+    pub ring_hd: Handle<Image>,
+    /// «z» над спящим чушпаном.
     pub zzz: Handle<Image>,
-    pub cap: Handle<Image>,
-    pub crate_box: Handle<Image>,
-    pub shadow: Handle<Image>,
-    pub ring: Handle<Image>,
-    pub arrow: Handle<Image>,
-    pub banana: Handle<Image>,
-    pub bucket: Handle<Image>,
-    pub can: Handle<Image>,
-    pub mud: Handle<Image>,
-    /// Галочка «готов» (белая, красится цветом узла или спрайта).
-    pub check: Handle<Image>,
 }
 
 pub const K: [u8; 3] = [0x1e, 0x1a, 0x22];
 
-pub fn build_art(images: &mut Assets<Image>) -> Art {
-    let chars = CHARACTERS.iter().map(|c| make(images, c.grid, c.pal)).collect();
-    let mut hats = Vec::new();
-    let mut hat_sizes = Vec::new();
-    for h in HATS {
-        if h.grid.is_empty() {
-            hats.push(None);
-            hat_sizes.push(UVec2::ZERO);
-        } else {
-            hats.push(Some(make(images, h.grid, h.pal)));
-            let w = h.grid.iter().map(|r| r.len()).max().unwrap_or(0) as u32;
-            hat_sizes.push(UVec2::new(w, h.grid.len() as u32));
+pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLayout>, ld: &mut ArtLoader) -> Art {
+    let grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(240), 4, 3, None, None));
+    let cast = CHARACTERS.iter().map(|c| ld.load(&format!("cast/{}.webp", c.key), true)).collect();
+    let props = Sheet::ALL.iter().map(|s| ld.load(&format!("props/{}.webp", s.file()), true)).collect();
+    let portraits = [ld.load("portraits0.webp", true), ld.load("portraits1.webp", true)];
+    let portrait_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(384), 3, 2, None, None));
+    let goods = ld.load("goods.webp", true);
+    let goods_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(360), 2, 2, None, None));
+    let badges = ld.load("badges.png", true);
+    let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 1, None, None));
+    let icons = ld.load("icons.png", true);
+    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 21, 1, None, None));
+    let mut posters = HashMap::new();
+    for g in crate::minigames::Game::ALL {
+        let key = g.info().key;
+        posters.insert(key, ld.load(&format!("posters/{key}.webp"), true));
+    }
+    posters.insert("victory", ld.load("posters/victory.webp", true));
+    let wordmark = ld.load("wordmark.png", true);
+    let brush = ld.load("brush.png", false);
+    let soft_shadow = images.add(soft_ellipse(64, 24, false));
+    let ring_hd = images.add(soft_ellipse(128, 44, true));
+
+    let zzz = make(
+        images,
+        &["kkkkkkkkkkk", "kwwwwwwwwwk", "kkkkkkkwwkk", ".....kwwkk.", "....kwwkk..", "...kwwkk...", "..kwwkk....", ".kwwkkkkkkk", "kwwwwwwwwwk", "kkkkkkkkkkk"],
+        &[('k', [0x09, 0x14, 0x16]), ('w', [0xff, 0xea, 0xc0])],
+    );
+    Art {
+        cast,
+        grid,
+        props,
+        portraits,
+        portrait_grid,
+        goods,
+        goods_grid,
+        badges,
+        badges_grid,
+        icons,
+        icons_grid,
+        posters,
+        wordmark,
+        brush,
+        soft_shadow,
+        ring_hd,
+        zzz,
+    }
+}
+
+/// Овал с мягким краем (тень) или кольцо (метка игрока), белый — цвет задаёт спрайт.
+fn soft_ellipse(w: u32, h: u32, ring: bool) -> Image {
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = ((x as f32 + 0.5) / w as f32 * 2.0 - 1.0, (y as f32 + 0.5) / h as f32 * 2.0 - 1.0);
+            let r = (dx * dx + dy * dy).sqrt();
+            // ширина пикселя в долях радиуса — сглаживание края
+            let px = 2.0 / h as f32;
+            let a = if ring {
+                // толщина кольца ~ 0.16 радиуса
+                (1.0 - ((r - 0.84).abs() - 0.08).max(0.0) / px).clamp(0.0, 1.0)
+            } else {
+                (1.0 - r).clamp(0.0, 1.0).powf(0.7)
+            };
+            let i = ((y * w + x) * 4) as usize;
+            data[i..i + 4].copy_from_slice(&[255, 255, 255, (a * 255.0) as u8]);
         }
     }
-    let y = [0xff, 0xd6, 0x6b];
-    let star = make(images, &[".y.", "yyy", ".y."], &[('y', y)]);
-    let zzz = make(images, &["wwww", "..w.", ".w..", "wwww"], &[('w', [0xf1, 0xe9, 0xdf])]);
-    let cap = make(
-        images,
-        &[".kkk.", "kyoyk", "kooyk", "kyook", ".kkk."],
-        &[('k', K), ('y', [0xff, 0xd6, 0x6b]), ('o', [0xe0, 0xa9, 0x4a])],
-    );
-    let crate_box = make(
-        images,
-        &["kkkkkkkkkkkk", "krrrrrrrrrrk", "krrrrrrrrrrk", "kddddddddddk", "krrrrrrrrrrk", "krrrrrrrrrrk", "kkkkkkkkkkkk"],
-        &[('k', K), ('r', [0xa8, 0x57, 0x4a]), ('d', [0x7a, 0x3a, 0x30])],
-    );
-    let shadow = make(
-        images,
-        &["..ssssssss..", "ssssssssssss", "..ssssssss.."],
-        &[('s', [0x1e, 0x1a, 0x22])],
-    );
-    let ring = make(
-        images,
-        &["..wwwwwwww..", "ww........ww", "..wwwwwwww.."],
-        &[('w', [255, 255, 255])],
-    );
-    let arrow = make(images, &["wwwww", ".www.", "..w.."], &[('w', [255, 255, 255])]);
-    let banana = make(
-        images,
-        &["....kk", "...kyk", "kkkyyk", "kyyyk.", ".kkk.."],
-        &[('k', K), ('y', [0xf2, 0xd2, 0x4a])],
-    );
-    let bucket = make(
-        images,
-        &["..kkkkkk..", ".kbhbbbbk.", ".kbhbbbbk.", "kbbhbbbbbk", "kkkkkkkkkk"],
-        &[('k', K), ('b', [0x4f, 0x7c, 0x8a]), ('h', [0x7a, 0xa8, 0xb8])],
-    );
-    let can = make(
-        images,
-        &["kkkk", "krrk", "kwwk", "krrk", "kkkk"],
-        &[('k', K), ('r', [0xd8, 0x40, 0x40]), ('w', [0xf0, 0xec, 0xe6])],
-    );
-    let mud = make(images, &[".mm.", "mmmm", ".m.."], &[('m', [0x6b, 0x5a, 0x4a])]);
-    // в подмножестве Unifont нет ✓ — рисуем
-    let check = make(images, &["......w", ".....ww", "w...ww.", "ww.ww..", ".www...", "..w...."], &[('w', [255, 255, 255])]);
-    Art { chars, hats, hat_sizes, star, zzz, cap, crate_box, shadow, ring, arrow, banana, bucket, can, mud, check }
+    let mut img = rgba_image(w, h, data);
+    img.sampler = ImageSampler::linear();
+    img
+}
+
+// ---------------------------------------------------------------- рисованная графика
+
+mod files {
+    include!(concat!(env!("OUT_DIR"), "/art_files.rs"));
+}
+
+/// Байты файла из assets/art.
+pub fn file(path: &str) -> &'static [u8] {
+    files::FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b).unwrap_or_else(|| panic!("нет файла assets/art/{path}"))
+}
+
+/// Листы реквизита props/*.webp: 4×3 ячейки, предмет в центре ячейки (состав — docs/design/ART.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sheet {
+    Wardrobe,
+    Street,
+    Actors2,
+    Field,
+    Garden,
+    Teams,
+    Rigging,
+    Signals,
+    Traces,
+    Fx,
+}
+
+impl Sheet {
+    pub const ALL: [Sheet; 10] = [Sheet::Wardrobe, Sheet::Street, Sheet::Actors2, Sheet::Field, Sheet::Garden, Sheet::Teams, Sheet::Rigging, Sheet::Signals, Sheet::Traces, Sheet::Fx];
+    fn file(self) -> &'static str {
+        match self {
+            Sheet::Wardrobe => "wardrobe",
+            Sheet::Street => "street",
+            Sheet::Actors2 => "actors2",
+            Sheet::Field => "field",
+            Sheet::Garden => "garden",
+            Sheet::Teams => "teams",
+            Sheet::Rigging => "rigging",
+            Sheet::Signals => "signals",
+            Sheet::Traces => "traces",
+            Sheet::Fx => "fx",
+        }
+    }
+}
+
+/// Кадры атласа чушпана: индекс = 4 × ряд + столбец.
+pub mod frame {
+    pub const IDLE: usize = 0;
+    pub const CARRY: usize = 1;
+    pub const TRIP: usize = 2;
+    pub const DOWN: usize = 3;
+    /// Шесть кадров бега подряд: RUN..RUN + 6.
+    pub const RUN: usize = 4;
+    pub const WIN: usize = 10;
+    pub const SLEEP: usize = 11;
+}
+
+/// Ячейка атласа чушпана в мире (единицы 320×180). Фигура в ней ~19 единиц ростом.
+pub const CELL: f32 = 22.0;
+/// Точка ног в ячейке 320 px — (160, 307); якорь спрайта от центра, y вверх.
+pub const FOOT: Anchor = Anchor(Vec2::new(0.0, 0.5 - 307.0 / 320.0));
+
+/// Привязки к кадрам (docs/design/costumes.js): ширина шапки в % ячейки, опоры рук в Carry,
+/// край шапки на каждом кадре — x %, y % от левого верха ячейки и наклон в градусах по часовой.
+pub struct Costume {
+    pub width: f32,
+    pub hands: [(f32, f32); 2],
+    pub head: [(f32, f32, f32); 12],
+}
+
+#[rustfmt::skip]
+pub const COSTUMES: [Costume; 12] = [
+    Costume { width: 44.0, hands: [(30.0, 17.0), (78.0, 17.0)], head: [(52.0, 23.0, 0.0), (54.0, 24.0, 0.0), (41.0, 26.0, -17.0), (20.0, 51.0, -62.0), (61.0, 32.0, 6.0), (63.0, 31.0, 7.0), (62.0, 31.0, 6.0), (60.0, 31.0, 6.0), (62.0, 31.0, 6.0), (62.0, 31.0, 6.0), (42.0, 23.0, -14.0), (67.0, 61.0, 22.0)] }, // enot
+    Costume { width: 36.0, hands: [(22.0, 13.0), (77.0, 13.0)], head: [(59.0, 15.0, 0.0), (47.0, 21.0, 0.0), (38.0, 19.0, -25.0), (20.0, 46.0, -46.0), (66.0, 33.0, 0.0), (64.0, 34.0, 0.0), (66.0, 31.0, 0.0), (66.0, 34.0, 0.0), (62.0, 33.0, 0.0), (64.0, 33.0, 0.0), (41.0, 19.0, -14.0), (68.0, 45.0, 23.0)] }, // golub
+    Costume { width: 34.0, hands: [(30.0, 14.0), (76.0, 14.0)], head: [(55.0, 25.0, 0.0), (54.0, 28.0, 0.0), (43.0, 26.0, -27.0), (25.0, 54.0, -65.0), (61.0, 35.0, 0.0), (61.0, 35.0, 0.0), (62.0, 35.0, 0.0), (62.0, 35.0, 0.0), (62.0, 34.0, 0.0), (62.0, 35.0, 0.0), (44.0, 24.0, -23.0), (68.0, 62.0, 16.0)] }, // krysa
+    Costume { width: 38.0, hands: [(30.0, 15.0), (75.0, 18.0)], head: [(42.0, 18.0, 0.0), (46.0, 21.0, 0.0), (29.0, 24.0, -12.0), (18.0, 50.0, -50.0), (52.0, 31.0, 0.0), (51.0, 30.0, 0.0), (53.0, 31.0, 0.0), (51.0, 30.0, 0.0), (51.0, 31.0, 0.0), (51.0, 32.0, 0.0), (36.0, 23.0, -16.0), (56.0, 51.0, 15.0)] }, // vorona
+    Costume { width: 35.0, hands: [(28.0, 22.0), (75.0, 22.0)], head: [(60.0, 26.0, 0.0), (54.0, 38.0, 0.0), (40.0, 36.0, -29.0), (21.0, 56.0, -52.0), (66.0, 37.0, 0.0), (66.0, 43.0, 0.0), (65.0, 40.0, 0.0), (62.0, 37.0, 0.0), (65.0, 39.0, 0.0), (66.0, 39.0, 0.0), (45.0, 33.0, -23.0), (59.0, 55.0, 14.0)] }, // zhaba
+    Costume { width: 36.0, hands: [(30.0, 16.0), (78.0, 17.0)], head: [(60.0, 24.0, 0.0), (54.0, 27.0, 0.0), (39.0, 32.0, -29.0), (18.0, 65.0, -69.0), (63.0, 31.0, 6.0), (63.0, 30.0, 6.0), (63.0, 31.0, 5.0), (64.0, 31.0, 6.0), (62.0, 31.0, 5.0), (64.0, 31.0, 6.0), (43.0, 23.0, -25.0), (67.0, 55.0, 26.0)] }, // opossum
+    Costume { width: 33.0, hands: [(30.0, 14.0), (69.0, 14.0)], head: [(48.0, 26.0, 0.0), (47.0, 33.0, 0.0), (36.0, 30.0, -19.0), (19.0, 60.0, -49.0), (54.0, 35.0, 0.0), (54.0, 34.0, 0.0), (53.0, 34.0, 0.0), (54.0, 35.0, 0.0), (54.0, 36.0, 0.0), (54.0, 36.0, 0.0), (33.0, 23.0, -13.0), (59.0, 55.0, 16.0)] }, // chayka
+    Costume { width: 29.0, hands: [(35.0, 32.0), (68.0, 31.0)], head: [(58.0, 40.0, 0.0), (54.0, 39.0, 0.0), (41.0, 38.0, -24.0), (26.0, 59.0, -55.0), (66.0, 49.0, 8.0), (66.0, 44.0, 8.0), (66.0, 44.0, 8.0), (65.0, 47.0, 8.0), (67.0, 47.0, 8.0), (65.0, 47.0, 8.0), (48.0, 34.0, -20.0), (50.0, 71.0, 180.0)] }, // mysh
+    Costume { width: 37.0, hands: [(37.0, 33.0), (77.0, 32.0)], head: [(54.0, 24.0, 0.0), (54.0, 26.0, 0.0), (40.0, 26.0, -23.0), (35.0, 50.0, -57.0), (66.0, 41.0, 8.0), (66.0, 42.0, 10.0), (65.0, 42.0, 8.0), (66.0, 41.0, 9.0), (66.0, 40.0, 8.0), (66.0, 40.0, 8.0), (47.0, 30.0, -18.0), (68.0, 52.0, 30.0)] }, // lisa
+    Costume { width: 39.0, hands: [(24.0, 17.0), (75.0, 17.0)], head: [(56.0, 21.0, 0.0), (57.0, 24.0, 0.0), (45.0, 21.0, -22.0), (19.0, 57.0, -71.0), (58.0, 28.0, 7.0), (58.0, 31.0, 7.0), (59.0, 28.0, 7.0), (59.0, 29.0, 7.0), (60.0, 28.0, 7.0), (58.0, 30.0, 7.0), (43.0, 22.0, -19.0), (65.0, 56.0, 22.0)] }, // blokha
+    Costume { width: 31.0, hands: [(27.0, 38.0), (76.0, 36.0)], head: [(59.0, 29.0, 0.0), (58.0, 31.0, 0.0), (45.0, 36.0, -28.0), (22.0, 61.0, -54.0), (63.0, 40.0, 12.0), (64.0, 39.0, 12.0), (64.0, 41.0, 12.0), (64.0, 42.0, 12.0), (64.0, 38.0, 10.0), (64.0, 40.0, 12.0), (52.0, 31.0, -14.0), (63.0, 55.0, 24.0)] }, // mol
+    Costume { width: 36.0, hands: [(23.0, 27.0), (73.0, 27.0)], head: [(50.0, 27.0, 0.0), (49.0, 30.0, 0.0), (33.0, 33.0, -33.0), (18.0, 57.0, -62.0), (53.0, 36.0, 0.0), (54.0, 35.0, 0.0), (53.0, 35.0, 0.0), (54.0, 36.0, 0.0), (53.0, 35.0, 0.0), (54.0, 35.0, 0.0), (40.0, 31.0, -24.0), (53.0, 46.0, 20.0)] }, // krot
+];
+
+/// Где у рисунка шапки её край (в % высоты ячейки гардероба), по `HATS`; у ведра-подлянки — как у ведра.
+const HAT_BRIM: [f32; 8] = [0.0, 76.0, 78.0, 82.0, 89.0, 83.0, 91.0, 81.0];
+/// Насколько шапка садится глубже края головы у каждого чушпана, % ячейки.
+const HAT_INSET: [f32; 12] = [0.0, 4.0, 2.0, 0.0, 5.0, 1.0, 4.0, 2.0, 1.0, 1.0, 1.0, 2.0];
+
+/// Перевод точки ячейки (x %, y % от левого верха) в смещение от ног в мире; `flip` — смотрит влево.
+pub fn cell_point(x: f32, y: f32, flip: bool) -> Vec2 {
+    let dx = (x / 100.0 - 0.5) * CELL;
+    Vec2::new(if flip { -dx } else { dx }, (307.0 / 320.0 - y / 100.0) * CELL)
+}
+
+/// Шапка (ячейка гардероба `hat - 1`) на кадре: смещение края от ног, поворот (рад, как у Bevy), размер и якорь.
+pub fn hat_pose(character: usize, hat: usize, frame: usize, flip: bool) -> (Vec2, f32, f32, Anchor) {
+    let c = &COSTUMES[character];
+    let (x, y, a) = c.head[frame];
+    let at = cell_point(x, y - HAT_INSET[character], flip);
+    let rot = if flip { a } else { -a }.to_radians();
+    (at, rot, c.width / 100.0 * CELL, Anchor(Vec2::new(0.0, 0.5 - HAT_BRIM[hat.min(7)] / 100.0)))
+}
+
+/// Ящик в лапах (Carry): точка между опорами рук, низ ящика чуть ниже неё.
+pub fn carry_pose(character: usize, flip: bool) -> Vec2 {
+    let [(ax, ay), (bx, by)] = COSTUMES[character].hands;
+    cell_point((ax + bx) / 2.0, ay.min(by), flip)
+}
+
+impl Art {
+    /// Ячейка листа реквизита размером `size` единиц мира (ячейка квадратная, предмет в центре).
+    pub fn prop(&self, sheet: Sheet, cell: usize, size: f32) -> Sprite {
+        Sprite {
+            image: self.props[sheet as usize].clone(),
+            texture_atlas: Some(TextureAtlas { layout: self.grid.clone(), index: cell }),
+            custom_size: Some(Vec2::splat(size)),
+            ..default()
+        }
+    }
+    /// Сменить у спрайта реквизита ячейку (и лист), размер прежний. Без изменений — не трогает.
+    pub fn set_prop(&self, s: &mut Mut<Sprite>, sheet: Sheet, cell: usize) {
+        let img = &self.props[sheet as usize];
+        if s.image != *img {
+            s.image = img.clone();
+        }
+        if s.texture_atlas.as_ref().is_some_and(|a| a.index != cell) {
+            s.texture_atlas.as_mut().unwrap().index = cell;
+        }
+    }
+    /// Кадр чушпана (якорь — `FOOT`).
+    pub fn chushpan(&self, character: usize, frame: usize) -> Sprite {
+        Sprite {
+            image: self.cast[character].clone(),
+            texture_atlas: Some(TextureAtlas { layout: self.grid.clone(), index: frame }),
+            custom_size: Some(Vec2::splat(CELL)),
+            ..default()
+        }
+    }
+    /// Портрет чушпана для интерфейса.
+    pub fn face(&self, character: usize) -> ImageNode {
+        ImageNode::from_atlas_image(self.portraits[character / 6].clone(), TextureAtlas { layout: self.portrait_grid.clone(), index: character % 6 })
+    }
+    /// Кадр чушпана для интерфейса (фигура в рост).
+    pub fn figure(&self, character: usize, frame: usize) -> ImageNode {
+        ImageNode::from_atlas_image(self.cast[character].clone(), TextureAtlas { layout: self.grid.clone(), index: frame })
+    }
+    /// Ячейка реквизита для интерфейса.
+    pub fn prop_node(&self, sheet: Sheet, cell: usize) -> ImageNode {
+        ImageNode::from_atlas_image(self.props[sheet as usize].clone(), TextureAtlas { layout: self.grid.clone(), index: cell })
+    }
+}
+
+// ---------------------------------------------------------------- загрузка в фоне
+
+/// Декодирует картинки из assets/art в фоне: на компьютере — в потоках, в браузере — по одной за кадр.
+/// Хэндл выдаётся сразу; пока картинки нет, спрайт просто не рисуется.
+#[derive(Resource)]
+pub struct ArtLoader {
+    handles: AssetHandleProvider,
+    queue: VecDeque<(Handle<Image>, &'static str, bool)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    running: Vec<(Handle<Image>, bevy::tasks::Task<Image>)>,
+    /// Сколько поставлено и сколько готово — для полоски загрузки.
+    pub total: usize,
+    pub done: usize,
+    /// Фоны арен: грузятся по требованию и отпускаются (`keep_maps`) — каждый 6 МБ в видеопамяти.
+    maps: HashMap<&'static str, Handle<Image>>,
+}
+
+impl ArtLoader {
+    pub fn new(images: &Assets<Image>) -> Self {
+        ArtLoader {
+            handles: images.get_handle_provider(),
+            queue: VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            running: vec![],
+            total: 0,
+            done: 0,
+            maps: HashMap::new(),
+        }
+    }
+
+    /// Картинка из assets/art; `mips` — для того, что рисуется мельче оригинала (атласы, афиши).
+    pub fn load(&mut self, path: &str, mips: bool) -> Handle<Image> {
+        let path = files::FILES.iter().find(|(p, _)| *p == path).map(|(p, _)| *p).unwrap_or_else(|| panic!("нет файла assets/art/{path}"));
+        let h = self.handles.reserve_handle().typed::<Image>();
+        self.queue.push_back((h.clone(), path, mips));
+        self.total += 1;
+        h
+    }
+
+    /// Фон арены или экрана (maps/{key}.webp).
+    pub fn map(&mut self, key: &str) -> Handle<Image> {
+        if let Some(h) = self.maps.get(key) {
+            return h.clone();
+        }
+        let path: &'static str = files::FILES.iter().find(|(p, _)| p.strip_prefix("maps/").and_then(|p| p.strip_suffix(".webp")) == Some(key)).map(|(p, _)| *p).unwrap_or_else(|| panic!("нет фона {key}"));
+        let h = self.load(path, false);
+        self.maps.insert(&path[5..path.len() - 5], h.clone());
+        h
+    }
+
+    /// Держать в памяти только эти фоны (остальные выгрузятся, когда их перестанут рисовать).
+    pub fn keep_maps(&mut self, keys: &[&str]) {
+        self.maps.retain(|k, _| keys.contains(k));
+    }
+
+    /// Всё поставленное уже готово.
+    pub fn idle(&self) -> bool {
+        self.done == self.total
+    }
+}
+
+fn decode(path: &str, mips: bool) -> Image {
+    let ext = path.rsplit('.').next().unwrap_or("png");
+    let mut img = Image::from_buffer(file(path), ImageType::Extension(ext), CompressedImageFormats::NONE, true, ImageSampler::linear(), RenderAssetUsages::RENDER_WORLD)
+        .unwrap_or_else(|e| panic!("assets/art/{path}: {e}"));
+    if mips {
+        add_mips(&mut img);
+    }
+    img
+}
+
+/// Цепочка мип-уровней (среднее 2×2 с учётом прозрачности): атласы рисуются в 2–3 раза мельче и без них рябят.
+fn add_mips(img: &mut Image) {
+    let (mut w, mut h) = (img.width() as usize, img.height() as usize);
+    let Some(mut data) = img.data.take() else { return };
+    let mut at = 0;
+    let mut levels = 1;
+    while w > 1 && h > 1 && levels < 8 {
+        let (nw, nh) = (w / 2, h / 2);
+        let mut next = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0u32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let i = at + ((2 * y + dy) * w + 2 * x + dx) * 4;
+                    let a = data[i + 3] as u32;
+                    for c in 0..3 {
+                        acc[c] += data[i + c] as u32 * a;
+                    }
+                    acc[3] += a;
+                }
+                let a = acc[3];
+                match [0, 1, 2].map(|c| acc[c].checked_div(a)) {
+                    [Some(r), Some(g), Some(b)] => next.extend_from_slice(&[r as u8, g as u8, b as u8, (a / 4) as u8]),
+                    _ => next.extend_from_slice(&[0, 0, 0, 0]),
+                }
+            }
+        }
+        at = data.len();
+        data.extend_from_slice(&next);
+        (w, h) = (nw, nh);
+        levels += 1;
+    }
+    img.data = Some(data);
+    img.texture_descriptor.mip_level_count = levels;
+}
+
+pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready};
+        let pool = AsyncComputeTaskPool::get();
+        while let Some((h, path, mips)) = ld.queue.pop_front() {
+            ld.running.push((h, pool.spawn(async move { decode(path, mips) })));
+        }
+        let mut i = 0;
+        while i < ld.running.len() {
+            if let Some(img) = check_ready(&mut ld.running[i].1) {
+                let (h, _) = ld.running.swap_remove(i);
+                let _ = images.insert(&h, img);
+                ld.done += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    // в браузере один поток: по картинке за кадр, чтобы кадры шли
+    #[cfg(target_arch = "wasm32")]
+    if let Some((h, path, mips)) = ld.queue.pop_front() {
+        let _ = images.insert(&h, decode(path, mips));
+        ld.done += 1;
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+
+    #[test]
+    fn mips_halve_and_keep_alpha_edges_clean() {
+        // 4×2: левая половина — непрозрачный красный, правая — прозрачная (чёрная)
+        let mut px = vec![];
+        for _ in 0..2 {
+            for x in 0..4 {
+                px.extend_from_slice(if x < 2 { &[200, 0, 0, 255] } else { &[0, 0, 0, 0] });
+            }
+        }
+        let mut img = rgba_image(4, 2, px);
+        add_mips(&mut img);
+        assert_eq!(img.texture_descriptor.mip_level_count, 2);
+        let d = img.data.unwrap();
+        assert_eq!(&d[32..40], &[200, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn every_file_is_known() {
+        for c in CHARACTERS {
+            file(&format!("cast/{}.webp", c.key));
+        }
+        for g in crate::minigames::Game::ALL {
+            file(&format!("posters/{}.webp", g.info().key));
+        }
+        assert_eq!(COSTUMES.len(), CHARACTERS.len());
+        // шапка Шныря в покое — над головой, в пределах ячейки
+        let (at, _, w, _) = hat_pose(0, 2, frame::IDLE, false);
+        assert!(at.y > CELL * 0.6 && at.y < CELL && w > 5.0, "{at:?} {w}");
+    }
 }
 
 /// Вид для настроек: ключи чушпана и шапки через запятую.

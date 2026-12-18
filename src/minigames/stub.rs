@@ -12,7 +12,7 @@ struct StubPlayer(usize);
 
 pub fn register(app: &mut App, g: Game) {
     app.add_systems(OnEnter(g), move |mut commands: Commands, art: Res<Art>, roster: Res<Roster>| {
-        scenery::spawn_yard_backdrop(&mut commands, DespawnOnExit(g));
+        scenery::backdrop(&mut commands, "cover", DespawnOnExit(g));
         let n = roster.len();
         for i in 0..n {
             let x = -120.0 + 240.0 * (i as f32 + 0.5) / n as f32;

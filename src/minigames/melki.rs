@@ -59,30 +59,36 @@ fn want_of(mv: Vec2) -> Option<IVec2> {
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
+        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
+        .add_systems(Update, paint.in_set(GameSet::Visual).run_if(super::on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
     let size = Vec2::new(GW as f32, GH as f32) * CELL;
     let center = ORIGIN + size / 2.0;
-    commands.spawn((Sprite::from_color(palette::ASPHALT_DARK, Vec2::new(320.0, 180.0)), Transform::from_xyz(0.0, 0.0, 0.0), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::CURB, size + 4.0), Transform::from_translation(center.extend(0.5)), scope.clone()));
-    commands.spawn((Sprite::from_color(palette::ASPHALT, size), Transform::from_translation(center.extend(1.0)), scope.clone()));
-    // трещинки на асфальте
-    let mut r = crate::scenery::Lcg(21);
-    for _ in 0..70 {
-        let p = ORIGIN + Vec2::new(r.next() * size.x, r.next() * size.y);
-        commands.spawn((Sprite::from_color(palette::ASPHALT_DARK, Vec2::new(2.0, 1.0)), Transform::from_translation(p.round().extend(1.1)), scope.clone()));
+    crate::scenery::backdrop(&mut commands, "melki", scope.clone());
+    // рамка поля мелом
+    let paper = palette::CREAM.with_alpha(0.5);
+    for (c, sz) in [(Vec2::new(0.0, size.y / 2.0), Vec2::new(size.x, 0.6)), (Vec2::new(0.0, -size.y / 2.0), Vec2::new(size.x, 0.6)), (Vec2::new(size.x / 2.0, 0.0), Vec2::new(0.6, size.y)), (Vec2::new(-size.x / 2.0, 0.0), Vec2::new(0.6, size.y))] {
+        commands.spawn((Sprite::from_color(paper, sz), Transform::from_translation((center + c).extend(1.0)), scope.clone()));
     }
+    // след мела — одна текстура клетка-в-пиксель, рисует `paint`
+    let tex = Image::new_fill(
+        bevy::render::render_resource::Extent3d { width: GW as u32, height: GH as u32, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[0, 0, 0, 0],
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    commands.spawn((Chalk, Sprite { image: images.add(tex), custom_size: Some(size), ..default() }, Transform::from_translation(center.extend(2.0)), scope.clone()));
     let mut grid = vec![0u8; (GW * GH) as usize];
     for i in 0..n {
         let cx = ((i as i32 + 1) * GW) / (n as i32 + 1);
         let (cy, dir) = if i % 2 == 0 { (5, IVec2::Y) } else { (GH - 6, IVec2::NEG_Y) };
         let cell = IVec2::new(cx, cy);
         grid[(cy * GW + cx) as usize] = i as u8 + 1;
-        chalk(&mut commands, cell, roster.players[i].color);
         let e = spawn_critter(&mut commands, &art, &roster, i, world(cell));
         commands.entity(e).insert((Rider { i, cell, dir, want: dir }, scope.clone()));
     }
@@ -90,8 +96,30 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     hud.0 = String::new();
 }
 
-fn chalk(commands: &mut Commands, c: IVec2, color: Color) {
-    commands.spawn((Sprite::from_color(color, Vec2::splat(CELL)), Transform::from_translation(world(c).extend(2.0)), DespawnOnExit(G)));
+#[derive(Component, Clone)]
+struct Chalk;
+
+/// Перерисовать текстуру мела, когда в сетке что-то поменялось.
+fn paint(st: Option<Res<St>>, roster: Res<Roster>, q: Query<&Sprite, With<Chalk>>, mut images: ResMut<Assets<Image>>, mut last: Local<Vec<u8>>) {
+    let (Some(st), Ok(s)) = (st, q.single()) else { return };
+    if *last == st.grid {
+        return;
+    }
+    last.clone_from(&st.grid);
+    let Some(mut img) = images.get_mut(&s.image) else { return };
+    let Some(data) = img.data.as_mut() else { return };
+    for (k, &who) in st.grid.iter().enumerate() {
+        let (x, y) = (k as i32 % GW, k as i32 / GW);
+        let px = (((GH - 1 - y) * GW + x) * 4) as usize;
+        let c = match who {
+            0 => [0; 4],
+            w => {
+                let c = roster.players.get(w as usize - 1).map_or(palette::CREAM, |p| p.color).to_srgba();
+                [(c.red * 255.0) as u8, (c.green * 255.0) as u8, (c.blue * 255.0) as u8, 230]
+            }
+        };
+        data[px..px + 4].copy_from_slice(&c);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,7 +181,6 @@ fn logic(
                 r.cell = next[a];
                 st.mark(next[a], r.i);
                 st.cells[r.i] += 1;
-                chalk(&mut commands, next[a], roster.players[r.i].color);
             }
         }
     }
@@ -261,5 +288,6 @@ fn bots(roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>, mut intents: Res
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Rider>();
+    r.comp::<Chalk>();
     r.res::<St>();
 }

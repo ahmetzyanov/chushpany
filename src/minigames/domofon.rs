@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
+use crate::art::{Art, Sheet};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
@@ -20,6 +20,9 @@ const GAP: f32 = 0.15;
 const REST: f32 = 1.3;
 const DIRS: [Vec2; 4] = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
 const BAR_W: f32 = 20.0;
+/// Размер домофона и центр его клавиатуры относительно центра (по рисунку field/8).
+const DOMOFON: f32 = 86.0;
+const KEYPAD: Vec2 = Vec2::new(10.0, -7.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
@@ -91,21 +94,19 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, paint.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let scope = DespawnOnExit(G);
     let n = roster.len();
-    scenery::spawn_yard_backdrop(&mut commands, scope.clone());
-    // домофон на стене: корпус, экранчик, четыре кнопки крестом
-    commands.spawn((Sprite::from_color(palette::INK, Vec2::new(54.0, 58.0)), Transform::from_translation((PANEL + Vec2::new(0.0, -2.0)).extend(20.0)), scope.clone()));
-    commands.spawn((Sprite::from_color(Color::srgb(0.6, 0.6, 0.66), Vec2::new(50.0, 54.0)), Transform::from_translation((PANEL + Vec2::new(0.0, -2.0)).extend(20.1)), scope.clone()));
-    commands.spawn((Sprite::from_color(Color::srgb(0.2, 0.35, 0.3), Vec2::new(30.0, 6.0)), Transform::from_translation((PANEL + Vec2::new(0.0, 19.0)).extend(20.2)), scope.clone()));
-    let arrow = art::make(&mut images, &["...w...", "..www..", ".wwwww.", "www.www", "...w...", "...w...", "......."], &[('w', [255, 255, 255])]);
+    scenery::backdrop(&mut commands, G.info().key, scope.clone());
+    // домофон на двери; стрелки — на кнопках крестом его клавиатуры 3×3
+    commands.spawn((art.prop(Sheet::Field, 8, DOMOFON), Transform::from_translation(PANEL.extend(20.0)), scope.clone()));
     for d in 0..4u8 {
-        let p = PANEL + DIRS[d as usize] * 12.0 + Vec2::new(0.0, -4.0);
+        let dir = DIRS[d as usize];
+        let p = PANEL + KEYPAD + dir * Vec2::new(11.5, 9.5);
         commands
-            .spawn((Key(d), Sprite::from_color(Color::srgb(0.3, 0.3, 0.36), Vec2::new(11.0, 11.0)), Transform::from_translation(p.extend(20.3)), scope.clone()))
+            .spawn((Key(d), Sprite::from_color(Color::NONE, Vec2::new(8.0, 7.0)), Transform::from_translation(p.extend(20.3)), scope.clone()))
             .with_children(|c| {
-                c.spawn((Sprite { image: arrow.clone(), color: palette::CREAM, ..default() }, Transform::from_xyz(0.0, 0.0, 0.1).with_rotation(Quat::from_rotation_z(-(d as f32) * std::f32::consts::FRAC_PI_2))));
+                c.spawn((Sprite { color: palette::INK, ..art.prop(Sheet::Signals, 8, 9.0) }, Transform::from_xyz(0.0, 0.0, 0.1).with_rotation(Quat::from_rotation_z(dir.to_angle()))));
             });
     }
     let spacing = (280.0 / n as f32).min(36.0);
@@ -273,7 +274,7 @@ fn paint(st: Option<Res<St>>, mut keys: Query<(&Key, &mut Sprite), Without<Bar>>
     let step = st.on_time() + GAP;
     let lit = if st.phase == Phase::Show && st.t >= 0.0 && (st.t % step) < st.on_time() { st.code.get((st.t / step) as usize).copied() } else { st.flash.map(|f| f.0) };
     for (k, mut s) in &mut keys {
-        s.color = if Some(k.0) == lit { palette::LAMP } else { Color::srgb(0.3, 0.3, 0.36) };
+        s.color = if Some(k.0) == lit { palette::LAMP } else { Color::NONE };
     }
     let len = st.code.len().max(1) as f32;
     for (b, mut s, mut tf) in &mut bars {
@@ -282,7 +283,7 @@ fn paint(st: Option<Res<St>>, mut keys: Query<(&Key, &mut Sprite), Without<Bar>>
         let k = if st.done[i] && st.phase != Phase::Show { 1.0 } else { k };
         let w = (BAR_W * k).max(if st.in_game(i) { 0.0 } else { BAR_W });
         s.custom_size = Some(Vec2::new(w.max(0.01), 2.0));
-        tf.translation.x = (b.1 - BAR_W / 2.0 + w / 2.0).round();
+        tf.translation.x = b.1 - BAR_W / 2.0 + w / 2.0;
         s.color = if !st.in_game(i) || st.failed_now[i] { palette::RED } else if st.done[i] { palette::GRASS } else { palette::LAMP };
     }
 }
