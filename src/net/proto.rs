@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -22,6 +22,8 @@ pub struct NetInput {
     pub held: u8,
     /// Нажато с прошлого такта (сервер копит, пока не разошлёт кадр).
     pub pressed: u8,
+    /// Номер нажатия у игрока; в кадре — последнее, что сервер от него получил к такту.
+    pub seq: u16,
 }
 
 pub const BTN_ACTION: u8 = 1;
@@ -90,6 +92,9 @@ pub enum ToClient {
     /// Пинг каждого игрока, мс.
     Pings(Vec<(u8, u16)>),
     Desync { tick: u32 },
+    /// Быстрая полоса: WebTransport на UDP `port` того же хоста, кадры и ввод там ещё и датаграммами.
+    /// `hash` — SHA-256 самоподписанного сертификата (пусто — обычный), `token` — чей это WebSocket.
+    Fast { port: u16, hash: Vec<u8>, token: Vec<u8> },
 }
 
 // ---------------------------------------------------------------- байты
@@ -189,11 +194,11 @@ impl<'a> R<'a> {
 }
 
 fn w_input(w: &mut W, i: &NetInput) {
-    w.i8(i.mx).i8(i.my).u8(i.held).u8(i.pressed);
+    w.i8(i.mx).i8(i.my).u8(i.held).u8(i.pressed).u16(i.seq);
 }
 
 fn r_input(r: &mut R) -> Option<NetInput> {
-    Some(NetInput { mx: r.i8()?, my: r.i8()?, held: r.u8()?, pressed: r.u8()? })
+    Some(NetInput { mx: r.i8()?, my: r.i8()?, held: r.u8()?, pressed: r.u8()?, seq: r.u16()? })
 }
 
 fn w_cmd(w: &mut W, c: &Cmd) {
@@ -360,6 +365,9 @@ impl ToClient {
             ToClient::Desync { tick } => {
                 w.u8(8).u32(*tick);
             }
+            ToClient::Fast { port, hash, token } => {
+                w.u8(9).u16(*port).bytes(hash).bytes(token);
+            }
         }
         w.0
     }
@@ -382,6 +390,7 @@ impl ToClient {
                 ToClient::Pings(v)
             }
             8 => ToClient::Desync { tick: r.u32()? },
+            9 => ToClient::Fast { port: r.u16()?, hash: r.bytes()?, token: r.bytes()? },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -408,7 +417,7 @@ mod tests {
     fn round_trip() {
         let f = Frame {
             tick: 77,
-            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1 }), (5, NetInput::default())],
+            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535 }), (5, NetInput::default())],
             cmds: vec![(0, Cmd::Ready), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
@@ -419,13 +428,14 @@ mod tests {
             ToClient::Pings(vec![(0, 31), (1, 250)]),
             ToClient::Snapshot { tick: 9, data: vec![1, 2, 3] },
             ToClient::Refused("нет".into()),
+            ToClient::Fast { port: 7714, hash: vec![7; 32], token: vec![1; 16] },
         ] {
             assert_eq!(ToClient::decode(&m.encode()), Some(m));
         }
         for m in [
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: Some("1234".into()) },
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: None },
-            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2 }),
+            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7 }),
             ToServer::Checksum { tick: 120, hash: 42 },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));

@@ -195,3 +195,8 @@ mod tests {
         assert_eq!(t.iter().filter(|&&x| x == 0).count(), 3);
     }
 }
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Body>();
+}

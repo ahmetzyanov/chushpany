@@ -71,7 +71,7 @@ struct Pl {
     bot_hold: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Divan {
     teams: [Team; 2],
     ps: Vec<Pl>,
@@ -96,19 +96,19 @@ struct DivanArt {
     dither: Handle<Image>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HalfRoot(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Sofa(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Carrier(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HoldBar(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BeatMark(usize, f32);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BeatBox(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct FloorDigit(usize);
 
 pub fn plugin(app: &mut App) {
@@ -855,4 +855,17 @@ fn visuals(
         let f = floor_of(st.teams[d.0].prog);
         sp.image = dart.digits[f % 10].clone();
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<HalfRoot>();
+    r.comp::<Sofa>();
+    r.comp::<Carrier>();
+    r.comp::<HoldBar>();
+    r.comp::<BeatMark>();
+    r.comp::<BeatBox>();
+    r.comp::<FloorDigit>();
+    r.res::<Divan>();
+    r.res::<DivanArt>();
 }

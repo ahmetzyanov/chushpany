@@ -79,7 +79,7 @@ struct Rope {
     load: Option<usize>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Tz {
     ps: Vec<TP>,
     ropes: Vec<Rope>,
@@ -187,19 +187,19 @@ impl Tz {
 
 // ---------------------------------------------------------------- компоненты
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct TzP(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct RopeLine(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct HookSprite(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct CatchRing(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Dot(usize);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct FatBar(usize, bool);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct CraneLight;
 
 // ---------------------------------------------------------------- рисунки
@@ -1000,4 +1000,16 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)))
         .add_systems(Update, (sync, hide_shadows).after(GameSet::Logic).before(GameSet::Visual).run_if(on_screen(G)));
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<TzP>();
+    r.comp::<RopeLine>();
+    r.comp::<HookSprite>();
+    r.comp::<CatchRing>();
+    r.comp::<Dot>();
+    r.comp::<FatBar>();
+    r.comp::<CraneLight>();
+    r.res::<Tz>();
 }

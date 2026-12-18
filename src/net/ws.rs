@@ -109,6 +109,9 @@ mod native {
         pub fn send(&self, b: Vec<u8>) {
             let _ = self.tx.send(b);
         }
+        // ponytail: быстрая полоса (WebTransport) только в браузере; компьютеру хватает WebSocket
+        pub fn fast(&self, _port: u16, _hash: &[u8], _token: &[u8]) {}
+        pub fn send_gram(&self, _b: Vec<u8>) {}
         pub fn poll(&self) -> Option<WsEvent> {
             self.rx.try_recv().ok()
         }
@@ -182,8 +185,9 @@ mod web {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
-    use wasm_bindgen::JsCast;
+    use js_sys::{Function, Reflect, Uint8Array};
     use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast, JsValue};
     use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
     type Inbox = Rc<RefCell<VecDeque<WsEvent>>>;
@@ -194,6 +198,10 @@ mod web {
         /// Когда игра последний раз что-то слала (мс, `Date.now`).
         sent: Rc<Cell<f64>>,
         _cbs: Vec<Closure<dyn FnMut(JsValueEvent)>>,
+        url: String,
+        /// Быстрая полоса из `chushpanyFast` (index.html): `send(bytes)`, `close()`.
+        fast: RefCell<Option<JsValue>>,
+        fast_cb: RefCell<Option<Closure<dyn FnMut(Uint8Array)>>>,
     }
 
     /// Все обработчики получают `Event`, нужный тип достаём `dyn_into`.
@@ -205,7 +213,7 @@ mod web {
             let sent = Rc::new(Cell::new(js_sys::Date::now()));
             let Ok(ws) = WebSocket::new(url) else {
                 inbox.borrow_mut().push_back(WsEvent::Closed(format!("Непонятный адрес сервера: {url}")));
-                return Socket { ws: None, inbox, sent, _cbs: vec![] };
+                return Socket { ws: None, inbox, sent, _cbs: vec![], url: url.into(), fast: RefCell::default(), fast_cb: RefCell::default() };
             };
             ws.set_binary_type(BinaryType::Arraybuffer);
             let cb = |inbox: &Inbox, f: fn(Event) -> Option<WsEvent>| {
@@ -236,7 +244,31 @@ mod web {
             ws.set_onopen(Some(open.as_ref().unchecked_ref()));
             ws.set_onmessage(Some(msg.as_ref().unchecked_ref()));
             ws.set_onclose(Some(close.as_ref().unchecked_ref()));
-            Socket { ws: Some(ws), inbox, sent, _cbs: vec![open, msg, close] }
+            Socket { ws: Some(ws), inbox, sent, _cbs: vec![open, msg, close], url: url.into(), fast: RefCell::default(), fast_cb: RefCell::default() }
+        }
+        /// Сервер позвал на быструю полосу. Не поднимется (нет WebTransport, QUIC режут) — живём на WebSocket.
+        pub fn fast(&self, port: u16, hash: &[u8], token: &[u8]) {
+            let Some(f) = web_sys::window().and_then(|w| Reflect::get(&w, &"chushpanyFast".into()).ok()).and_then(|f| f.dyn_into::<Function>().ok()) else { return };
+            if self.fast.borrow().is_some() {
+                return;
+            }
+            let inbox = self.inbox.clone();
+            let on = Closure::<dyn FnMut(Uint8Array)>::new(move |b: Uint8Array| inbox.borrow_mut().push_back(WsEvent::Msg(b.to_vec(), super::clock_ms())));
+            let args = js_sys::Array::new();
+            for a in [JsValue::from(self.url.as_str()), port.into(), Uint8Array::from(hash).into(), Uint8Array::from(token).into(), on.as_ref().clone()] {
+                args.push(&a);
+            }
+            if let Ok(lane) = f.apply(&JsValue::NULL, &args)
+                && lane.is_object()
+            {
+                *self.fast.borrow_mut() = Some(lane);
+                *self.fast_cb.borrow_mut() = Some(on);
+            }
+        }
+        pub fn send_gram(&self, b: Vec<u8>) {
+            if let Some(lane) = &*self.fast.borrow() {
+                call(lane, "send", &Uint8Array::from(&b[..]).into());
+            }
         }
         pub fn send(&self, b: Vec<u8>) {
             if let Some(ws) = &self.ws {
@@ -251,8 +283,17 @@ mod web {
         }
     }
 
+    fn call(obj: &JsValue, name: &str, arg: &JsValue) {
+        if let Ok(f) = Reflect::get(obj, &name.into()).and_then(|f| f.dyn_into::<Function>().map_err(JsValue::from)) {
+            let _ = f.call1(obj, arg);
+        }
+    }
+
     impl Drop for Socket {
         fn drop(&mut self) {
+            if let Some(lane) = self.fast.borrow_mut().take() {
+                call(&lane, "close", &JsValue::UNDEFINED);
+            }
             if let Some(ws) = &self.ws {
                 ws.set_onopen(None);
                 ws.set_onmessage(None);

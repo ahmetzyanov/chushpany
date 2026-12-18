@@ -9,7 +9,9 @@
 //! Чтобы игра не разошлась, у всех одна сборка (сервер сверяет `build_id`), системы идут
 //! в одном потоке в одном порядке, случайность для красоты отдельная (`FxRng`), а раз в
 //! две секунды клиенты шлют отпечаток состояния — сервер скажет, если что-то разошлось.
+pub mod predict;
 pub mod proto;
+pub mod shadow;
 pub mod screen;
 pub mod ws;
 
@@ -32,8 +34,18 @@ use proto::*;
 
 /// Шаг такта: ровно 1/60 с в наносекундах, у всех одинаково.
 const DT_NS: u64 = 1_000_000_000 / TICK_HZ as u64;
-/// Сколько кадров сервера держим про запас от рывков сети.
-const BUFFER: usize = 3;
+/// Шаг такта в мс — для часов воспроизведения.
+const STEP_MS: f64 = 1000.0 / TICK_HZ as f64;
+/// Сколько последних кадров сервера помним, чтобы знать разброс сети (4 с).
+const JITTER_WINDOW: usize = 4 * TICK_HZ as usize;
+/// Связь пропала посреди игры — столько стучимся обратно в свой подвал, раз в `RETRY_MS`.
+const RECONNECT_MS: f64 = 60_000.0;
+const RETRY_MS: f64 = 2_000.0;
+/// Сервер шлёт кадры 60 раз в секунду и отвечает на пинг раз в секунду: столько тишины — связи нет,
+/// даже если сокет об этом ещё не знает (пропал Wi-Fi — TCP молчит минутами).
+const SILENT_MS: f64 = 5_000.0;
+/// Догоняем пришедшие такты не дольше стольких мс за кадр экрана: новичок посреди ночи прогоняет её всю.
+const CATCHUP_MS: f64 = 25.0;
 
 /// Сборка для сервера: в один подвал пускают только одинаковые, иначе игра у игроков разойдётся.
 /// Коммит берём из CI (`GITHUB_SHA`): старая вкладка после выкладки — тоже другая сборка.
@@ -81,12 +93,31 @@ pub struct Net {
     open: bool,
     queue: VecDeque<Frame>,
     snap_req: Option<u32>,
-    acc: f32,
+    /// Часы воспроизведения: какое время сервера (`такт × STEP_MS`) сейчас на экране.
+    pc: Option<f64>,
+    /// Насколько позже своего такта приходили последние кадры (мс, со сдвигом часов).
+    offs: VecDeque<f64>,
+    /// Догнали поток после входа: теперь кадры идут вживую и по ним можно мерить разброс.
+    live: bool,
+    last_now: Option<f64>,
+    /// За 10 с: кадров экрана, когда нужный такт ещё не пришёл (игра встала), и кадров-повторов
+    /// (с быстрой полосой кадр приходит несколькими копиями — значит, она жива).
+    starved: u32,
+    dups: u32,
     ping_t: f32,
     /// Когда пришло сообщение, которое сейчас разбираем (`ws::clock_ms`).
     rx_at: u32,
     request: Option<Request>,
     hello: Option<ToServer>,
+    /// Куда и с чем стучаться снова, если связь пропадёт.
+    url: String,
+    again: Option<ToServer>,
+    /// Переподключаемся: (до какого времени пробуем, когда следующая попытка), мс `ws::clock_ms`.
+    retry: Option<(f64, f64)>,
+    /// Когда пришло последнее сообщение от сервера.
+    last_rx: f64,
+    /// Вошли — с какого такта и когда начали догонять (для лога).
+    caught: Option<(u32, f64)>,
 }
 
 impl Net {
@@ -99,6 +130,10 @@ impl Net {
     }
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Connecting | Phase::Waiting(_) | Phase::Loading)
+    }
+    /// Прогоняем накопившиеся такты (вход посреди ночи): без звуков и предсказания.
+    pub fn catching_up(&self) -> bool {
+        self.online && !self.live
     }
 }
 
@@ -154,6 +189,7 @@ impl Plugin for NetPlugin {
             .init_resource::<TickIn>()
             .init_resource::<LocalInput>()
             .init_resource::<Outbox>()
+            .init_resource::<predict::Predict>()
             .insert_non_send(Conn::default())
             .init_schedule(DriveUpdate)
             .add_systems(DriveUpdate, drive_update)
@@ -188,7 +224,7 @@ fn to_intent(i: &NetInput) -> Intent {
 fn to_net(it: &Intent) -> NetInput {
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() as i8;
     let bits = |a: bool, b: bool| ((a as u8) * BTN_ACTION) | ((b as u8) * BTN_ALT);
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed: bits(it.action, it.alt) }
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed: bits(it.action, it.alt), seq: 0 }
 }
 
 fn send(world: &World, m: &ToServer) {
@@ -200,17 +236,48 @@ fn send(world: &World, m: &ToServer) {
 
 /// Раз в кадр экрана: сеть, потом такты игры.
 fn drive_update(world: &mut World) {
+    // экран показывал предсказание — вернуть настоящее, пока игра его не трогала
+    shadow::restore(world);
+    predict::restore(world);
+    let now = ws::clock_ms() as f64;
+    let retry = world.resource::<Net>().retry;
+    match retry {
+        Some((until, _)) if now > until => stop(world, Phase::Failed("Связь с сервером пропала и не вернулась".into())),
+        Some((_, at)) if now >= at && world.non_send::<Conn>().0.is_none() => {
+            let mut net = world.resource_mut::<Net>();
+            let (url, hello) = (net.url.clone(), net.again.clone());
+            if let Some(hello) = hello {
+                net.request = Some(Request::Connect { url, hello });
+            }
+        }
+        _ => {}
+    }
     if let Some(r) = world.resource_mut::<Net>().request.take() {
         match r {
             Request::Connect { url, hello } => {
+                let (retry, code) = {
+                    let net = world.resource::<Net>();
+                    (net.retry, net.code.clone())
+                };
                 stop(world, Phase::Connecting);
-                world.resource_mut::<Net>().hello = Some(hello);
+                let mut net = world.resource_mut::<Net>();
+                (net.retry, net.code, net.url) = (retry, code, url.clone());
+                net.again = Some(hello.clone());
+                net.hello = Some(hello);
                 world.non_send_mut::<Conn>().0 = Some(ws::Socket::connect(&url, ToServer::Input(NetInput::default()).encode()));
             }
             Request::Leave => stop(world, Phase::Off),
         }
     }
     poll(world);
+    // после разбора: свёрнутая вкладка кадров не рисует, но сообщения копятся с метками прихода
+    let silent = {
+        let net = world.resource::<Net>();
+        net.open && ws::clock_ms() as f64 - net.last_rx > SILENT_MS
+    };
+    if silent {
+        lost(world, "сервер молчит".into());
+    }
     let dt = world.resource::<Time<Real>>().delta_secs();
     {
         let mut net = world.resource_mut::<Net>();
@@ -238,35 +305,127 @@ fn drive_update(world: &mut World) {
     }
     // по сети: своё — на сервер, потом сколько пришло тактов
     let it = std::mem::take(&mut world.resource_mut::<LocalInput>().it);
-    send(world, &ToServer::Input(to_net(&it)));
+    let seq = world.resource_mut::<predict::Predict>().push(to_intent(&to_net(&it)), dt);
+    let m = ToServer::Input(NetInput { seq, ..to_net(&it) }).encode();
+    if let Some(s) = &world.non_send::<Conn>().0 {
+        s.send(m.clone());
+        // ещё и быстрой полосой, если она поднялась; сервер возьмёт номер один раз
+        s.send_gram(m);
+    }
     // зажатые кнопки держим до следующего кадра, нажатия уже ушли
     world.resource_mut::<LocalInput>().it = Intent { action: false, alt: false, ..it };
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
     }
-    world.resource_mut::<Net>().acc += dt;
-    // отстали (свёрнутая вкладка браузера живёт ~1 кадр в секунду, или догоняем после снимка) —
-    // гоним всё накопленное, но не больше 10 секунд игры за кадр
-    let mut budget = if world.resource::<Net>().queue.len() > 2 * BUFFER { 10 * TICK_HZ as usize } else { 3 };
-    while budget > 0 {
-        let mut net = world.resource_mut::<Net>();
-        let q = net.queue.len();
-        let step = 1.0 / TICK_HZ as f32;
-        if q == 0 {
-            net.acc = net.acc.min(step);
-            break;
-        }
-        if net.acc < step && q <= BUFFER {
-            break;
-        }
-        net.acc = (net.acc - step).max(0.0);
-        let f = net.queue.pop_front().unwrap();
+    // Кадр такта k играем, когда часы воспроизведения дошли до k: часы идут вровень с реальным временем
+    // и держатся на запасе, который покрывает 95% опозданий кадров за последние 4 с. Сеть ровная —
+    // запас пара мс; был рывок — запас вырос, рывок ушёл из окна — запас сам сдулся.
+    // часы те же, что метят приход кадров (автоигра подменяет время Bevy, а это — настоящее)
+    let now = ws::clock_ms() as f64;
+    let mut budget = 10 * TICK_HZ as usize;
+    let pc = playout(&mut world.resource_mut::<Net>(), now);
+    while budget > 0 && (ws::clock_ms() as f64) - now < CATCHUP_MS {
+        let Some(f) = next_due(&mut world.resource_mut::<Net>(), pc) else { break };
         budget -= 1;
         run_tick(world, f);
         if !world.resource::<Net>().online {
             break;
         }
     }
+    // предсказание: вся игра в тени, а если не вышло — хотя бы своя ходьба
+    // для проверок: CHUSHPANY_PREDICT=0 — без предсказания, =walk — только своя ходьба
+    let mode = std::env::var("CHUSHPANY_PREDICT").unwrap_or_default();
+    let net = world.resource::<Net>();
+    if net.online && !net.catching_up() && mode != "0" && (mode == "walk" || !shadow::predict(world)) {
+        predict::show(world, dt);
+    }
+    let net = world.resource::<Net>();
+    let jitter = net.live.then(|| jitter_ms(&net.offs)).flatten();
+    world.resource_mut::<NetStats>().buffer_ms = jitter;
+}
+
+/// Сдвинуть часы воспроизведения на кадр экрана; `None` — пока нечем мерить, играем всё пришедшее.
+fn playout(net: &mut Net, now: f64) -> Option<f64> {
+    let dt_ms = now - net.last_now.unwrap_or(now);
+    net.last_now = Some(now);
+    if !net.live || net.offs.is_empty() {
+        if net.queue.len() <= 2 {
+            // догнали: дальше кадры вживую
+            net.live = true;
+            if let Some((k, t)) = net.caught.take() {
+                info!("сеть: догнал {} тактов за {:.0} мс", net.tick.saturating_sub(k), now - t);
+            }
+        }
+        net.pc = None;
+        return None;
+    }
+    let target = now - quantile(&net.offs, 0.95) - 2.0;
+    let pc = match net.pc {
+        Some(pc) if (target - pc).abs() < 250.0 => {
+            // подстраиваемся плавно, не больше чем на 10% хода часов
+            let pc = pc + dt_ms;
+            pc + ((target - pc) * 0.1).clamp(-0.1 * dt_ms, 0.1 * dt_ms)
+        }
+        // начало или большой разрыв (свёрнутая вкладка): прыжок
+        _ => target,
+    };
+    net.pc = Some(pc);
+    Some(pc)
+}
+
+/// Следующий кадр, если до него дошли часы (без часов — любой пришедший).
+fn next_due(net: &mut Net, pc: Option<f64>) -> Option<Frame> {
+    let due = net.queue.front().is_some_and(|f| pc.is_none_or(|pc| f.tick as f64 * STEP_MS <= pc));
+    if !due {
+        if let (Some(pc), true) = (pc, net.queue.is_empty()) {
+            // кадра нет — часы не убегают вперёд, иначе потом отыграют пачкой
+            let wait = (net.tick + 1) as f64 * STEP_MS;
+            if pc > wait {
+                net.starved += 1;
+            }
+            net.pc = Some(pc.min(wait));
+        }
+        return None;
+    }
+    let f = net.queue.pop_front()?;
+    net.tick = f.tick;
+    Some(f)
+}
+
+/// Кадр сервера пришёл в `rx_at` (мс).
+fn on_frame(net: &mut Net, f: Frame) {
+    if !net.online {
+        return;
+    }
+    // только следующий по счёту: с быстрой полосой кадр приходит и по WebSocket, и датаграммами,
+    // вперемешку. Дырку (пропало больше четырёх датаграмм подряд) закроет WebSocket — он отдаёт все по порядку.
+    if f.tick != net.queue.back().map_or(net.tick, |q| q.tick) + 1 {
+        net.dups += 1;
+        return;
+    }
+    // кадр помечен поздно из-за долгого своего кадра (загрузка сцены, в браузере сокет ждёт главный поток):
+    // это не сеть, в разброс не берём — иначе запас раздувается на 4 с после каждой загрузки
+    let stalled = net.last_now.is_some_and(|t| net.rx_at as f64 - t > 4.0 * STEP_MS);
+    if net.live && !stalled {
+        let off = net.rx_at as f64 - f.tick as f64 * STEP_MS;
+        net.offs.push_back(off);
+        if net.offs.len() > JITTER_WINDOW {
+            net.offs.pop_front();
+        }
+    }
+    net.queue.push_back(f);
+}
+
+fn quantile(v: &VecDeque<f64>, q: f64) -> f64 {
+    let mut s: Vec<f64> = v.iter().copied().collect();
+    s.sort_by(f64::total_cmp);
+    s[((s.len() as f64 * q) as usize).min(s.len() - 1)]
+}
+
+/// Запас на разброс сети, мс: на сколько позже самого быстрого кадра играем.
+fn jitter_ms(offs: &VecDeque<f64>) -> Option<f32> {
+    let min = offs.iter().copied().reduce(f64::min)?;
+    Some((quantile(offs, 0.95) + 2.0 - min) as f32)
 }
 
 fn run_tick(world: &mut World, f: Frame) {
@@ -279,8 +438,21 @@ fn run_tick(world: &mut World, f: Frame) {
     *world.resource_mut::<Time>() = t;
     world.run_schedule(Update);
     world.run_schedule(StateTransition);
+    // вход в экран может сам назначить следующий (заставка выбирает мини-игру): доводим в этом же такте.
+    // Иначе его применит смена кадра Bevy — до следующего такта или после, как повезёт с кадрами,
+    // и у игроков мини-игра начнётся на разных тактах.
+    for _ in 0..3 {
+        let pending = !matches!(*world.resource::<NextState<AppState>>(), NextState::Unchanged) || !matches!(*world.resource::<NextState<Game>>(), NextState::Unchanged);
+        if !pending {
+            break;
+        }
+        world.run_schedule(StateTransition);
+    }
     *world.resource_mut::<MenuInput>() = MenuInput::default();
     world.resource_mut::<Net>().tick = tick;
+    let slot = world.resource::<Net>().slot;
+    let mine = f.inputs.iter().find(|(s, _)| *s == slot).map(|(_, i)| i);
+    predict::after_tick(world, mine.map_or(Vec2::ZERO, |i| to_intent(i).mv), mine.map(|i| i.seq));
     let lobby = *world.resource::<State<AppState>>().get() == AppState::Lobby;
     if let Some(min) = world.resource::<Net>().snap_req {
         if tick >= min && lobby {
@@ -289,7 +461,25 @@ fn run_tick(world: &mut World, f: Frame) {
             send(world, &ToServer::Snapshot { tick, data });
         }
     }
-    if tick.is_multiple_of(2 * TICK_HZ) {
+    if tick.is_multiple_of(10 * TICK_HZ) {
+        let buf = jitter_ms(&world.resource::<Net>().offs).unwrap_or(0.0);
+        let (starved, dups) = { let mut n = world.resource_mut::<Net>(); (std::mem::take(&mut n.starved), std::mem::take(&mut n.dups)) };
+        let (sum, n) = std::mem::take(&mut world.resource_mut::<predict::Predict>().miss);
+        let sh = world.remove_resource::<shadow::Stats>().unwrap_or_default();
+        let f = sh.frames.max(1) as f32;
+        info!(
+            "сеть: такт {tick}, запас {buf:.0} мс, встала {starved} кадров, повторов {dups}, промах ходьбы {:.2} пикс; тень: {} кадров, {:.2} мс и {:.1} такта на кадр, сущностей {}, промах своего {:.2} пикс, чужих {:.2} пикс",
+            sum / n.max(1) as f32,
+            sh.frames,
+            sh.ms / f,
+            sh.ticks as f32 / f,
+            sh.entities,
+            sh.own.0 / sh.own.1.max(1) as f32,
+            sh.others.0 / sh.others.1.max(1) as f32,
+        );
+    }
+    let every = if std::env::var_os("CHUSHPANY_DUMP").is_some() { 1 } else { 2 * TICK_HZ };
+    if tick.is_multiple_of(every) {
         let hash = checksum(world);
         send(world, &ToServer::Checksum { tick, hash });
     }
@@ -313,6 +503,13 @@ fn checksum(world: &mut World) -> u64 {
     let mut v: Vec<(usize, u32, u32)> = q.iter(world).map(|(c, t)| (c.player, t.translation.x.to_bits(), t.translation.y.to_bits())).collect();
     v.sort();
     v.hash(&mut h);
+    // для разбора рассинхрона: CHUSHPANY_DUMP=1 — что вошло в отпечаток
+    if std::env::var_os("CHUSHPANY_DUMP").is_some() {
+        let rng = world.resource::<GameRng>().0.clone().next_u64();
+        let clock = world.resource::<RoundClock>().elapsed;
+        let pos: Vec<(usize, f32, f32)> = v.iter().map(|(p, x, y)| (*p, f32::from_bits(*x), f32::from_bits(*y))).collect();
+        println!("CHK {} {state:?} rng={rng} clock={clock} {pos:?}", world.resource::<Net>().tick);
+    }
     h.finish()
 }
 
@@ -328,21 +525,25 @@ fn poll(world: &mut World) {
         let Some(ev) = ev else { break };
         match ev {
             ws::WsEvent::Open => {
-                world.resource_mut::<Net>().open = true;
+                let mut net = world.resource_mut::<Net>();
+                net.open = true;
+                net.last_rx = ws::clock_ms() as f64;
                 if let Some(h) = world.resource_mut::<Net>().hello.take() {
                     send(world, &h);
                 }
             }
             ws::WsEvent::Msg(b, at) => match ToClient::decode(&b) {
                 Some(m) => {
-                    world.resource_mut::<Net>().rx_at = at;
+                    let mut net = world.resource_mut::<Net>();
+                    net.rx_at = at;
+                    net.last_rx = net.last_rx.max(at as f64);
                     on_msg(world, m)
                 }
                 None => stop(world, Phase::Failed("Сервер прислал непонятное: обнови игру".into())),
             },
             ws::WsEvent::Closed(e) => {
-                let msg = if world.resource::<Net>().open { format!("Связь с сервером пропала: {e}") } else { e };
-                stop(world, Phase::Failed(msg));
+                lost(world, e);
+                break;
             }
         }
     }
@@ -369,12 +570,7 @@ fn on_msg(world: &mut World, m: ToClient) {
         }
         ToClient::Refused(s) => stop(world, Phase::Failed(s)),
         ToClient::Waiting(s) => world.resource_mut::<Net>().phase = Phase::Waiting(s),
-        ToClient::Frame(f) => {
-            let mut net = world.resource_mut::<Net>();
-            if net.online {
-                net.queue.push_back(f);
-            }
-        }
+        ToClient::Frame(f) => on_frame(&mut world.resource_mut::<Net>(), f),
         ToClient::SnapshotReq { min_tick } => world.resource_mut::<Net>().snap_req = Some(min_tick),
         ToClient::Snapshot { tick, data } => {
             if world.resource::<Net>().phase != Phase::Loading {
@@ -390,6 +586,11 @@ fn on_msg(world: &mut World, m: ToClient) {
             net.rtt = Some(net.rx_at.wrapping_sub(t) as f32);
         }
         ToClient::Pings(v) => world.resource_mut::<Net>().pings = v,
+        ToClient::Fast { port, hash, token } => {
+            if let Some(s) = &world.non_send::<Conn>().0 {
+                s.fast(port, &hash, &token);
+            }
+        }
         ToClient::Desync { tick } => {
             warn!("Сервер: игра у игроков разошлась на такте {tick}");
             world.resource_mut::<Net>().desync = true;
@@ -397,14 +598,41 @@ fn on_msg(world: &mut World, m: ToClient) {
     }
 }
 
+/// Связь пропала. Шла игра — стучимся обратно в свой подвал: сервер вернёт слот, а с ним и чушпана.
+fn lost(world: &mut World, why: String) {
+    let now = ws::clock_ms() as f64;
+    let net = world.resource::<Net>();
+    let msg = if net.open { format!("Связь с сервером пропала: {why}") } else { why };
+    let until = net.retry.map_or(now + RECONNECT_MS, |r| r.0);
+    // первая попытка почти сразу (сменилась сеть), дальше — реже
+    let delay = if net.retry.is_some() { RETRY_MS } else { 500.0 };
+    let again = net.again.clone().filter(|_| (net.online || net.retry.is_some()) && !net.code.is_empty() && now < until);
+    let Some(mut hello) = again else { return stop(world, Phase::Failed(msg)) };
+    warn!("Сеть: {msg}; стучимся обратно");
+    let (url, code) = (net.url.clone(), net.code.clone());
+    if let ToServer::Hello { join, .. } = &mut hello {
+        *join = Some(code.clone());
+    }
+    stop(world, Phase::Connecting);
+    let mut net = world.resource_mut::<Net>();
+    net.retry = Some((until, now + delay));
+    (net.url, net.code, net.again) = (url, code, Some(hello));
+}
+
 /// В подвал по сети: состояние на такте `tick`, дальше кадры сервера.
 fn begin(world: &mut World, sim: LobbySim, tick: u32) {
     world.insert_resource(sim);
+    // у вернувшегося тут номер такта до обрыва: подвал с ним доложил бы серверу «ночь кончилась»
+    *world.resource_mut::<TickIn>() = TickIn { tick, ..default() };
     let mut net = world.resource_mut::<Net>();
+    net.retry = None;
+    net.caught = Some((tick, ws::clock_ms() as f64));
     net.online = true;
     net.phase = Phase::Online;
     net.tick = tick;
-    net.acc = 0.0;
+    net.pc = None;
+    net.offs.clear();
+    net.live = false;
     net.desync = false;
     world.resource_mut::<NextState<Game>>().set(Game::None);
     world.resource_mut::<NextState<AppState>>().set(AppState::Lobby);
@@ -419,12 +647,14 @@ fn stop(world: &mut World, phase: Phase) {
     world.non_send_mut::<Conn>().0 = None;
     let mut net = world.resource_mut::<Net>();
     let was_online = net.online;
+    // стучимся обратно — на экран сети (Esc — отмена), иначе в меню
+    let screen = if phase == Phase::Connecting { AppState::Net } else { AppState::Menu };
     *net = Net { phase, slot: 0, ..default() };
     if was_online {
         world.resource_mut::<Paused>().0 = false;
         world.resource_mut::<Time<Virtual>>().unpause();
         world.resource_mut::<NextState<Game>>().set(Game::None);
-        world.resource_mut::<NextState<AppState>>().set(AppState::Menu);
+        world.resource_mut::<NextState<AppState>>().set(screen);
         world.run_schedule(StateTransition);
     }
 }
@@ -441,5 +671,60 @@ mod tests {
         assert!(back.action && back.action_held && !back.alt && back.alt_held);
         // одинаковые байты — одинаковое намерение у всех
         assert_eq!(to_intent(&to_net(&back)).mv, back.mv);
+    }
+
+    /// Ровная сеть → кадр играется почти сразу по приходу; 5 с рывков по 80 мс → запас вырос,
+    /// а через окно (4 с) после них сдулся обратно; по одному такту на кадр экрана.
+    #[test]
+    fn playout_drains_after_spike() {
+        let mut net = Net { online: true, live: true, ..default() };
+        let frame = |tick| Frame { tick, inputs: vec![], cmds: vec![], joins: vec![], leaves: vec![] };
+        let arrive = |k: u32| k as f64 * STEP_MS + 35.0 + if (600..900).contains(&k) && k % 30 < 5 { 80.0 - (k % 30) as f64 * STEP_MS } else { (k % 3) as f64 };
+        let (mut next, mut delays, mut per_frame) = (1u32, vec![], vec![]);
+        for i in 0..1500 {
+            let now = 7.0 + i as f64 * 1000.0 / 60.0;
+            while arrive(next) <= now {
+                net.rx_at = arrive(next) as u32;
+                on_frame(&mut net, frame(next));
+                next += 1;
+            }
+            let pc = playout(&mut net, now);
+            let mut n = 0;
+            while let Some(f) = next_due(&mut net, pc) {
+                delays.push((f.tick, now - arrive(f.tick)));
+                n += 1;
+            }
+            per_frame.push(n);
+        }
+        let avg = |a: u32, b: u32| {
+            let v: Vec<f64> = delays.iter().filter(|(t, _)| (a..b).contains(t)).map(|x| x.1).collect();
+            v.iter().sum::<f64>() / v.len() as f64
+        };
+        assert!(avg(300, 590) < 12.0, "ровная сеть: {}", avg(300, 590));
+        assert!(avg(700, 900) > 30.0, "в рывках запас должен вырасти: {}", avg(700, 900));
+        assert!(avg(1250, 1450) < 12.0, "запас не сдулся: {}", avg(1250, 1450));
+        let steady = per_frame[1250..1450].iter().filter(|&&n| n == 1).count();
+        assert!(steady > 195, "неровно: {steady} из 200 кадров по одному такту");
+    }
+
+    #[test]
+    fn own_stall_is_not_jitter() {
+        let mut net = Net { online: true, live: true, ..default() };
+        let frame = |tick| Frame { tick, inputs: vec![], cmds: vec![], joins: vec![], leaves: vec![] };
+        let arrive = |k: u32| k as f64 * STEP_MS + 35.0 + (k % 3) as f64;
+        let mut next = 1u32;
+        for i in 0..700 {
+            // кадр 600 длился 300 мс: всё, что пришло за это время, помечено его концом
+            let now = 7.0 + i as f64 * STEP_MS + if i >= 600 { 300.0 } else { 0.0 };
+            while arrive(next) <= now {
+                net.rx_at = if i == 600 { now } else { arrive(next) } as u32;
+                on_frame(&mut net, frame(next));
+                next += 1;
+            }
+            let pc = playout(&mut net, now);
+            while next_due(&mut net, pc).is_some() {}
+        }
+        let j = jitter_ms(&net.offs).unwrap();
+        assert!(j < 12.0, "запас раздуло своей заминкой: {j}");
     }
 }

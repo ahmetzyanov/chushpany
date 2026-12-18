@@ -297,8 +297,14 @@ fn play(
     settings: Res<AudioSettings>,
     mut last: Local<Vec<(Sfx, f64)>>,
     time: Res<Time<Real>>,
+    net: Res<crate::net::Net>,
 ) {
     let Some(bank) = bank else { return };
+    // вход посреди ночи: прогоняем её за секунды — без звуков
+    if net.catching_up() {
+        reader.clear();
+        return;
+    }
     let now = time.elapsed_secs_f64();
     for s in reader.read() {
         if !settings.enabled {

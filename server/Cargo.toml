@@ -9,3 +9,6 @@ description = "Сервер подвалов «Чушпанов»: общий т
 tungstenite = "0.30"
 # учёт подвалов и игроков; bundled — SQLite собирается вместе с сервером, на машине ничего ставить не надо
 rusqlite = { version = "0.44", features = ["bundled"] }
+# быстрая полоса для браузера (см. src/wt.rs); ring — без сборки aws-lc и без rcgen
+wtransport = { version = "0.7", default-features = false, features = ["ring"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }

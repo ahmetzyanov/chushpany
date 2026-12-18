@@ -23,7 +23,7 @@ const GRAVITY: f32 = 420.0;
 const CLEAR: f32 = 3.0;
 const TRIP: f32 = 0.6;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Runner {
     i: usize,
     lane_y: f32,
@@ -39,20 +39,20 @@ struct Runner {
     finish: Option<f32>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Hurdle {
     i: usize,
     k: usize,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     knocked: Vec<[bool; 4]>,
     finished: u32,
     end: End,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -263,4 +263,12 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut brains: 
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Runner>();
+    r.comp::<Hurdle>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

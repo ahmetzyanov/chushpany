@@ -23,7 +23,7 @@ const SEGMENTS: usize = 72;
 const PI: f32 = std::f32::consts::PI;
 const TAU: f32 = std::f32::consts::TAU;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     /// Фаза верёвки: 0 — наверху, π — у ног.
     phase: f32,
@@ -39,7 +39,7 @@ impl St {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Jumper {
     i: usize,
     x: f32,
@@ -47,10 +47,10 @@ struct Jumper {
     vy: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct RopeBit(usize);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -220,4 +220,12 @@ fn bots(clock: Res<RoundClock>, roster: Res<Roster>, skill: Res<BotSkill>, st: R
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Jumper>();
+    r.comp::<RopeBit>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

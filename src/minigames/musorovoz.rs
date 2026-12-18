@@ -135,7 +135,7 @@ impl CoverKind {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Cover {
     kind: CoverKind,
     pos: Vec2,
@@ -151,7 +151,7 @@ impl Cover {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct MPlayer {
     i: usize,
     alive: bool,
@@ -160,7 +160,7 @@ struct MPlayer {
     truck: Option<Entity>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Truck {
     id: u32,
     lane: Lane,
@@ -176,7 +176,7 @@ struct Truck {
 }
 
 /// Предупреждение о проезде.
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Warn {
     lane: Lane,
     t: f32,
@@ -184,18 +184,18 @@ struct Warn {
     wave: u32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct WarnBand;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct WarnArrow(f32);
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Passenger;
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct PawSprite {
     t: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct MState {
     sent: bool,
     end_at: Option<f32>,
@@ -221,7 +221,7 @@ struct BotMind {
     sloppy: bool,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Bots(Vec<BotMind>);
 
 #[derive(Resource, Clone)]
@@ -1330,4 +1330,19 @@ fn avoid(p: Vec2, dir: Vec2, target: Vec2, solid: &[(Vec2, Vec2, i32)]) -> Vec2 
         }
     }
     dir
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Cover>();
+    r.comp_mapped::<MPlayer>(|m, map| m.truck = m.truck.and_then(|e| map.get(&e).copied()));
+    r.comp::<Truck>();
+    r.comp::<Warn>();
+    r.comp::<WarnBand>();
+    r.comp::<WarnArrow>();
+    r.comp::<Passenger>();
+    r.comp::<PawSprite>();
+    r.res::<MState>();
+    r.res::<Bots>();
+    r.res::<MArt>();
 }

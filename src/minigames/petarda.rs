@@ -22,7 +22,7 @@ const TAG_R: f32 = 10.0;
 const NO_TAGBACK: f32 = 0.9;
 const BETWEEN: f32 = 1.0;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     holder: Option<usize>,
     /// Сколько ещё гореть фитилю.
@@ -42,10 +42,10 @@ impl St {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct Cracker;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -273,4 +273,11 @@ fn bots(
         }
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<Cracker>();
+    r.res::<St>();
+    r.res::<Brains>();
 }

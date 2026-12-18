@@ -216,6 +216,8 @@ fn store(s: &Settings) {
 #[derive(Resource, Default)]
 pub struct NetStats {
     pub ping_ms: Option<f32>,
+    /// Запас на разброс сети, мс (по сети).
+    pub buffer_ms: Option<f32>,
 }
 
 pub struct SettingsPlugin {
@@ -289,7 +291,10 @@ fn update_stats(
     }
     if s.show_ping {
         parts.push(match net.ping_ms {
-            Some(ms) => format!("пинг {ms:.0} мс"),
+            Some(ms) => match net.buffer_ms {
+                Some(b) => format!("пинг {ms:.0} мс · запас {b:.0} мс"),
+                None => format!("пинг {ms:.0} мс"),
+            },
             None => "пинг — нет сети".into(),
         });
     }

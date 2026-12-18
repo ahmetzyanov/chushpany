@@ -34,7 +34,7 @@ enum Ball {
     Fly { by: usize, t: f32 },
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BallC {
     st: Ball,
     vel: Vec2,
@@ -42,10 +42,10 @@ struct BallC {
     stuck: f32,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct BallSprite;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 struct St {
     team: Vec<u8>,
     out_at: Vec<Option<f32>>,
@@ -69,7 +69,7 @@ fn side(t: u8) -> f32 {
     if t == 0 { -1.0 } else { 1.0 }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
 #[derive(Clone, Default)]
@@ -422,4 +422,12 @@ fn bots(
         };
         intents.set(i, it);
     }
+}
+
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.comp::<BallC>();
+    r.comp::<BallSprite>();
+    r.res::<St>();
+    r.res::<Brains>();
 }
