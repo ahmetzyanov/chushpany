@@ -115,7 +115,9 @@ fn logic(
         let m: Vec<usize> = (0..n).filter(|&i| st.team[i] == t).collect();
         m.iter().map(|&i| st.power[i]).sum::<f32>() / m.len().max(1) as f32
     };
-    let target = (force(1, &st) - force(0, &st)) * PULL;
+    // к звонку канат скользит (тяга до ×6): равные команды не стоят посередине до конца
+    let late = (clock.elapsed / clock.limit).clamp(0.0, 1.0);
+    let target = (force(1, &st) - force(0, &st)) * PULL * (1.0 + 5.0 * late);
     // канат тяжёлый: скорость догоняет силу не сразу
     st.vel += (target - st.vel) * (1.0 - (-4.0 * dt).exp());
     st.rope += st.vel * dt;

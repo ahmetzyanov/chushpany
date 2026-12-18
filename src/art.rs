@@ -62,6 +62,8 @@ pub struct Art {
     pub bucket: Handle<Image>,
     pub can: Handle<Image>,
     pub mud: Handle<Image>,
+    /// Галочка «готов» (белая, красится цветом узла или спрайта).
+    pub check: Handle<Image>,
 }
 
 pub const K: [u8; 3] = [0x1e, 0x1a, 0x22];
@@ -120,7 +122,9 @@ pub fn build_art(images: &mut Assets<Image>) -> Art {
         &[('k', K), ('r', [0xd8, 0x40, 0x40]), ('w', [0xf0, 0xec, 0xe6])],
     );
     let mud = make(images, &[".mm.", "mmmm", ".m.."], &[('m', [0x6b, 0x5a, 0x4a])]);
-    Art { chars, hats, hat_sizes, star, zzz, cap, crate_box, shadow, ring, arrow, banana, bucket, can, mud }
+    // в подмножестве Unifont нет ✓ — рисуем
+    let check = make(images, &["......w", ".....ww", "w...ww.", "ww.ww..", ".www...", "..w...."], &[('w', [255, 255, 255])]);
+    Art { chars, hats, hat_sizes, star, zzz, cap, crate_box, shadow, ring, arrow, banana, bucket, can, mud, check }
 }
 
 /// Позиция центра шапки относительно ног персонажа (ноги = низ спрайта 16×16, центр по x).

@@ -97,7 +97,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
     }
     let stool = art::make(&mut images, &["kkkkkkkkk", "kwwwwwwwk", "kkkkkkkkk", ".k.....k.", ".k.....k.", ".k.....k."], &[('k', art::K), ('w', [0xd9, 0x9a, 0x5a])]);
     let note = art::make(&mut images, &[".kk", ".k.", ".k.", "kk.", "kk."], &[('k', [0xff, 0xf1, 0xc4])]);
-    commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: rng.range(2.0, 4.0), seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), stool, note });
+    commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: rng.range(1.5, 3.0), seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), stool, note });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = "Играет магнитола — гуляем".into();
 }
@@ -231,7 +231,7 @@ fn logic(
                 st.taken.clear();
                 st.phase = Phase::Music;
                 st.t = 0.0;
-                st.len = rng.range(1.5, 3.2);
+                st.len = rng.range(1.0, 2.2);
             }
         }
         _ => {}

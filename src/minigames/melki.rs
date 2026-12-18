@@ -120,7 +120,8 @@ fn logic(
             }
         }
     }
-    let speed = (SPEED0 + clock.elapsed * 0.1).min(SPEED_MAX);
+    // разгон до максимума к ~33 с: лимит раунда 35
+    let speed = (SPEED0 + clock.elapsed * 0.15).min(SPEED_MAX);
     st.acc += dt * speed;
     let mut steps = 0;
     while st.acc >= 1.0 && steps < 3 {

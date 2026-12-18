@@ -51,7 +51,8 @@ pub struct Night {
 
 impl Default for Night {
     fn default() -> Self {
-        Night { bots: 5, difficulty: 1, rounds: 6, repeats: 3 }
+        // темп ночи (docs/TEMPO.html): 6 испытаний по 2 раунда — ~13 минут
+        Night { bots: 5, difficulty: 1, rounds: 6, repeats: 2 }
     }
 }
 
@@ -865,7 +866,7 @@ fn hud(
             } else if at(BOARD) {
                 format!("{act} — доска объявлений: настройки ночи")
             } else if at(MIRROR) {
-                format!("{act} — сменить шапку · {} — сменить зверька", settings.name(Bind::Alt))
+                format!("{act} — сменить шапку · {} — сменить чушпана", settings.name(Bind::Alt))
             } else if at(FRIDGE) {
                 format!("{act} — взять «Бодрячок» (быстрее бегать)")
             } else if at(SWITCH) {
@@ -1069,8 +1070,8 @@ fn board(
         format!("{} за ночь", n.rounds),
         format!("{} {}", n.repeats, plural(n.repeats as usize, "раунд", "раунда", "раундов")),
     ];
-    // ponytail: прикидка длительности, раунд в среднем ~40 с (лимит 45), голосование, карточки и ларёк ~60 с на испытание
-    let minutes = (n.rounds as usize * (n.repeats as usize * 40 + 60)).div_ceil(60);
+    // ponytail: прикидка по таймерам (худший случай): раунд 35 + отсчёт 3 на каждый, правила 15, итоги 10, ларёк с голосом ~25
+    let minutes = (n.rounds as usize * (n.repeats as usize * 38 + 50)).div_ceil(60);
     let host_name = sim.players.first().map(|p| p.name.clone()).unwrap_or_default();
     let note = if host { format!("Ночь примерно на {minutes} мин") } else { format!("Ночь примерно на {minutes} мин. Настраивает хозяин: {host_name}") };
     for (mut t, v, nt) in &mut texts {

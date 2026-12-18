@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Темп ночи — план</title>
+<meta name="claude:search" content="План ускорения темпа пиксельной пати-игры про ночной двор с зафиксированными решениями: короче раунды, два раунда в испытании, ларёк и голосование на одном экране, видно, кто готов, рулетка при ничьей и короткие правила мини-игр. Шкала времени до и после, кликабельный прототип экрана ларька с голосованием, демо рулетки и таблица правил для двадцати мини-игр. Похоже на дизайн-документ или план работ по геймдизайну.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--sky:#2f2c55;--deep:#1e1a22;--dusk:#4a3a68;--plum:#86557a;--paper:#fff1c4;--ink:#1e1a22;--soft:#75665c;--lamp:#ffd66b;--stamp:#c83c32;--coral:#ff6f59;--green:#2f7a4a;--cream:#fff1c4;--hud:#c4b8cc;--asph:#4a4652}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--deep);color:var(--cream);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Rubik,system-ui,sans-serif;font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(40px,7vw,64px);color:var(--lamp);text-shadow:3px 3px 0 var(--coral)}
+h2{font-size:clamp(26px,3.6vw,38px);color:var(--lamp)}
+h3{font-size:19px}
+p{margin:.4em 0}
+a{color:var(--lamp)}
+code{font-size:.88em;background:#ffffff14;padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:linear-gradient(var(--sky),var(--dusk) 70%,var(--plum));padding-bottom:0}
+#city{display:block;width:100%;height:110px;margin-top:24px}
+.lead{font-size:clamp(18px,2.2vw,22px);max-width:860px;margin-top:14px}
+.lead b{color:var(--lamp)}
+.note{color:var(--hud);font-size:14px}
+.tl{margin:28px 0 6px;display:grid;gap:14px}
+.tl .row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:center}
+.tl .lab{font-weight:700;font-size:17px;text-align:right}
+.bar{display:flex;gap:2px;height:44px;align-items:stretch}
+.bar i{display:flex;align-items:center;justify-content:center;font-style:normal;font-size:13px;white-space:nowrap;overflow:hidden;background:#5b5675;color:var(--cream);border-radius:3px}
+.bar i.play{background:var(--lamp);color:var(--ink);font-weight:500}
+.bar i.shop{background:#3f7d5a}
+.bar .tot{background:none;padding-left:10px;font-weight:800;font-size:20px;color:var(--lamp);overflow:visible}
+nav{position:sticky;top:0;z-index:5;background:var(--deep);border-bottom:2px solid #ffffff1a}
+nav .scroll{display:flex;gap:6px;padding:10px max(5vw,16px);overflow-x:auto}
+nav a{flex:none;text-decoration:none;color:var(--cream);padding:8px 12px;border-radius:4px;font-size:15px}
+nav a:hover,nav a:focus-visible{background:#ffffff1a;outline:none}
+section:nth-of-type(even){background:#26222f}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(16px,3vw,36px);align-items:start;margin-top:18px}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+.tag{display:inline-block;font:700 13px Rubik,sans-serif;padding:3px 9px;border-radius:3px;transform:rotate(-2deg);margin-left:8px;vertical-align:middle}
+.ok{background:var(--green);color:#fff}
+.opt{background:var(--hud);color:var(--ink)}
+.ask{background:var(--coral);color:var(--ink)}
+dl{margin:0}
+dt{font:700 14px Rubik,sans-serif;color:var(--hud);margin-top:12px}
+dd{margin:2px 0 0}
+dd ul{margin:4px 0;padding-left:20px}
+/* решения */
+.dec{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.dec li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;background:#ffffff0a;border-radius:4px;padding:10px 12px}
+.dec li::before{content:"✓";font-weight:800;color:#8fd07a;font-size:18px;line-height:1.3}
+.dec li.q{border:2px solid var(--coral)}
+.dec li.q::before{content:"?";color:var(--coral)}
+.ph{display:grid;grid-template-columns:120px minmax(0,1fr);gap:3px 12px;align-items:center;margin-bottom:12px}
+.ph .pn{grid-row:span 2;font-weight:500;font-size:15px}
+.pb{display:flex;align-items:center;gap:8px;height:22px}
+.pb i{height:100%;display:flex;align-items:center;padding-left:6px;font-size:13px;font-style:normal;border-radius:2px;white-space:nowrap}
+.pb .was{background:#5b5675;color:var(--cream)}
+.pb .now{background:var(--lamp);color:var(--ink);font-weight:500}
+.pb em{font-style:normal;font-size:13px;color:var(--hud);white-space:nowrap}
+.dots{letter-spacing:4px;font-size:18px;color:var(--hud)}
+.dots.now{color:var(--lamp)}
+.big{font-weight:800;font-size:clamp(30px,4vw,44px);color:var(--lamp)}
+.big small{font-weight:400;font-size:16px;color:var(--hud)}
+/* бумажная карточка как в игре */
+.paper{background:var(--paper);color:var(--ink);border-radius:2px;padding:20px 18px 16px;position:relative;box-shadow:4px 5px 0 #0006}
+.paper::before{content:"";position:absolute;top:-10px;left:50%;width:84px;height:20px;margin-left:-42px;background:#d8c89acc;transform:rotate(-3deg)}
+.paper h3{text-align:center;font-size:28px;margin-bottom:6px}
+.paper p{font-size:14px;text-align:center}
+.paper .soft{color:var(--soft)}
+.paper .red{color:var(--stamp)}
+.paper code{background:#1e1a2212}
+.stamps{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-bottom:8px}
+.stamps span{border:2px solid currentColor;padding:1px 7px;font-size:13px;transform:rotate(-2deg);color:var(--soft)}
+.cap{font-size:13px;color:var(--hud);margin:8px 2px 0}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px}
+.keys{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center;font-size:14px;margin:8px 0}
+kbd{font:500 13px Rubik,sans-serif;background:#fbf7ee;border:2px solid var(--ink);border-bottom-width:4px;border-radius:4px;padding:0 6px;margin-right:5px}
+.pips{letter-spacing:3px;color:var(--ink)}
+.btn{display:block;margin:10px auto 0;background:var(--lamp);border:2px solid var(--ink);font-weight:700;font-size:16px;padding:6px 18px;color:var(--ink);width:max-content}
+.tbar{height:6px;background:#1e1a2222;margin:6px auto 0;width:60%}
+.tbar i{display:block;height:100%;width:64%;background:var(--ink)}
+/* чушпаны */
+.cr{--c:#ffd66b;display:inline-block;width:24px;height:18px;background:var(--c);border:2px solid var(--ink);border-radius:8px 8px 4px 4px;position:relative;vertical-align:bottom}
+.cr::before,.cr::after{content:"";position:absolute;top:-7px;width:7px;height:7px;background:var(--c);border:2px solid var(--ink);border-bottom:0;border-radius:3px 3px 0 0}
+.cr::before{left:1px}.cr::after{right:1px}
+.ready{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:10px}
+.ready span{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:13px;position:relative;padding-top:16px}
+.ready span::before{position:absolute;top:-2px;font:700 14px Rubik,sans-serif}
+.ready .y::before{content:"✓";color:var(--green)}
+.ready .n::before{content:"…";color:var(--soft)}
+.ready .n .cr{opacity:.55}
+/* прототип: ларёк + голосование */
+.scr{position:relative;border-radius:6px;overflow:hidden;padding:20px 14px 14px;background:linear-gradient(var(--sky),var(--dusk) 52%,var(--asph) 52%);display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);grid-template-areas:"shop yard" "next next";gap:14px}
+.ptb{position:absolute;left:0;right:0;top:0;height:6px;background:#ffffff22}
+.ptb i{display:block;height:100%;width:100%;background:var(--lamp)}
+.shp{grid-area:shop;background:var(--paper);color:var(--ink);padding:10px 12px;box-shadow:3px 4px 0 #0006}
+.shp .hd{display:flex;align-items:center;justify-content:space-between;font-weight:800;font-size:18px}
+.capn{display:flex;align-items:center;gap:5px;font-size:22px}
+.capi{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--stamp);border:2px solid var(--ink);box-shadow:inset 0 0 0 3px var(--coral)}
+.items{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:8px 0}
+.it{font:inherit;color:inherit;background:#fffaf0;border:2px solid var(--ink);padding:6px 4px;display:flex;flex-direction:column;align-items:center;gap:1px;cursor:pointer;position:relative;min-height:44px}
+.it svg{width:30px;height:30px}
+.it b{font-size:14px}
+.it small{font-size:13px;color:var(--soft);line-height:1.2;text-align:center}
+.it .pz{display:flex;align-items:center;gap:3px;background:var(--lamp);border:2px solid var(--ink);padding:0 5px;font-weight:700;font-size:13px;margin-top:3px}
+.it .pz .capi{width:10px;height:10px;border-width:1px;box-shadow:inset 0 0 0 2px var(--coral)}
+.it:hover:not(:disabled){background:var(--lamp)}
+.it:focus-visible,.tc:focus-visible,.nc:focus-visible,.ctl button:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.it:disabled{opacity:.35;cursor:default}
+.it.got{opacity:1;background:var(--lamp)}
+.it.got::after{content:"твоё";position:absolute;top:-9px;right:-6px;transform:rotate(8deg);color:var(--stamp);border:2px solid var(--stamp);padding:0 4px;font-weight:800;font-size:13px;background:#fff1c4e6}
+.tgs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tc{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:2px solid var(--ink);padding:2px 8px;display:flex;align-items:center;gap:5px;cursor:pointer;min-height:34px}
+.tc.on{background:var(--lamp)}
+.tc:disabled{opacity:.4;cursor:default}
+.sw{width:12px;height:12px;border:2px solid var(--ink);display:inline-block}
+.pyard{grid-area:yard;position:relative;min-height:170px}
+.pyard .kiosk{right:4%;left:auto;bottom:70px;width:104px;height:74px}
+.next{grid-area:next;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.nc{font:inherit;cursor:pointer;min-height:0;padding:8px 6px 0}
+.nc:disabled{cursor:default}
+.nc .spot{height:70px;border-top:2px dashed #1e1a2233;margin-top:4px}
+.pc{position:absolute;left:0;top:0;z-index:3;pointer-events:none;display:flex;flex-direction:column;align-items:center;width:52px;transition:transform .9s cubic-bezier(.4,0,.2,1)}
+.pc small{font-size:13px;color:var(--cream);text-shadow:1px 1px 0 var(--ink);white-space:nowrap}
+.pc .pr{display:flex;gap:1px;height:20px}
+.pc .pr svg{width:18px;height:18px}
+.pc.me small{color:var(--lamp);font-weight:700}
+#pmsg{font-weight:700;font-size:18px;color:var(--lamp);margin-top:10px;min-height:28px}
+@media(max-width:640px){.scr{grid-template-columns:minmax(0,1fr);grid-template-areas:"shop" "yard" "next"}.items{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* ларёк-рисунок */
+.kiosk{position:absolute;left:8%;bottom:52px;width:120px;height:86px;background:#3f7d5a;border:2px solid var(--ink)}
+.kiosk::before{content:"";position:absolute;left:-6px;right:-6px;top:-10px;height:12px;background:repeating-linear-gradient(90deg,#ff6f59 0 14px,#fff1c4 14px 22px);border:2px solid var(--ink)}
+.kiosk::after{content:"";position:absolute;left:14px;right:14px;top:14px;height:30px;background:#f5cc73;border:2px solid var(--ink)}
+/* голосование */
+.vote{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
+.vc{background:var(--paper);color:var(--ink);border:2px solid var(--ink);padding:12px 8px 10px;text-align:center;position:relative;transition:opacity .25s,transform .12s,background .12s;display:flex;flex-direction:column;gap:6px}
+.vote .vc{min-height:150px}
+.vc b{font-weight:800;font-size:clamp(17px,2.2vw,22px)}
+.vc span{font-size:13px;color:var(--soft)}
+.vs{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin-top:auto;min-height:22px}
+.vs i{width:20px;height:20px;border:2px solid var(--ink);animation:drop .25s ease-out both}
+.vs i:nth-child(2){animation-delay:.12s}.vs i:nth-child(3){animation-delay:.24s}
+@keyframes drop{from{transform:translateY(-14px);opacity:0}}
+.vc.out{opacity:.3}
+.vc.out::after{content:"";position:absolute;left:8%;right:8%;top:50%;border-top:3px solid var(--stamp);transform:rotate(-14deg)}
+.vc.tie{outline:3px dashed var(--lamp);outline-offset:3px}
+.vc.hot{background:var(--lamp);transform:translateY(-6px)}
+.vc.win{background:var(--lamp);outline:3px solid var(--lamp);outline-offset:3px}
+.vc em{display:none;position:absolute;left:50%;top:40%;transform:translate(-50%,-50%) rotate(-8deg);font-weight:800;font-size:22px;font-style:normal;color:var(--stamp);border:3px solid var(--stamp);padding:0 8px;background:#fff1c4e6;z-index:4}
+.vc.win em{display:block}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.ctl button{font:500 15px Rubik,sans-serif;min-height:44px;padding:0 16px;border-radius:4px;border:2px solid var(--lamp);background:transparent;color:var(--cream);cursor:pointer}
+.ctl button[aria-pressed=true]{background:var(--lamp);color:var(--ink)}
+#vt{font-weight:700;font-size:17px;color:var(--lamp);margin-top:10px;min-height:24px}
+/* между раундами */
+.cd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cd .paper{flex:1 1 220px}
+.num{font-weight:800;font-size:64px;color:var(--lamp);text-align:center;line-height:1}
+.strip{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:10px}
+.strip span{display:flex;flex-direction:column;align-items:center;font:700 13px Rubik,sans-serif;gap:2px}
+.strip .p{color:var(--green)}
+.arrow{font-weight:800;font-size:28px;color:var(--hud)}
+/* таблица правил */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:14px}
+th{text-align:left;font:500 13px Rubik,sans-serif;color:var(--hud);padding:6px 10px;border-bottom:2px solid #ffffff2a}
+td{padding:9px 10px;border-bottom:1px solid #ffffff14;vertical-align:top}
+td:first-child{font-weight:700;color:var(--lamp);white-space:nowrap}
+td.old{color:var(--hud);font-size:14px}
+td.new{font-weight:500}
+td .n{display:block;font-size:13px;color:var(--hud);font-weight:400;margin-top:2px}
+td.new .n{color:#8fd07a}
+.steps{counter-reset:s;list-style:none;padding:0;margin:16px 0 0;display:grid;gap:10px}
+.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:start;background:#ffffff0a;border-radius:4px;padding:12px}
+.steps li::before{content:counter(s);font-weight:800;font-size:26px;color:var(--lamp);text-align:center;line-height:1.1}
+.more{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:16px}
+.more div{background:#ffffff0a;border-radius:4px;padding:14px 16px}
+.more h3{color:var(--cream);margin-bottom:6px}
+footer{padding:28px max(5vw,16px);color:var(--hud);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:5.5em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:5em;margin-inline-start:-5.5em;white-space:normal;font:400 13px Rubik,sans-serif;color:var(--hud)}.tl .row{grid-template-columns:48px minmax(0,1fr)}.bar i{font-size:13px}.ph{grid-template-columns:90px minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+  <div class="wrap">
+    <h1>Темп ночи</h1>
+    <p class="lead">Испытание сжимается с <b>4:33</b> до <b>2:07</b>, ночь из шести испытаний — с 26,5 до 12,5 минут. Ларёк и голосование теперь на одном экране.</p>
+    <div class="tl" id="tl"></div>
+    <p class="note">Худший случай: каждый таймер дотикал до нуля. Жёлтое — сам раунд, зелёное — ларёк, серое — остальное ожидание.</p>
+  </div>
+  <svg id="city" aria-hidden="true"></svg>
+</header>
+
+<nav><div class="scroll">
+  <a href="#decided">Решения</a><a href="#shop">Ларёк + голос</a><a href="#limit">Раунд</a><a href="#between">Между раундами</a><a href="#ready">Кто готов</a><a href="#vote">Ничья</a><a href="#rules">Правила</a><a href="#more">Что ещё</a><a href="#steps">Порядок работ</a><a href="#check">Проверка</a>
+</div></nav>
+
+<section class="band" id="decided"><div class="wrap">
+  <h2>Решения</h2>
+  <div class="grid">
+    <ul class="dec">
+      <li><div><b>Раунд 35 с.</b> Куча песка, Кроты, Шелковица и Почта — 30 с, Канат — 30.</div></li>
+      <li><div><b>2 раунда в испытании</b> вместо 3.</div></li>
+      <li><div><b>Между раундами</b> — только 3·2·1, счёт серии полосой.</div></li>
+      <li><div><b>Ларёк и голосование — один экран</b>, 25 с. Закрывается, когда проголосовали все люди, а не когда все закупились.</div></li>
+      <li><div><b>Кто готов</b> — чушпанами и ✓, а не числом. В ларьке проголосовал — чушпан готов.</div></li>
+      <li><div><b>Ничья</b> — проигравшие карточки гаснут, рулетка по оставшимся ~2,5 с.</div></li>
+      <li><div><b>Правила</b> — одна фраза, 12 с на карточку.</div></li>
+      <li><div><b>Итоги</b> — 10 с.</div></li>
+      <li class="q"><div><b>Испытаний по умолчанию: 6 или 8?</b> При 6 ночь ~12,5 мин, при 8 — ~16,5 мин и больше разных игр. В подвале меняется. Предлагаю 8.</div></li>
+    </ul>
+    <div>
+      <div class="ph"><span class="pn">Раундов в испытании</span><div class="pb"><span class="dots">●●●</span></div><div class="pb"><span class="dots now">●●</span></div></div>
+      <div id="ph"></div>
+      <p class="cap">Серое — было, жёлтое — стало, секунды на экран. Шкала — 45 с.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="shop"><div class="wrap">
+  <h2>Ларёк и голосование — один экран <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Как устроено</dt>
+      <dd><ul>
+        <li>Сверху ларёк: четыре товара — иконка, слово и цена. Кому — фишки соперников. Одна покупка, по желанию.</li>
+        <li>Снизу три игры. <b>Выбрал игру — чушпан готов</b>: он идёт от прилавка к карточке. Кнопки «Уйти» больше нет.</li>
+        <li>Экран закрывается, когда проголосовали все люди, или через 25 с. Ничья — рулетка тут же.</li>
+        <li>Купленная подлянка висит иконкой над головой цели. Журнал «У ларька» не нужен.</li>
+      </ul></dd>
+      <dt>Не тяжело ли?</dt>
+      <dd>Нет, если резать текст. Сейчас в одном только ларьке ~20 строк: абзац правил, баннер, четыре описания, журнал на 7 строк, подвал с таймером. В общем экране — заголовок, четыре слова под товарами, имена на фишках и три карточки с одной фразой. Текста меньше, чем в нынешнем ларьке без голосования.</dd>
+      <dt>Риски</dt>
+      <dd><ul>
+        <li>10 игроков: 9 фишек цели — в два ряда, у одной карточки до 10 чушпанов — толпой в два ряда.</li>
+        <li>Клавиатура: ↑↓ — товары и ряд игр, ←→ — цель или игра. Мышью проще: клик по товару, клик по игре.</li>
+        <li>Перед первым испытанием ларька нет — там голосование остаётся отдельным экраном, 12 с.</li>
+      </ul></dd>
+    </dl>
+    <div>
+      <div class="scr" id="scr">
+        <div class="ptb"><i id="ptime"></i></div>
+        <div class="shp">
+          <div class="hd"><span>Ларёк «У Сёмы»</span><span class="capn"><span id="pcaps">5</span><i class="capi"></i></span></div>
+          <div class="items" id="pitems"></div>
+          <div class="tgs" id="ptg"></div>
+        </div>
+        <div class="pyard" id="pyard"><div class="kiosk"></div></div>
+        <div class="next" id="pnext">
+          <button class="vc nc" type="button"><b>Канат</b><span>Жми чаще всех — тяни соперников в лужу</span><div class="spot"></div><em>Играем!</em></button>
+          <button class="vc nc" type="button"><b>Мелки</b><span>Не врезайся в линии, отрезай дорогу</span><div class="spot"></div><em>Играем!</em></button>
+          <button class="vc nc" type="button"><b>Кроты</b><span>Стукай кротов, ёжика не трогай</span><div class="spot"></div><em>Играем!</em></button>
+        </div>
+      </div>
+      <div id="pmsg" aria-live="polite"></div>
+      <div class="ctl"><button id="preset" type="button">Ещё раз</button></div>
+      <p class="cap">Прототип: купи что-нибудь (по желанию) и выбери игру. Дохлик, Пузо и Кеша — пример, сами покупают и голосуют за 2–9 с.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="limit"><div class="wrap">
+  <h2>Раунд: 35 с, где всегда до звонка — 30 <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>Почти у всех 45 с (<code>minigames/mod.rs</code>). Шесть игр кончаются <em>только</em> по таймеру: Куча песка, Кроты, Шелковица, Голубиная почта, Шашлык, Тарзанка.</dd>
+      <dt>Решили</dt>
+      <dd><ul>
+        <li><b>30 с</b> — Куча, Кроты, Шелковица, Почта. Кульминации нет, разгон считается от лимита и сожмётся сам.</li>
+        <li><b>35 с</b> — остальные. Шашлыку и Тарзанке нужны смены ролей. Канат остаётся 30.</li>
+      </ul></dd>
+      <dt>Подогнать руками — расписание в абсолютных секундах</dt>
+      <dd><ul>
+        <li>Лужа: шаги сжатия до 40 с (<code>luzha.rs:35</code>) → ужать до ~31 с.</li>
+        <li>Мелки: разгон <code>8 + 0.1·t</code> доходит до максимума к 50 с (<code>melki.rs:123</code>) → <code>0.15·t</code>.</li>
+        <li>Табуретки и Петарда: по HANDOFF «доигрывают за 34–45 с» → короче музыка и запал.</li>
+        <li>Домофон: на 10 игроках к 45 с оставалось 3–4 живых → начинать с 5 стрелок.</li>
+        <li>Диван: 7 этажей — проверить автоигрой, что доезжают.</li>
+      </ul></dd>
+    </dl>
+    <div>
+      <div class="big">2 × 35 <small>вместо 3 × 45 — минус 65 с игры на испытание</small></div>
+      <div class="paper" style="margin-top:22px">
+        <h3>Финальный рывок</h3>
+        <div class="stamps"><span>по желанию</span></div>
+        <p>В очковых играх последние 5 с — очки ×2, таймер мигает, над полем «×2».</p>
+        <p class="soft">«До звонка» скучно не только из-за длины: интенсивность ровная. Рывок даёт концовку.</p>
+      </div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="between"><div class="wrap">
+  <h2>Между раундами — только 3·2·1 <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>Карточка «Счёт серии» с кнопкой «Поехали!» ждёт до 8 с, потом ещё 3·2·1 (<code>flow.rs:1155</code>, <code>:1187</code>). До 11 с.</dd>
+      <dt>Будет</dt>
+      <dd>Сразу 3·2·1, без кнопки и без готовности. Счёт серии виден полосой: чушпаны по местам, над головой «+2». При двух раундах эта пауза одна на испытание.</dd>
+    </dl>
+    <div>
+      <div class="cd">
+        <div class="paper">
+          <h3>Счёт серии</h3>
+          <p class="soft">после раунда 1 · таблица на всех</p>
+          <span class="btn">Поехали!</span>
+          <p class="soft">само начнётся через 8</p>
+        </div>
+        <span class="arrow">→</span>
+        <div class="num">3</div>
+      </div>
+      <p class="cap">Было: два отсчёта подряд.</p>
+      <div class="paper" style="margin-top:22px">
+        <div class="num" style="color:var(--ink)">3</div>
+        <div class="strip" id="strip"></div>
+      </div>
+      <p class="cap">Будет: 3 с, счёт полосой. Очки — пример.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="ready"><div class="wrap">
+  <h2>Кто готов — чушпанами, а не числом <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>Везде одна строка «ждём остальных: готовы r из n» (<code>flow.rs:847</code>).</dd>
+      <dt>Будет</dt>
+      <dd><ul>
+        <li>Общий виджет — <b>полоска готовности</b>: чушпаны людей их цветом, над готовым ✓, над остальными «…». На итогах, карточке правил и пьедестале.</li>
+        <li>На итогах ещё ✓ в строке игрока и над его чушпаном на сцене.</li>
+        <li>В ларьке полоска не нужна: кто проголосовал, стоит у карточки, кто нет — у прилавка.</li>
+        <li>Ботов не показываем — их не ждут. В одиночной игре полоски нет.</li>
+        <li>Сеть не трогаю: кто готов и кто за что голосовал, уже приходит всем в тактах.</li>
+      </ul></dd>
+    </dl>
+    <div>
+      <div class="paper">
+        <h3>Итоги · Лужа</h3>
+        <p class="soft">таблица мест…</p>
+        <span class="btn">Дальше ▶</span>
+        <div class="tbar"><i></i></div>
+        <div class="ready" id="rd"></div>
+      </div>
+      <p class="cap">Таймер — тающая полоска под кнопкой, а не «через 7». Имена — пример.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="vote"><div class="wrap">
+  <h2>Ничья — рулетка по оставшимся <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>Жребий спрятан в <code>resolve_vote</code> (<code>flow.rs:889</code>): на экране сразу победитель и 2,5 с. Карточка без шансов выглядит так же, как участники жребия.</dd>
+      <dt>Будет</dt>
+      <dd><ul>
+        <li>Карточки с меньшим числом голосов гаснут и перечёркиваются.</li>
+        <li>Рамка бегает по оставшимся слева направо и тормозит, ~2,5 с, щелчок на шаг. Потом штамп «Играем!» и ещё 1 с. Без ничьей — сразу, 1,5 с.</li>
+        <li>Победителя выбирает тот же общий жребий, анимация только доезжает до него — у всех клиентов одинаково.</li>
+        <li>Так и в ларьке, и на отдельном голосовании перед первым испытанием (12 с).</li>
+      </ul></dd>
+    </dl>
+    <div>
+      <div class="vote" id="vcards">
+        <div class="vc"><b>Лужа</b><span>Толкай соседей в воду</span><div class="vs"></div><em>Играем!</em></div>
+        <div class="vc"><b>Кроты</b><span>Стукай кротов, ёжика не трогай</span><div class="vs"></div><em>Играем!</em></div>
+        <div class="vc"><b>Дуэль</b><span>Окно зажглось — стреляй</span><div class="vs"></div><em>Играем!</em></div>
+      </div>
+      <div id="vt" aria-live="polite"></div>
+      <div class="ctl" role="group" aria-label="Сценарий голосования">
+        <button id="v-tie2" type="button" data-k="tie2" aria-pressed="true">Ничья из двух</button>
+        <button id="v-tie3" type="button" data-k="tie3" aria-pressed="false">Ничья из трёх</button>
+        <button id="v-none" type="button" data-k="none" aria-pressed="false">Без ничьей</button>
+      </div>
+      <p class="cap">Демо в том темпе, что будет в игре.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="rules"><div class="wrap">
+  <h2>Правила — одна фраза, остальное нарисовать <span class="tag ok">решено</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>30 с на чтение (<code>flow.rs:1155</code>). Правила 100–200 знаков, тот же текст в карточке голосования и в паузе. Плюс строки «3 раунда подряд: в каждом очки за место…» и «Подлянки из ларька: …».</dd>
+      <dt>Будет</dt>
+      <dd><ul>
+        <li>Правило — одна фраза-цель, до ~55 знаков (таблица ниже).</li>
+        <li>Раунды — точки ●○, режим — значок, подлянка — иконка над чушпаном-целью.</li>
+        <li>Клавиши остаются клавишами. Беда — ☠ и короткая строка, она смешная.</li>
+        <li>12 с на карточку; все нажали «Готов» — сразу 3·2·1.</li>
+        <li>Принцип записан в <code>CLAUDE.md</code>: интерфейс объясняет себя сам.</li>
+      </ul></dd>
+    </dl>
+    <div class="pair">
+      <div>
+        <div class="paper">
+          <div class="stamps"><span>Испытание 2 из 6</span><span>Раунд 1 из 3</span><span>все против всех</span></div>
+          <h3>Лужа</h3>
+          <p>Сухой пятачок сжимается, со всех сторон наступает лужа. Толкай соседей в воду рывком. Ступил в воду — выбыл. Последний сухой побеждает.</p>
+          <div class="keys"><span><kbd>WASD</kbd>бегать</span><span><kbd>Пробел</kbd>толкнуть</span></div>
+          <p class="red">☠ Последнего ждёт беда: ходит мокрым и грязным до конца матча</p>
+          <p class="soft">3 раунда подряд: в каждом очки за место, итог по сумме.</p>
+          <p class="red">Подлянки из ларька: Шнырь подложил кожуру: Дохлик</p>
+          <span class="btn">Готов!</span>
+          <p class="soft">ждём остальных: готовы 2 из 4 · само начнётся через 27</p>
+        </div>
+        <p class="cap">Было</p>
+      </div>
+      <div>
+        <div class="paper">
+          <div class="stamps"><span>2 / 8</span><span class="pips">●○</span></div>
+          <h3>Лужа</h3>
+          <p><b>Толкай соседей в воду. Последний сухой побеждает</b></p>
+          <div class="keys"><span><kbd>WASD</kbd>бегать</span><span><kbd>Пробел</kbd>толкнуть</span></div>
+          <p class="red">☠ ходит мокрым и грязным до конца матча</p>
+          <span class="btn">Готов!</span>
+          <div class="tbar"><i></i></div>
+          <div class="ready" id="rd2"></div>
+        </div>
+        <p class="cap">Будет. Кожура — иконкой над Дохликом на сцене.</p>
+      </div>
+    </div>
+  </div>
+  <div class="scroll"><table class="stack" id="rt">
+    <thead><tr><th>Игра</th><th>Было</th><th>Будет</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="more"><div class="wrap">
+  <h2>Что ещё</h2>
+  <div class="more">
+    <div><h3>Таймеры рисовать <span class="tag ok">в плане</span></h3><p>«Само начнётся через 8» → тающая полоска под кнопкой или вверху экрана, как полоска времени в HUD раунда.</p></div>
+    <div><h3>Подлянки на сцене <span class="tag ok">в плане</span></h3><p>Банан или ведро над головой цели — в ларьке и на карточке правил — вместо строк «Шнырь подложил кожуру: Дохлик».</p></div>
+    <div><h3>Темп в одном месте <span class="tag ok">в плане</span></h3><p>Таймеры фаз раскиданы по <code>flow.rs</code> числами в коде. Собираю в один блок констант наверху.</p></div>
+    <div><h3>Финальный рывок <span class="tag opt">по желанию</span></h3><p>Последние 5 с очковых игр — очки ×2. Концовка вместо ровного дотикивания.</p></div>
+  </div>
+</div></section>
+
+<section class="band" id="steps"><div class="wrap">
+  <h2>Порядок работ</h2>
+  <ol class="steps">
+    <li><div><b>Константы фаз</b> наверху <code>flow.rs</code>: голосование 12 (только перед первым испытанием), правила 12, между раундами 3·2·1, итоги 10, ларёк 25. Повторы по умолчанию 2 (<code>lobby.rs:54</code>).</div></li>
+    <li><div><b>Ларёк + голосование</b>: карточки игр в ларьке, голос = уход, конец по голосам людей или 25 с; путь Итоги → Ларёк → Правила, экран Vote — только перед первым испытанием.</div></li>
+    <li><div><b>Рулетка</b>: гашение, бег рамки по ничьей, крупные голоса — общая для ларька и голосования; тест «рулетка всегда встаёт на победителя».</div></li>
+    <li><div><b>Между раундами</b> — только 3·2·1 с полосой счёта (<code>enter_intro</code>, <code>intro_update</code>).</div></li>
+    <li><div><b>Полоска готовности</b> и ✓ над чушпанами: итоги, правила, пьедестал.</div></li>
+    <li><div><b>Короткие правила</b> в <code>minigames/mod.rs</code>; карточка правил: точки раундов, значок режима, иконки подлянок над целями.</div></li>
+    <li><div><b>Лимиты 30/35</b> и подгонка Лужи, Мелков, Табуреток, Петарды, Домофона, Дивана.</div></li>
+    <li><div><b>Документы</b>: README, HANDOFF, MINIGAMES.md — новые цифры и правило «одна фраза». В игре «зверёк» → «чушпан»: «сменить зверька» (<code>lobby.rs:852</code>), «твой зверёк стоит» (<code>flow.rs:1456</code>).</div></li>
+  </ol>
+</div></section>
+
+<section class="band" id="check"><div class="wrap">
+  <h2>Как проверю</h2>
+  <ol class="steps">
+    <li><div>Автоигра по всем 20 играм на 3, 5 и 10 игроках: из лога «за N из M с» — сколько раундов упёрлось в лимит. Цель: кроме четырёх очковых — меньше трети; «не закончилась вовремя» — ни одного.</div></li>
+    <li><div>Целая ночь автоигрой: длина испытания до и после.</div></li>
+    <li><div>Сеть: 2–3 клиента <code>--monkey</code> через локальный сервер — нет «РАССИНХРОН», голоса в ларьке, рулетка и готовность у всех одинаковые.</div></li>
+    <li><div>Снимки на 10 игроках: ларёк с голосованием, итоги, ничья, карточка правил. И <code>cargo test</code>.</div></li>
+  </ol>
+</div></section>
+
+<footer><div class="wrap">Решения от 17 декабря 2026, ветка net-lobby. Цифры времени — расчёт по таймерам в коде, не замер. Файл: <code>docs/TEMPO.html</code>.</div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const ru=x=>String(x).replace('.',',');
+const fmt=s=>Math.floor(s/60)+':'+String(Math.round(s%60)).padStart(2,'0');
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+/* шкала испытания */
+const before=[['Правила',33],['Раунд',45,'play'],['↔',11],['Раунд',45,'play'],['↔',11],['Раунд',45,'play'],['Итоги',15],['Ларёк',45,'shop'],['Голос',22.5]];
+const after=[['Правила',15],['Раунд',35,'play'],['↔',3],['Раунд',35,'play'],['Итоги',10],['Ларёк + голос',28.5,'shop']];
+const max=before.reduce((a,s)=>a+s[1],0);
+const bar=(segs,lab)=>{const tot=segs.reduce((a,s)=>a+s[1],0);
+  const cells=segs.map(([n,d,k])=>{const w=d/max*100;const t=w>14?`${n} ${ru(d)}`:w>3.4?ru(d):'';return `<i class="${k||''}" style="width:${w}%" title="${n}: ${ru(d)} с">${t}</i>`}).join('');
+  return `<div class="row"><div class="lab">${lab}</div><div class="bar">${cells}<i class="tot">${fmt(tot)}</i></div></div>`};
+$('tl').innerHTML=bar(before,'было')+bar(after,'будет');
+
+/* фазы: было / стало */
+const ph=[['Раунд',45,35,'очковые — 30'],['Правила',33,15,'12 + 3·2·1'],['Между раундами',11,3,'только 3·2·1'],['Итоги',15,10,''],['Ларёк',45,25,'вместе с голосом'],['Голосование',22.5,0,'в ларьке; перед первым — 12']];
+$('ph').innerHTML=ph.map(([n,a,b,e])=>`<div class="ph"><span class="pn">${n}</span><div class="pb"><i class="was" style="width:${a/45*100}%">${ru(a)}</i></div><div class="pb">${b?`<i class="now" style="width:${b/45*100}%">${ru(b)}</i>`:''}<em>${e}</em></div></div>`).join('');
+
+/* полоски готовности и счёта */
+const ppl=[['Шнырь','#ffd66b',1],['Дохлик','#9fd3e6',0],['Пузо','#ff6f59',1],['Кеша','#8fd07a',0]];
+const rd=ppl.map(([n,c,y])=>`<span class="${y?'y':'n'}"><i class="cr" style="--c:${c}"></i>${n}</span>`).join('');
+$('rd').innerHTML=rd;$('rd2').innerHTML=rd;
+$('strip').innerHTML=[['#9fd3e6','+3'],['#ffd66b','+2'],['#8fd07a','+1'],['#ff6f59','+0']].map(([c,p])=>`<span><b class="p">${p}</b><i class="cr" style="--c:${c}"></i></span>`).join('');
+
+/* правила */
+const rules=[
+['Мусоровоз','Мусоровоз сдаёт задом по полосам двора. Полоса мигает — сейчас поедет: встань в тень за бачком, лавкой или гаражом. Укрытия трескаются и ломаются!','Полоса мигает — прячься в тень за укрытием'],
+['Тащим диван','Команды несут диваны на седьмой этаж. Жмите действие, когда метки такта сходятся. Зажмёшь второе действие — отпустишь угол: команда едет вниз, а бонус твой.','Жми в такт. Бросишь угол — команда вниз, бонус тебе'],
+['Палыч проснулся','Палыч метёт спиной к двору. Беги к подъезду, пока он метёт. Заворчал — сейчас обернётся: замри! Кто шевельнётся под взглядом, того заметут обратно на старт.','Беги к подъезду. Заворчал — замри'],
+['Лужа','Сухой пятачок сжимается, со всех сторон наступает лужа. Толкай соседей в воду рывком. Ступил в воду — выбыл. Последний сухой побеждает.','Толкай соседей в воду. Последний сухой побеждает'],
+['Форточка','Стройте пирамиду из зверей до форточки с колбасой. Не шатайтесь — рухнет! Верхний решает, делиться ли.','Стройте пирамиду до колбасы. Верхний решает, делиться ли'],
+['Шашлык соседа','Пары воруют сосиски с мангала в свою миску. Один дразнит собаку, второй таскает. Чем больше украдено, тем злее собака.','Один дразнит собаку, второй тащит сосиски в миску'],
+['Голубиная почта','Над двором летают голуби. На асфальте растёт тень — сейчас шлёпнет. Уходи из-под теней и выталкивай туда соседей. Меньше попаданий — выше место.','Уходи из-под теней, толкай туда соседей'],
+['Тарзанка','Ловцы висят на тарзанках, прыгуны перелетают по цепочке на тот край стройки. Отпускай, когда пунктир зелёный. Ловец может не поймать и получить +2 крышечки. Роли меняются сменами.','Отпускай на зелёном. Ловец может не поймать: +2 ему'],
+['Табуретки','Музыкальные стулья. Пока играет магнитола — гуляй. Музыка стихла — падают табуретки, их на одну меньше, чем вас (в большой толпе — на две). Сядь на свободную! Кому не хватило — выбыл.','Музыка стихла — садись. Кому не хватило — выбыл'],
+['Петарда','Горячая картошка. У кого-то в лапах горит петарда: коснись соседа — и она у него. Шарахнуло — держащий выбыл. Сразу обратно передать нельзя.','Коснись соседа — петарда у него. Не держи, когда шарахнет'],
+['Куча песка','Царь горы. Стой на макушке кучи — капают очки; стоите толпой — делите. Сталкивай соседей рывком, склон тормозит.','Стой на макушке, сталкивай остальных'],
+['Канат','Перетягивание каната над лужей, команда на команду. Жми действие как можно чаще! Перетянули за отметку — проигравшие в луже. Самый ленивый получает беду.','Жми чаще всех — тяни соперников в лужу'],
+['Скакалка','Двое крутят длинную скакалку, все прыгают. Прыгай, когда верёвка внизу у ног! Задел — выбыл. Крутят всё быстрее.','Прыгай, когда верёвка у ног'],
+['Домофон','Повторюшка. Домофон мигает кодом из стрелок: запомни и набери так же. Каждый круг код длиннее. Ошибся или не успел — дверь не открылась, выбыл.','Запомни стрелки и набери так же'],
+['Шелковица','С шелковицы сыплются ягоды — лови головой. Ягода +1, большая гроздь +3. Майский жук оглушает. Тень на земле — куда упадёт.','Лови ягоды головой, жуков обходи'],
+['Вышибалы','Две команды по сторонам двора. Мяч подбирается сам — кидай во врагов: попал — выбыл. Поймал летящий мяч — выбыл кидавший. Чья команда устоит, та и победила.','Попади мячом во врага. Поймал — выбыл кидавший'],
+['Мелки','Каждый ведёт мелом линию за собой и не может остановиться. Врезался в линию или в край — выбыл. Отрезай соседям дорогу!','Не врезайся в линии, отрезай дорогу соседям'],
+['Кроты','Бей крота. На грядках бабы Зины вылезают кроты: подбеги и стукни. Крот +1, золотой +3. Ёжика не трогай — колется!','Стукай кротов, ёжика не трогай'],
+['Стометровка','Забег до ларька с барьерами. Жми два действия по очереди — чем чаще, тем быстрее; одну кнопку дважды — споткнёшься. Перед бордюром прыгай!','Жми две кнопки по очереди, у бордюра прыгай'],
+['Дуэль','Водяные пистолеты, кто быстрее. Ждите: зажглось окно — стреляй! Кошка в окне — обман. Выстрел раньше времени — фальстарт. Пять выстрелов.','Окно зажглось — стреляй. Кошка в окне — обман']];
+document.querySelector('#rt tbody').innerHTML=rules.map(([g,o,n])=>`<tr><td>${g}</td><td class="old">${o}<span class="n">${o.length} знаков</span></td><td class="new">${n}<span class="n">${n.length} знаков</span></td></tr>`).join('');
+
+/* рулетка: общая для демо и прототипа */
+async function spin(cards,tied,w,alive){
+  cards.forEach((c,i)=>{if(!tied.includes(i))c.classList.add('out')});
+  if(tied.length>1&&!still){
+    tied.forEach(i=>cards[i].classList.add('tie'));
+    await sleep(400);
+    const n=tied.length===2?12:13,L=tied.length,wi=tied.indexOf(w),s0=((wi-(n-1))%L+L)%L;
+    for(let j=0;j<n;j++){
+      if(!alive())return false;
+      cards.forEach(x=>x.classList.remove('hot'));
+      cards[tied[(s0+j)%L]].classList.add('hot');
+      const t=j/(n-1);
+      await sleep(60+420*t*t*t);
+    }
+  }
+  if(!alive())return false;
+  cards.forEach(x=>x.classList.remove('hot','tie'));
+  cards[w].classList.add('win');
+  return true;
+}
+const topOf=v=>{const m=Math.max(...v);return [0,1,2].filter(i=>v[i]===m)};
+
+/* демо голосования */
+const P=['#ffd66b','#9fd3e6','#ff6f59','#8fd07a','#f5b3a6','#c09af0'];
+const S={tie2:[2,2,1],tie3:[2,2,2],none:[3,1,1]};
+const vcards=[...document.querySelectorAll('#vcards .vc')];
+const btns=[...document.querySelectorAll('#vote .ctl button')];
+let run=0;
+async function play(k){
+  const id=++run,v=S[k];
+  btns.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.k===k)));
+  $('vt').textContent='голоса…';
+  let p=0;
+  vcards.forEach((c,i)=>{c.className='vc';c.querySelector('.vs').innerHTML=Array.from({length:v[i]},()=>`<i style="background:${P[p++]}"></i>`).join('')});
+  await sleep(still?0:800);if(id!==run)return;
+  const tied=topOf(v),w=tied[Math.floor(Math.random()*tied.length)];
+  if(tied.length>1)$('vt').textContent='жребий между '+tied.length;
+  const t0=performance.now();
+  if(!await spin(vcards,tied,w,()=>id===run))return;
+  $('vt').textContent=tied.length>1?`Жребий: ${((performance.now()-t0)/1000+1).toFixed(1).replace('.',',')} с вместе с паузой после штампа`:'Победитель сразу: 1,5 с';
+}
+btns.forEach(b=>b.addEventListener('click',()=>play(b.dataset.k)));
+play('tie2');
+
+/* прототип: ларёк + голосование */
+const IC={
+  banana:'<svg viewBox="0 0 24 24"><path d="M4 5c1 9 8 15 17 13l-1-3c-7 1-11-4-13-10z" fill="#ffd66b" stroke="#1e1a22" stroke-width="2" stroke-linejoin="round"/></svg>',
+  bucket:'<svg viewBox="0 0 24 24"><path d="M5 9c0-5 14-5 14 0" fill="none" stroke="#1e1a22" stroke-width="2"/><path d="M4 9h16l-2 12H6z" fill="#9fb3c4" stroke="#1e1a22" stroke-width="2" stroke-linejoin="round"/></svg>',
+  can:'<svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="#8fd07a" stroke="#1e1a22" stroke-width="2"/><rect x="7" y="9" width="10" height="5" fill="#fff1c4"/></svg>',
+  cap:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#c83c32" stroke="#1e1a22" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="#ff6f59"/></svg>'};
+const IT=[['Кожура',2,'шлёпается',1,IC.banana],['Ведро',2,'задом наперёд',1,IC.bucket],['Бодрячок',2,'быстрее себе',0,IC.can],['Стырить',3,'−3 крышки',1,IC.cap]];
+const PL=[['Ты','#ffd66b'],['Дохлик','#9fd3e6'],['Пузо','#ff6f59'],['Кеша','#8fd07a']];
+const scr=$('scr'),yard=$('pyard');
+const ncards=[...scr.querySelectorAll('.nc')],spots=ncards.map(c=>c.querySelector('.spot'));
+const crit=PL.map(([n,c],i)=>{const d=document.createElement('div');d.className='pc'+(i?'':' me');d.innerHTML=`<span class="pr"></span><i class="cr" style="--c:${c}"></i><small>${n}</small>`;scr.append(d);return d});
+let st,pid=0,timers=[];
+const voted=()=>st.vote[0]!==null||st.done;
+function drawShop(){
+  $('pcaps').textContent=st.caps;
+  $('pitems').innerHTML=IT.map(([n,pr,cap,,ic],k)=>{const got=st.got===k,off=!got&&(st.got!==null||voted()||st.caps<pr);
+    return `<button type="button" class="it${got?' got':''}" data-k="${k}"${off||got?' disabled':''}>${ic}<b>${n}</b><small>${cap}</small><span class="pz">${pr}<i class="capi"></i></span></button>`}).join('');
+  $('ptg').innerHTML=PL.slice(1).map(([n,c],j)=>`<button type="button" class="tc${st.target===j+1?' on':''}" data-t="${j+1}"${voted()?' disabled':''}><i class="sw" style="background:${c}"></i>${n}</button>`).join('');
+  ncards.forEach(c=>c.disabled=voted());
+}
+function place(){
+  if(!st)return;
+  const R=scr.getBoundingClientRect(),Y=yard.getBoundingClientRect();let q=0;
+  crit.forEach((c,i)=>{let x,y;const v=st.vote[i];
+    if(v===null){x=Y.left-R.left+4+q*50;y=Y.bottom-R.top-66;q++}
+    else{const S=spots[v].getBoundingClientRect(),k=st.order.filter(j=>st.vote[j]===v).indexOf(i),cols=Math.max(1,Math.floor((S.width-4)/50));
+      x=S.left-R.left+(S.width-Math.min(cols,st.order.filter(j=>st.vote[j]===v).length)*50)/2+(k%cols)*50;y=S.top-R.top+4+Math.floor(k/cols)*26}
+    c.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px)`});
+}
+function prank(b,k){
+  const it=IT[k];let t=b;
+  if(it[3])t=b===0?st.target:[1,2,3].filter(j=>j!==b)[Math.floor(Math.random()*2)];
+  crit[t].querySelector('.pr').insertAdjacentHTML('beforeend',it[4]);
+}
+function vote(i,k){
+  if(st.done||st.vote[i]!==null)return;
+  st.vote[i]=k;st.order.push(i);
+  if(i===0)drawShop();
+  place();
+  if(st.vote.every(v=>v!==null))resolve();
+}
+async function resolve(){
+  if(st.done)return;
+  st.done=true;drawShop();
+  const id=pid,c=[0,0,0];st.vote.forEach(v=>{if(v!==null)c[v]++});
+  const tied=c.some(x=>x)?topOf(c):[0,1,2],w=tied[Math.floor(Math.random()*tied.length)];
+  $('pmsg').textContent=tied.length>1?'Ничья — жребий между '+tied.length:'';
+  await sleep(still?0:900);
+  if(id!==pid)return;
+  if(await spin(ncards,tied,w,()=>id===pid))$('pmsg').textContent='Дальше — карточка правил';
+}
+function tick(id){
+  if(id!==pid||st.done)return;
+  const left=25-(performance.now()-st.t0)/1000;
+  $('ptime').style.width=Math.max(0,left/25*100)+'%';
+  if(left<=0){resolve();return}
+  requestAnimationFrame(()=>tick(id));
+}
+function reset(){
+  pid++;timers.forEach(clearTimeout);timers=[];
+  st={caps:5,got:null,target:2,vote:[null,null,null,null],order:[],t0:performance.now(),done:false};
+  crit.forEach(c=>c.querySelector('.pr').innerHTML='');
+  ncards.forEach(c=>c.className='vc nc');
+  $('pmsg').textContent='';$('ptime').style.width='100%';
+  drawShop();place();
+  const id=pid;
+  for(let i=1;i<4;i++){
+    const tv=2000+Math.random()*7000;
+    if(Math.random()<.6)timers.push(setTimeout(()=>{if(id===pid&&!st.done)prank(i,Math.floor(Math.random()*4))},600+Math.random()*(tv-800)));
+    timers.push(setTimeout(()=>{if(id===pid)vote(i,Math.floor(Math.random()*3))},tv));
+  }
+  tick(id);
+}
+$('pitems').addEventListener('click',e=>{const b=e.target.closest('.it');if(!b||b.disabled)return;const k=+b.dataset.k;st.caps-=IT[k][1];st.got=k;prank(0,k);drawShop()});
+$('ptg').addEventListener('click',e=>{const b=e.target.closest('.tc');if(!b||b.disabled)return;st.target=+b.dataset.t;drawShop()});
+$('pnext').addEventListener('click',e=>{const b=e.target.closest('.nc');if(!b||b.disabled)return;vote(0,ncards.indexOf(b))});
+$('preset').addEventListener('click',reset);
+const rop=new ResizeObserver(place);rop.observe(scr);
+addEventListener('load',place);
+reset();
+
+/* панельки на заставке */
+const svg=$('city');
+const draw=()=>{const W=svg.clientWidth||1000,H=110;let x=0,seed=7,out=`<circle cx="${W*.86}" cy="24" r="14" fill="#fff1c4"/>`;const r=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  while(x<W){const w=70+r()*90,h=50+r()*55;out+=`<rect x="${x}" y="${H-h}" width="${w-6}" height="${h}" fill="#1e1a22"/>`;
+    for(let yy=H-h+10;yy<H-10;yy+=14)for(let xx=x+8;xx<x+w-16;xx+=14)if(r()<.22)out+=`<rect x="${xx}" y="${yy}" width="6" height="7" fill="${r()<.7?'#ffd66b':'#f2a774'}"/>`;
+    x+=w}
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML=out};
+const ro=new ResizeObserver(draw);ro.observe(svg);
+}
+</script>
+</body>
+</html>

@@ -14,7 +14,8 @@ use crate::scenery;
 const G: Game = Game::Domofon;
 const GROUND: f32 = -62.0;
 const PANEL: Vec2 = Vec2::new(0.0, 18.0);
-const START_LEN: usize = 4;
+/// С пяти стрелок: с четырёх на 10 игроках к концу раунда оставалось трое-четверо живых.
+const START_LEN: usize = 5;
 const GAP: f32 = 0.15;
 const REST: f32 = 1.3;
 const DIRS: [Vec2; 4] = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
