@@ -1,4 +1,5 @@
-//! Встраивает assets/art (готовит tools/art.cjs) в бинарник: и натив, и WASM получают графику одним файлом.
+//! Встраивает assets/art (готовит tools/art.cjs) в бинарник. В WASM — только список файлов:
+//! браузер качает их отдельно (Trunk.toml кладёт их в корень сайта) и сам распаковывает.
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -18,10 +19,12 @@ fn main() {
         }
     }
     files.sort();
+    let web = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
     let mut out = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
     for p in files {
         let key = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-        out += &format!("    ({key:?}, include_bytes!({:?})),\n", p.display().to_string());
+        let bytes = if web { "&[]".to_string() } else { format!("include_bytes!({:?})", p.display().to_string()) };
+        out += &format!("    ({key:?}, {bytes}),\n");
     }
     out += "];\n";
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("art_files.rs"), out).unwrap();
