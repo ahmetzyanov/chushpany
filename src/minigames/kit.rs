@@ -170,11 +170,16 @@ pub(super) fn rgb(c: Color) -> [u8; 3] {
 
 /// Команды поровну, вперемешку. `team[i]` — 0 или 1.
 pub(super) fn split_teams(n: usize, rng: &mut GameRng) -> Vec<u8> {
+    split_into(n, 2, rng)
+}
+
+/// То же на `k` команд: `team[i]` от 0 до k-1.
+pub(super) fn split_into(n: usize, k: usize, rng: &mut GameRng) -> Vec<u8> {
     let mut order: Vec<usize> = (0..n).collect();
     rng.shuffle(&mut order);
     let mut team = vec![0u8; n];
-    for (k, &i) in order.iter().enumerate() {
-        team[i] = (k % 2) as u8;
+    for (j, &i) in order.iter().enumerate() {
+        team[i] = (j % k) as u8;
     }
     team
 }

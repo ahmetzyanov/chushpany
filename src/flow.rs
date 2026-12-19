@@ -1135,9 +1135,12 @@ struct Voter {
     pos: Vec2,
 }
 
+/// Выключены из голосования (через --game запускаются).
+const DISABLED: [Game; 3] = [Game::Fortochka, Game::Duel, Game::Raid];
+
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
 fn vote_options(played: &[Game], rng: &mut GameRng) -> Vec<Game> {
-    let mut pool: Vec<_> = Game::ALL.into_iter().filter(|g| !matches!(g, Game::Fortochka | Game::Duel)).collect();
+    let mut pool: Vec<_> = Game::ALL.into_iter().filter(|g| !DISABLED.contains(g)).collect();
     if pool.iter().any(|g| !played.contains(g)) {
         pool.retain(|g| !played.contains(g));
     }
@@ -2789,10 +2792,10 @@ mod tests {
         let mut rng = GameRng(StdRng::seed_from_u64(7));
         let mut played = Vec::new();
         for _ in 0..2 {
-            for _ in 0..Game::ALL.len() - 2 {
+            for _ in 0..Game::ALL.len() - DISABLED.len() {
                 let options = vote_options(&played, &mut rng);
-                assert!(options.iter().all(|g| !matches!(g, Game::Duel | Game::Fortochka)));
-                if played.len() == Game::ALL.len() - 2 {
+                assert!(options.iter().all(|g| !DISABLED.contains(g)));
+                if played.len() == Game::ALL.len() - DISABLED.len() {
                     played.clear();
                 }
                 assert!(!played.contains(&options[0]));

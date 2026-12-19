@@ -11,6 +11,24 @@ use bevy::prelude::*;
 const G: Game = Game::Paintball;
 const CENTER: Vec2 = Vec2::new(0., -12.);
 const FIELD: Vec2 = Vec2::new(150., 64.);
+/// Укрытия: (место от центра, ячейка Street — 1 бак, 11 ящик). Круг радиуса COVER_R держит и шарики, и чушпанов.
+const COVERS: [(Vec2, usize); 6] = [
+    (Vec2::new(0., 24.), 11),
+    (Vec2::new(0., -24.), 1),
+    (Vec2::new(-58., 4.), 1),
+    (Vec2::new(58., -4.), 11),
+    (Vec2::new(-104., -30.), 11),
+    (Vec2::new(104., 30.), 1),
+];
+const COVER_R: f32 = 10.;
+/// Углы старта команд и цвета команд (шарики и полоска здоровья).
+const CORNERS: [Vec2; 3] = [Vec2::new(-1., 1.), Vec2::new(1., -1.), Vec2::new(1., 1.)];
+const TEAM_COLORS: [Color; 3] = [palette::SKY_BLUE, palette::LAMP, palette::PLUM];
+
+/// Делится на 3 — три команды, иначе две.
+fn team_count(n: usize) -> usize {
+    if n >= 3 && n % 3 == 0 { 3 } else { 2 }
+}
 
 #[derive(Clone, Default)]
 struct Fighter {
@@ -22,6 +40,7 @@ struct Fighter {
 #[derive(Resource, Clone)]
 struct Arena {
     players: Vec<Fighter>,
+    team: Vec<u8>,
     end: End,
 }
 
@@ -50,7 +69,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (logic, display).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
+fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     scenery::backdrop(&mut commands, G.info().key, DespawnOnExit(G));
     for d in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
         commands.spawn((
@@ -60,13 +79,21 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
             DespawnOnExit(G),
         ));
     }
+    for (at, cell) in COVERS {
+        commands.spawn((art.prop(Sheet::Street, cell, 24.), Transform::from_translation((CENTER + at).extend(10.)), YSort { base: 10. }, DespawnOnExit(G)));
+    }
+    let team = split_into(roster.len(), team_count(roster.len()), &mut rng);
     for i in roster.ids() {
-        let dir = Vec2::from_angle(std::f32::consts::TAU * i as f32 / roster.len() as f32);
-        let e = spawn_critter(&mut commands, &art, &roster, i, CENTER + dir * FIELD * 0.82);
+        let corner = CORNERS[team[i] as usize];
+        let k = (0..i).filter(|&j| team[j] == team[i]).count();
+        // кучкой в углу: два ряда, к центру
+        let spot = corner * FIELD * 0.8 - corner * Vec2::new((k / 2) as f32 * 16., (k % 2) as f32 * 14.);
+        let dir = -corner;
+        let e = spawn_critter(&mut commands, &art, &roster, i, CENTER + spot);
         commands.entity(e).insert((Body::new(i), DespawnOnExit(G))).with_children(|p| {
             p.spawn((
                 Health(i),
-                Sprite::from_color(roster.players[i].color, Vec2::new(12., 1.5)),
+                Sprite::from_color(TEAM_COLORS[team[i] as usize], Vec2::new(12., 1.5)),
                 Transform::from_xyz(0., 20., 1.),
             ));
             let mut gun = art.prop(Sheet::Garden, 8, 12.);
@@ -76,6 +103,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     }
     commands.insert_resource(Arena {
         players: vec![Fighter { hp: 3, ..default() }; roster.len()],
+        team,
         end: default(),
     });
     hud.0.clear();
@@ -100,9 +128,9 @@ fn bots(roster: Res<Roster>, skill: Res<BotSkill>, clock: Res<RoundClock>, mut i
 }
 
 // Ближайшая точка отрезка: быстрый шарик не пролетает сквозь цель между кадрами.
-fn contact(start: Vec2, step: Vec2, target: Vec2) -> Option<f32> {
+fn contact(start: Vec2, step: Vec2, target: Vec2, r: f32) -> Option<f32> {
     let t = ((target - start).dot(step) / step.length_squared().max(0.0001)).clamp(0., 1.);
-    ((start + step * t).distance_squared(target) <= 36.).then_some(t)
+    ((start + step * t).distance_squared(target) <= r * r).then_some(t)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -120,7 +148,10 @@ fn logic(
     mut out: MessageWriter<RoundOver>,
 ) {
     if arena.end.due(&clock) {
-        out.write(by_survival(&arena.players.iter().map(|p| p.out).collect::<Vec<_>>(), |_| 0.));
+        let winner = sole_team(&arena.team, &arena.players);
+        out.write(by_survival(&arena.players.iter().map(|p| p.out).collect::<Vec<_>>(), |i| {
+            if Some(arena.team[i]) == winner { 1.0e7 } else { 0. }
+        }));
     }
     if arena.end.over() {
         return;
@@ -128,19 +159,30 @@ fn logic(
     let dt = time.delta_secs().min(0.1);
     let mut list = sorted(&mut q);
     walk(&mut list, &intents, dt, 70., CENTER - FIELD, CENTER + FIELD, |_, _| 1.);
+    for (_, t, _) in list.iter_mut() {
+        for (at, _) in COVERS {
+            let d = pos(t) - (CENTER + at);
+            if d.length() < COVER_R {
+                let p = CENTER + at + d.try_normalize().unwrap_or(Vec2::Y) * COVER_R;
+                t.translation = p.extend(t.translation.z);
+            }
+        }
+    }
     let mut hits = vec![false; roster.len()];
     for (e, shot, mut tf) in &mut shots {
         let step = shot.velocity * dt;
         let victim = list
             .iter()
-            .filter(|(b, _, _)| !b.out && b.i != shot.owner)
-            .filter_map(|(b, t, _)| contact(pos(&tf), step, pos(t) + Vec2::Y * 6.).map(|d| (b.i, d)))
+            .filter(|(b, _, _)| !b.out && arena.team[b.i] != arena.team[shot.owner])
+            .filter_map(|(b, t, _)| contact(pos(&tf), step, pos(t) + Vec2::Y * 6., 6.).map(|d| (b.i, d)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
+        let wall = COVERS.iter().filter_map(|(at, _)| contact(pos(&tf), step, CENTER + *at, COVER_R)).min_by(f32::total_cmp);
+        let victim = victim.filter(|v| wall.is_none_or(|w| v.1 < w));
         tf.translation += step.extend(0.);
         if let Some((i, _)) = victim {
             hits[i] = true;
         }
-        if victim.is_some() || pos(&tf).abs().cmpgt(Vec2::new(160., 90.)).any() {
+        if victim.is_some() || wall.is_some() || pos(&tf).abs().cmpgt(Vec2::new(160., 90.)).any() {
             commands.entity(e).despawn();
         }
     }
@@ -170,7 +212,7 @@ fn logic(
         let p = pos(t);
         let Some(target) = list
             .iter()
-            .filter(|(other, _, _)| !other.out && other.i != b.i)
+            .filter(|(other, _, _)| !other.out && arena.team[other.i] != arena.team[b.i])
             .map(|(_, tf, _)| pos(tf))
             .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
         else {
@@ -188,7 +230,7 @@ fn logic(
                     owner: b.i,
                     velocity: dir * 175.,
                 },
-                Sprite::from_color(roster.players[b.i].color, Vec2::new(5., 2.6)),
+                Sprite::from_color(TEAM_COLORS[arena.team[b.i] as usize], Vec2::new(5., 2.6)),
                 Transform::from_translation((p + Vec2::Y * 6.).extend(18.)).with_rotation(Quat::from_rotation_z(dir.to_angle())),
                 DespawnOnExit(G),
             ));
@@ -199,7 +241,7 @@ fn logic(
     }
     let alive = list.iter().filter(|(b, _, _)| !b.out).count();
     hud.0 = format!("В игре {alive}");
-    if alive <= 1 || clock.time_up() {
+    if sole_team(&arena.team, &arena.players).is_some() || alive == 0 || clock.time_up() {
         for (b, _, c) in &mut list {
             if !b.out {
                 c.anim = Anim::Win;
@@ -207,6 +249,13 @@ fn logic(
         }
         arena.end.mark(&clock);
     }
+}
+
+/// Команда, которая одна осталась в игре.
+fn sole_team(team: &[u8], players: &[Fighter]) -> Option<u8> {
+    let mut alive = (0..team.len()).filter(|&i| players[i].out.is_none()).map(|i| team[i]);
+    let first = alive.next()?;
+    alive.all(|t| t == first).then_some(first)
 }
 
 fn display(
@@ -247,8 +296,12 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 
 #[test]
 fn swept_hit_and_closing_arena() {
-    assert!(contact(Vec2::ZERO, Vec2::X * 17., Vec2::X * 9.).is_some());
-    assert!(contact(Vec2::ZERO, Vec2::X * 17., Vec2::Y * 7.).is_none());
+    assert!(contact(Vec2::ZERO, Vec2::X * 17., Vec2::X * 9., 6.).is_some());
+    assert!(contact(Vec2::ZERO, Vec2::X * 17., Vec2::Y * 7., 6.).is_none());
     assert_eq!(bounds(0.), FIELD);
     assert_eq!(bounds(31.), Vec2::ZERO);
+    assert_eq!((team_count(10), team_count(9), team_count(7), team_count(6)), (2, 3, 2, 3));
+    let p = |out: Option<f32>| Fighter { out, ..default() };
+    assert_eq!(sole_team(&[0, 1, 0], &[p(None), p(Some(1.)), p(None)]), Some(0));
+    assert_eq!(sole_team(&[0, 1, 2], &[p(None), p(None), p(Some(1.))]), None);
 }
