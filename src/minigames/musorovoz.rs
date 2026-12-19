@@ -1,4 +1,4 @@
-//! «Мусоровоз»: вид сверху на двор. Мусоровоз сдаёт задом по полосам, перед проездом
+//! «Мусоровоз»: вид сверху на двор. Мусоровоз едет по полосам, перед проездом
 //! полоса мигает. Кто в полосе и не спрятался в тени укрытия — уезжает в кузове.
 //! Укрытия (бачки, лавки, блоки, кусок гаража) трескаются и ломаются от ударов.
 use bevy::prelude::*;
@@ -53,6 +53,11 @@ impl Lane {
         } else {
             Vec2::new(0.0, self.dir)
         }
+    }
+    /// Поворот спрайта машины: на картинке кабина смотрит влево, ставим её по ходу.
+    fn face(&self) -> f32 {
+        let d = -self.d();
+        d.y.atan2(d.x)
     }
     /// Координата вдоль движения (растёт по ходу машины).
     fn s(&self, p: Vec2) -> f32 {
@@ -440,11 +445,11 @@ fn waves(
             let lane = w.lane;
             let lead = lane.s_start();
             let center = lane.point(lead - TRUCK_LEN / 2.0, lane.c);
-            let ang = lane.d().y.atan2(lane.d().x);
+            let ang = lane.face();
             commands.spawn((
                 Truck { id: st.truck_id, lane, lead, speed: 215.0 + 50.0 * k, passed: Vec::new(), passengers: 0, caught: 0, bump: 0.0 },
-                // кузов спереди по ходу (машина сдаёт задом), колёсами вниз на любой полосе
-                Sprite { flip_y: lane.horiz && lane.dir < 0.0, ..art.prop(Sheet::Street, 0, 86.0) },
+                // кабиной по ходу, колёсами вниз на любой полосе
+                Sprite { flip_y: lane.horiz && lane.dir > 0.0, ..art.prop(Sheet::Street, 0, 86.0) },
                 Transform::from_xyz(center.x, center.y, 30.0).with_rotation(Quat::from_rotation_z(ang)),
                 DespawnOnExit(Game::Musorovoz),
             ));
@@ -739,8 +744,8 @@ fn caught_follow(
                     // пассажир в бункере
                     let k = t.passengers as f32;
                     t.passengers += 1;
-                    let ang = t.lane.d().y.atan2(t.lane.d().x);
-                    let inv = Quat::from_rotation_z(-ang);
+                    let inv = Quat::from_rotation_z(-t.lane.face());
+                    // локальный +x теперь к кузову (назад по ходу)
                     let local = Vec3::new(TRUCK_LEN / 2.0 - 8.0, -6.0 + (k * 6.0) % 14.0, 0.5 + k * 0.01);
                     let info = crit.character;
                     commands.entity(e).with_children(|p| {

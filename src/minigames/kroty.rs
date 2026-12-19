@@ -137,6 +137,8 @@ fn logic(
     for (b, tf, c) in list.iter_mut() {
         if effects.stunned(b.i) {
             c.anim = Anim::Fail;
+        } else if c.anim == Anim::Fail {
+            c.anim = Anim::Idle;
         }
         if !intents.get(b.i).action || b.cd > 0.0 {
             continue;
