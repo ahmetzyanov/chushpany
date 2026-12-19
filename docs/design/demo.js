@@ -178,7 +178,8 @@ function results(){
 }
 const swatches = [
  ['ink','Тушь'],['night','Двор'],['teal','Эмаль'],['paper','Бумага'],
- ['orange','Ржавчина'],['gold','Крышка'],['mint','Готов'],['red','Беда']
+ ['orange','Ржавчина'],['gold','Крышка'],['mint','Готов'],['red','Беда'],
+ ['chalk','Мел'],['panel-dim','Подпись'],['panel-key','Клавиша'],['panel-line','Линия']
 ];
 function kit(){
   const vars=getComputedStyle(document.documentElement);

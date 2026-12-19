@@ -47,6 +47,9 @@ async function svg(svgText, to, w, h) {
     await sharp(path.join(__dirname, 'art', name + '.svg')).png().toFile(out(name + '.png'));
   }
 
+  // Плакат окна: зерно и рваная кромка запекаются один раз.
+  await sharp(src('art/panel.svg')).webp({ ...webp, quality: 90 }).toFile(out('panel.webp'));
+
   // знак игры
   await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.png'), 1164, 333);
   // метки ларька: 4 по 32 → 4 по 96

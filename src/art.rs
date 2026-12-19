@@ -78,6 +78,7 @@ pub struct Art {
     pub wordmark: Handle<Image>,
     /// Мазок кисти (белый) под выбранной строкой и главной кнопкой.
     pub brush: Handle<Image>,
+    pub panel: Handle<Image>,
     /// Мягкая тень под ногами и кольцо игрока (белое, красится цветом игрока).
     pub soft_shadow: Handle<Image>,
     pub ring_hd: Handle<Image>,
@@ -134,6 +135,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         ticket: ld.load("ticket.png", true),
         wordmark,
         brush,
+        panel: ld.load("panel.webp", true),
         soft_shadow,
         ring_hd,
         zzz,

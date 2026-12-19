@@ -56,15 +56,16 @@ fn field(p: &mut ChildSpawnerCommands, row: usize) {
             border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
             ..default()
         },
-        BackgroundColor(KEY),
+        BackgroundColor(PANEL_KEY),
         BorderColor::all(INK),
         FieldBox(row),
+        OwnLook,
         Hot(row, Act::Select),
     ))
     .with_child((text("", FONT, INK), FieldText(row)));
 }
 
-/// Кнопка высотой `H`: рамка тушью, выбранная — тушью наоборот. `width: None` — во всю строку.
+/// Кнопка высотой `H` на общем мазке меню. `width: None` — во всю строку.
 fn button(p: &mut ChildSpawnerCommands, row: usize, label: &str, width: Option<f32>) {
     p.spawn((
         Node {
@@ -73,32 +74,28 @@ fn button(p: &mut ChildSpawnerCommands, row: usize, label: &str, width: Option<f
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: UiRect::all(Val::Px(2.0)),
             ..default()
         },
-        BackgroundColor(Color::NONE),
-        BorderColor::all(INK),
         Row(row),
         Hot(row, Act::Ok),
     ))
-    .with_child((text(label, FONT, INK), RowText(row, false)));
+    .with_child((big(label, FONT, CHALK), RowText(row, CHALK)));
 }
 
 /// Подпись над полем и само поле.
 fn labeled_field(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
     p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), ..default() }).with_children(|p| {
-        p.spawn(text(label, SMALL, INK_SOFT));
+        p.spawn(text(label, SMALL, PANEL_DIM));
         p.spawn(hbox(0.0)).with_children(|p| field(p, row));
     });
 }
 
 /// Линейка — «или» — линейка.
 fn or_divider(p: &mut ChildSpawnerCommands) {
-    // темнее обычной линейки: это развилка, а не украшение
-    let line = || (Node { flex_grow: 1.0, height: Val::Px(2.0), ..default() }, BackgroundColor(INK_SOFT));
+    let line = || (Node { flex_grow: 1.0, height: Val::Px(2.0), ..default() }, BackgroundColor(PANEL_LINE));
     p.spawn(Node { margin: UiRect::vertical(Val::Px(4.0)), ..hbox(12.0) }).with_children(|p| {
         p.spawn(line());
-        p.spawn(text("или", FONT, INK_SOFT));
+        p.spawn(text("или", FONT, PANEL_DIM));
         p.spawn(line());
     });
 }
@@ -117,13 +114,12 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
     crate::scenery::backdrop(&mut commands, "cellar", scope.clone());
     commands.spawn((root_center(), scope)).with_children(|p| {
         p.spawn(panel(480.0)).with_children(|p| {
-            tape(p);
             if invite {
                 p.spawn(title("Зовут в подвал", 48.0));
-                p.spawn(text_center(format!("Подвал {code}. Впиши имя — и заходи."), SMALL, INK_SOFT));
+                p.spawn(text_center(format!("Подвал {code}. Впиши имя — и заходи."), SMALL, PANEL_DIM));
             } else {
                 p.spawn(title("Игра по сети", 48.0));
-                p.spawn(text_center("Свой подвал — позовёшь друзей ссылкой.\nИли зайди к другу по коду.", SMALL, INK_SOFT));
+                p.spawn(text_center("Свой подвал — позовёшь друзей ссылкой.\nИли зайди к другу по коду.", SMALL, PANEL_DIM));
             }
             p.spawn(rule());
             labeled_field(p, R_NAME, "Как звать");
@@ -137,8 +133,8 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
                     button(p, R_CODE, "Войти", Some(120.0));
                 });
             }
-            row_button(p, R_BACK, "Назад", SMALL, Color::NONE);
-            p.spawn((text_center("", SMALL, STAMP), Status));
+            row_button(p, R_BACK, "Назад", SMALL);
+            p.spawn((text_center("", SMALL, T_RED), Status));
         });
     });
 }
@@ -259,7 +255,7 @@ fn update(
         Phase::Failed(s) => s.clone(),
     };
     for (b, mut bg) in &mut boxes {
-        bg.0 = if sel.0 == b.0 && !net.busy() { MARKER } else { KEY };
+        bg.0 = if sel.0 == b.0 && !net.busy() { MARKER } else { PANEL_KEY };
     }
     for (mut t, mut color, f, st) in &mut texts {
         let s = if let Some(f) = f {

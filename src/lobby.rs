@@ -420,7 +420,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, reflection, hud, pin_signs, copy_link, board, wardrobe).chain().in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, reflection, hud, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_brushes).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -1079,13 +1079,12 @@ fn board(
             sfx.write(Sfx::Click);
             commands.spawn((root_center(), BoardRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
                 p.spawn(panel(640.0)).with_children(|p| {
-                    tape(p);
                     p.spawn(title("Доска объявлений", 32.0));
                     for (i, l) in B_LABELS.iter().enumerate() {
                         spinner_row(p, B0 + i, l);
                     }
-                    p.spawn((text_center("", SMALL, INK_SOFT), BoardNote));
-                    row_button(p, B0 + B_ROWS - 1, "Закрыть", 32.0, INK);
+                    p.spawn((text_center("", SMALL, PANEL_DIM), BoardNote));
+                    row_button(p, B0 + B_ROWS - 1, "Закрыть", 32.0);
                 });
             });
         }
@@ -1156,12 +1155,12 @@ fn board(
 
 /// Строка-переключатель «Название   ◀ значение ▶».
 fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
-    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, SMALL, INK), RowText(row, false), Node { width: Val::Px(180.0), flex_shrink: 0.0, ..default() }));
+    p.spawn(setting_row(row, 6.0)).with_children(|p| {
+        p.spawn((text(label, SMALL, CHALK), RowText(row, CHALK), Node { width: Val::Px(180.0), flex_shrink: 0.0, ..default() }));
         p.spawn(grow());
-        p.spawn((text_center("◀", SMALL, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
-        p.spawn((text_center("", SMALL, INK), RowText(row, false), BoardValue(row), Hot(row, Act::Right), Node { width: Val::Px(260.0), ..default() }));
-        p.spawn((text_center("▶", SMALL, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("◀", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("", SMALL, CHALK), RowText(row, CHALK), BoardValue(row), Hot(row, Act::Right), Node { width: Val::Px(260.0), ..default() }));
+        p.spawn((text_center("▶", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
     });
 }
 
@@ -1175,7 +1174,7 @@ const SMALL_K: f32 = 3.0;
 /// Прыжок при смене чушпана — как `Anim::Win`, кадр 0,13 с.
 const HOP: [f32; 10] = [0., 3., 5., 6., 6., 5., 3., 0., 0., 0.];
 const GLASS: Color = Color::srgb(0.55, 0.72, 0.80);
-const ROW_BG: Color = Color::srgb(0.965, 0.89, 0.68);
+const ROW_BG: Color = Color::srgba(0.35, 0.64, 0.62, 0.22);
 
 /// Окно гардероба у зеркала (у каждого своё).
 #[derive(Resource, Default, Clone)]
@@ -1192,7 +1191,7 @@ pub struct WardrobeUi {
 
 #[derive(Component, Clone)]
 struct WardrobeRoot;
-/// Бумага окна: клик мимо неё закрывает гардероб.
+/// Плакат окна: клик мимо него закрывает гардероб.
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
 struct WardrobePanel;
@@ -1286,7 +1285,6 @@ fn wardrobe(
     let act = settings.name(Bind::Action).to_string();
     commands.spawn((root_center(), WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
         p.spawn((panel(760.0), WardrobePanel)).with_children(|p| {
-            tape(p);
             p.spawn(hbox(24.0)).with_children(|p| {
                 // зеркало, под ним кто это: размеры постоянные, имя и выбор ничего не двигают
                 p.spawn(Node { width: Val::Px(200.0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
@@ -1299,8 +1297,8 @@ fn wardrobe(
                         p.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(12.0), top: Val::Px(14.0), width: Val::Px(8.0), height: Val::Px(60.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.35))));
                         look_node(p, &art, (c, h), BIG, HAT_ROOM, left, Some(palette::player_color(mine)), WardrobeFigure);
                     });
-                    p.spawn((text_center(CHARACTERS[c].name, 32.0, INK), Node { height: Val::Px(34.0), ..default() }));
-                    p.spawn(text_center(CHARACTERS[c].kind, SMALL, INK_SOFT));
+                    p.spawn((text_center(CHARACTERS[c].name, 32.0, CHALK), Node { height: Val::Px(34.0), ..default() }));
+                    p.spawn(text_center(CHARACTERS[c].kind, SMALL, PANEL_DIM));
                 });
                 // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
                 p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
@@ -1329,16 +1327,16 @@ struct WardrobeCell(bool);
 
 fn hover_wardrobe(mut cells: Query<(&WardrobeCell, &bevy::ui::RelativeCursorPosition, &mut BorderColor)>) {
     for (cell, cursor, mut border) in &mut cells {
-        let color = if cell.0 { STAMP } else if cursor.cursor_over() { T_TEAL } else { Color::NONE };
+        let color = if cell.0 { T_ORANGE } else if cursor.cursor_over() { T_MINT } else { Color::NONE };
         border.set_if_neq(BorderColor::all(color));
     }
 }
 
-/// Ряд гардероба: ◀ сетка клеток ▶. Выбранная клетка в красной рамке; размеры от выбора не зависят.
+/// Ряд гардероба: ◀ сетка клеток ▶. Выбранная клетка в оранжевой рамке; размеры от выбора не зависят.
 fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, cell): (u16, Vec2), n: usize, chosen: usize, mut fill: impl FnMut(&mut ChildSpawnerCommands, usize)) {
     let id = W0 + row;
-    let ink = if active { INK } else { INK_SOFT };
-    p.spawn((Node { padding: UiRect::all(Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(if active { ROW_BG } else { Color::NONE }), BorderColor::all(if active { INK } else { Color::NONE })))
+    let ink = if active { CHALK } else { PANEL_DIM };
+    p.spawn((Node { padding: UiRect::all(Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(if active { ROW_BG } else { Color::NONE }), BorderColor::all(if active { PANEL_LINE } else { Color::NONE })))
         .with_children(|p| {
             p.spawn((text_center("◀", 32.0, ink), Hot(id, Act::Left), Node { width: Val::Px(32.0), ..default() }));
             p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::px(cols, cell.x), row_gap: Val::Px(4.0), column_gap: Val::Px(4.0), ..default() }).with_children(|p| {
@@ -1346,8 +1344,8 @@ fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, c
                     let on = i == chosen;
                     p.spawn((
                         Node { width: Val::Px(cell.x), height: Val::Px(cell.y), border: UiRect::all(Val::Px(3.0)), justify_content: JustifyContent::Center, align_items: AlignItems::FlexEnd, ..default() },
-                        BackgroundColor(if on { KEY } else { Color::NONE }),
-                        BorderColor::all(if on { STAMP } else { Color::NONE }),
+                        BackgroundColor(if on { PANEL_KEY } else { Color::NONE }),
+                        BorderColor::all(if on { T_ORANGE } else { Color::NONE }),
                         Hot(id, Act::Pick(i)),
                         OwnLook,
                         WardrobeCell(on),

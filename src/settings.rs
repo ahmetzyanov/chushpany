@@ -455,7 +455,6 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
         .spawn((root_center(), SettingsRoot, Modal(30), GlobalZIndex(30), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6))))
         .with_children(|p| {
             p.spawn(panel(760.0)).with_children(|p| {
-                tape(p);
                 p.spawn(title("Настройки", 48.0));
                 value_row(p, R_VOLUME, "Громкость");
                 value_row(p, R_MUSIC, "Музыка");
@@ -467,17 +466,17 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                 }
                 value_row(p, R_CAP, "Лимит FPS");
                 p.spawn(rule());
-                p.spawn(text_center("Клавиши: Enter или клик по ячейке — и жми новую", SMALL, INK_SOFT));
+                p.spawn(text_center("Клавиши: Enter или клик по ячейке — и жми новую", SMALL, PANEL_DIM));
                 for (i, b) in Bind::ALL.iter().enumerate() {
                     let row = R_KEYS + i;
-                    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(8.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-                        p.spawn((text(b.label(), SMALL, INK), RowText(row, false)));
+                    p.spawn(setting_row(row, 8.0)).with_children(|p| {
+                        p.spawn((text(b.label(), SMALL, CHALK), RowText(row, CHALK)));
                         p.spawn(grow());
                         for col in 0..2 {
                             p.spawn((
                                 Node { width: Val::Px(108.0), height: Val::Px(24.0), ..key_shape() },
                                 OwnLook,
-                                BackgroundColor(KEY),
+                                BackgroundColor(PANEL_KEY),
                                 BorderColor::all(INK),
                                 SlotBox(i, col),
                                 Hot(row, Act::Pick(col)),
@@ -487,9 +486,9 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                     });
                 }
                 p.spawn(rule());
-                row_button(p, R_RESET, "Вернуть клавиши как было", SMALL, Color::NONE);
-                row_button(p, R_DONE, "Готово", 32.0, INK);
-                p.spawn((text_center("", SMALL, INK_SOFT), SetHint));
+                row_button(p, R_RESET, "Вернуть клавиши как было", SMALL);
+                row_button(p, R_DONE, "Готово", 32.0);
+                p.spawn((text_center("", SMALL, PANEL_DIM), SetHint));
             });
         });
 }
@@ -504,12 +503,12 @@ fn next_cap(cap: u16, d: i32) -> u16 {
 
 /// Строка «Название   ◀ значение ▶».
 fn value_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
-    p.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(Color::NONE), Row(row), Hot(row, Act::Select))).with_children(|p| {
-        p.spawn((text(label, SMALL, INK), RowText(row, false)));
+    p.spawn(setting_row(row, 6.0)).with_children(|p| {
+        p.spawn((text(label, SMALL, CHALK), RowText(row, CHALK)));
         p.spawn(grow());
-        p.spawn((text_center("◀", SMALL, INK), RowText(row, false), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
-        p.spawn((text_center("", SMALL, INK), RowText(row, false), SetValue(row), Hot(row, Act::Right), Node { width: Val::Px(200.0), ..default() }));
-        p.spawn((text_center("▶", SMALL, INK), RowText(row, false), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("◀", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
+        p.spawn((text_center("", SMALL, CHALK), RowText(row, CHALK), SetValue(row), Hot(row, Act::Right), Node { width: Val::Px(200.0), ..default() }));
+        p.spawn((text_center("▶", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Right), Node { width: Val::Px(28.0), ..default() }));
     });
 }
 
@@ -649,7 +648,7 @@ pub fn settings_update(
         } else if sel.0 == R_KEYS + b.0 && ui.col == b.1 {
             MARKER
         } else {
-            KEY
+            PANEL_KEY
         };
     }
 }

@@ -577,16 +577,16 @@ fn boot(
 
 fn mode_color(m: Mode) -> Color {
     match m {
-        Mode::Ffa => STAMP,
-        Mode::CoopBetray => INK,
-        Mode::Teams => INK_BLUE,
+        Mode::Ffa => T_RED,
+        Mode::CoopBetray => CHALK,
+        Mode::Teams => PANEL_BLUE,
     }
 }
 
 fn place_color(place: usize) -> Color {
     match place {
-        0 => STAMP,
-        _ => INK,
+        0 => T_GOLD,
+        _ => CHALK,
     }
 }
 
@@ -596,29 +596,29 @@ fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
         for (c, what) in info.controls {
             p.spawn(hbox(6.0)).with_children(|p| {
                 control_keys(p, s, *c);
-                p.spawn(text(*what, SMALL, INK));
+                p.spawn(text(*what, SMALL, CHALK));
             });
         }
     });
 }
 
-/// Строка таблицы игроков на бумаге: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
-/// Своя строка выделена жёлтым маркером.
+/// Строка таблицы игроков на плакате: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
+/// Своя строка выделена бирюзовым.
 /// `n` — сколько строк в списке: при 9–10 игроках строки ниже, чтобы влезть на экран.
 fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, tags: &[(&str, Color)], right: impl FnOnce(&mut ChildSpawnerCommands)) {
     let ic = if n > 8 { 24.0 } else { 32.0 };
-    let bg = if pl.you { MARKER } else { Color::NONE };
+    let bg = if pl.you { Color::srgb(0.12, 0.29, 0.31) } else { Color::NONE };
     p.spawn((
         Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(1.0)), border: UiRect::bottom(Val::Px(2.0)), ..hbox(10.0) },
         BackgroundColor(bg),
-        BorderColor::all(PAPER_LINE),
+        BorderColor::all(PANEL_LINE),
     ))
     .with_children(|p| {
         p.spawn((text(format!("{}.", place + 1), SMALL, place_color(place)), Node { width: Val::Px(24.0), ..default() }));
         p.spawn((art.face(pl.character), Node { width: Val::Px(ic), height: Val::Px(ic), flex_shrink: 0.0, ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
-        p.spawn(text(pl.name.clone(), SMALL, INK));
+        p.spawn(text(pl.name.clone(), SMALL, CHALK));
         if pl.you {
-            stamp(p, "ты", INK);
+            stamp(p, "ты", CHALK);
         }
         for (t, c) in tags {
             stamp(p, *t, *c);
@@ -631,7 +631,7 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo
 /// Крышечки: число и значок.
 fn caps_label(p: &mut ChildSpawnerCommands, caps: i32) {
     p.spawn(Node { width: Val::Px(56.0), justify_content: JustifyContent::FlexEnd, ..hbox(6.0) }).with_children(|p| {
-        p.spawn(text(caps.to_string(), SMALL, INK));
+        p.spawn(text(caps.to_string(), SMALL, CHALK));
         p.spawn(ico(Icon::Cap, 18.0, T_ORANGE));
     });
 }
@@ -647,9 +647,9 @@ pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str
 /// Печати «где мы»: испытание n / всего (на рассвете — «РАССВЕТ ×2») и точки раундов ●○.
 fn trial_stamps(p: &mut ChildSpawnerCommands, mstate: &MatchState, pips: bool) {
     if mstate.is_final() {
-        stamp(p, "РАССВЕТ ×2", STAMP);
+        stamp(p, "РАССВЕТ ×2", T_RED);
     } else {
-        stamp(p, format!("{} / {}", mstate.round + 1, mstate.total), INK_SOFT);
+        stamp(p, format!("{} / {}", mstate.round + 1, mstate.total), PANEL_DIM);
     }
     if pips && mstate.repeats > 1 {
         for k in 0..mstate.repeats {
@@ -657,7 +657,7 @@ fn trial_stamps(p: &mut ChildSpawnerCommands, mstate: &MatchState, pips: bool) {
             p.spawn((
                 Node { width: Val::Px(10.0), height: Val::Px(10.0), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() },
                 BackgroundColor(if on { T_ORANGE } else { Color::NONE }),
-                BorderColor::all(INK),
+                BorderColor::all(CHALK),
             ));
         }
     }
@@ -675,8 +675,8 @@ fn eyebrow(p: &mut ChildSpawnerCommands, mstate: &MatchState) {
 struct TimerBar;
 
 fn timer_bar(p: &mut ChildSpawnerCommands, width: f32) {
-    p.spawn((Node { width: Val::Px(width), height: Val::Px(6.0), align_self: AlignSelf::Center, flex_shrink: 0.0, ..default() }, BackgroundColor(PAPER_LINE)))
-        .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(INK), TimerBar));
+    p.spawn((Node { width: Val::Px(width), height: Val::Px(6.0), align_self: AlignSelf::Center, flex_shrink: 0.0, ..default() }, BackgroundColor(PANEL_LINE)))
+        .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(CHALK), TimerBar));
 }
 
 fn set_bar(bars: &mut Query<&mut Node, With<TimerBar>>, frac: f32) {
@@ -699,7 +699,7 @@ struct ReadyFace(usize);
 struct ReadyOver(usize);
 
 fn check_icon(i: usize) -> impl Bundle {
-    (Ico(Icon::Check, INK_GREEN), Node { width: Val::Px(16.0), height: Val::Px(16.0), display: Display::None, flex_shrink: 0.0, ..default() }, ReadyTick(i))
+    (Ico(Icon::Check, T_MINT), Node { width: Val::Px(16.0), height: Val::Px(16.0), display: Display::None, flex_shrink: 0.0, ..default() }, ReadyTick(i))
 }
 
 /// Люди, которых ждут: ботов не ждут, в одиночной игре ждать некого — пусто.
@@ -720,10 +720,10 @@ fn ready_strip(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster) {
             p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|p| {
                 p.spawn(Node { height: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|p| {
                     p.spawn(check_icon(i));
-                    p.spawn((text("…", SMALL, INK_SOFT), ReadyDots(i)));
+                    p.spawn((text("…", SMALL, PANEL_DIM), ReadyDots(i)));
                 });
                 p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color), ReadyFace(i)));
-                p.spawn(text(pl.name.clone(), SMALL, if pl.you { INK } else { INK_SOFT }));
+                p.spawn(text(pl.name.clone(), SMALL, if pl.you { CHALK } else { PANEL_DIM }));
             });
         }
     });
@@ -887,14 +887,13 @@ fn spawn_help(commands: &mut Commands, s: &Settings) {
         .spawn((root_center(), HelpOverlay, Modal(10), DespawnOnExit(AppState::Menu), GlobalZIndex(10), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55))))
         .with_children(|p| {
             p.spawn(panel(900.0)).with_children(|p| {
-                tape(p);
                 p.spawn(title("Как играть", 48.0));
-                p.spawn(text_center("Одна ночь во дворе — цепочка коротких испытаний.\nУ кого к утру больше всех пивных крышечек, тот и главный на районе.", SMALL, INK));
+                p.spawn(text_center("Одна ночь во дворе — цепочка коротких испытаний.\nУ кого к утру больше всех пивных крышечек, тот и главный на районе.", SMALL, CHALK));
                 p.spawn(rule());
                 for (head, body) in HELP_STEPS {
                     p.spawn(Node { align_items: AlignItems::FlexStart, ..hbox(12.0) }).with_children(|p| {
-                        p.spawn((text(*head, SMALL, STAMP), Node { width: Val::Px(140.0), flex_shrink: 0.0, ..default() }));
-                        p.spawn(text(*body, SMALL, INK));
+                        p.spawn((text(*head, SMALL, T_GOLD), Node { width: Val::Px(140.0), flex_shrink: 0.0, ..default() }));
+                        p.spawn(text(*body, SMALL, CHALK));
                     });
                 }
                 p.spawn(rule());
@@ -907,7 +906,7 @@ fn spawn_help(commands: &mut Commands, s: &Settings) {
                         (s.name(Bind::Pause), "пауза"),
                     ],
                 );
-                p.spawn(text_center("Геймпад: стик — бегать, A — действие, X или правый курок — второе, Start — пауза.\nКлавиши меняются в настройках. В меню работает и мышь.", SMALL, INK_SOFT));
+                p.spawn(text_center("Геймпад: стик — бегать, A — действие, X или правый курок — второе, Start — пауза.\nКлавиши меняются в настройках. В меню работает и мышь.", SMALL, PANEL_DIM));
                 primary_button(p, "Понятно", ());
             });
         });
@@ -1638,7 +1637,6 @@ fn enter_intro(
     let first = mstate.sub == 0;
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {
         p.spawn(panel(if first { 640.0 } else { 520.0 })).with_children(|p| {
-            tape(p);
             p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
                 trial_stamps(p, &mstate, true);
                 p.spawn(ico(mode_icon(info.mode), 22.0, mode_color(info.mode)));
@@ -1646,9 +1644,9 @@ fn enter_intro(
             p.spawn(title(info.title, 48.0));
             if first {
                 // правило — одна фраза; клавиши — клавишами; беда — значком
-                p.spawn(text_center(info.rules, 16.0, INK));
+                p.spawn(text_center(info.rules, 16.0, CHALK));
                 controls_list(p, &info, &settings);
-                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| ico_text(p, Icon::Skull, info.fail, SMALL, STAMP));
+                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| ico_text(p, Icon::Skull, info.fail, SMALL, T_RED));
                 p.spawn(gap(4.0));
                 primary_button(p, "Готов!", IntroButton);
                 timer_bar(p, 240.0);
@@ -1664,7 +1662,7 @@ fn enter_intro(
                         let got = last.get(i).map(|&pl| n as i32 - 1 - pl as i32).unwrap_or(0).max(0);
                         let pl = &roster.players[i];
                         p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.0), ..default() }).with_children(|p| {
-                            p.spawn(text(format!("+{got}"), SMALL, if got > 0 { INK_GREEN } else { INK_SOFT }));
+                            p.spawn(text(format!("+{got}"), SMALL, if got > 0 { T_MINT } else { PANEL_DIM }));
                             p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
                         });
                     }
@@ -2014,27 +2012,26 @@ fn pause_update(
             let info = mstate.current().info();
             commands.spawn((root_center(), PauseRoot, Modal(20), GlobalZIndex(20), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
                 p.spawn(panel(720.0)).with_children(|p| {
-                    tape(p);
                     p.spawn(title(if online { "Меню" } else { "Пауза" }, 48.0));
                     if lobby {
-                        p.spawn(text_center("Подвал", 32.0, INK));
-                        p.spawn(text_center("Ночь начнётся, когда все встанут у двери во двор.", SMALL, INK_SOFT));
+                        p.spawn(text_center("Подвал", 32.0, CHALK));
+                        p.spawn(text_center("Ночь начнётся, когда все встанут у двери во двор.", SMALL, PANEL_DIM));
                     } else if vote {
-                        p.spawn(text_center("Голосование", 32.0, INK));
-                        p.spawn(text_center("Выбираем, во что играть в следующем испытании.", SMALL, INK_SOFT));
+                        p.spawn(text_center("Голосование", 32.0, CHALK));
+                        p.spawn(text_center("Выбираем, во что играть в следующем испытании.", SMALL, PANEL_DIM));
                     } else {
-                        p.spawn(text_center(info.title, 32.0, INK));
-                        p.spawn(text_center(info.rules, SMALL, INK_SOFT));
+                        p.spawn(text_center(info.title, 32.0, CHALK));
+                        p.spawn(text_center(info.rules, SMALL, PANEL_DIM));
                         controls_list(p, &info, &settings);
                     }
                     if online {
-                        p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой чушпан стоит.", SMALL, STAMP));
+                        p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой чушпан стоит.", SMALL, T_RED));
                     }
                     p.spawn(rule());
-                    row_button(p, 0, "Продолжить", 32.0, INK);
+                    row_button(p, 0, "Продолжить", 32.0);
                     // 16 — родной размер Unifont: мельче выход из подвала просто не замечали
-                    row_button(p, 1, "Настройки", 16.0, Color::NONE);
-                    row_button(p, 2, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0, Color::NONE);
+                    row_button(p, 1, "Настройки", 16.0);
+                    row_button(p, 2, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0);
                 });
             });
         }
@@ -2117,35 +2114,34 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
         ))
         .with_children(|p| {
             p.spawn(panel(760.0)).with_children(|p| {
-                tape(p);
                 p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(12.0) }).with_children(|p| {
                     p.spawn(title(format!("Итоги · {}", info.title), 32.0));
                     if mstate.is_final() {
-                        stamp(p, "×2", STAMP);
+                        stamp(p, "×2", T_RED);
                     }
                 });
                 if let Some(note) = &sum.note {
-                    p.spawn(text_center(note.clone(), SMALL, INK_BLUE));
+                    p.spawn(text_center(note.clone(), SMALL, PANEL_BLUE));
                 }
                 if series {
-                    p.spawn(text_center("места по раундам · очки серии · крышечки", SMALL, INK_SOFT));
+                    p.spawn(text_center("места по раундам · очки серии · крышечки", SMALL, PANEL_DIM));
                 }
                 for &i in &order {
                     let pl = &roster.players[i];
                     let loser = sum.losers.contains(&i);
-                    let tags: &[(&str, Color)] = if loser { &[("беда", STAMP)] } else { &[] };
+                    let tags: &[(&str, Color)] = if loser { &[("беда", T_RED)] } else { &[] };
                     let (g, b, caps) = (sum.gained[i], sum.bonus.get(i).copied().unwrap_or(0), pl.caps);
                     let by_round: Vec<String> = mstate.sub_places.iter().map(|pl| (pl[i] + 1).to_string()).collect();
                     let pts = mstate.points.get(i).copied().unwrap_or(0);
                     player_row(p, &art, roster.len(), pl, sum.places[i] as usize, tags, |p| {
                         if b > 0 {
-                            p.spawn(text(format!("+{b} за предательство"), SMALL, INK_BLUE));
+                            p.spawn(text(format!("+{b} за предательство"), SMALL, PANEL_BLUE));
                         }
                         if series {
-                            p.spawn(text(by_round.join(" · "), SMALL, INK_SOFT));
-                            p.spawn((text(pts.to_string(), SMALL, INK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
+                            p.spawn(text(by_round.join(" · "), SMALL, PANEL_DIM));
+                            p.spawn((text(pts.to_string(), SMALL, CHALK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
                         }
-                        p.spawn((text(format!("+{g}"), SMALL, if g > 0 { INK_GREEN } else { INK_SOFT }), TextLayout::justify(Justify::Right), Node { width: Val::Px(40.0), ..default() }));
+                        p.spawn((text(format!("+{g}"), SMALL, if g > 0 { T_MINT } else { PANEL_DIM }), TextLayout::justify(Justify::Right), Node { width: Val::Px(40.0), ..default() }));
                         caps_label(p, caps);
                         if waited.contains(&i) {
                             p.spawn(check_icon(i));
@@ -2154,9 +2150,9 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                 }
                 p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
                     if sum.losers.is_empty() {
-                        p.spawn(text_center(loser_line, SMALL, INK_SOFT));
+                        p.spawn(text_center(loser_line, SMALL, PANEL_DIM));
                     } else {
-                        ico_text(p, Icon::Skull, loser_line, SMALL, STAMP);
+                        ico_text(p, Icon::Skull, loser_line, SMALL, T_RED);
                     }
                 });
                 primary_button(p, if mstate.is_final() { "К пьедесталу" } else { "Дальше" }, ());
@@ -2326,8 +2322,8 @@ fn enter_shop(
                         let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: k };
                         p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(84.0), height: Val::Px(84.0), ..default() }));
                         p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|p| {
-                            p.spawn((Text::new(it.name().to_uppercase()), display(23.0), TextColor(PAPER), RowText(k, false), ShopName(k), OnDark));
-                            p.spawn((text(it.desc(), 14.0, HUD_DIM), RowText(k, true), OnDark));
+                            p.spawn((Text::new(it.name().to_uppercase()), display(23.0), TextColor(PAPER), RowText(k, PAPER), ShopName(k)));
+                            p.spawn((text(it.desc(), 14.0, HUD_DIM), RowText(k, HUD_DIM)));
                         });
                         p.spawn(grow());
                         let tag = Node { padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(4.0) };
@@ -2533,7 +2529,7 @@ fn shop_update(
     let free_now = ui.free[h] && !ui.used[h];
     for (sn, mut rt) in &mut names {
         let it = ShopItem::ALL[sn.0];
-        rt.1 = ui.used[h] || caps < ui.price(h, it);
+        rt.1 = if ui.used[h] || caps < ui.price(h, it) { HUD_DIM } else { PAPER };
     }
     // Цена может стать недоступной и при открытом ларьке, если у игрока стащили крышки.
     for (pr, mut tag, mut bg, mut border) in &mut tags {
