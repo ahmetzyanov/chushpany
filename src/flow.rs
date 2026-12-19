@@ -2288,13 +2288,8 @@ fn enter_shop(
                 p.spawn(gap(16.0));
                 for (k, it) in ui.shelf.iter().enumerate() {
                     p.spawn((Node { height: Val::Px(92.0), ..hbox(12.0) }, Row(k), Hot(k, Act::Ok))).with_children(|p| {
-                        let (image, layout) = if (*it as usize) < 4 {
-                            (art.goods.clone(), art.goods_grid.clone())
-                        } else {
-                            (art.badges.clone(), art.badges_grid.clone())
-                        };
-                        let atlas = TextureAtlas { layout, index: *it as usize };
-                        p.spawn((ImageNode::from_atlas_image(image, atlas), Node { width: Val::Px(84.0), height: Val::Px(84.0), ..default() }));
+                        let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: *it as usize };
+                        p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(84.0), height: Val::Px(84.0), ..default() }));
                         p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|p| {
                             p.spawn((Text::new(it.name().to_uppercase()), display(if it.name().chars().count() > 12 { 17.0 } else { 23.0 }), TextColor(PAPER), RowText(k, PAPER), ShopName(k)));
                             p.spawn((text(it.desc(), 14.0, HUD_DIM), RowText(k, HUD_DIM)));

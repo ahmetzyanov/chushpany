@@ -180,7 +180,7 @@ kbd{display:inline-grid;place-items:center;min-width:1.85em;height:1.86em;paddin
 .pawn .actor{position:relative;scale:var(--face) 1;filter:drop-shadow(0 2px 1px #050c0e);animation:idle 2.1s var(--delay) ease-in-out infinite}
 .pawn:before,.markers>div:after{content:"";position:absolute;inset:86% 7% -5%;background:#061213b3;box-shadow:0 0 0 .28cqw var(--player),0 0 0 .45cqw var(--ink);border-radius:50%}
 .mark,.markers b{background:var(--player);color:var(--ink);font:400 1.18cqw/1 var(--display);min-width:1.45em;padding:.15em .32em;text-align:center;position:absolute;left:50%;bottom:103%;translate:-50% 0;box-shadow:0 0 0 .17cqw var(--ink)}
-.badge{display:inline-block;width:1.55em;aspect-ratio:1;background:url(art/badges.svg) var(--item) center/400% no-repeat}
+.badge{display:inline-block;width:1.55em;aspect-ratio:1;background:url(art/badges.svg) var(--item) top/400% no-repeat}
 .mark .badge{position:absolute;width:2.15em;bottom:0;right:110%;filter:drop-shadow(1px 1px var(--ink))}
 .mark{z-index:1}
 .pawn:has(.actor .sprite) .mark{bottom:122%}

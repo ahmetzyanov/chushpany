@@ -60,10 +60,10 @@ pub struct Art {
     /// Портреты 3×2 (два листа по шесть, порядок `CHARACTERS`).
     pub portraits: [Handle<Image>; 2],
     pub portrait_grid: Handle<TextureAtlasLayout>,
-    /// Товары ларька 2×2 в порядке `ShopItem`.
+    /// Товары ларька 4×5 в порядке `ShopItem`.
     pub goods: Handle<Image>,
     pub goods_grid: Handle<TextureAtlasLayout>,
-    /// Метки товаров у цели и иконки новых товаров, 4×5.
+    /// Метки товаров у цели, 4×5.
     pub badges: Handle<Image>,
     pub badges_grid: Handle<TextureAtlasLayout>,
     /// Пиктограммы `ui::Icon`, белые — красятся цветом узла.
@@ -98,7 +98,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let portraits = [ld.load("portraits0.webp", true), ld.load("portraits1.webp", true)];
     let portrait_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(384), 3, 2, None, None));
     let goods = ld.load("goods.webp", true);
-    let goods_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(360), 2, 2, None, None));
+    let goods_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(360), 4, 5, None, None));
     let badges = ld.load("badges.png", true);
     let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
     let icons = ld.load("icons.png", true);

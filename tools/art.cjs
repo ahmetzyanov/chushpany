@@ -25,7 +25,14 @@ async function svg(svgText, to, w, h) {
   for (const f of fs.readdirSync(src('art/props'))) await resize(src('art/props', f), out('props', f), 960, 720);
   await resize(src('art/cast.webp'), out('portraits0.webp'), 1152, 768);
   await resize(src('art/more.webp'), out('portraits1.webp'), 1152, 768);
-  await resize(src('art/goods.webp'), out('goods.webp'), 720, 720);
+  // Первая строка — исходные четыре товара, дальше — 4×4 в порядке ShopItem.
+  const goods = await sharp(src('art/goods.webp')).resize(720, 720).png().toBuffer();
+  const tiles = await Promise.all([0, 1, 2, 3].map(async i => ({
+    input: await sharp(goods).extract({ left: i % 2 * 360, top: Math.floor(i / 2) * 360, width: 360, height: 360 }).png().toBuffer(),
+    left: i * 360, top: 0,
+  })));
+  await sharp(src('art/goods-extra.webp')).extend({ top: 360, background: '#00000000' })
+    .composite(tiles).webp(webp).toFile(out('goods.webp'));
 
   // афиши: 17 отдельных и три первые из общего листа (границы ≈ 0, 591, 1183, 1774, запас 2 px внутрь)
   for (const f of fs.readdirSync(src('art/posters'))) await resize(src('art/posters', f), out('posters', f), 576, 864);
@@ -52,7 +59,7 @@ async function svg(svgText, to, w, h) {
 
   // знак игры
   await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.png'), 1164, 333);
-  // метки ларька: 4 по 32 → 4 по 96
+  // метки ларька: 20 по 32 → 20 по 96
   await svg(fs.readFileSync(src('art/badges.svg'), 'utf8'), out('badges.png'), 384, 480);
 
   // мазок кисти под активной строкой: маска из style.css

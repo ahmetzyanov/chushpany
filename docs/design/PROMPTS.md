@@ -219,3 +219,14 @@ Specific props for the courtyard contests. Row one: yellow woven rectangular dog
 ### [signals](art/props/signals.webp)
 
 These are tiny punchy high-contrast graphic telltales of action and damage. Row one: crushed green dumpster rubble with lid askew | pile of rusty broken wooden slats with two bent iron legs | heap of broken concrete block fragments | a collapsed rusted corrugated metal garage door, flat heap. Row two: round expressive cream cartoon eyeball with black pupil | closed sleepy cartoon eyelid | cream angular speech balloon with an angry black scribble inside | bold red exclamation mark surrounded by three little cream action rays. Row three: bright cream right-facing painted broad arrow with dark outline | white-winged yellow whistle with two action marks | small bronze desk bell ringing with motion marks | yellow warning triangle with bold black exclamation mark.
+
+## [Новые товары ларька](art/goods-extra.webp)
+
+Встроенный ImageGen. Образец — [четыре исходных товара](art/goods.webp). После генерации каждый рисунок отцентрирован в ячейке 360 × 360 с полями от 28 px.
+
+Create a single square transparent 4 by 4 sprite atlas of 16 new shop goods for the SAME game. Attached sheet is STYLE REFERENCE ONLY. Match exactly its witty hand-inked distressed vintage Soviet courtyard comic screenprint style, bold near-black contour, angular graphic shadows, warm ivory edge glints, rust, worn surfaces, coarse halftone stippling within shapes, saturated mustard, vermilion, faded teal, blue steel. No sticker borders. Strong readable silhouettes at 84px. Each object is individually isolated and centered in its own equal square cell with clear transparent gaps, occupies 75-82% of cell. No frames, text, lettering, digits, backgrounds or shadows outside objects. Strictly 4 equal columns and 4 equal rows. Left to right:
+ROW ONE: chipped red clay brick with three holes in perspective; stubby red firecracker with yellow band and sparking fuse; one worn pink granny house slipper with a flower; a cream shoelace tied into a big bow knot with two dangling aglets.
+ROW TWO: brass pocket-watch hypnotist pendant with bold black and cream spiral face; worn teal gopnik baseball cap with two ivory speed stripes; old gold hand mirror with pale blue reflective glass; newspaper cone brimming with striped black sunflower seeds.
+ROW THREE: curled brown leather dad belt with big brass buckle; torn yellow lottery ticket with one red star; battered gold trophy cup with handles; red and cream handheld megaphone.
+ROW FOUR: Soviet red police beacon with steel blue base and short signal rays; red horseshoe magnet with silver tips tied to a tan rope; tilted ivory die with black pips and motion lines; crooked gold crown with red gems.
+Exactly these 16 standalone drawings, one per cell, all in matching print texture and perspective, no duplicates, no missing cells. Transparent background.
