@@ -28,6 +28,9 @@ pub mod shashlyk;
 pub mod shelkovitsa;
 pub mod skakalka;
 pub mod stometrovka;
+pub mod paintball;
+pub mod raid;
+pub mod zhiguli;
 pub mod stub;
 pub mod taburetki;
 pub mod tarzanka;
@@ -56,6 +59,9 @@ pub enum Game {
     Melki,
     Kroty,
     Stometrovka,
+    Paintball,
+    Raid,
+    Zhiguli,
     Duel,
 }
 
@@ -96,7 +102,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 20] = [
+    pub const ALL: [Game; 23] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -116,6 +122,9 @@ impl Game {
         Game::Melki,
         Game::Kroty,
         Game::Stometrovka,
+        Game::Paintball,
+        Game::Raid,
+        Game::Zhiguli,
         Game::Duel,
     ];
 
@@ -298,6 +307,33 @@ impl Game {
                 fail: "бежит за хлебом для всех",
                 limit: 35.0,
             },
+            Game::Paintball => GameInfo {
+                key: "paintball",
+                title: "Пейнтбол",
+                mode: Mode::Ffa,
+                rules: "Останься последним внутри сужающейся арены",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "огонь по ближайшему")],
+                fail: "отмывает краску с гаражей",
+                limit: 35.0,
+            },
+            Game::Raid => GameInfo {
+                key: "raid",
+                title: "По крышам",
+                mode: Mode::Ffa,
+                rules: "Перепрыгни провалы и первым доберись живым до флага",
+                controls: &[(Ctl::Left, "влево"), (Ctl::Right, "вправо"), (Ctl::Up, "прыжок"), (Ctl::Action, "прыжок"), (Ctl::Alt, "стрелять")],
+                fail: "остаётся чинить крыши",
+                limit: 35.0,
+            },
+            Game::Zhiguli => GameInfo {
+                key: "zhiguli",
+                title: "Жигули",
+                mode: Mode::Ffa,
+                rules: "Пройди три круга первым, объезжая конусы",
+                controls: &[(Ctl::Up, "газ"), (Ctl::Left, "влево"), (Ctl::Down, "тормоз / назад"), (Ctl::Right, "вправо")],
+                fail: "толкает Жигули до гаража",
+                limit: 35.0,
+            },
             Game::Duel => GameInfo {
                 key: "duel",
                 title: "Дуэль",
@@ -345,6 +381,9 @@ impl Plugin for MiniGamesPlugin {
         melki::plugin(app);
         kroty::plugin(app);
         stometrovka::plugin(app);
+        paintball::plugin(app);
+        raid::plugin(app);
+        zhiguli::plugin(app);
         duel::plugin(app);
     }
 }
@@ -381,5 +420,8 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     melki::sim_types(r);
     kroty::sim_types(r);
     stometrovka::sim_types(r);
+    paintball::sim_types(r);
+    raid::sim_types(r);
+    zhiguli::sim_types(r);
     duel::sim_types(r);
 }

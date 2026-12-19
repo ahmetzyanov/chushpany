@@ -71,6 +71,8 @@ pub struct Art {
     pub icons_grid: Handle<TextureAtlasLayout>,
     /// Афиши по `GameInfo.key` и «victory».
     pub posters: HashMap<&'static str, Handle<Image>>,
+    pub garages: Handle<Image>,
+    pub sedan: Handle<Image>,
     pub rope: Handle<Image>,
     pub hill: Handle<Image>,
     pub goal: Handle<Image>,
@@ -129,6 +131,8 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         icons,
         icons_grid,
         posters,
+        garages: ld.load("garages.webp", true),
+        sedan: ld.load("sedan.webp", true),
         rope: ld.load("rope.png", true),
         hill: ld.load("hill.png", true),
         goal: ld.load("goal.png", true),

@@ -296,10 +296,10 @@ fn sausage(art: &Art, size: f32) -> Sprite {
 fn layout(teams: usize) -> (Vec2, Vec2, Vec<Vec2>, Vec<Vec2>) {
     let v = Vec2::new;
     match teams {
-        0..=2 => (v(0.0, -4.0), v(-58.0, 36.0), vec![v(-134.0, -16.0), v(134.0, -16.0)], vec![v(-66.0, -54.0), v(66.0, -54.0)]),
+        0..=2 => (v(0.0, -4.0), v(-58.0, 20.0), vec![v(-134.0, -16.0), v(134.0, -16.0)], vec![v(-66.0, -54.0), v(66.0, -54.0)]),
         // миски на равном расстоянии от мангала
-        3 => (v(0.0, 22.0), v(-66.0, 36.0), vec![v(-100.0, -6.0), v(100.0, -6.0), v(0.0, -78.0)], vec![v(-70.0, -54.0), v(70.0, -54.0)]),
-        _ => (v(0.0, -12.0), v(-58.0, 36.0), vec![v(-134.0, 30.0), v(134.0, 30.0), v(-134.0, -70.0), v(134.0, -70.0)], vec![v(-70.0, -36.0), v(70.0, 14.0)]),
+        3 => (v(0.0, 22.0), v(-66.0, 20.0), vec![v(-100.0, -6.0), v(100.0, -6.0), v(0.0, -78.0)], vec![v(-70.0, -54.0), v(70.0, -54.0)]),
+        _ => (v(0.0, -12.0), v(-58.0, 20.0), vec![v(-134.0, 30.0), v(134.0, 30.0), v(-134.0, -70.0), v(134.0, -70.0)], vec![v(-70.0, -36.0), v(70.0, 14.0)]),
     }
 }
 
@@ -389,7 +389,9 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
     let digits = digit_images(&mut images);
 
     commands.spawn((art.prop(Sheet::Street, 8, 44.0), BASE, Transform::from_translation(mangal.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
-    // будка и кусты
+    // Линия земли у забора на фоне — y ≈ 25. Ножки будки чуть выше точки опоры.
+    let shadow = Sprite { image: art.soft_shadow.clone(), color: Color::BLACK.with_alpha(0.7), custom_size: Some(Vec2::new(39.0, 7.0)), ..default() };
+    commands.spawn((shadow, Transform::from_xyz(kennel.x, kennel.y + 1.0, 1.0), scope.clone()));
     commands.spawn((art.prop(Sheet::Street, 9, 42.0), BASE, Transform::from_translation(kennel.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
     for b in &bushes {
         commands.spawn((art.prop(Sheet::Street, 10, 38.0), BASE, Transform::from_translation(b.extend(10.0)), YSort { base: 10.0 }, scope.clone()));

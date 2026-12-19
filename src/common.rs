@@ -702,7 +702,8 @@ fn you_arrow(
     roster: Res<Roster>,
     time: Res<Time>,
     state: Res<State<crate::flow::AppState>>,
-    critters: Query<(&Critter, &Transform, Has<YouMarker>), Without<YouArrow>>,
+    critters: Query<(&Critter, &Transform, Has<YouMarker>, Option<&ChildOf>), Without<YouArrow>>,
+    parents: Query<&Transform, Without<YouArrow>>,
     mut arrows: Query<(&mut Transform, &mut Visibility), With<YouArrow>>,
 ) {
     let Ok((mut atf, mut avis)) = arrows.single_mut() else { return };
@@ -711,12 +712,13 @@ fn you_arrow(
     let human = if lobby { None } else { roster.me() };
     let mut found = false;
     {
-        for (c, tf, marked) in &critters {
+        for (c, tf, marked, parent) in &critters {
             let mine = if lobby { marked } else { Some(c.player) == human };
             if mine && c.anim != Anim::Hidden {
                 // над тем местом, где чушпан нарисован в этом кадре (сглаженным или предсказанным)
                 let bob = (time.elapsed_secs() * 4.0).sin() * 1.5;
-                atf.translation = Vec3::new(tf.translation.x, tf.translation.y + CELL + 3.0 + bob, 60.0);
+                let pos = parent.and_then(|p| parents.get(p.parent()).ok()).map_or(tf.translation, |t| t.transform_point(tf.translation));
+                atf.translation = Vec3::new(pos.x, pos.y + CELL + 3.0 + bob, 60.0);
                 found = true;
             }
         }

@@ -231,24 +231,11 @@ fn read_input(
     mut local: ResMut<LocalInput>,
     mut menu: ResMut<MenuInput>,
     mut prev_stick: Local<Vec2>,
+    game: Res<State<Game>>,
     state: Res<State<AppState>>,
 ) {
-    let k = |b: Bind| settings.pressed(&keys, b);
     let kj = |b: Bind| settings.just(&keys, b);
-    let mut mv = Vec2::ZERO;
-    if k(Bind::Left) {
-        mv.x -= 1.0;
-    }
-    if k(Bind::Right) {
-        mv.x += 1.0;
-    }
-    if k(Bind::Up) {
-        mv.y += 1.0;
-    }
-    if k(Bind::Down) {
-        mv.y -= 1.0;
-    }
-    let mut it = Intent { mv: mv.clamp_length_max(1.0), action: kj(Bind::Action), action_held: k(Bind::Action), alt: kj(Bind::Alt), alt_held: k(Bind::Alt) };
+    let mut it = keyboard_intent(*game.get(), &settings, &keys);
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
@@ -320,6 +307,32 @@ fn read_input(
     local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
     if it.mv != Vec2::ZERO {
         local.moved = it.mv;
+    }
+}
+
+// На крышах вертикаль не участвует в движении: при W+D скорость бега сохраняется.
+fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>) -> Intent {
+    let k = |b: Bind| settings.pressed(keys, b);
+    let kj = |b: Bind| settings.just(keys, b);
+    let mut mv = Vec2::ZERO;
+    if k(Bind::Left) {
+        mv.x -= 1.0;
+    }
+    if k(Bind::Right) {
+        mv.x += 1.0;
+    }
+    if game != Game::Raid && k(Bind::Up) {
+        mv.y += 1.0;
+    }
+    if game != Game::Raid && k(Bind::Down) {
+        mv.y -= 1.0;
+    }
+    Intent {
+        mv: mv.clamp_length_max(1.0),
+        action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
+        action_held: k(Bind::Action),
+        alt: kj(Bind::Alt),
+        alt_held: k(Bind::Alt),
     }
 }
 
@@ -501,7 +514,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
-        "none" => "roof",
+        "none" | "raid" => "roof",
         k => k,
     }
 }
@@ -2769,6 +2782,25 @@ fn podium_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raid_jump_keys_preserve_running_speed() {
+        let settings = Settings::default();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyD);
+        keys.press(KeyCode::KeyW);
+        let jump = keyboard_intent(Game::Raid, &settings, &keys);
+        assert!(jump.action);
+        assert_eq!(jump.mv, Vec2::X);
+        let drive = keyboard_intent(Game::Zhiguli, &settings, &keys);
+        assert!(!drive.action && drive.mv.y > 0.);
+        keys.clear();
+        assert!(keys.pressed(KeyCode::KeyW));
+        assert!(!keyboard_intent(Game::Raid, &settings, &keys).action);
+        keys.release(KeyCode::KeyW);
+        keys.press(KeyCode::Space);
+        assert!(keyboard_intent(Game::Raid, &settings, &keys).action);
+    }
 
     #[test]
     fn shop_effects_and_icons_only_last_one_round() {

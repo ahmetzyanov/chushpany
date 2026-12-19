@@ -49,6 +49,8 @@ impl Bind {
 /// Кнопка в подсказках мини-игр: имя берётся из текущих клавиш.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ctl {
+    Up,
+    Down,
     Left,
     Right,
     Move,
@@ -137,6 +139,8 @@ impl Settings {
     /// Подпись кнопки для подсказок: «WASD», «Пробел», «Shift».
     pub fn ctl(&self, c: Ctl) -> String {
         match c {
+            Ctl::Up => self.name(Bind::Up),
+            Ctl::Down => self.name(Bind::Down),
             Ctl::Left => self.name(Bind::Left),
             Ctl::Right => self.name(Bind::Right),
             Ctl::Action => self.name(Bind::Action),
