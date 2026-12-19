@@ -97,50 +97,8 @@ impl Default for LobbySettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShopItem {
-    Banana,
-    Bucket,
-    Energy,
-    Steal,
-}
-
-/// Сколько крышечек забирает «Стырить».
-const STEAL: i32 = 3;
-
-impl ShopItem {
-    pub const ALL: [ShopItem; 4] = [ShopItem::Banana, ShopItem::Bucket, ShopItem::Energy, ShopItem::Steal];
-    /// Слово под иконкой в ларьке.
-    pub fn name(self) -> &'static str {
-        match self {
-            ShopItem::Banana => "Кожура",
-            ShopItem::Bucket => "Ведро",
-            ShopItem::Energy => "Бодрячок",
-            ShopItem::Steal => "Стырить",
-        }
-    }
-    pub fn desc(self) -> &'static str {
-        match self {
-            ShopItem::Banana => "Соперник поскользнётся",
-            ShopItem::Bucket => "Инверсия на 3 секунды",
-            ShopItem::Energy => "Тебе +25% к скорости",
-            ShopItem::Steal => "Забрать до 3 крышек",
-        }
-    }
-    /// Цена: подлянка должна стоить меньше, чем отнимает у соперника, иначе её никто не берёт.
-    /// «Стырить» по цене равно добыче: себе в ноль, сопернику минус три. Поэтому одна покупка за визит.
-    pub fn price(self) -> i32 {
-        match self {
-            ShopItem::Banana => 2,
-            ShopItem::Bucket => 2,
-            ShopItem::Energy => 2,
-            ShopItem::Steal => 3,
-        }
-    }
-    pub fn targeted(self) -> bool {
-        !matches!(self, ShopItem::Energy)
-    }
-}
+mod shop;
+pub use shop::ShopItem;
 
 /// Итог одного испытания (серии раундов).
 #[derive(Clone, Debug, Default)]
@@ -167,6 +125,9 @@ pub struct MatchState {
     pub points: Vec<i32>,
     /// Места по раундам текущей серии.
     pub sub_places: Vec<Vec<u32>>,
+    /// Ставки сохраняются до подведения итогов всей серии.
+    bets: Vec<usize>,
+    previous_shelf: Vec<ShopItem>,
     /// Подлянки на первый раунд испытания: (покупатель, что, цель).
     pub pranks: Vec<(usize, ShopItem, usize)>,
     pub last: Option<RoundSummary>,
@@ -1207,7 +1168,7 @@ fn bot_vote(votes: &[Option<usize>], bots: &[bool], opts: usize, fallback: usize
 
 /// Итог: оставшиеся боты голосуют, больше голосов — победитель, ничья — жребий между лидерами.
 /// Возвращает (победитель, между кем был жребий).
-fn resolve_vote(votes: &mut [Option<usize>], bots: &[bool], opts: usize, fallback: usize, rng: &mut GameRng) -> (usize, Vec<usize>) {
+fn resolve_vote(purchases: &PendingPranks, votes: &mut [Option<usize>], bots: &[bool], opts: usize, fallback: usize, rng: &mut GameRng) -> (usize, Vec<usize>) {
     for i in 0..votes.len() {
         if bots[i] && votes[i].is_none() {
             let v = bot_vote(votes, bots, opts, fallback, rng);
@@ -1215,8 +1176,17 @@ fn resolve_vote(votes: &mut [Option<usize>], bots: &[bool], opts: usize, fallbac
         }
     }
     let mut c = vec![0u32; opts];
-    for &v in votes.iter().flatten() {
-        c[v] += 1;
+    // При нескольких покупках «Блата» решают только проголосовавшие владельцы.
+    let exclusive = purchases.0.iter().any(|&(i, item, _)| item == ShopItem::Blat && votes[i].is_some());
+    for (i, &vote) in votes.iter().enumerate() {
+        let Some(v) = vote else { continue };
+        let item = purchases.0.iter().find(|x| x.0 == i).map(|x| x.1);
+        c[v] += match item {
+            Some(ShopItem::Blat) => 1,
+            _ if exclusive => 0,
+            Some(ShopItem::Influence) => 3,
+            _ => 1,
+        };
     }
     let best = c.iter().copied().max().unwrap_or(0);
     let tied: Vec<usize> = (0..opts).filter(|&k| c[k] == best).collect();
@@ -1421,7 +1391,8 @@ fn vote_update(input: Res<MenuInput>, paused: Res<Paused>, roster: Res<Roster>, 
 #[allow(clippy::too_many_arguments)]
 fn vote_logic(
     (paused, net, cfg, tick, time): (Res<Paused>, Res<Net>, Res<Config>, Res<TickIn>, Res<Time>),
-    roster: Res<Roster>,
+    mut roster: ResMut<Roster>,
+    mut pending: ResMut<PendingPranks>,
     mut ui: ResMut<VoteUi>,
     mut rng: ResMut<GameRng>,
     mut mstate: ResMut<MatchState>,
@@ -1455,12 +1426,13 @@ fn vote_logic(
         }
         let all = roster.ids().filter(|&i| !bots[i]).all(|i| ui.votes[i].is_some());
         if all || ui.t >= ui.limit {
-            let (w, tied) = resolve_vote(&mut ui.votes, &bots, opts, ui.fallback, &mut rng);
+            let (w, tied) = resolve_vote(&pending, &mut ui.votes, &bots, opts, ui.fallback, &mut rng);
             for i in 0..ui.votes.len() {
                 if ui.votes[i].is_some() && !ui.order.contains(&i) {
                     ui.order.push(i);
                 }
             }
+            shop::settle(&mut pending, &mut roster, &mut rng);
             let (spin, win_at) = spin_steps(&tied, w);
             ui.end_at = if cfg.autoplay { 0.3 } else if spin.is_empty() { WIN_T } else { win_at + SPIN_AFTER };
             ui.winner = Some(w);
@@ -1588,33 +1560,14 @@ fn paint_cards(
 fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, rng: &mut GameRng, limit: f32) {
     if mstate.sub == 0 {
         mstate.pranks = std::mem::take(&mut pending.0);
+        mstate.bets = mstate.pranks.iter().filter(|x| x.1 == ShopItem::Bet).map(|x| x.0).collect();
     } else {
         mstate.pranks.clear();
     }
     for e in effects.0.iter_mut() {
         *e = PlayerEffects::default();
     }
-    // подлянки видны иконками над чушпанами (`prank_icons`), строкой не пишем
-    for &(buyer, item, target) in &mstate.pranks {
-        match item {
-            ShopItem::Banana => {
-                if let Some(e) = effects.0.get_mut(target) {
-                    e.banana_at = Some(rng.range(4.0, (limit * 0.6).max(6.0)));
-                }
-            }
-            ShopItem::Bucket => {
-                if let Some(e) = effects.0.get_mut(target) {
-                    e.bucket = 3.0;
-                }
-            }
-            ShopItem::Energy => {
-                if let Some(e) = effects.0.get_mut(buyer) {
-                    e.speed = 1.25;
-                }
-            }
-            ShopItem::Steal => {}
-        }
-    }
+    shop::activate(&mstate.pranks, effects, rng, limit);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1761,6 +1714,7 @@ fn prank_icons(
     art: Res<Art>,
     state: Res<State<AppState>>,
     pending: Res<PendingPranks>,
+    vote: Res<VoteUi>,
     mstate: Res<MatchState>,
     critters: Query<(Entity, &Critter, Has<PrankDone>)>,
     icons: Query<Entity, With<PrankIcon>>,
@@ -1780,7 +1734,15 @@ fn prank_icons(
             continue;
         }
         commands.entity(e).insert(PrankDone);
-        let mine: Vec<ShopItem> = want.iter().filter(|&&(b, it, t)| if it.targeted() { t == c.player } else { b == c.player }).map(|x| x.1).filter(|&it| it != ShopItem::Steal).collect();
+        let mine: Vec<_> = want.iter().filter_map(|&(buyer, item, target)| {
+            let visible = match item {
+                ShopItem::Police if shop && vote.winner.is_none() => buyer != c.player,
+                ShopItem::Police => target == c.player,
+                _ if item.targeted() => target == c.player,
+                _ => buyer == c.player,
+            };
+            visible.then_some(item)
+        }).collect();
         for (k, it) in mine.iter().enumerate() {
             let badge = Sprite {
                 image: art.badges.clone(),
@@ -1961,7 +1923,7 @@ fn round_over(
     for i in 0..n {
         let place = places[i];
         let base = if all_tied { 1 } else if place == worst { 0 } else { (n as i32 - 1 - place as i32).max(1) };
-        gained[i] = base * mult;
+        gained[i] = base * mult + if place == 0 && !all_tied && mstate.bets.contains(&i) { 6 } else { 0 };
         if place == worst && !all_tied {
             losers.push(i);
         }
@@ -2204,10 +2166,12 @@ fn results_update(
 // Выбрал игру — чушпан готов и идёт от прилавка к карточке. Кнопки «Уйти» нет.
 
 /// Строки меню: 0..4 — товары, дальше — карточки игр.
-const SHOP_GAMES: usize = ShopItem::ALL.len();
+const SHOP_GAMES: usize = 4;
 
 #[derive(Resource, Default, Clone)]
 struct ShopUi {
+    shelf: Vec<ShopItem>,
+    lottery: Vec<i32>,
     target: usize,
     /// Уже купил в этот визит (одна покупка за визит).
     used: Vec<bool>,
@@ -2224,7 +2188,7 @@ struct ShopUi {
 
 impl ShopUi {
     fn price(&self, buyer: usize, item: ShopItem) -> i32 {
-        if self.free.get(buyer).copied().unwrap_or(false) { 0 } else { item.price() }
+        if item.targeted() && self.free.get(buyer).copied().unwrap_or(false) { 0 } else { item.price() }
     }
 }
 
@@ -2252,7 +2216,7 @@ fn enter_shop(
     mut pranks: ResMut<PendingPranks>,
     mut rng: ResMut<GameRng>,
     skill: Res<BotSkill>,
-    mstate: Res<MatchState>,
+    mut mstate: ResMut<MatchState>,
     mut ui: ResMut<ShopUi>,
     mut vote: ResMut<VoteUi>,
     mut sel: ResMut<Sel>,
@@ -2265,10 +2229,14 @@ fn enter_shop(
     let free: Vec<bool> = (0..n).map(|i| losers.contains(&i)).collect();
     let lead = standings(&roster);
     let first_target = lead.iter().copied().find(|&t| Some(t) != human).unwrap_or(0);
-    *ui = ShopUi { target: first_target, used: vec![false; n], free, ..default() };
+
     sel.0 = 0;
     // следующая игра: голосованием; с `--game` она уже в расписании — одна карточка
     let options = if mstate.schedule.len() > mstate.round { vec![mstate.current()] } else { vote_options(&mstate.schedule, &mut rng) };
+    let shelf = shop::shelf(&mstate.previous_shelf, options.len() > 1, &mut rng);
+    mstate.previous_shelf.clone_from(&shelf);
+    let lottery = (0..n).map(|_| rng.int(0, 5)).collect();
+    *ui = ShopUi { shelf, lottery, target: first_target, used: vec![false; n], free, ..default() };
     vote_start(&mut vote, options, &roster, if cfg.monkey { 6.0 } else if cfg.autoplay { 0.5 } else { SHOP_T }, &mut rng);
     preload_candidates(&mut ld, &vote.options);
     // Покупатели стоят под афишами, проголосовавшие идут к своей карточке.
@@ -2286,26 +2254,24 @@ fn enter_shop(
         }
         let caps = roster.players[b].caps;
         let free = ui.free[b];
-        if !free && (caps < 2 || !rng.chance(0.35 + 0.4 * skill.get(b))) {
+        if !free && (caps < 1 || !rng.chance(0.35 + 0.4 * skill.get(b))) {
             continue;
         }
-        let affordable: Vec<ShopItem> = ShopItem::ALL.iter().copied().filter(|&it| ui.price(b, it) <= caps).collect();
-        // цель — лидер (кроме себя); иногда случайный, но красть у бедного нет смысла
+        let affordable: Vec<_> = ui.shelf.iter().enumerate()
+            .filter(|&(_, &it)| ui.price(b, it) <= caps && (!free || it.targeted()))
+            .map(|(k, _)| k).collect();
+        let Some(k) = rng.pick(&affordable) else { continue };
         let leader = lead.iter().copied().find(|&t| t != b).unwrap_or(b);
-        let item = if free && roster.players[leader].caps >= STEAL { Some(ShopItem::Steal) } else { rng.pick(&affordable) };
-        let Some(item) = item else { continue };
-        let target = if item != ShopItem::Steal && rng.chance(0.3) { rng.int(0, n as i32) as usize } else { leader };
+        let target = if ui.shelf[k] != ShopItem::Steal && rng.chance(0.3) { rng.int(0, n as i32) as usize } else { leader };
         let target = if target == b { leader } else { target };
-        roster.players[b].caps -= ui.price(b, item);
-        ui.used[b] = true;
-        let line = apply_purchase(&mut roster, &mut pranks, b, item, target);
+        let Some(line) = try_buy(&mut roster, &mut pranks, &mut ui, b, k as u8, target as u8) else { continue };
         if !crate::net::shadow::active() {
             info!("Ларёк: {line}");
         }
     }
     let me = human.map(|h| roster.players[h].caps).unwrap_or(0);
     // Та же система координат, что и у голосующих под афишами, включая поля за 16:9.
-    if human.is_none_or(|h| me < ui.price(h, ShopItem::Banana)) {
+    if human.is_none_or(|h| ui.shelf.iter().all(|&it| me < ui.price(h, it))) {
         sel.0 = SHOP_GAMES;
     }
     commands.spawn((root_center(), scope.clone())).with_children(|p| {
@@ -2320,12 +2286,17 @@ fn enter_shop(
                     p.spawn((big(me.to_string(), 34.0, T_GOLD), ShopCaps));
                 });
                 p.spawn(gap(16.0));
-                for (k, it) in ShopItem::ALL.iter().enumerate() {
+                for (k, it) in ui.shelf.iter().enumerate() {
                     p.spawn((Node { height: Val::Px(92.0), ..hbox(12.0) }, Row(k), Hot(k, Act::Ok))).with_children(|p| {
-                        let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: k };
-                        p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(84.0), height: Val::Px(84.0), ..default() }));
+                        let (image, layout) = if (*it as usize) < 4 {
+                            (art.goods.clone(), art.goods_grid.clone())
+                        } else {
+                            (art.badges.clone(), art.badges_grid.clone())
+                        };
+                        let atlas = TextureAtlas { layout, index: *it as usize };
+                        p.spawn((ImageNode::from_atlas_image(image, atlas), Node { width: Val::Px(84.0), height: Val::Px(84.0), ..default() }));
                         p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|p| {
-                            p.spawn((Text::new(it.name().to_uppercase()), display(23.0), TextColor(PAPER), RowText(k, PAPER), ShopName(k)));
+                            p.spawn((Text::new(it.name().to_uppercase()), display(if it.name().chars().count() > 12 { 17.0 } else { 23.0 }), TextColor(PAPER), RowText(k, PAPER), ShopName(k)));
                             p.spawn((text(it.desc(), 14.0, HUD_DIM), RowText(k, HUD_DIM)));
                         });
                         p.spawn(grow());
@@ -2371,23 +2342,9 @@ fn enter_shop(
     spawn_cards(&mut commands, &art, scope, &vote.options, SHOP_GAMES, SHOP_CARDS);
 }
 
-fn apply_purchase(roster: &mut Roster, pranks: &mut PendingPranks, buyer: usize, item: ShopItem, target: usize) -> String {
-    let bn = roster.players[buyer].name.clone();
-    let tn = roster.players[target].name.clone();
-    if item == ShopItem::Steal {
-        let take = roster.players[target].caps.min(STEAL);
-        roster.players[target].caps -= take;
-        roster.players[buyer].caps += take;
-        format!("{bn} стырил {take} у {tn}")
-    } else {
-        pranks.0.push((buyer, item, target));
-        if item.targeted() { format!("{bn} купил «{}» для {tn}", item.name()) } else { format!("{bn} купил «{}»", item.name()) }
-    }
-}
-
 /// Покупка из такта: проверки те же у всех. None — не продали (купил уже, не хватает, не та цель).
 fn try_buy(roster: &mut Roster, pranks: &mut PendingPranks, ui: &mut ShopUi, b: usize, item: u8, target: u8) -> Option<String> {
-    let item = *ShopItem::ALL.get(item as usize)?;
+    let item = *ui.shelf.get(item as usize)?;
     if ui.used.get(b).copied().unwrap_or(true) {
         return None;
     }
@@ -2401,7 +2358,12 @@ fn try_buy(roster: &mut Roster, pranks: &mut PendingPranks, ui: &mut ShopUi, b: 
     }
     roster.players[b].caps -= price;
     ui.used[b] = true;
-    Some(apply_purchase(roster, pranks, b, item, t))
+    if item == ShopItem::Lottery {
+        roster.players[b].caps += ui.lottery[b];
+    } else {
+        pranks.0.push((b, item, t));
+    }
+    Some(format!("{} купил «{}»", roster.players[b].name, item.name()))
 }
 
 /// Ввод ларька: ↑↓ — товары и ряд игр, ←→ — цель или игра, Enter — купить или проголосовать.
@@ -2428,6 +2390,9 @@ fn shop_update(
     let mut bought_now = false;
     for (s, c) in &tick.cmds {
         let (&Cmd::Buy { item, target }, Some(b)) = (c, roster.index_of(*s)) else { continue };
+        if vote.winner.is_some() || vote.votes.get(b).is_some_and(Option::is_some) {
+            continue;
+        }
         let line = try_buy(&mut roster, &mut pranks, &mut ui, b, item, target);
         if let Some(l) = &line
             && !crate::net::shadow::active()
@@ -2448,7 +2413,7 @@ fn shop_update(
     let Some(h) = human else {
         for (mut text, _, price, _, hint) in &mut texts {
             if let Some(price) = price {
-                text.0 = ShopItem::ALL[price.0].price().to_string();
+                text.0 = ui.shelf[price.0].price().to_string();
             } else if hint.is_some() {
                 text.0 = "ждём следующего испытания".into();
             }
@@ -2484,6 +2449,7 @@ fn shop_update(
             sfx.write(Sfx::Click);
         }
         if let Some(t) = input.pick
+            && ui.shelf.get(sel.0).is_some_and(|it| it.targeted())
             && !ui.used[h]
             && t != h
             && t < n
@@ -2496,7 +2462,7 @@ fn shop_update(
             ui.pick = (ui.pick + d) % opts;
             sel.0 = SHOP_GAMES + ui.pick;
             sfx.write(Sfx::Click);
-        } else if (input.left || input.right) && n > 1 {
+        } else if (input.left || input.right) && n > 1 && ui.shelf.get(sel.0).is_some_and(|it| it.targeted()) {
             let d = if input.right { 1 } else { n - 1 };
             let mut t = (ui.target + d) % n;
             if t == h {
@@ -2514,7 +2480,7 @@ fn shop_update(
                 out.0.push(Cmd::Vote { pick: (sel.0 - SHOP_GAMES) as u8 });
                 sfx.write(Sfx::Go);
             } else if !ui.used[h] {
-                let item = ShopItem::ALL[sel.0];
+                let item = ui.shelf[sel.0];
                 if roster.players[h].caps < ui.price(h, item) {
                     sfx.write(Sfx::Hit);
                 } else if ui.confirm == Some(sel.0) {
@@ -2531,12 +2497,11 @@ fn shop_update(
     let caps = roster.players[h].caps;
     let free_now = ui.free[h] && !ui.used[h];
     for (sn, mut rt) in &mut names {
-        let it = ShopItem::ALL[sn.0];
+        let it = ui.shelf[sn.0];
         rt.1 = if ui.used[h] || caps < ui.price(h, it) { HUD_DIM } else { PAPER };
     }
-    // Цена может стать недоступной и при открытом ларьке, если у игрока стащили крышки.
     for (pr, mut tag, mut bg, mut border) in &mut tags {
-        let short = caps < ui.price(h, ShopItem::ALL[pr.0]);
+        let short = caps < ui.price(h, ui.shelf[pr.0]);
         bg.set_if_neq(BackgroundColor(if short { T_RED } else { PAPER }));
         border.set_if_neq(BorderColor::all(if short { STAMP } else { Color::NONE }));
         let display = if ui.used[h] { Display::None } else { Display::Flex };
@@ -2545,7 +2510,7 @@ fn shop_update(
         }
     }
     let selected = ui.mine.unwrap_or(sel.0);
-    let self_only = selected == ShopItem::Energy as usize;
+    let self_only = ui.shelf.get(selected).is_none_or(|it| !it.targeted());
     for (c, mut bg) in &mut chips {
         bg.0 = if !self_only && c.0 == ui.target { MARKER } else { T_INK };
     }
@@ -2556,16 +2521,18 @@ fn shop_update(
         let s = if caps_t.is_some() {
             caps.to_string()
         } else if let Some(pr) = price {
-            if free_now { "даром".into() } else { ShopItem::ALL[pr.0].price().to_string() }
+            if free_now && ui.shelf[pr.0].targeted() { "даром".into() } else { ui.shelf[pr.0].price().to_string() }
         } else if target.is_some() {
             let pl = &roster.players[ui.target];
-            if self_only { "ДЛЯ СЕБЯ".into() } else { format!("КОМУ   /   {}   ·   {} кр.", pl.name, pl.caps) }
+            if ui.mine.is_some_and(|k| ui.shelf[k] == ShopItem::Lottery) { format!("ВЫИГРЫШ   +{}", ui.lottery[h]) }
+            else if selected >= SHOP_GAMES { String::new() }
+            else if self_only { ui.shelf[selected].name().to_uppercase() } else { format!("КОМУ   /   {}   ·   {} кр.", pl.name, pl.caps) }
         } else if hint.is_some() {
             if vote.sent { "голос принят" }
             else if vote.winner.is_some() { "голосование завершено" }
             else if ui.pending { "покупаем…" }
             else if sel.0 >= SHOP_GAMES { "голосовать" }
-            else if caps < ui.price(h, ShopItem::ALL[sel.0]) { "не хватает крышек" }
+            else if caps < ui.price(h, ui.shelf[sel.0]) { "не хватает крышек" }
             else if ui.confirm.is_some() { "подтвердить   ·   Esc отменить" }
             else { "выбрать товар" }.into()
         } else {
@@ -2839,11 +2806,122 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rotating_shelf_is_shared_and_varied() {
+        use ShopItem::*;
+        let mut a = GameRng(StdRng::seed_from_u64(17));
+        let mut b = a.clone();
+        let mut prev = vec![];
+        let mut seen = [false; 20];
+        let mut rare = 0;
+        for i in 0..5000 {
+            let voting = i % 2 == 0;
+            let items = shop::shelf(&prev, voting, &mut a);
+            assert_eq!(items, shop::shelf(&prev, voting, &mut b));
+            assert_eq!(items.len(), SHOP_GAMES);
+            assert!(items.iter().filter(|x| x.targeted()).count() >= 2);
+            assert!(items.iter().any(|x| matches!(x, Energy | Cap | Mirror | Seeds | Belt)));
+            assert!(items.iter().filter(|x| prev.contains(x)).count() <= 1);
+            for (k, &item) in items.iter().enumerate() {
+                assert!(!items[..k].contains(&item));
+                assert!(voting || !matches!(item, Blat | Influence));
+                seen[item as usize] = true;
+                rare += matches!(item, Police | Magnet | Chaos | Blat) as usize;
+            }
+            prev = items;
+        }
+        assert!(seen.iter().all(|&x| x));
+        assert!((400..600).contains(&rare));
+    }
+
+    #[test]
+    fn police_freezes_only_opponents_and_respects_protection() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        let mut rng = GameRng(StdRng::seed_from_u64(5));
+        for (protection, expected) in [(Energy, [0., 1.]), (Seeds, [0., 0.5]), (Mirror, [1., 0.]), (Belt, [0., 0.]), (Cap, [0., 0.])] {
+            let mut pending = PendingPranks(vec![(0, Police, 0), (1, protection, 1)]);
+            shop::settle(&mut pending, &mut roster, &mut rng);
+            let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+            shop::activate(&pending.0, &mut effects, &mut rng, 30.);
+            assert_eq!([effects.0[0].stun, effects.0[1].stun], expected);
+        }
+    }
+
+    #[test]
+    fn theft_respects_shields_and_available_caps() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        let mut rng = GameRng(StdRng::seed_from_u64(5));
+        roster.players[0].caps = 2;
+        roster.players[1].caps = 1;
+        let mut pending = PendingPranks(vec![(0, Steal, 1), (1, Mirror, 1)]);
+        shop::settle(&mut pending, &mut roster, &mut rng);
+        assert_eq!((roster.players[0].caps, roster.players[1].caps), (0, 3));
+        let mut pending = PendingPranks(vec![(0, Magnet, 0)]);
+        shop::settle(&mut pending, &mut roster, &mut rng);
+        assert_eq!((roster.players[0].caps, roster.players[1].caps), (2, 1));
+    }
+
+    #[test]
+    fn weighted_vote_and_exclusive_choice() {
+        use ShopItem::*;
+        let mut rng = GameRng(StdRng::seed_from_u64(9));
+        let mut votes = [Some(0), Some(1), Some(1)];
+        let mut purchases = PendingPranks(vec![(0, Influence, 0)]);
+        assert_eq!(resolve_vote(&purchases, &mut votes, &[false; 3], 2, 0, &mut rng).0, 0);
+        purchases.0.push((1, Blat, 1));
+        assert_eq!(resolve_vote(&purchases, &mut votes, &[false; 3], 2, 0, &mut rng).0, 1);
+        votes[1] = None;
+        assert_eq!(resolve_vote(&purchases, &mut votes, &[false; 3], 2, 0, &mut rng).0, 0);
+    }
+
+    #[test]
+    fn lottery_uses_shelf_slot_and_is_never_free() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        let mut ui = ShopUi {
+            shelf: vec![Lottery, Brick, Belt, Bucket],
+            lottery: vec![4, 0], used: vec![false; 2], free: vec![true; 2], ..default()
+        };
+        let mut pending = PendingPranks::default();
+        assert!(try_buy(&mut roster, &mut pending, &mut ui, 0, 0, 1).is_none());
+        roster.players[0].caps = 1;
+        assert!(try_buy(&mut roster, &mut pending, &mut ui, 0, 0, 1).is_some());
+        assert_eq!(roster.players[0].caps, 4);
+        assert!(try_buy(&mut roster, &mut pending, &mut ui, 0, 1, 1).is_none());
+        assert!(try_buy(&mut roster, &mut pending, &mut ui, 1, 1, 0).is_some());
+        assert_eq!(pending.0, [(1, Brick, 0)]);
+    }
+
+    #[test]
+    fn bet_survives_repeats_and_pays_once_after_final_multiplier() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = shop_world();
+        let mut state = MatchState { total: 1, repeats: 2, ..default() };
+        let mut pending = PendingPranks(vec![(0, ShopItem::Bet, 0)]);
+        let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+        let mut rng = GameRng(StdRng::seed_from_u64(3));
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.);
+        state.sub = 1;
+        state.points = vec![1, 0];
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.);
+        w.insert_resource(state);
+        w.insert_resource(rng);
+        w.init_resource::<RoundClock>();
+        w.init_resource::<NextState<Game>>();
+        w.init_resource::<NextState<AppState>>();
+        w.init_resource::<Messages<RoundOver>>();
+        w.write_message(RoundOver::from_order(&[0, 1], 2));
+        w.run_system_once(round_over).unwrap();
+        assert_eq!(w.resource::<Roster>().players[0].caps, 8);
+    }
+
     fn shop_world() -> World {
         let player = |i| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: PAPER, slot: Some(i), you: i == 0 };
         let mut w = World::new();
         w.insert_resource(Roster { players: vec![player(0), player(1)] });
-        w.insert_resource(ShopUi { target: 1, used: vec![false; 2], free: vec![true, false], ..default() });
+        w.insert_resource(ShopUi { shelf: vec![ShopItem::Banana, ShopItem::Bucket, ShopItem::Energy, ShopItem::Steal], target: 1, used: vec![false; 2], free: vec![true, false], ..default() });
         w.insert_resource(VoteUi { options: vec![Game::Kucha, Game::Kanat], ..default() });
         w.init_resource::<PendingPranks>();
         w.init_resource::<TickIn>();
@@ -2946,7 +3024,7 @@ mod tests {
         for _ in 0..500 {
             let mut votes = vec![Some(2), None, None, None, None, None, None, None];
             let bots = [false, true, true, true, true, true, true, true];
-            let (w, tied) = resolve_vote(&mut votes, &bots, 3, 0, &mut rng);
+            let (w, tied) = resolve_vote(&PendingPranks::default(), &mut votes, &bots, 3, 0, &mut rng);
             assert!(votes.iter().all(|v| v.is_some()) && w < 3 && tied.contains(&w));
             follow += votes[1..].iter().filter(|v| **v == Some(2)).count();
             total += 7;

@@ -63,7 +63,7 @@ pub struct Art {
     /// Товары ларька 2×2 в порядке `ShopItem`.
     pub goods: Handle<Image>,
     pub goods_grid: Handle<TextureAtlasLayout>,
-    /// Малые метки товаров у цели, 4×1.
+    /// Метки товаров у цели и иконки новых товаров, 4×5.
     pub badges: Handle<Image>,
     pub badges_grid: Handle<TextureAtlasLayout>,
     /// Пиктограммы `ui::Icon`, белые — красятся цветом узла.
@@ -100,7 +100,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let goods = ld.load("goods.webp", true);
     let goods_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(360), 2, 2, None, None));
     let badges = ld.load("badges.png", true);
-    let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 1, None, None));
+    let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
     let icons = ld.load("icons.png", true);
     let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 21, 1, None, None));
     let mut posters = HashMap::new();

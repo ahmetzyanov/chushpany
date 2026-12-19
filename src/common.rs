@@ -133,6 +133,59 @@ pub struct PlayerEffects {
     pub speed: f32,
     /// Банановая кожура сработает в этот момент раунда (секунды от старта).
     pub banana_at: Option<f32>,
+    pub hits: Vec<(f32, f32)>, // момент и длительность оглушения
+    pub slow: f32,
+    pub swap: f32,
+    pub belt: f32,
+    pub seeds: bool,
+    pub laces: bool,
+}
+
+impl PlayerEffects {
+    pub fn duration(&self, secs: f32) -> f32 {
+        if self.seeds { secs * 0.5 } else { secs }
+    }
+
+    pub fn hit(&mut self, secs: f32) {
+        if self.belt <= 0.0 {
+            self.stun = self.stun.max(self.duration(secs));
+        }
+    }
+
+    fn apply(&mut self, it: &mut Intent, elapsed: f32, dt: f32) -> bool {
+        let mut hit = 0.0_f32;
+        if self.banana_at.is_some_and(|at| elapsed >= at) {
+            self.banana_at = None;
+            hit = 2.0;
+        }
+        self.hits.retain(|&(at, secs)| {
+            if elapsed < at { return true; }
+            hit = hit.max(secs);
+            false
+        });
+        if self.laces && self.stun <= 0.0 && it.mv != Vec2::ZERO {
+            self.laces = false;
+            hit = hit.max(1.0);
+        }
+        let slipped = hit > 0.0 && self.belt <= 0.0;
+        if slipped { self.hit(hit); }
+        if self.stun > 0.0 {
+            self.stun = if self.stun <= dt + 1e-6 { 0.0 } else { self.stun - dt };
+            *it = Intent::default();
+        } else {
+            if self.bucket > 0.0 { it.mv = -it.mv; }
+            if self.speed > 0.0 { it.mv *= self.speed; }
+            if self.slow > 0.0 { it.mv *= 0.7; }
+            if self.swap > 0.0 {
+                std::mem::swap(&mut it.action, &mut it.alt);
+                std::mem::swap(&mut it.action_held, &mut it.alt_held);
+            }
+        }
+        for timer in [&mut self.bucket, &mut self.slow, &mut self.swap, &mut self.belt] {
+            *timer = (*timer - dt).max(0.0);
+        }
+        slipped
+    }
 }
 
 #[derive(Resource, Default, Clone)]
@@ -145,7 +198,7 @@ impl Effects {
     /// Оглушить игрока из мини-игры (удар, падение).
     pub fn stun(&mut self, i: usize, secs: f32) {
         if let Some(e) = self.0.get_mut(i) {
-            e.stun = e.stun.max(secs);
+            e.hit(secs);
         }
     }
 }
@@ -738,28 +791,11 @@ fn apply_effects(
     let playing = *state.get() == crate::flow::AppState::MiniGame;
     let dt = if playing { time.delta_secs() } else { 0.0 };
     for (i, e) in effects.0.iter_mut().enumerate() {
-        if let Some(at) = e.banana_at {
-            if playing && clock.elapsed >= at {
-                e.banana_at = None;
-                e.stun = e.stun.max(2.0);
-                sfx.write(Sfx::Slip);
-            }
-        }
         let mut it = intents.get(i);
-        if e.stun > 0.0 {
-            e.stun -= dt;
-            it = Intent::default();
-        } else {
-            if e.bucket > 0.0 {
-                e.bucket -= dt;
-                it.mv = -it.mv;
-            }
-            if e.speed > 0.0 {
-                it.mv *= e.speed;
-            }
-        }
         if !playing {
             it = Intent::default();
+        } else if e.apply(&mut it, clock.elapsed, dt) {
+            sfx.write(Sfx::Slip);
         }
         intents.set(i, it);
     }
@@ -788,4 +824,48 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<RoundClock>();
     r.res::<GameRng>();
     r.res::<FxRng>();
+}
+
+#[cfg(test)]
+mod shop_effect_tests {
+    use super::*;
+
+    #[test]
+    fn freeze_lasts_one_second() {
+        for hz in [30, 60, 120] {
+            let mut e = PlayerEffects::default();
+            e.hit(1.0);
+            for frame in 0..=hz {
+                let mut it = Intent { mv: Vec2::X, action: true, ..default() };
+                e.apply(&mut it, frame as f32 / hz as f32, 1.0 / hz as f32);
+                assert_eq!(it.action, frame == hz, "{hz} Hz, frame {frame}");
+                assert_eq!(it.mv == Vec2::ZERO, frame < hz);
+            }
+        }
+    }
+
+    #[test]
+    fn laces_wait_for_motion_and_belt_blocks_delayed_hit() {
+        let mut e = PlayerEffects { laces: true, hits: vec![(3.0, 1.0)], belt: 5.0, ..default() };
+        let mut idle = Intent::default();
+        assert!(!e.apply(&mut idle, 3.0, 5.0));
+        assert!(e.hits.is_empty() && e.laces);
+        let mut walking = Intent { mv: Vec2::X, ..default() };
+        assert!(e.apply(&mut walking, 5.0, 0.1));
+        assert!(!e.laces && walking.mv == Vec2::ZERO);
+    }
+
+    #[test]
+    fn swap_and_slow_expire_together() {
+        let mut e = PlayerEffects { slow: 2.5, swap: 2.5, ..default() };
+        let input = Intent { mv: Vec2::X, action: true, action_held: true, ..default() };
+        let mut it = input;
+        e.apply(&mut it, 0.0, 2.5);
+        assert!(it.alt && it.alt_held && !it.action && !it.action_held);
+        assert_eq!(it.mv, Vec2::X * 0.7);
+        it = input;
+        e.apply(&mut it, 2.5, 0.1);
+        assert!(it.action && it.action_held && !it.alt && !it.alt_held);
+        assert_eq!(it.mv, Vec2::X);
+    }
 }

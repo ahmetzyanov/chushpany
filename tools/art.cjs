@@ -53,7 +53,7 @@ async function svg(svgText, to, w, h) {
   // знак игры
   await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.png'), 1164, 333);
   // метки ларька: 4 по 32 → 4 по 96
-  await svg(fs.readFileSync(src('art/badges.svg'), 'utf8'), out('badges.png'), 384, 96);
+  await svg(fs.readFileSync(src('art/badges.svg'), 'utf8'), out('badges.png'), 384, 480);
 
   // мазок кисти под активной строкой: маска из style.css
   const css = fs.readFileSync(src('style.css'), 'utf8');
