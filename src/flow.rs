@@ -565,7 +565,8 @@ fn boot(
     } else if let Some(code) = crate::net::ws::invite_code() {
         net.invite = Some(code);
         next.set(AppState::Net);
-    } else if cfg.autoplay {
+    } else if cfg.autoplay || cfg.only_game.is_some() {
+        // ponytail: `--game` для проверок — сразу в игру, без меню
         commands.insert_resource(crate::lobby::solo(&lobby, &settings));
         next.set(AppState::Lobby);
     } else {

@@ -485,7 +485,7 @@ fn enter(mut commands: Commands, art: Res<Art>, net: Res<Net>, cfg: Res<Config>)
         commands.queue(|w: &mut World| crate::net::report_in_lobby(w));
     }
     spawn_scene(&mut commands, &art);
-    if cfg.autoplay {
+    if cfg.autoplay || cfg.only_game.is_some() {
         commands.spawn((StateTimer(0.3), DespawnOnExit(AppState::Lobby)));
     }
 }
@@ -532,7 +532,7 @@ fn step(
     }
     // хозяин: отсчёт у двери прошёл — стартуем (один раз)
     let host = sim.host() == Some(net.slot);
-    let auto = cfg.autoplay && timer.iter().any(|t| t.0 <= 0.0) && sim.players.len() >= cfg.net_players.max(1);
+    let auto = (cfg.autoplay || cfg.only_game.is_some()) && timer.iter().any(|t| t.0 <= 0.0) && sim.players.len() >= cfg.net_players.max(1);
     if !sim.go && !auto {
         *sent = false;
     } else if host && !*sent {
