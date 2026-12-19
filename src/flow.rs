@@ -1101,7 +1101,7 @@ impl Ready {
 }
 
 // ================================================================= голосование за мини-игру
-// Отдельным экраном — только перед первым испытанием; дальше то же самое внизу ларька.
+// Отдельным экраном — только перед первым испытанием; дальше те же афиши справа в ларьке.
 // Выбрал игру — твой чушпан идёт к её карточке. Конец, когда проголосовали все люди или вышло время.
 // Ничья — проигравшие карточки гаснут, рамка бегает по оставшимся и встаёт на победителе.
 
@@ -1119,7 +1119,7 @@ struct CardLayout {
     feet: f32,
 }
 
-const VOTE_CARDS: CardLayout = CardLayout { x: 0.0, top: 150.0, width: 280.0, gap: 30.0, feet: -70.0 };
+const VOTE_CARDS: CardLayout = CardLayout { x: 0.0, top: 116.0, width: 234.0, gap: 28.0, feet: -73.0 };
 const SHOP_CARDS: CardLayout = CardLayout { x: 220.0, top: 116.0, width: 222.0, gap: 22.0, feet: -72.0 };
 /// Скорость чушпана, идущего к карточке (пиксели мира в секунду).
 const VOTER_SPEED: f32 = 110.0;
@@ -1267,21 +1267,19 @@ fn night_bg(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone) {
 
 /// Карточки-афиши игр. `row0` — строка меню первой карточки (мышь выбирает и голосует).
 fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, options: &[Game], row0: usize, lay: CardLayout) {
-    let shop = row0 == SHOP_GAMES;
+    let width = lay.width * options.len() as f32 + lay.gap * options.len().saturating_sub(1) as f32;
     let wrap = Node {
         position_type: PositionType::Absolute,
         top: Val::Percent(50.0),
         left: Val::Percent(50.0),
         margin: UiRect::new(Val::Px(lay.x), Val::ZERO, Val::Px(lay.top - 360.0), Val::ZERO),
         column_gap: Val::Px(lay.gap),
-        width: Val::Px(lay.width * options.len() as f32 + lay.gap * options.len().saturating_sub(1) as f32),
+        width: Val::Px(width),
         ..default()
     };
-    let pad = if shop { 11.0 } else { 7.0 };
-    let poster_h = if shop { (lay.width - pad * 2.0) * 1.5 } else { 295.0 };
-    let crop_h = 576.0 * poster_h / (lay.width - 2.0 * pad);
-    let y0 = (864.0 - crop_h) * 0.48;
-    let crop = (!shop).then_some(Rect::new(0.0, y0, 576.0, y0 + crop_h));
+    // В обоих голосованиях показываем всю афишу 2:3. Под ней оставляем место под подпись.
+    let pad = 11.0;
+    let poster_h = (lay.width - 2.0 * pad) * 1.5;
     commands.spawn((wrap, UiTransform::from_translation(Val2::percent(-50.0, 0.0)), scope)).with_children(|p| {
         for (k, g) in options.iter().enumerate() {
             let info = g.info();
@@ -1290,12 +1288,9 @@ fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, o
             p.spawn((
                 Node {
                     width: Val::Px(lay.width), flex_direction: FlexDirection::Column,
-                    padding: UiRect { top: Val::Px(if shop { 18.0 } else { pad }), ..UiRect::all(Val::Px(pad)) },
-                    height: if shop { Val::Px(402.0) } else { Val::Auto }, ..default()
+                    padding: UiRect { top: Val::Px(18.0), ..UiRect::all(Val::Px(pad)) },
+                    height: Val::Px(poster_h + 102.0), ..default()
                 },
-                BackgroundColor(if shop { Color::NONE } else { PAPER }),
-                BoxShadow::new(if shop { Color::NONE } else { CARD_SHADOW }, Val::Px(6.0), Val::Px(6.0), Val::ZERO, Val::ZERO),
-                Outline::new(Val::Px(4.0), Val::Px(4.0), Color::NONE),
                 UiTransform::from_rotation(card_tilt(k)),
                 ZIndex(0),
                 Card(k),
@@ -1303,22 +1298,20 @@ fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, o
                 OwnLook,
             ))
             .with_children(|p| {
-                if shop {
-                    // Разворачиваем рваный край через одну афишу. Иллюстрация остаётся целой.
-                    for (offset, color) in [(6.0, CARD_SHADOW), (0.0, PAPER)] {
-                        let node = Node { position_type: PositionType::Absolute, left: Val::Px(offset), top: Val::Px(offset), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-                        let paper = ImageNode { flip_x: k % 2 == 1, ..ImageNode::new(art.ticket.clone()).with_mode(NodeImageMode::Stretch).with_color(color) };
-                        let mut entity = p.spawn((node, paper));
-                        if offset == 0.0 {
-                            entity.insert(CardPaper(k));
-                        }
+                // Разворачиваем рваный край через одну афишу. Иллюстрация остаётся целой.
+                for (offset, color) in [(6.0, CARD_SHADOW), (0.0, PAPER)] {
+                    let node = Node { position_type: PositionType::Absolute, left: Val::Px(offset), top: Val::Px(offset), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+                    let paper = ImageNode { flip_x: k % 2 == 1, ..ImageNode::new(art.ticket.clone()).with_mode(NodeImageMode::Stretch).with_color(color) };
+                    let mut entity = p.spawn((node, paper));
+                    if offset == 0.0 {
+                        entity.insert(CardPaper(k));
                     }
                 }
                 let poster = art.posters.get(info.key).cloned().unwrap_or_default();
-                p.spawn((ImageNode { image: poster, rect: crop, ..default() }, Node { width: Val::Percent(100.0), height: Val::Px(poster_h), flex_shrink: 0.0, ..default() }, CardPoster(k)));
+                p.spawn((ImageNode::new(poster), Node { width: Val::Percent(100.0), height: Val::Px(poster_h), flex_shrink: 0.0, ..default() }, CardPoster(k)));
                 // билет: название и режим
-                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: if shop { UiRect::top(Val::Px(10.0)) } else { UiRect::new(Val::Px(8.0), Val::Px(8.0), Val::Px(15.0), Val::Px(10.0)) }, ..default() }).with_children(|p| {
-                    p.spawn((big(info.title, if shop { 18.0 } else if info.title.chars().count() > 14 { 22.0 } else { 26.0 }, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
+                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|p| {
+                    p.spawn((big(info.title, 18.0, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
                     p.spawn(hbox(8.0)).with_children(|p| {
                         p.spawn(ico(mode_icon(info.mode), 16.0, INK));
                         p.spawn((text(mode, 14.0, INK), CardText(k, true)));
@@ -1352,6 +1345,17 @@ pub fn mode_icon(m: Mode) -> Icon {
     }
 }
 
+fn vote_heading(p: &mut ChildSpawnerCommands, mstate: &MatchState, title: &str, size: f32) {
+    p.spawn(hbox(8.0)).with_children(|p| eyebrow(p, mstate));
+    p.spawn(hbox(10.0)).with_children(|p| {
+        p.spawn(big(title, size, PAPER));
+        p.spawn(grow());
+        p.spawn(ico(Icon::Clock, 22.0, PAPER));
+        p.spawn((Node { width: Val::Px(146.0), height: Val::Px(7.0), ..default() }, BackgroundColor(T_INK)))
+            .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::ArtLoader>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
     let scope = DespawnOnExit(AppState::Vote);
@@ -1363,22 +1367,13 @@ fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::
     for i in 0..n {
         let home = voter_home(i, n, VOTE_CARDS);
         let e = spawn_critter(&mut commands, &art, &roster, i, home);
+        commands.entity(e).entry::<Transform>().and_modify(|mut t| t.scale = Vec3::splat(0.85));
         commands.entity(e).insert((scope.clone(), Voter { i, home, pos: home }));
     }
-    // шапка `.heading` кита: слева золотом где мы и крупно вопрос, справа часы
-    let left = (1280.0 - 3.0 * VOTE_CARDS.width - 2.0 * VOTE_CARDS.gap) / 2.0;
-    let head = Node { position_type: PositionType::Absolute, top: Val::Px(24.0), left: Val::Px(left), right: Val::Px(left), align_items: AlignItems::End, ..hbox(12.0) };
-    commands.spawn((head, scope.clone())).with_children(|p| {
-        p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|p| {
-            p.spawn(hbox(8.0)).with_children(|p| eyebrow(p, &mstate));
-            p.spawn((Text::new("ВО ЧТО ИГРАЕМ?"), display(68.0), TextColor(PAPER)));
-        });
-        p.spawn(grow());
-        p.spawn(Node { margin: UiRect::bottom(Val::Px(18.0)), ..hbox(10.0) }).with_children(|p| {
-            p.spawn(ico(Icon::Clock, 22.0, PAPER));
-            p.spawn((Node { width: Val::Px(140.0), height: Val::Px(6.0), ..default() }, BackgroundColor(T_INK)))
-                .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
-        });
+    let width = 3.0 * VOTE_CARDS.width + 2.0 * VOTE_CARDS.gap;
+    commands.spawn((root_center(), scope.clone())).with_children(|p| {
+        let head = Node { width: Val::Px(width), height: Val::Px(720.0), padding: UiRect::top(Val::Px(16.0)), flex_direction: FlexDirection::Column, ..default() };
+        p.spawn(head).with_children(|p| vote_heading(p, &mstate, "Во что играем?", 54.0));
     });
     spawn_cards(&mut commands, &art, scope, &ui.options, 0, VOTE_CARDS);
     preload_candidates(&mut ld, &ui.options);
@@ -1522,7 +1517,7 @@ fn walk_voters(time: Res<Time>, ui: Res<VoteUi>, state: Res<State<AppState>>, mu
     }
 }
 
-/// Вид карточек, как `.vote` кита: выбранная выпрямляется и приподнимается с золотой рамкой;
+/// Вид карточек, как `.vote` кита: выбранная выпрямляется, приподнимается и золотится;
 /// при ничьей выбывшие гаснут, рамка бежит по лидерам; на победителе печать.
 #[allow(clippy::too_many_arguments)]
 fn paint_cards(
@@ -1530,7 +1525,7 @@ fn paint_cards(
     sel: Res<Sel>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
-    mut cards: Query<(&Card, &mut BackgroundColor, &mut Outline, &mut UiTransform, &mut ZIndex)>,
+    mut cards: Query<(&Card, &mut UiTransform, &mut ZIndex)>,
     mut texts: Query<(&CardText, &mut TextColor)>,
     mut wins: Query<(&CardWin, &mut Node)>,
     mut posters: Query<(&CardPoster, &mut ImageNode)>,
@@ -1553,14 +1548,9 @@ fn paint_cards(
             Some(_) => (hot == Some(k), false, false),
         }
     };
-    for (c, mut bg, mut o, mut tf, mut z) in &mut cards {
-        let (up, out, _) = look(c.0);
-        if row0 == 0 {
-            bg.set_if_neq(BackgroundColor(if out { PAPER.with_alpha(0.4) } else { PAPER }));
-            o.set_if_neq(Outline::new(Val::Px(4.0), Val::Px(4.0), if up { T_GOLD } else { Color::NONE }));
-        }
-        let lift = if row0 == 0 { -5.0 } else { -12.0 };
-        let want = UiTransform { translation: Val2::px(0.0, if up { lift } else { 0.0 }), rotation: if up { Rot2::IDENTITY } else { card_tilt(c.0) }, ..default() };
+    for (c, mut tf, mut z) in &mut cards {
+        let up = look(c.0).0;
+        let want = UiTransform { translation: Val2::px(0.0, if up { -12.0 } else { 0.0 }), rotation: if up { Rot2::IDENTITY } else { card_tilt(c.0) }, ..default() };
         tf.set_if_neq(want);
         z.set_if_neq(ZIndex(up as i32));
     }
@@ -2211,7 +2201,7 @@ fn results_update(
 }
 
 // ================================================================= ларёк
-// Один экран с голосованием: сверху товары и фишки соперников, снизу три игры.
+// Один экран с голосованием: слева товары и фишки соперников, справа три игры.
 // Выбрал игру — чушпан готов и идёт от прилавка к карточке. Кнопки «Уйти» нет.
 
 /// Строки меню: 0..4 — товары, дальше — карточки игр.
@@ -2224,7 +2214,7 @@ struct ShopUi {
     used: Vec<bool>,
     /// Был последним в прошлом испытании: первая подлянка даром.
     free: Vec<bool>,
-    /// Что купил этот игрок: на товаре печать «твоё».
+    /// Что купил этот игрок: на товаре печать «взято».
     mine: Option<usize>,
     /// Покупка требует второго нажатия. До него можно сменить цель или уйти к афишам.
     confirm: Option<usize>,
@@ -2340,8 +2330,8 @@ fn enter_shop(
                             p.spawn((text(it.desc(), 14.0, HUD_DIM), RowText(k, true), OnDark));
                         });
                         p.spawn(grow());
-                        let tag = Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)), ..hbox(4.0) };
-                        p.spawn((tag, BackgroundColor(PAPER), UiTransform::from_rotation(Rot2::degrees(if k % 2 == 0 { -4.0 } else { 3.0 })))).with_children(|p| {
+                        let tag = Node { padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(4.0) };
+                        p.spawn((tag, ShopPrice(k), BackgroundColor(PAPER), BorderColor::all(Color::NONE), UiTransform::from_rotation(Rot2::degrees(if k % 2 == 0 { -4.0 } else { 3.0 })))).with_children(|p| {
                             p.spawn(ico(Icon::Cap, 17.0, INK));
                             p.spawn((big("", 16.0, INK), ShopPrice(k)));
                         });
@@ -2375,16 +2365,8 @@ fn enter_shop(
                     p.spawn((text("", 16.0, PAPER), ShopHint));
                 });
             });
-            p.spawn(Node { position_type: PositionType::Absolute, top: Val::Px(22.0), left: Val::Px(505.0), width: Val::Px(710.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|p| {
-                p.spawn(hbox(8.0)).with_children(|p| eyebrow(p, &mstate));
-                p.spawn(hbox(10.0)).with_children(|p| {
-                    p.spawn(big("Следующая игра", 46.0, PAPER));
-                    p.spawn(grow());
-                    p.spawn(ico(Icon::Clock, 22.0, PAPER));
-                    p.spawn((Node { width: Val::Px(146.0), height: Val::Px(7.0), ..default() }, BackgroundColor(T_INK)))
-                        .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
-                });
-            });
+            let head = Node { position_type: PositionType::Absolute, top: Val::Px(22.0), left: Val::Px(505.0), width: Val::Px(710.0), flex_direction: FlexDirection::Column, ..default() };
+            p.spawn(head).with_children(|p| vote_heading(p, &mstate, "Следующая игра", 46.0));
         });
     });
     spawn_cards(&mut commands, &art, scope, &vote.options, SHOP_GAMES, SHOP_CARDS);
@@ -2436,6 +2418,7 @@ fn shop_update(
     mut texts: Query<(&mut Text, Option<&ShopCaps>, Option<&ShopPrice>, Option<&ShopTarget>, Option<&ShopHint>)>,
     mut names: Query<(&ShopName, &mut RowText)>,
     mut chips: Query<(&ShopChip, &mut BackgroundColor)>,
+    mut tags: Query<(&ShopPrice, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<ShopChip>, Without<ShopGot>, Without<TimerBar>)>,
     mut got: Query<(&ShopGot, &mut Node), Without<TimerBar>>,
     mut bars: Query<&mut Node, With<TimerBar>>,
     mut sfx: MessageWriter<Sfx>,
@@ -2551,6 +2534,16 @@ fn shop_update(
     for (sn, mut rt) in &mut names {
         let it = ShopItem::ALL[sn.0];
         rt.1 = ui.used[h] || caps < ui.price(h, it);
+    }
+    // Цена может стать недоступной и при открытом ларьке, если у игрока стащили крышки.
+    for (pr, mut tag, mut bg, mut border) in &mut tags {
+        let short = caps < ui.price(h, ShopItem::ALL[pr.0]);
+        bg.set_if_neq(BackgroundColor(if short { T_RED } else { PAPER }));
+        border.set_if_neq(BorderColor::all(if short { STAMP } else { Color::NONE }));
+        let display = if ui.used[h] { Display::None } else { Display::Flex };
+        if tag.display != display {
+            tag.display = display;
+        }
     }
     let selected = ui.mine.unwrap_or(sel.0);
     let self_only = selected == ShopItem::Energy as usize;
@@ -2791,9 +2784,7 @@ fn podium_update(
 mod tests {
     use super::*;
 
-    #[test]
-    fn shop_confirm_cancel_and_vote() {
-        use bevy::ecs::system::RunSystemOnce;
+    fn shop_world() -> World {
         let player = |i| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: PAPER, slot: Some(i), you: i == 0 };
         let mut w = World::new();
         w.insert_resource(Roster { players: vec![player(0), player(1)] });
@@ -2804,6 +2795,37 @@ mod tests {
         w.init_resource::<Paused>();
         w.init_resource::<Outbox>();
         w.init_resource::<Messages<Sfx>>();
+        w
+    }
+
+    #[test]
+    fn shop_prices_follow_freebie_balance_and_purchase() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = shop_world();
+        w.insert_resource(Sel(0));
+        w.init_resource::<MenuInput>();
+        let tag = |k| (ShopPrice(k), Node::default(), BackgroundColor(PAPER), BorderColor::all(Color::NONE));
+        let banana = w.spawn(tag(ShopItem::Banana as usize)).id();
+        let steal = w.spawn(tag(ShopItem::Steal as usize)).id();
+        w.run_system_once(shop_update).unwrap();
+        assert_eq!(w.get::<BackgroundColor>(steal).unwrap().0, PAPER, "даром даже с нулём крышек");
+        w.resource_mut::<ShopUi>().free[0] = false;
+        w.resource_mut::<Roster>().players[0].caps = 2;
+        w.run_system_once(shop_update).unwrap();
+        assert_eq!(w.get::<BackgroundColor>(banana).unwrap().0, PAPER);
+        assert_eq!(w.get::<BackgroundColor>(steal).unwrap().0, T_RED);
+        w.resource_mut::<Roster>().players[0].caps = 1;
+        w.run_system_once(shop_update).unwrap();
+        assert_eq!(w.get::<BackgroundColor>(banana).unwrap().0, T_RED);
+        w.resource_mut::<ShopUi>().used[0] = true;
+        w.run_system_once(shop_update).unwrap();
+        assert_eq!(w.get::<Node>(banana).unwrap().display, Display::None);
+    }
+
+    #[test]
+    fn shop_confirm_cancel_and_vote() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = shop_world();
         let mut step = |row, back: bool, cmds| {
             w.insert_resource(Sel(row));
             w.insert_resource(MenuInput { confirm: !back, back, ..default() });
