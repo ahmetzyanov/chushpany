@@ -218,7 +218,7 @@ fn logic(
         Phase::Rest if st.t >= REST => {
             st.rounds += 1;
             let alive = (0..n).filter(|&i| st.in_game(i)).count();
-            if alive <= 1 {
+            if alive <= 1 || st.rounds >= 3 {
                 st.end.mark(&clock);
             } else {
                 let d = rng.int(0, 4) as u8;

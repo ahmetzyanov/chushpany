@@ -151,13 +151,13 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
             scope.clone(),
         ));
     }
-    let a = rng.range(13.0, 19.0);
-    let b = rng.range(29.0, 35.0);
+    let a = rng.range(7.0, 9.0);
+    let b = rng.range(15.0, 17.0);
     commands.insert_resource(Pochta {
         hits: vec![0; n],
-        single_t: 1.5,
-        flock_t: 2.5,
-        carpets: vec![a, b],
+        single_t: 1.0,
+        flock_t: 1.8,
+        carpets: vec![a, b, rng.range(22.0, 24.0)],
         carpet_banner: 0.0,
         done_at: None,
         sent: false,
@@ -240,23 +240,23 @@ fn spawner(mut commands: Commands, art: Res<Art>, time: Res<Time>, clock: Res<Ro
     // одиночные: рядом со случайным игроком
     st.single_t -= dt;
     if st.single_t <= 0.0 {
-        let base = 1.4 + (0.45 - 1.4) * k;
+        let base = 1.1 - 0.78 * k;
         st.single_t = base / (0.4 + 0.15 * n) * rng.range(0.7, 1.3);
         let list: Vec<Vec2> = players.iter().map(|(_, tf)| tf.translation.truncate()).collect();
         if let Some(&p) = list.get(rng.int(0, list.len() as i32) as usize) {
             // иногда очередь из 2–3 подарков вокруг цели
-            let count = if rng.chance(0.15 + 0.3 * k) { rng.int(2, 4) } else { 1 };
+            let count = if rng.chance(0.22 + 0.36 * k) { rng.int(2, 4) } else { 1 };
             for _ in 0..count {
                 let off = Vec2::new(rng.range(-8.0, 8.0), rng.range(-5.0, 5.0));
                 let target = field_clamp(p + off);
-                spawn_drop(&mut commands, &art, target, rng.range(1.0, 1.15));
+                spawn_drop(&mut commands, &art, target, rng.range(1.0, 1.15) - 0.28 * k);
             }
         }
     }
     // стая
     st.flock_t -= dt;
     if st.flock_t <= 0.0 {
-        st.flock_t = (6.0 + (3.2 - 6.0) * k) * rng.range(0.8, 1.2);
+        st.flock_t = (5.0 - 2.6 * k) * rng.range(0.8, 1.2);
         let from_left = rng.chance(0.5);
         let sx = if from_left { -185.0 } else { 185.0 };
         let y0 = rng.range(-70.0, 55.0);

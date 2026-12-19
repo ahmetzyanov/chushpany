@@ -36,7 +36,7 @@ struct St {
 impl St {
     /// Период оборота: с 1,5 с до 0,58 с (прыжок длится 0,42 с — успеть можно).
     fn period(elapsed: f32) -> f32 {
-        (1.5 - elapsed * 0.03).max(0.58)
+        if elapsed < 1.8 { 3.6 } else { (1.5 - (elapsed - 1.8) * 0.03).max(0.58) }
     }
 }
 
@@ -183,10 +183,13 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 }
 
 /// Верёвка: дуга от руки к руке, крутится вокруг оси; спереди — поверх зверьков, сзади — за ними.
-fn rope(st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform)>) {
+fn rope(clock: Res<RoundClock>, st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform, &mut Sprite)>) {
     let Some(st) = st else { return };
     let (c, s) = (st.phase.cos(), st.phase.sin());
-    for (b, mut tf) in &mut q {
+    let until = (PI - st.phase).rem_euclid(TAU) * St::period(clock.elapsed) / TAU;
+    let jump = (0.04..=0.36).contains(&until);
+    for (b, mut tf, mut sprite) in &mut q {
+        sprite.color = if jump { Color::srgb(0.35, 1.0, 0.42) } else { Color::srgb(1.0, 0.61, 0.32) };
         let u = (b.0 as f32 + 0.5) / SEGMENTS as f32;
         let x = -HANDS.x + u * 2.0 * HANDS.x;
         // Все прыгуны стоят в пределах ±100. В нижней точке весь этот участок касается
@@ -198,7 +201,7 @@ fn rope(st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform)>) {
         tf.translation = Vec3::new(x, y, if s > 0.0 { 15.0 } else { 5.0 });
         tf.rotation = Quat::from_rotation_z(slope.atan());
         tf.scale.x = seg * (1.0 + slope * slope).sqrt() + 0.5;
-        tf.scale.y = 0.9 + 0.26 * s;
+        tf.scale.y = if jump { 1.9 } else { 0.9 + 0.26 * s };
     }
 }
 

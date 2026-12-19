@@ -62,7 +62,6 @@ pub enum Game {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ffa,
-    CoopBetray,
     Teams,
 }
 
@@ -70,15 +69,13 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Mode::Ffa => "все против всех",
-            Mode::CoopBetray => "кооп с подлянкой",
             Mode::Teams => "командами",
         }
     }
-    /// Значок режима на карточках: мечи — все против всех, сердце — вместе (с подлянкой), половинки — команды.
+    /// Значок режима на карточках: мечи — все против всех, половинки — команды.
     pub fn icon(self) -> &'static str {
         match self {
             Mode::Ffa => "⚔",
-            Mode::CoopBetray => "♥",
             Mode::Teams => "◐",
         }
     }
@@ -141,9 +138,9 @@ impl Game {
             Game::Divan => GameInfo {
                 key: "divan",
                 title: "Тащим диван",
-                mode: Mode::CoopBetray,
-                rules: "Жми в такт. Бросишь угол — команда вниз, бонус тебе",
-                controls: &[(Ctl::Action, "жать в такт"), (Ctl::Alt, "держать: бросить угол")],
+                mode: Mode::Ffa,
+                rules: "Жми в такт и первым затащи свой диван наверх",
+                controls: &[(Ctl::Action, "жать в такт")],
                 fail: "едет вниз на диване по ступенькам",
                 limit: 35.0,
             },
@@ -168,9 +165,9 @@ impl Game {
             Game::Fortochka => GameInfo {
                 key: "fortochka",
                 title: "Форточка",
-                mode: Mode::CoopBetray,
-                rules: "Стройте пирамиду до колбасы. Верхний решает, делиться ли",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "залезть / поделиться"), (Ctl::Alt, "спрыгнуть / зажать")],
+                mode: Mode::Ffa,
+                rules: "Стройте пирамиду до колбасы",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "залезть"), (Ctl::Alt, "спрыгнуть")],
                 fail: "застревает в форточке задом наружу",
                 limit: 35.0,
             },
@@ -195,9 +192,9 @@ impl Game {
             Game::Tarzanka => GameInfo {
                 key: "tarzanka",
                 title: "Тарзанка",
-                mode: Mode::CoopBetray,
-                rules: "Отпускай на зелёном. Ловец может не поймать: +2 ему",
-                controls: &[(Ctl::Action, "прыгнуть / поймать"), (Ctl::Alt, "не ловить (+2 тебе)")],
+                mode: Mode::Ffa,
+                rules: "Отпускай на зелёном, прыгай дальше всех",
+                controls: &[(Ctl::Action, "отпустить")],
                 fail: "висит на арматуре до следующей игры",
                 limit: 35.0,
             },
@@ -206,7 +203,7 @@ impl Game {
                 key: "taburetki",
                 title: "Табуретки",
                 mode: Mode::Ffa,
-                rules: "Музыка стихла — садись. Кому не хватило — выбыл",
+                rules: "Сиди на табуретке к звонку. Три звонка — три шанса",
                 controls: &[(Ctl::Move, "бегать, сесть — подбежать"), (Ctl::Action, "рывок, толкнуть")],
                 fail: "несёт табуретки обратно бабе Зине на пятый этаж",
                 limit: 35.0,
@@ -218,16 +215,16 @@ impl Game {
                 rules: "Коснись соседа — петарда у него. Не держи, когда шарахнет",
                 controls: &[(Ctl::Move, "бегать, передать — коснуться"), (Ctl::Action, "рывок")],
                 fail: "ходит в саже до утра",
-                limit: 35.0,
+                limit: 85.0,
             },
             Game::Kucha => GameInfo {
                 key: "kucha",
                 title: "Куча песка",
                 mode: Mode::Ffa,
-                rules: "Стой на макушке, сталкивай остальных",
+                rules: "Проведи больше всех времени на макушке",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "рывок, столкнуть")],
                 fail: "закапывают в песок по уши",
-                limit: 30.0,
+                limit: 25.0,
             },
             Game::Kanat => GameInfo {
                 key: "kanat",
@@ -261,7 +258,7 @@ impl Game {
                 title: "Шелковица",
                 mode: Mode::Ffa,
                 rules: "Лови ягоды головой, жуков обходи",
-                controls: &[(Ctl::Move, "бегать")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "толкнуть")],
                 fail: "отстирывает фиолетовые пятна",
                 limit: 30.0,
             },
@@ -296,8 +293,8 @@ impl Game {
                 key: "stometrovka",
                 title: "Стометровка",
                 mode: Mode::Ffa,
-                rules: "Жми две кнопки по очереди, у бордюра прыгай",
-                controls: &[(Ctl::Action, "левой"), (Ctl::Alt, "правой"), (Ctl::Move, "вверх: прыжок")],
+                rules: "Чередуй шаги, перепрыгивай бордюры",
+                controls: &[(Ctl::Left, "левой"), (Ctl::Right, "правой"), (Ctl::Action, "прыжок")],
                 fail: "бежит за хлебом для всех",
                 limit: 35.0,
             },

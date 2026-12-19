@@ -275,8 +275,6 @@ struct DogSprite;
 #[derive(Component, Clone)]
 struct DogMark;
 #[derive(Component, Clone)]
-struct MangalSausage(u32);
-#[derive(Component, Clone)]
 struct BowlSausage(usize, i32);
 #[derive(Component, Clone)]
 struct BowlDigit(usize, u8);
@@ -390,13 +388,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
     crate::scenery::backdrop(&mut commands, "shashlyk", scope.clone());
     let digits = digit_images(&mut images);
 
-    // мангал и сосиски на нём
-    commands.spawn((art.prop(Sheet::Street, 8, 44.0), BASE, Transform::from_translation(mangal.extend(10.0)), YSort { base: 10.0 }, scope.clone())).with_children(|p| {
-        for k in 0..STOCK_MAX {
-            let x = -12.0 + k as f32 * 6.0;
-            p.spawn((MangalSausage(k), sausage(&art, 10.0), Transform::from_xyz(x, 20.0 + (k % 2) as f32, 0.1).with_rotation(Quat::from_rotation_z(1.2))));
-        }
-    });
+    commands.spawn((art.prop(Sheet::Street, 8, 44.0), BASE, Transform::from_translation(mangal.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
     // будка и кусты
     commands.spawn((art.prop(Sheet::Street, 9, 42.0), BASE, Transform::from_translation(kennel.extend(10.0)), YSort { base: 10.0 }, scope.clone()));
     for b in &bushes {
@@ -1031,13 +1023,12 @@ fn sync(
     roster: Res<Roster>,
     mut hud: ResMut<HudLine>,
     mut critters: Query<(&ShP, &mut Transform, &mut Critter), (Without<DogSprite>, Without<CarrySausage>)>,
-    mut carry: Query<(&CarrySausage, &mut Visibility), (Without<DogMark>, Without<MangalSausage>, Without<BowlSausage>, Without<StealBar>)>,
+    mut carry: Query<(&CarrySausage, &mut Visibility), (Without<DogMark>, Without<BowlSausage>, Without<StealBar>)>,
     mut dog: Query<(&mut Transform, &mut Sprite), (With<DogSprite>, Without<ShP>, Without<BowlDigit>)>,
-    mut mark: Query<&mut Visibility, (With<DogMark>, Without<CarrySausage>, Without<MangalSausage>, Without<BowlSausage>, Without<StealBar>)>,
-    mut mangal: Query<(&MangalSausage, &mut Visibility), (Without<CarrySausage>, Without<DogMark>, Without<BowlSausage>, Without<StealBar>)>,
-    mut bowl: Query<(&BowlSausage, &mut Visibility), (Without<CarrySausage>, Without<DogMark>, Without<MangalSausage>, Without<StealBar>)>,
-    mut digits: Query<(&BowlDigit, &mut Sprite, &mut Visibility), (Without<DogSprite>, Without<CarrySausage>, Without<DogMark>, Without<MangalSausage>, Without<BowlSausage>, Without<StealBar>)>,
-    mut bars: Query<(&StealBar, &mut Transform, &mut Visibility), (Without<ShP>, Without<DogSprite>, Without<CarrySausage>, Without<DogMark>, Without<MangalSausage>, Without<BowlSausage>, Without<BowlDigit>)>,
+    mut mark: Query<&mut Visibility, (With<DogMark>, Without<CarrySausage>, Without<BowlSausage>, Without<StealBar>)>,
+    mut bowl: Query<(&BowlSausage, &mut Visibility), (Without<CarrySausage>, Without<DogMark>, Without<StealBar>)>,
+    mut digits: Query<(&BowlDigit, &mut Sprite, &mut Visibility), (Without<DogSprite>, Without<CarrySausage>, Without<DogMark>, Without<BowlSausage>, Without<StealBar>)>,
+    mut bars: Query<(&StealBar, &mut Transform, &mut Visibility), (Without<ShP>, Without<DogSprite>, Without<CarrySausage>, Without<DogMark>, Without<BowlSausage>, Without<BowlDigit>)>,
 ) {
     let (Some(sh), Some(sart)) = (sh, sart) else { return };
     let over = sh.over.is_some();
@@ -1091,9 +1082,6 @@ fn sync(
     if let Ok(mut v) = mark.single_mut() {
         let flash = sh.dog.mode == DogMode::Windup || (sh.dog.teaser.is_some() && ((sh.t * 6.0) as i32) % 2 == 0);
         *v = if flash { Visibility::Inherited } else { Visibility::Hidden };
-    }
-    for (m, mut v) in &mut mangal {
-        *v = if m.0 < sh.stock { Visibility::Inherited } else { Visibility::Hidden };
     }
     for (b, mut v) in &mut bowl {
         let s = sh.score.get(b.0).copied().unwrap_or(0);
@@ -1200,7 +1188,6 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<StealBar>();
     r.comp::<DogSprite>();
     r.comp::<DogMark>();
-    r.comp::<MangalSausage>();
     r.comp::<BowlSausage>();
     r.comp::<BowlDigit>();
     r.res::<Sh>();

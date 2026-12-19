@@ -477,14 +477,10 @@ fn waves(
 
     let alive: Vec<Vec2> = players.iter().filter(|(m, _)| m.alive).map(|(_, t)| t.translation.truncate()).collect();
     let intact: Vec<Vec2> = covers.iter().filter(|c| c.hp > 0).map(|c| c.pos).collect();
-    let lanes_n = if now < 10.0 {
-        1
-    } else if now < 25.0 {
-        if rng.chance(0.6) { 2 } else { 1 }
-    } else if now > 35.0 && alive.len() >= 3 && rng.chance(0.15 + 0.35 * k) {
-        3
-    } else {
-        2
+    let lanes_n = match wave {
+        1 => 1,
+        2 => 2,
+        _ => 3,
     };
     // вдвоём-втроём одна ошибка решает раунд — даём чуть больше времени
     let few = players.iter().count() <= 3;
@@ -492,10 +488,11 @@ fn waves(
     // первые секунды машина не целится в зверьков
     let aim = if now < 8.0 { 0.0 } else if few { 0.45 } else { 0.65 };
     let mut lanes: Vec<Lane> = Vec::new();
-    let mut guard = 0;
-    while lanes.len() < lanes_n && guard < 30 {
-        guard += 1;
-        let horiz = rng.chance(0.55);
+    while lanes.len() < lanes_n {
+        let horiz = match lanes.as_slice() {
+            [a, b] if a.horiz == b.horiz => !a.horiz,
+            _ => rng.chance(0.55),
+        };
         let dir = if rng.chance(0.5) { 1.0 } else { -1.0 };
         let roll = rng.f();
         let target = if roll < 0.15 && !intact.is_empty() {
@@ -507,27 +504,15 @@ fn waves(
         };
         let (lo, hi) = if horiz { (YY0 + LANE_HALF - 8.0, YY1 - LANE_HALF + 8.0) } else { (YX0 + LANE_HALF - 8.0, YX1 - LANE_HALF + 8.0) };
         let mut c = (if horiz { target.y } else { target.x }).clamp(lo, hi).round();
-        let mut horiz = horiz;
-        // иногда вторая полоса встаёт вплотную к первой: широкая опасная зона, не убежишь вбок
-        if let Some(first) = lanes.first() {
-            if rng.chance(0.25) {
-                horiz = first.horiz;
-                let (lo, hi) = if horiz { (YY0 + LANE_HALF - 8.0, YY1 - LANE_HALF + 8.0) } else { (YX0 + LANE_HALF - 8.0, YX1 - LANE_HALF + 8.0) };
-                let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
-                let mut cc = first.c + side * LANE_HALF * 2.0;
-                if cc < lo || cc > hi {
-                    cc = first.c - side * LANE_HALF * 2.0;
-                }
-                c = cc.clamp(lo, hi);
+        // Пара едет параллельно, третья машина пересекает обе полосы.
+        let mut lane = Lane { horiz, c, dir };
+        if let Some(first) = lanes.iter().find(|l| l.horiz == horiz) {
+            lane.dir = first.dir;
+            let gap = LANE_HALF * 2.0;
+            if (first.c - c).abs() < gap || rng.chance(0.25) {
+                c = if first.c < (lo + hi) * 0.5 { first.c + gap } else { first.c - gap };
+                lane.c = c;
             }
-        }
-        let lane = Lane { horiz, c, dir };
-        if lanes.iter().any(|l| l.horiz == horiz && (l.c - c).abs() < LANE_HALF * 2.0 - 0.5) {
-            continue;
-        }
-        // не больше двух полос одного направления: где-то всегда можно уцелеть
-        if lanes.iter().filter(|l| l.horiz == horiz).count() >= 2 {
-            continue;
         }
         lanes.push(lane);
     }
@@ -856,7 +841,7 @@ fn end_check(
             } else {
                 Some(format!("Уцелели: {survivors}"))
             };
-            out.write(RoundOver { places: st.places.clone(), bonus: Vec::new(), note });
+            out.write(RoundOver { places: st.places.clone(), note });
         }
     }
 }

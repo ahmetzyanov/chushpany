@@ -178,11 +178,9 @@ impl RoundClock {
 
 /// Мини-игра заканчивает раунд, отправляя это сообщение.
 /// `places[i]` = место игрока i, 0 лучшее. Ничьи разрешены. Длина = число игроков.
-/// `bonus` = дополнительные крышечки (например, за предательство в кооп-играх).
 #[derive(Message, Clone, Debug, Default)]
 pub struct RoundOver {
     pub places: Vec<u32>,
-    pub bonus: Vec<(usize, i32)>,
     /// Короткая подпись к итогам («Шнырь сбросил диван!»), можно None.
     pub note: Option<String>,
 }

@@ -18,7 +18,7 @@ const MIN: Vec2 = Vec2::new(-150.0, -84.0);
 const MAX: Vec2 = Vec2::new(150.0, -20.0);
 /// Своя половина: не ближе к линии, чем это.
 const LINE_GAP: f32 = 8.0;
-const THROW_V: f32 = 175.0;
+const THROW_V: f32 = 183.75;
 /// Довод броска на врага: в пределах такого угла.
 const AIM_CONE: f32 = 0.4;
 const HIT_R: f32 = 8.0;

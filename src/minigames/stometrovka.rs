@@ -29,11 +29,11 @@ struct Runner {
     lane_y: f32,
     d: f32,
     v: f32,
-    /// Последняя кнопка: 0 — никакой, 1 — действие, 2 — второе.
+    /// Последняя кнопка: 0 — никакой, 1 — влево, 2 — вправо.
     last: u8,
     h: f32,
     vy: f32,
-    up_armed: bool,
+    held: u8,
     trip: f32,
     next: usize,
     finish: Option<f32>,
@@ -94,7 +94,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(START_X, y));
         commands
             .entity(e)
-            .insert((Runner { i, lane_y: y, d: 0.0, v: 0.0, last: 0, h: 0.0, vy: 0.0, up_armed: true, trip: 0.0, next: 0, finish: None }, scope.clone()))
+            .insert((Runner { i, lane_y: y, d: 0.0, v: 0.0, last: 0, h: 0.0, vy: 0.0, held: 0, trip: 0.0, next: 0, finish: None }, scope.clone()))
             .remove::<YSort>();
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| t.translation.z = 10.0 + (n - i) as f32 * 0.1);
     }
@@ -128,10 +128,8 @@ fn logic(
         let it = intents.get(r.i);
         r.trip = (r.trip - dt).max(0.0);
         if r.trip <= 0.0 {
-            for (pressed, foot) in [(it.action, 1u8), (it.alt, 2u8)] {
-                if !pressed {
-                    continue;
-                }
+            let foot = if it.mv.x < -0.3 { 1 } else if it.mv.x > 0.3 { 2 } else { 0 };
+            if foot != 0 && foot != r.held {
                 if r.last == foot {
                     r.v *= 0.6;
                     sfx.write(Sfx::Slip);
@@ -140,11 +138,8 @@ fn logic(
                 }
                 r.last = foot;
             }
-            if it.mv.y < 0.3 {
-                r.up_armed = true;
-            }
-            if it.mv.y > 0.6 && r.up_armed && r.h <= 0.0 {
-                r.up_armed = false;
+            r.held = foot;
+            if it.action && r.h <= 0.0 {
                 r.vy = JUMP_V;
                 sfx.write(Sfx::Jump);
             }
@@ -241,18 +236,14 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut brains: 
                 let hz = 5.0 + 4.0 * sk;
                 b.t = rng.range(0.85, 1.15) / hz;
                 b.foot = if rng.chance((1.0 - sk) * 0.06) { b.foot.max(1) } else if b.foot == 1 { 2 } else { 1 };
-                if b.foot == 1 {
-                    it.action = true;
-                } else {
-                    it.alt = true;
-                }
+                it.mv.x = if b.foot == 1 { -1.0 } else { 1.0 };
             }
             if r.next < HURDLES.len() && b.jumped <= r.next {
                 let to = (HURDLES[r.next] - r.d) / r.v.max(0.5);
                 // ошибка на этот бордюр; иногда прыгает слишком рано
                 let err = *b.jump_err.get_or_insert_with(|| if rng.chance(0.02 + (1.0 - sk) * 0.12) { 0.35 } else { rng.range(-1.0, 1.0) * (0.02 + (1.0 - sk) * 0.08) });
                 if to <= air * 0.5 + err && r.h <= 0.0 {
-                    it.mv = Vec2::Y;
+                    it.action = true;
                     b.jumped = r.next + 1;
                     b.jump_err = None;
                 }

@@ -27,7 +27,11 @@ struct St {
 }
 
 #[derive(Component, Clone)]
-struct Crown;
+enum Meter {
+    Sand(usize),
+    Grain(usize),
+    Crown(usize),
+}
 
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
@@ -51,7 +55,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, crown.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, meters.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
@@ -67,9 +71,13 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
         let a = i as f32 / n as f32 * std::f32::consts::TAU + 0.3;
         let p = CENTER + Vec2::new(a.cos() * 120.0, a.sin() * 30.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.clamp(MIN, MAX).round());
-        commands.entity(e).insert((Body::new(i), scope.clone()));
+        commands.entity(e).insert((Body::new(i), scope.clone())).with_children(|p| {
+            p.spawn((Sprite::from_color(crate::palette::INK, Vec2::new(24.0, 4.0)), Transform::from_xyz(0.0, 26.0, 20.0)));
+            p.spawn((Meter::Sand(i), Sprite::from_color(crate::palette::LAMP, Vec2::new(1.0, 2.0)), Transform::from_xyz(-11.0, 26.0, 20.1)));
+            p.spawn((Meter::Grain(i), Sprite::from_color(crate::palette::CREAM, Vec2::splat(2.0)), Transform::from_xyz(0.0, 30.0, 20.2), Visibility::Hidden));
+            p.spawn((Meter::Crown(i), art.prop(Sheet::Wardrobe, 4, 11.0), Transform::from_xyz(0.0, 37.0, 20.3), Visibility::Hidden));
+        });
     }
-    commands.spawn((Crown, art.prop(Sheet::Wardrobe, 4, 11.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
     commands.insert_resource(St { score: vec![0.0; n], end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
@@ -137,15 +145,24 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
     out.write(r);
 }
 
-/// Корона над тем, кто один на макушке.
-fn crown(critters: Query<(&Body, &Transform), Without<Crown>>, mut q: Query<(&mut Transform, &mut Visibility), With<Crown>>) {
-    let Ok((mut tf, mut vis)) = q.single_mut() else { return };
-    let kings: Vec<Vec2> = critters.iter().map(|(_, t)| pos(t)).filter(|&p| on_top(p)).collect();
-    if let [k] = kings[..] {
-        tf.translation = (k + Vec2::new(0.0, 26.0)).extend(40.0);
-        *vis = Visibility::Inherited;
-    } else {
-        *vis = Visibility::Hidden;
+fn meters(clock: Res<RoundClock>, st: Option<Res<St>>, players: Query<(&Body, &Transform)>, mut q: Query<(&Meter, &mut Transform, &mut Visibility), Without<Body>>) {
+    let Some(st) = st else { return };
+    let best = st.score.iter().copied().fold(0.0, f32::max);
+    for (meter, mut tf, mut vis) in &mut q {
+        let show = match *meter {
+            Meter::Sand(i) => {
+                let width = 22.0 * st.score[i] / clock.limit;
+                tf.scale.x = width;
+                tf.translation.x = (width - 22.0) / 2.0;
+                width > 0.0
+            }
+            Meter::Grain(i) => {
+                tf.translation.y = 33.0 - (clock.elapsed * 3.0).fract() * 6.0;
+                !st.end.over() && players.iter().any(|(b, t)| b.i == i && on_top(pos(t)))
+            }
+            Meter::Crown(i) => best > 0.0 && st.score[i] >= best - 1e-4,
+        };
+        *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
     }
 }
 
@@ -202,7 +219,7 @@ fn bots(
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.comp::<Crown>();
+    r.comp::<Meter>();
     r.res::<St>();
     r.res::<Brains>();
 }

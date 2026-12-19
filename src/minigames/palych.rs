@@ -15,7 +15,7 @@ use crate::scenery;
 
 /// Линия старта и финиша (y ног).
 const START_Y: f32 = -80.0;
-const FINISH_Y: f32 = 34.0;
+const FINISH_Y: f32 = 29.0;
 const XMIN: f32 = -150.0;
 const XMAX: f32 = 150.0;
 /// Скорость зверька, пикселей в секунду.
@@ -518,7 +518,7 @@ fn end_check(
         if now - t0 >= END_PAUSE {
             st.sent = true;
             let note = st.finished.first().and_then(|&w| roster.players.get(w)).map(|p| format!("{} первым юркнул в подъезд", p.name));
-            out.write(RoundOver { places: st.places.clone(), bonus: Vec::new(), note });
+            out.write(RoundOver { places: st.places.clone(), note });
         }
     }
 }

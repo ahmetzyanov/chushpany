@@ -39,8 +39,6 @@ struct Fall {
 #[derive(Component, Clone)]
 struct FallShadow;
 
-#[derive(Component, Clone)]
-struct Picker(usize);
 
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
@@ -66,7 +64,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     for i in 0..n {
         let x = ((i as f32 - (n as f32 - 1.0) / 2.0) * spacing).round();
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, GROUND));
-        commands.entity(e).insert((Picker(i), scope.clone())).remove::<YSort>();
+        commands.entity(e).insert((Body::new(i), scope.clone())).remove::<YSort>();
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| t.translation.z = 10.0 + i as f32 * 0.05);
     }
     commands.insert_resource(St { score: vec![0; n], spawn_t: 0.6, end: End::default() });
@@ -117,27 +115,29 @@ fn logic(
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
     mut hud: ResMut<HudLine>,
-    mut pickers: Query<(&Picker, &mut Transform, &mut Critter), Without<Fall>>,
-    mut falls: Query<(Entity, &mut Fall, &mut Transform), Without<Picker>>,
+    mut pickers: Query<(&mut Body, &mut Transform, &mut Critter), Without<Fall>>,
+    mut falls: Query<(Entity, &mut Fall, &mut Transform), Without<Body>>,
 ) {
     let dt = time.delta_secs().min(0.1);
     if st.end.over() {
         return;
     }
-    let mut list: Vec<_> = pickers.iter_mut().collect();
-    list.sort_by_key(|x| x.0 .0);
-    for (p, tf, c) in list.iter_mut() {
-        let mv = intents.get(p.0).mv.x;
-        tf.translation.x += mv * SPEED * dt;
-        c.anim = if effects.stunned(p.0) { Anim::Fail } else if mv.abs() > 0.1 { Anim::Run } else { Anim::Idle };
-        if mv.abs() > 0.1 {
-            c.facing_left = mv < 0.0;
+    let mut list = sorted(&mut pickers);
+    // Под деревом движение только по горизонтали, включая направление рывка.
+    let mut horizontal = Intents::default();
+    for (b, _, c) in &mut list {
+        let mut it = intents.get(b.i);
+        it.mv.y = 0.0;
+        horizontal.set(b.i, it);
+        c.anim = if effects.stunned(b.i) { Anim::Fail } else { Anim::Idle };
+        if b.try_dash(&horizontal) {
+            sfx.write(Sfx::Whoosh);
         }
     }
-    let mut pts: Vec<(Vec2, f32)> = list.iter().map(|(_, tf, _)| (Vec2::new(tf.translation.x, GROUND), 5.0)).collect();
-    separate(&mut pts);
-    for (k, (_, tf, _)) in list.iter_mut().enumerate() {
-        tf.translation.x = pts[k].0.x.clamp(-X_MAX, X_MAX);
+    walk(&mut list, &horizontal, dt, SPEED, Vec2::new(-X_MAX, GROUND), Vec2::new(X_MAX, GROUND), |_, _| 1.0);
+    for (_, victim) in shoves(&mut list) {
+        effects.stun(victim, 0.25);
+        sfx.write(Sfx::Hit);
     }
     let mut fl: Vec<_> = falls.iter_mut().collect();
     fl.sort_by_key(|x| (x.2.translation.x.to_bits(), x.2.translation.y.to_bits()));
@@ -148,7 +148,7 @@ fn logic(
         tf.translation.y += f.vy * dt;
         let (x, y) = (tf.translation.x, tf.translation.y);
         // поймал головой: первый по номеру среди тех, под кем прошло
-        let catcher = list.iter().filter(|(p, ptf, _)| (ptf.translation.x - x).abs() < CATCH_X && !effects.stunned(p.0) && y <= GROUND + HEAD.1 && y0 >= GROUND + HEAD.0).map(|(p, _, _)| p.0).next();
+        let catcher = list.iter().filter(|(p, ptf, _)| (ptf.translation.x - x).abs() < CATCH_X && !effects.stunned(p.i) && y <= GROUND + HEAD.1 && y0 >= GROUND + HEAD.0).map(|(p, _, _)| p.i).next();
         if let Some(i) = catcher {
             commands.entity(*e).despawn();
             if f.kind == 2 {
@@ -173,7 +173,7 @@ fn logic(
         st.end.mark(&clock);
         let best = st.score.iter().copied().max().unwrap_or(0);
         for (p, _, c) in list.iter_mut() {
-            c.anim = if st.score[p.0] == best { Anim::Win } else { Anim::Idle };
+            c.anim = if st.score[p.i] == best { Anim::Win } else { Anim::Idle };
         }
         sfx.write(Sfx::Win);
     }
@@ -219,11 +219,11 @@ fn bots(
     mut brains: ResMut<Brains>,
     mut intents: ResMut<Intents>,
     mut rng: ResMut<GameRng>,
-    pickers: Query<(&Picker, &Transform)>,
+    pickers: Query<(&Body, &Transform)>,
     falls: Query<(&Fall, &Transform)>,
 ) {
     let dt = time.delta_secs();
-    let mut ps: Vec<(usize, f32)> = pickers.iter().map(|(p, tf)| (p.0, tf.translation.x)).collect();
+    let mut ps: Vec<(usize, f32)> = pickers.iter().map(|(p, tf)| (p.i, tf.translation.x)).collect();
     ps.sort_by_key(|x| x.0);
     let mut fs: Vec<(u8, f32, f32, f32, f32)> = falls.iter().map(|(f, tf)| (f.kind, tf.translation.x, tf.translation.y, f.vy, f.age)).collect();
     fs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
@@ -269,7 +269,8 @@ fn bots(
         }
         let d = b.goal - x;
         let mv = if d.abs() < 2.0 { 0.0 } else { d.signum() * (d.abs() / 6.0).min(1.0) };
-        intents.set(i, Intent { mv: Vec2::new(mv, 0.0), ..default() });
+        let action = ps.iter().any(|&(j, rx)| j != i && (rx - x) * mv > 0.0 && (rx - x).abs() < 22.0) && rng.chance(dt * (2.0 + 5.0 * sk));
+        intents.set(i, Intent { mv: Vec2::new(mv, 0.0), action, ..default() });
     }
 }
 
@@ -277,7 +278,6 @@ fn bots(
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Fall>();
     r.comp::<FallShadow>();
-    r.comp::<Picker>();
     r.res::<St>();
     r.res::<Brains>();
 }

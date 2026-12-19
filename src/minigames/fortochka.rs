@@ -1,5 +1,4 @@
-//! «Форточка»: звери строят пирамиду под открытой форточкой, верхний достаёт колбасу
-//! и решает: поделиться (все в пирамиде получают очки) или зажать (пирамида рушится).
+//! «Форточка»: чушпаны строят пирамиду. Когда верхний достаёт колбасу, очки получают все в пирамиде.
 use bevy::prelude::*;
 
 use super::{on_screen, playing, Game};
@@ -20,16 +19,12 @@ const STACK_X: f32 = 0.0;
 const SPEED: f32 = 72.0;
 const JUMP_RANGE: f32 = 18.0;
 const JUMP_TIME: f32 = 0.35;
-/// Пауза до новой колбасы после дележа/зажима/падения.
+/// Пауза до новой колбасы после дележа или падения.
 const REFILL_SHARE: f32 = 3.5;
-const REFILL_KEEP: f32 = 3.5;
 const REFILL_FALL: f32 = 1.6;
-const HUMAN_DECIDE: f32 = 4.0;
 const SHARE_TOP: i32 = 3;
 const SHARE_OTHER: i32 = 2;
-const KEEP_TOP: i32 = 6;
 const PICKUP: i32 = 2;
-const STUCK_CHANCE: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PS {
@@ -60,9 +55,7 @@ struct BotMem {
     jitter_dir: f32,
     /// Для какого захода уже решено, трясти/толкать ли.
     grab_seen: u32,
-    shake_t: f32,
     bump_t: f32,
-    decide_at: Option<f32>,
     retarget: f32,
 }
 
@@ -72,7 +65,6 @@ struct Pl {
     pos: Vec2,
     down: f32,
     score: i32,
-    keeps: u32,
     climbs: u32,
     facing_left: bool,
     win_t: f32,
@@ -90,7 +82,6 @@ struct Fort {
     phase_t: f32,
     wait_for: f32,
     top: Option<usize>,
-    decide_left: f32,
     sway: f32,
     sway_v: f32,
     taken: u32,
@@ -201,7 +192,6 @@ fn setup(
             pos: Vec2::new(x, GROUND),
             down: 0.0,
             score: 0,
-            keeps: 0,
             climbs: 0,
             facing_left: x > 0.0,
             win_t: 0.0,
@@ -228,7 +218,6 @@ fn setup(
         phase_t: 0.0,
         wait_for: 1.2,
         top: None,
-        decide_left: 0.0,
         sway: 0.0,
         sway_v: 0.0,
         taken: 0,
@@ -289,7 +278,7 @@ fn bots(
                         }
                     }
                 } else if st.phase == Phase::Grab && st.stack.len() >= 2 {
-                    // иногда толкнуть чужую пирамиду, пока верхний решает
+                    // иногда толкнуть чужую пирамиду, пока верхний тянется за колбасой
                     if st.ps[i].bot.grab_seen != grab_id {
                         st.ps[i].bot.grab_seen = grab_id;
                         let behind = leader - st.ps[i].score;
@@ -318,54 +307,12 @@ fn bots(
                 }
             }
             PS::Stack => {
-                let is_top = st.phase == Phase::Grab && st.top == Some(i);
-                if is_top {
-                    // решение: делиться или зажать
-                    if st.ps[i].bot.decide_at.is_none() {
-                        st.ps[i].bot.decide_at = Some(st.t + rng.range(0.5, 1.3));
-                    }
-                    if st.t >= st.ps[i].bot.decide_at.unwrap_or(0.0) {
-                        st.ps[i].bot.decide_at = None;
-                        let my = st.ps[i].score;
-                        let mut p = 0.12 + (1.0 - sk) * 0.08;
-                        if leader - my >= 4 {
-                            p += 0.25;
-                        }
-                        if st.taken + 1 >= st.total {
-                            p += 0.25;
-                        }
-                        if my >= leader && my > 0 {
-                            p -= 0.08;
-                        }
-                        if rng.chance(p.clamp(0.04, 0.7)) {
-                            it.alt = true;
-                        } else {
-                            it.action = true;
-                        }
-                    }
-                } else {
-                    // месть жадине: трясти пирамиду
-                    if st.phase == Phase::Grab && st.ps[i].bot.grab_seen != grab_id {
-                        st.ps[i].bot.grab_seen = grab_id;
-                        let greedy = st.top.map(|t| st.ps[t].keeps > 0).unwrap_or(false);
-                        if greedy && rng.chance(0.35) {
-                            st.ps[i].bot.shake_t = 0.8;
-                            st.ps[i].bot.jitter_dir = if rng.chance(0.5) { 1.0 } else { -1.0 };
-                        }
-                    }
-                    if st.ps[i].bot.shake_t > 0.0 {
-                        st.ps[i].bot.shake_t -= dt;
-                        it.mv.x = st.ps[i].bot.jitter_dir;
-                    } else {
-                        // сонные переминаются
-                        if st.ps[i].bot.jitter_t > 0.0 {
-                            st.ps[i].bot.jitter_t -= dt;
-                            it.mv.x = st.ps[i].bot.jitter_dir * 0.5;
-                        } else if rng.chance((1.0 - sk) * 0.5 * dt) {
-                            st.ps[i].bot.jitter_t = rng.range(0.1, 0.3);
-                            st.ps[i].bot.jitter_dir = if rng.chance(0.5) { 1.0 } else { -1.0 };
-                        }
-                    }
+                if st.ps[i].bot.jitter_t > 0.0 {
+                    st.ps[i].bot.jitter_t -= dt;
+                    it.mv.x = st.ps[i].bot.jitter_dir * 0.5;
+                } else if rng.chance((1.0 - sk) * 0.5 * dt) {
+                    st.ps[i].bot.jitter_t = rng.range(0.1, 0.3);
+                    st.ps[i].bot.jitter_dir = if rng.chance(0.5) { 1.0 } else { -1.0 };
                 }
             }
             _ => {}
@@ -424,7 +371,7 @@ fn logic(
     if let Some(at) = st.end_at {
         if t >= at {
             st.done = true;
-            out.write(RoundOver { places: st.places.clone(), bonus: vec![], note: st.note.clone() });
+            out.write(RoundOver { places: st.places.clone(), note: st.note.clone() });
             return;
         }
     }
@@ -622,9 +569,7 @@ fn logic(
                 st.phase_t = 0.0;
                 st.top = Some(top);
                 st.in_window = false;
-                st.decide_left = HUMAN_DECIDE;
                 st.grab_id += 1;
-                st.ps[top].bot.decide_at = None;
                 sfx.write(Sfx::Cap);
             }
         }
@@ -634,51 +579,26 @@ fn logic(
                 st.phase_t = 0.0;
                 return;
             };
-            st.decide_left -= dt;
-            let it = if ending { Intent::default() } else { intents.get(top) };
-            let keep = it.alt;
-            let share = it.action || st.decide_left <= 0.0;
-            if keep || share {
+            if st.phase_t >= 0.8 {
                 let members = st.stack.clone();
                 st.taken += 1;
                 let tpos = st.ps[top].pos;
-                if keep {
-                    st.ps[top].score += KEEP_TOP;
-                    st.ps[top].keeps += 1;
-                    plus_label(&mut commands, &fart, tpos + Vec2::new(0.0, 30.0), KEEP_TOP, LAMP);
-                    st.note = Some(format!("{} зажал колбасу!", roster.players[top].name));
-                    // все, кроме верхнего, падают
-                    st.stack.retain(|&m| m != top);
-                    collapse(&mut st, &mut rng, &mut commands);
-                    sfx.write(Sfx::Coin);
-                    sfx.write(Sfx::Thud);
-                    if rng.chance(STUCK_CHANCE) {
-                        st.ps[top].st = PS::Stuck { t: 3.2 };
-                        sfx.write(Sfx::Slip);
-                    } else {
-                        let side = if rng.chance(0.5) { -1.0 } else { 1.0 };
-                        st.ps[top].st = PS::Hop { t: 0.0, from: tpos, to: Vec2::new(STACK_X + side * 30.0, GROUND) };
-                        st.ps[top].win_t = 1.2;
-                    }
-                    st.wait_for = REFILL_KEEP;
-                } else {
-                    for (lvl, &m) in members.iter().enumerate() {
-                        let v = if m == top { SHARE_TOP } else { SHARE_OTHER };
-                        st.ps[m].score += v;
-                        let pp = st.ps[m].pos;
-                        plus_label(&mut commands, &fart, pp + Vec2::new(if lvl % 2 == 0 { -9.0 } else { 9.0 }, 12.0), v, GRASS);
-                        let side = if lvl % 2 == 0 { -1.0 } else { 1.0 };
-                        let to = Vec2::new(STACK_X + side * (18.0 + lvl as f32 * 9.0), GROUND);
-                        st.ps[m].st = PS::Hop { t: 0.0, from: pp, to };
-                        st.ps[m].win_t = 1.0;
-                    }
-                    burst(&mut commands, &mut rng, tpos + Vec2::new(0.0, 20.0), Color::srgb(0.75, 0.35, 0.35), 10, 40.0, 30.0);
-                    st.stack.clear();
-                    st.sway = 0.0;
-                    st.sway_v = 0.0;
-                    sfx.write(Sfx::Coin);
-                    st.wait_for = REFILL_SHARE;
+                for (lvl, &m) in members.iter().enumerate() {
+                    let v = if m == top { SHARE_TOP } else { SHARE_OTHER };
+                    st.ps[m].score += v;
+                    let pp = st.ps[m].pos;
+                    plus_label(&mut commands, &fart, pp + Vec2::new(if lvl % 2 == 0 { -9.0 } else { 9.0 }, 12.0), v, GRASS);
+                    let side = if lvl % 2 == 0 { -1.0 } else { 1.0 };
+                    let to = Vec2::new(STACK_X + side * (18.0 + lvl as f32 * 9.0), GROUND);
+                    st.ps[m].st = PS::Hop { t: 0.0, from: pp, to };
+                    st.ps[m].win_t = 1.0;
                 }
+                burst(&mut commands, &mut rng, tpos + Vec2::new(0.0, 20.0), Color::srgb(0.75, 0.35, 0.35), 10, 40.0, 30.0);
+                st.stack.clear();
+                st.sway = 0.0;
+                st.sway_v = 0.0;
+                sfx.write(Sfx::Coin);
+                st.wait_for = REFILL_SHARE;
                 st.top = None;
                 st.phase = Phase::Wait;
                 st.phase_t = 0.0;
@@ -854,9 +774,7 @@ fn visuals(
         let human = roster.me();
         let mut s = String::new();
         if let Some(h) = human {
-            if st.phase == Phase::Grab && st.top == Some(h) && !ending {
-                s = format!("Колбаса твоя!  ПРОБЕЛ: поделиться   SHIFT: зажать  ({})", st.decide_left.ceil().max(0.0) as i32);
-            } else if st.ps.get(h).map(|p| p.st == PS::Stack).unwrap_or(false) && st.phase == Phase::Build {
+            if st.ps.get(h).map(|p| p.st == PS::Stack).unwrap_or(false) && st.phase == Phase::Build {
                 s = "Стой смирно! SHIFT: спрыгнуть".into();
             } else if let Some(p) = st.ps.get(h) {
                 if p.st == PS::Ground && st.phase == Phase::Build && st.in_window && st.stack.len() < st.need && (p.pos.x - STACK_X).abs() < JUMP_RANGE {

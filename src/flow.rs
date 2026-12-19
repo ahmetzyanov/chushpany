@@ -119,12 +119,10 @@ impl ShopItem {
             ShopItem::Steal => "Стырить",
         }
     }
-    /// Что делает — два слова. Кожура: цель шлёпается в каждом раунде; ведро: 5 с управление
-    /// задом наперёд; «Бодрячок»: ты на четверть быстрее всё испытание; «Стырить»: до 3 крышечек сразу.
     pub fn desc(self) -> &'static str {
         match self {
             ShopItem::Banana => "Соперник поскользнётся",
-            ShopItem::Bucket => "Инверсия на 5 секунд",
+            ShopItem::Bucket => "Инверсия на 3 секунды",
             ShopItem::Energy => "Тебе +25% к скорости",
             ShopItem::Steal => "Забрать до 3 крышек",
         }
@@ -150,8 +148,6 @@ pub struct RoundSummary {
     pub game: Option<Game>,
     pub places: Vec<u32>,
     pub gained: Vec<i32>,
-    /// Из них бонус мини-игры (за предательство в кооп-играх).
-    pub bonus: Vec<i32>,
     pub losers: Vec<usize>,
     pub note: Option<String>,
     pub forced: bool,
@@ -169,10 +165,9 @@ pub struct MatchState {
     pub sub: usize,
     /// Очки серии: за раунд n−1−место.
     pub points: Vec<i32>,
-    pub bonus: Vec<i32>,
     /// Места по раундам текущей серии.
     pub sub_places: Vec<Vec<u32>>,
-    /// Подлянки, действующие всё текущее испытание: (покупатель, что, цель).
+    /// Подлянки на первый раунд испытания: (покупатель, что, цель).
     pub pranks: Vec<(usize, ShopItem, usize)>,
     pub last: Option<RoundSummary>,
     pub matches_played: usize,
@@ -579,7 +574,6 @@ fn boot(
 fn mode_color(m: Mode) -> Color {
     match m {
         Mode::Ffa => T_RED,
-        Mode::CoopBetray => CHALK,
         Mode::Teams => PANEL_BLUE,
     }
 }
@@ -1054,7 +1048,6 @@ fn admit_late(
     }
     let n = roster.len();
     mstate.points.resize(n, 0);
-    mstate.bonus.resize(n, 0);
 }
 
 /// Кто из людей нажал «готов» на этом экране (карточка, итоги, ларёк, пьедестал).
@@ -1170,9 +1163,9 @@ struct Voter {
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
 fn vote_options(played: &[Game], rng: &mut GameRng) -> Vec<Game> {
-    let mut pool: Vec<Game> = Game::ALL.iter().copied().filter(|g| !played.contains(g)).collect();
-    if pool.is_empty() {
-        pool = Game::ALL.to_vec();
+    let mut pool: Vec<_> = Game::ALL.into_iter().filter(|g| !matches!(g, Game::Fortochka | Game::Duel)).collect();
+    if pool.iter().any(|g| !played.contains(g)) {
+        pool.retain(|g| !played.contains(g));
     }
     rng.shuffle(&mut pool);
     pool.truncate(VOTE_OPTS);
@@ -1340,7 +1333,6 @@ fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, o
 pub fn mode_icon(m: Mode) -> Icon {
     match m {
         Mode::Ffa => Icon::Duel,
-        Mode::CoopBetray => Icon::Heart,
         Mode::Teams => Icon::Teams,
     }
 }
@@ -1580,6 +1572,38 @@ fn paint_cards(
 
 // ================================================================= карточка перед раундом
 
+fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, rng: &mut GameRng, limit: f32) {
+    if mstate.sub == 0 {
+        mstate.pranks = std::mem::take(&mut pending.0);
+    } else {
+        mstate.pranks.clear();
+    }
+    for e in effects.0.iter_mut() {
+        *e = PlayerEffects::default();
+    }
+    // подлянки видны иконками над чушпанами (`prank_icons`), строкой не пишем
+    for &(buyer, item, target) in &mstate.pranks {
+        match item {
+            ShopItem::Banana => {
+                if let Some(e) = effects.0.get_mut(target) {
+                    e.banana_at = Some(rng.range(4.0, (limit * 0.6).max(6.0)));
+                }
+            }
+            ShopItem::Bucket => {
+                if let Some(e) = effects.0.get_mut(target) {
+                    e.bucket = 3.0;
+                }
+            }
+            ShopItem::Energy => {
+                if let Some(e) = effects.0.get_mut(buyer) {
+                    e.speed = 1.25;
+                }
+            }
+            ShopItem::Steal => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enter_intro(
     mut commands: Commands,
@@ -1604,36 +1628,11 @@ fn enter_intro(
     hud.0.clear();
     *clock = RoundClock { elapsed: 0.0, limit: info.limit, round: mstate.round, total_rounds: mstate.total, is_final: mstate.is_final() };
     if mstate.sub == 0 {
-        // новое испытание: очки серии с нуля, подлянки из ларька действуют всю серию
+        // новое испытание: очки серии с нуля
         mstate.points = vec![0; n];
-        mstate.bonus = vec![0; n];
         mstate.sub_places.clear();
-        mstate.pranks = pending.0.drain(..).collect();
     }
-    for e in effects.0.iter_mut() {
-        *e = PlayerEffects::default();
-    }
-    // подлянки видны иконками над чушпанами (`prank_icons`), строкой не пишем
-    for &(buyer, item, target) in &mstate.pranks {
-        match item {
-            ShopItem::Banana => {
-                if let Some(e) = effects.0.get_mut(target) {
-                    e.banana_at = Some(rng.range(4.0, (info.limit * 0.6).max(6.0)));
-                }
-            }
-            ShopItem::Bucket => {
-                if let Some(e) = effects.0.get_mut(target) {
-                    e.bucket = 5.0;
-                }
-            }
-            ShopItem::Energy => {
-                if let Some(e) = effects.0.get_mut(buyer) {
-                    e.speed = 1.25;
-                }
-            }
-            ShopItem::Steal => {}
-        }
-    }
+    apply_round_pranks(&mut mstate, &mut pending, &mut effects, &mut rng, info.limit);
     let scope = DespawnOnExit(AppState::Intro);
     let first = mstate.sub == 0;
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {
@@ -1820,13 +1819,15 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
         });
     });
     // по центру: время и полоска
-    commands
-        .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(6.0), None) }, scope.clone()))
-        .with_children(|p| {
-            p.spawn((hud_title("", 44.0, HUD_TEXT), HudTimer));
-            p.spawn((Node { width: Val::Px(150.0), height: Val::Px(7.0), ..default() }, BackgroundColor(T_INK.with_alpha(0.7))))
-                .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(HUD_ACCENT), HudBar));
-        });
+    if mstate.current() != Game::Domofon {
+        commands
+            .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(6.0), None) }, scope.clone()))
+            .with_children(|p| {
+                p.spawn((hud_title("", 44.0, HUD_TEXT), HudTimer));
+                p.spawn((Node { width: Val::Px(150.0), height: Val::Px(7.0), ..default() }, BackgroundColor(T_INK.with_alpha(0.7))))
+                    .with_child((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(HUD_ACCENT), HudBar));
+            });
+    }
     // справа сверху: счёт мини-игры
     commands
         .spawn((abs(None, Some(16.0), Some(14.0), None), scope.clone()))
@@ -1920,15 +1921,9 @@ fn round_over(
         r.places.resize(n, (n.saturating_sub(1)) as u32);
     }
     mstate.points.resize(n, 0);
-    mstate.bonus.resize(n, 0);
     // очки раунда: n−1−место («спортивные» места, ничьи делят место)
     for i in 0..n {
         mstate.points[i] += (n as i32 - 1 - r.places[i] as i32).max(0);
-    }
-    for (p, b) in &r.bonus {
-        if *p < n {
-            mstate.bonus[*p] += *b;
-        }
     }
     mstate.sub_places.push(r.places.clone());
     if !crate::net::shadow::active() {
@@ -1950,13 +1945,10 @@ fn round_over(
     let mult = if mstate.is_final() { 2 } else { 1 };
     let mut gained = vec![0i32; n];
     let mut losers = vec![];
-    // бонус за предательство усредняем по раундам: серия — один результат, а не три
-    let reps = mstate.repeats as i32;
-    let bonus: Vec<i32> = mstate.bonus.iter().map(|&b| (b + reps - 1).div_euclid(reps).max(0)).collect();
     for i in 0..n {
         let place = places[i];
         let base = if all_tied { 1 } else if place == worst { 0 } else { (n as i32 - 1 - place as i32).max(1) };
-        gained[i] = base * mult + bonus[i];
+        gained[i] = base * mult;
         if place == worst && !all_tied {
             losers.push(i);
         }
@@ -1970,7 +1962,7 @@ fn round_over(
     if !crate::net::shadow::active() {
         info!("Испытание {} ({:?}) места {:?} крышечки {:?}", mstate.round + 1, mstate.current(), places, gained);
     }
-    mstate.last = Some(RoundSummary { game: Some(mstate.current()), places, gained, bonus, losers, note: r.note.clone(), forced });
+    mstate.last = Some(RoundSummary { game: Some(mstate.current()), places, gained, losers, note: r.note.clone(), forced });
     sfx.write(Sfx::Fail);
     next.set(AppState::Results);
 }
@@ -2131,13 +2123,10 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                     let pl = &roster.players[i];
                     let loser = sum.losers.contains(&i);
                     let tags: &[(&str, Color)] = if loser { &[("беда", T_RED)] } else { &[] };
-                    let (g, b, caps) = (sum.gained[i], sum.bonus.get(i).copied().unwrap_or(0), pl.caps);
+                    let (g, caps) = (sum.gained[i], pl.caps);
                     let by_round: Vec<String> = mstate.sub_places.iter().map(|pl| (pl[i] + 1).to_string()).collect();
                     let pts = mstate.points.get(i).copied().unwrap_or(0);
                     player_row(p, &art, roster.len(), pl, sum.places[i] as usize, tags, |p| {
-                        if b > 0 {
-                            p.spawn(text(format!("+{b} за предательство"), SMALL, PANEL_BLUE));
-                        }
                         if series {
                             p.spawn(text(by_round.join(" · "), SMALL, PANEL_DIM));
                             p.spawn((text(pts.to_string(), SMALL, CHALK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
@@ -2780,6 +2769,43 @@ fn podium_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shop_effects_and_icons_only_last_one_round() {
+        let mut state = MatchState::default();
+        let mut pending = PendingPranks(vec![(0, ShopItem::Bucket, 1), (0, ShopItem::Banana, 1), (0, ShopItem::Energy, 0)]);
+        let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+        let mut rng = GameRng(StdRng::seed_from_u64(7));
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.0);
+        assert_eq!(state.pranks.len(), 3);
+        assert!(pending.0.is_empty());
+        assert_eq!(effects.0[1].bucket, 3.0);
+        assert!(effects.0[1].banana_at.is_some());
+        assert_eq!(effects.0[0].speed, 1.25);
+        state.sub = 1;
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.0);
+        assert!(state.pranks.is_empty());
+        assert_eq!(effects.0[1].bucket, 0.0);
+        assert!(effects.0[1].banana_at.is_none());
+        assert_eq!(effects.0[0].speed, PlayerEffects::default().speed);
+    }
+
+    #[test]
+    fn disabled_games_stay_out_of_votes_even_after_pool_reset() {
+        let mut rng = GameRng(StdRng::seed_from_u64(7));
+        let mut played = Vec::new();
+        for _ in 0..2 {
+            for _ in 0..Game::ALL.len() - 2 {
+                let options = vote_options(&played, &mut rng);
+                assert!(options.iter().all(|g| !matches!(g, Game::Duel | Game::Fortochka)));
+                if played.len() == Game::ALL.len() - 2 {
+                    played.clear();
+                }
+                assert!(!played.contains(&options[0]));
+                played.push(options[0]);
+            }
+        }
+    }
 
     fn shop_world() -> World {
         let player = |i| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: PAPER, slot: Some(i), you: i == 0 };

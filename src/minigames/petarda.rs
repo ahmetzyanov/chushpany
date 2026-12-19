@@ -78,10 +78,9 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     hud.0 = String::new();
 }
 
-/// Фитиль: чем меньше осталось игроков, тем короче. На 10 игроках все фитили и паузы ~31 с (лимит 35).
+/// В финале больше места для погони. Даже девять взрывов с паузами укладываются в лимит.
 fn fuse_for(alive: usize, rng: &mut GameRng) -> f32 {
-    let base = 1.6 + alive as f32 * 0.2;
-    rng.range(base * 0.7, base * 1.3)
+    rng.range(6.0, 8.0) + 0.2 * (10 - alive.min(10)) as f32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -271,6 +270,18 @@ fn bots(
         }
         intents.set(i, it);
     }
+}
+
+#[test]
+fn fuse_leaves_time_for_tag_and_all_nine_explosions() {
+    let mut rng = GameRng::default();
+    let mut elapsed = 0.0;
+    for alive in (2..=10).rev() {
+        let fuse = fuse_for(alive, &mut rng);
+        assert!(fuse >= 6.0);
+        elapsed += fuse + BETWEEN;
+    }
+    assert!(elapsed < G.info().limit);
 }
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.

@@ -17,7 +17,7 @@ const MIN: Vec2 = Vec2::new(-150.0, -86.0);
 const MAX: Vec2 = Vec2::new(150.0, -20.0);
 const COLS: usize = 5;
 const ROWS: usize = 3;
-const WHACK_R: f32 = 10.0;
+const WHACK_R: f32 = 14.0;
 const WHACK_CD: f32 = 0.35;
 const POINTS: [i32; 4] = [0, 1, 3, -1];
 const STUN: f32 = 1.0;
@@ -109,7 +109,7 @@ fn holes(time: Res<Time>, clock: Res<RoundClock>, roster: Res<Roster>, mut st: R
         if let Some(h) = rng.pick(&empty) {
             let roll = rng.f();
             let kind = if roll < 0.1 { 2 } else if roll < 0.3 { 3 } else { 1 };
-            st.holes[h] = Hole { kind, left: rng.range(1.0, 1.6) - 0.35 * k, age: 0.0 };
+            st.holes[h] = Hole { kind, left: rng.range(1.08, 1.68) - 0.35 * k, age: 0.0 };
         }
     }
 }

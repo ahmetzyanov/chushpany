@@ -1,13 +1,10 @@
-//! «Тащим диван»: две команды несут диваны по лестнице на 7-й этаж.
-//! Жми действие в такт. Удержи второе действие ~1 с — отпустишь угол:
-//! диван с командой едет на два этажа вниз, а тебе +3 крышечки (но место хуже).
+//! «Тащим диван»: у каждого свой подъезд. Один такт — одна ступенька.
 use bevy::prelude::*;
 
 use super::{on_screen, playing, Game};
 use crate::art::{self, Art};
 use crate::audio::Sfx;
 use crate::common::*;
-use crate::flow::HudLine;
 use crate::palette::*;
 use crate::scenery;
 
@@ -19,7 +16,7 @@ const STEPS: f32 = 6.0;
 const TOP: f32 = (FLOORS - 1) as f32 * STEPS;
 /// Высота этажа.
 const FH: f32 = 60.0;
-/// Ширина пролёта и его начало (в локальных координатах половины 0..160).
+/// Ширина пролёта и его начало (в локальных координатах подъезда 0..160).
 const SPAN: f32 = 100.0;
 const LX0: f32 = 30.0;
 /// Где на экране стоит лестница под диваном.
@@ -29,87 +26,46 @@ const BEAT: f32 = 0.62;
 const WIN: f32 = 0.16;
 /// Первый такт.
 const LEAD: f32 = 1.2;
-const HOLD_BETRAY: f32 = 1.0;
-/// На сколько ступеней уезжает диван при подставе (2 этажа).
-const DROP: f32 = 12.0;
-const BONUS: i32 = 3;
 /// Бетон ступеней — в тон полу на рисунке подъезда.
 const STEP: Color = Color::srgb(0.46, 0.43, 0.37);
 
 #[derive(Default, Clone)]
-struct Team {
-    members: Vec<usize>,
-    /// Прогресс в ступенях (0..TOP).
-    prog: f32,
-    /// Плавный прогресс для рисования.
+struct Climb {
+    steps: f32,
     shown: f32,
-    wob: f32,
-    wob_v: f32,
-    /// Сколько ещё ехать вниз (ступеней).
-    ride: f32,
-    /// Отходят после поездки.
-    stun: f32,
-    cam: f32,
-    finished: bool,
-    /// Поездки и подъёмы для частиц.
-    flash: f32,
+    finish: Option<f32>,
+    pressed: bool,
+    bot_at: f32,
 }
 
-#[derive(Default, Clone)]
-struct Pl {
-    team: usize,
-    hit: bool,
-    fumble: bool,
-    hits: u32,
-    traitor: bool,
-    hold: f32,
-    ride_dist: f32,
-    lift: f32,
-    /// Ноги предателя (локально в половине).
-    stay: Vec2,
-    stay_facing_left: bool,
-    betray_t: f32,
-    bot_press: Option<f32>,
-    bot_hold: f32,
+impl Climb {
+    fn score(&self) -> f32 {
+        self.finish.map_or(self.steps, |t| TOP + G.info().limit - t)
+    }
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Clone)]
 struct Divan {
-    teams: [Team; 2],
-    ps: Vec<Pl>,
-    t: f32,
-    /// Центр ближайшего неразрешённого такта.
-    next_beat: f32,
-    beeped: bool,
-    box_flash: f32,
-    winner: Option<usize>,
-    end_at: Option<f32>,
-    done: bool,
-    note: Option<String>,
-    places: Vec<u32>,
+    players: Vec<Climb>,
+    beat: f32,
+    end: super::kit::End,
 }
 
 #[derive(Resource, Clone)]
 struct DivanArt {
     digits: Vec<Handle<Image>>,
-    slash: Handle<Image>,
-    sofa: Handle<Image>,
-    /// Строка шахматки 160×1 для дизеринга.
-    dither: Handle<Image>,
 }
 
 #[derive(Component, Clone)]
-struct HalfRoot(usize);
+struct Stairwell(usize);
 #[derive(Component, Clone)]
 struct Sofa(usize);
 #[derive(Component, Clone)]
 struct Carrier(usize);
 #[derive(Component, Clone)]
-struct HoldBar(usize);
+struct BeatMark(f32);
 #[derive(Component, Clone)]
-struct BeatMark(usize, f32);
-#[derive(Component, Clone)]
-struct BeatBox(usize);
+struct BeatBox;
 #[derive(Component, Clone)]
 struct FloorDigit(usize);
 
@@ -117,37 +73,23 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, visuals.in_set(GameSet::Logic).after(logic).run_if(on_screen(G)));
+        .add_systems(Update, visuals.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 // ---------------------------------------------------------------- геометрия
 
-/// Точка пути дивана (локально в половине) и направление пролёта.
-fn path(p: f32) -> (Vec2, f32, f32) {
+/// Точка пути дивана (локально в подъезде) и направление пролёта.
+fn path(p: f32) -> (Vec2, f32) {
     let p = p.clamp(0.0, TOP);
     let fl = (p / STEPS).floor().min((FLOORS - 2) as f32);
     let frac = p / STEPS - fl;
     let dir = if (fl as i32) % 2 == 0 { 1.0 } else { -1.0 };
     let x = if dir > 0.0 { LX0 + frac * SPAN } else { LX0 + SPAN - frac * SPAN };
-    (Vec2::new(x, fl * FH + frac * FH), dir, frac)
+    (Vec2::new(x, fl * FH + frac * FH), dir)
 }
 
-/// Высота пола (ступени или площадки) под точкой x на пролёте этажа fl.
-fn stair_y(fl: f32, dir: f32, x: f32) -> f32 {
-    let u = if dir > 0.0 { x - LX0 } else { LX0 + SPAN - x };
-    let sw = SPAN / STEPS;
-    let sh = FH / STEPS;
-    if u < 0.0 {
-        fl * FH
-    } else if u >= SPAN {
-        (fl + 1.0) * FH
-    } else {
-        fl * FH + ((u / sw).floor() + 1.0) * sh
-    }
-}
-
-fn half_x(team: usize) -> f32 {
-    if team == 0 { -160.0 } else { 0.0 }
+fn lane_x(i: usize, n: usize) -> f32 {
+    -160.0 + 320.0 * i as f32 / n as f32
 }
 
 fn floor_of(prog: f32) -> usize {
@@ -171,35 +113,11 @@ fn build_art(images: &mut Assets<Image>) -> DivanArt {
         ["www", "w.w", "www", "..w", "www"],
     ];
     let digits = d.iter().map(|g| art::make(images, g, &[('w', w)])).collect();
-    let slash = art::make(images, &["..w", "..w", ".w.", "w..", "w.."], &[('w', w)]);
-    let sofa = art::make(
-        images,
-        &[
-            "....kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk....",
-            "....krrrrrrrrrrrrrrrrrrrrrrrrrrrrrrk....",
-            "....khhhhhhhhhhhhhhhhhhhhhhhhhhhhhhk....",
-            "....krrrrrrrrrrrrrrrrrrrrrrrrrrrrrrk....",
-            "kkkkkkkrrrrrrrrrrrrrrrrrrrrrrrrrrkkkkkkk",
-            "khrrrrkrrrrrrrrrrrrrrrrrrrrrrrrrrkhrrrrk",
-            "khrrrrkkkkkkkkkkkkkkkkkkkkkkkkkkkkhrrrrk",
-            "khrrrrkhhhhhhhhdhhhhhhhhdhhhhhhhhkhrrrrk",
-            "khrrrrkrrrrrrrrdrrrrrrrrdrrrrrrrrkhrrrrk",
-            "khrrrrkrrrrrrrrdrrrrrrrrdrrrrrrrrkhrrrrk",
-            "kdddddkddddddddddddddddddddddddddkdddddk",
-            "kddddddddddddddddddddddddddddddddddddddk",
-            "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
-            "..kk................................kk..",
-            "..kk................................kk..",
-        ],
-        &[('k', art::K), ('r', [0xb3, 0x47, 0x4f]), ('h', [0xd9, 0x74, 0x6a]), ('d', [0x7a, 0x2e, 0x36])],
-    );
-    let row: String = (0..160).map(|x| if x % 2 == 0 { 'w' } else { '.' }).collect();
-    let dither = art::make(images, &[row.as_str()], &[('w', w)]);
-    DivanArt { digits, slash, sofa, dither }
+    DivanArt { digits }
 }
 
 fn lrect(p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, col: Color, z: f32) {
-    // x,y — левый нижний угол в локальных координатах половины
+    // x,y — левый нижний угол в локальных координатах подъезда
     p.spawn((Sprite::from_color(col, Vec2::new(w, h)), Transform::from_xyz(x + w / 2.0, y + h / 2.0, z)));
 }
 
@@ -211,7 +129,6 @@ fn setup(
     mut images: ResMut<Assets<Image>>,
     dart: Option<Res<DivanArt>>,
     mut ld: ResMut<art::ArtLoader>,
-    mut rng: ResMut<GameRng>,
 ) {
     let wall = ld.map("divan");
     let dart = match dart {
@@ -225,34 +142,22 @@ fn setup(
     let n = roster.len();
     let scope = DespawnOnExit(G);
 
-    // команды: перемешиваем, большая команда достаётся случайной стороне
-    let mut order: Vec<usize> = roster.ids().collect();
-    rng.shuffle(&mut order);
-    let a = if n % 2 == 1 && rng.chance(0.5) { n / 2 + 1 } else { n / 2 };
-    let mut st = Divan { ps: vec![Pl::default(); n], next_beat: LEAD, ..default() };
-    for (k, &p) in order.iter().enumerate() {
-        let t = if k < a { 0 } else { 1 };
-        st.teams[t].members.push(p);
-        st.ps[p].team = t;
-    }
-    for t in 0..2 {
-        st.teams[t].members.sort();
-    }
-
+    let st = Divan { players: vec![Climb::default(); n], beat: LEAD, end: default() };
+    let scale = 2.0 / n as f32;
     // небо за домом (видно над крышей)
     scenery::sky(&mut commands, scope.clone(), 320.0, 180.0, &[NIGHT, NIGHT, DUSK, DUSK, PLUM], -1.0);
     scenery::stars(&mut commands, scope.clone(), 5, 30, 90.0, -0.9);
 
-    for t in 0..2 {
+    for t in 0..n {
         commands
-            .spawn((HalfRoot(t), Transform::from_xyz(half_x(t), ANCHOR, 0.0), Visibility::default(), scope.clone()))
+            .spawn((Stairwell(t), Transform::from_xyz(lane_x(t, n), ANCHOR, 0.0).with_scale(Vec3::new(scale, 1.0, 1.0)), Visibility::default(), scope.clone()))
             .with_children(|p| {
                 let roof = (FLOORS - 1) as f32 * FH + 52.0;
-                // стены этажей — рисунок подъезда: в каждой половине листа три этажа по ~314 px
+                // стены этажей — рисунок подъезда: в каждой подъезде листа три этажа по ~314 px
                 let row_h = 941.0 / 3.0;
                 for f in 0..FLOORS {
                     let row = (2 - f % 3) as f32;
-                    let x0 = t as f32 * 836.0;
+                    let x0 = (t % 2) as f32 * 836.0;
                     p.spawn((
                         Sprite { image: wall.clone(), rect: Some(Rect::new(x0, row * row_h, x0 + 836.0, (row + 1.0) * row_h)), custom_size: Some(Vec2::new(160.0, FH)), ..default() },
                         Transform::from_xyz(80.0, f as f32 * FH + FH / 2.0, 1.0),
@@ -307,555 +212,133 @@ fn setup(
                 lrect(p, 0.0, roof + 6.0, 160.0, 2.0, INK, 2.0);
             });
     }
-    // стена между подъездами
-    commands.spawn((Sprite::from_color(INK, Vec2::new(4.0, 180.0)), Transform::from_xyz(0.0, 0.0, 30.0), scope.clone()));
-
-    // индикатор такта и номер этажа внизу каждой половины
-    for t in 0..2 {
-        let cx = half_x(t) + 80.0;
-        commands.spawn((Sprite::from_color(INK, Vec2::new(84.0, 9.0)), Transform::from_xyz(cx, -83.5, 40.0), scope.clone()));
-        commands.spawn((Sprite::from_color(Color::srgb(0.24, 0.22, 0.33), Vec2::new(82.0, 7.0)), Transform::from_xyz(cx, -83.5, 40.1), scope.clone()));
-        commands.spawn((BeatBox(t), Sprite::from_color(PANEL_DARK, Vec2::new(8.0, 7.0)), Transform::from_xyz(cx, -83.5, 40.2), scope.clone()));
-        for side in [-1.0, 1.0] {
-            commands.spawn((BeatMark(t, side), Sprite::from_color(LAMP, Vec2::new(3.0, 5.0)), Transform::from_xyz(cx, -83.5, 40.3), scope.clone()));
-        }
-        // плашка «N/FLOORS»
-        let px = half_x(t) + 16.0;
-        commands.spawn((Sprite::from_color(INK, Vec2::new(25.0, 11.0)), Transform::from_xyz(px + 1.5, -83.5, 40.0), scope.clone()));
-        commands.spawn((FloorDigit(t), Sprite { image: dart.digits[1].clone(), color: LAMP, ..default() }, Transform::from_xyz(px - 6.0, -83.5, 40.2).with_scale(Vec3::splat(1.0)), scope.clone()));
-        commands.spawn((Sprite { image: dart.slash.clone(), color: CREAM, ..default() }, Transform::from_xyz(px + 1.5, -83.5, 40.2), scope.clone()));
-        commands.spawn((Sprite { image: dart.digits[FLOORS].clone(), color: CREAM, ..default() }, Transform::from_xyz(px + 9.0, -83.5, 40.2), scope.clone()));
-    }
-
-    for t in 0..2 {
-        commands.spawn((Sofa(t), art.prop(art::Sheet::Street, 5, 46.0), Transform::from_xyz(0.0, 0.0, 11.0), scope.clone()));
-    }
     for i in 0..n {
-        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(half_x(st.ps[i].team) + 20.0, ANCHOR));
+        let x = lane_x(i, n);
+        if i > 0 {
+            commands.spawn((Sprite::from_color(INK, Vec2::new(2.0, 180.0)), Transform::from_xyz(x, 0.0, 30.0), scope.clone()));
+        }
+        commands.spawn((FloorDigit(i), Sprite { image: dart.digits[1].clone(), color: LAMP, ..default() }, Transform::from_xyz(x + 8.0, -58.0, 31.0).with_scale(Vec3::splat(1.6)), scope.clone()));
+        commands.spawn((Sofa(i), art.prop(art::Sheet::Street, 5, (scale * 62.0).clamp(20.0, 46.0)), Transform::default(), scope.clone()));
+        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x + 20.0, ANCHOR));
         commands.entity(e).remove::<YSort>().insert((Carrier(i), scope.clone()));
-        commands.spawn((HoldBar(i), Sprite::from_color(RED, Vec2::new(1.0, 2.0)), Transform::from_xyz(0.0, 0.0, 45.0), Visibility::Hidden, scope.clone()));
+    }
+    commands.spawn((Sprite::from_color(INK, Vec2::new(124.0, 10.0)), Transform::from_xyz(0.0, -83.0, 40.0), scope.clone()));
+    commands.spawn((BeatBox, Sprite::from_color(PANEL_DARK, Vec2::new(30.0, 8.0)), Transform::from_xyz(0.0, -83.0, 40.2), scope.clone()));
+    for side in [-1.0, 1.0] {
+        commands.spawn((BeatMark(side), Sprite::from_color(LAMP, Vec2::new(4.0, 6.0)), Transform::from_xyz(0.0, -83.0, 40.3), scope.clone()));
     }
     commands.insert_resource(st);
 }
 
-// ---------------------------------------------------------------- боты
-
-fn bots(
-    roster: Res<Roster>,
-    skill: Res<BotSkill>,
-    mut st: ResMut<Divan>,
-    mut intents: ResMut<Intents>,
-    mut rng: ResMut<GameRng>,
-    time: Res<Time>,
-) {
-    let dt = time.delta_secs();
-    let t = st.t;
-    let next = st.next_beat;
-    let n = roster.len().min(st.ps.len());
-    for i in 0..n {
+fn bots(clock: Res<RoundClock>, roster: Res<Roster>, skill: Res<BotSkill>, mut st: ResMut<Divan>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
+    let beat = st.beat;
+    for (i, p) in st.players.iter_mut().enumerate() {
         if !roster.players[i].is_bot {
             continue;
         }
-        let team = st.ps[i].team;
-        let mut it = Intent::default();
-        if st.ps[i].traitor || st.end_at.is_some() {
-            intents.set(i, it);
-            continue;
+        if p.bot_at == 0.0 {
+            p.bot_at = beat + rng.range(-1.0, 1.0) * (0.32 - 0.19 * skill.get(i));
         }
-        // держит Shift, чтобы отпустить угол
-        if st.ps[i].bot_hold > 0.0 {
-            st.ps[i].bot_hold -= dt;
-            it.alt_held = true;
-            intents.set(i, it);
-            continue;
+        let action = clock.elapsed >= p.bot_at;
+        if action {
+            p.bot_at = f32::INFINITY;
         }
-        let tm = &st.teams[team];
-        if tm.ride > 0.0 || tm.stun > 0.0 || tm.finished {
-            st.ps[i].bot_press = None;
-            intents.set(i, it);
-            continue;
+        intents.set(i, Intent { action, ..default() });
+    }
+}
+
+fn logic(time: Res<Time>, clock: Res<RoundClock>, intents: Res<Intents>, mut st: ResMut<Divan>, mut sfx: MessageWriter<Sfx>, mut out: MessageWriter<RoundOver>) {
+    if st.end.over() {
+        if st.end.due(&clock) {
+            out.write(RoundOver::from_scores(&st.players.iter().map(Climb::score).collect::<Vec<_>>()));
         }
-        // план нажатия на ближайший такт
-        if st.ps[i].bot_press.is_none() {
-            let s = skill.get(i);
-            let sigma = 0.04 + (1.0 - s) * 0.17;
-            st.ps[i].bot_press = Some(next + rng.range(-1.0, 1.0) * sigma * 1.6);
-        }
-        if let Some(pt) = st.ps[i].bot_press {
-            if t >= pt {
-                it.action = true;
-                it.action_held = true;
-                // следующее нажатие спланируем после разрешения такта
-                st.ps[i].bot_press = Some(f32::INFINITY);
+        return;
+    }
+    let delta = clock.elapsed - st.beat;
+    for (i, p) in st.players.iter_mut().enumerate() {
+        if p.finish.is_none() && !p.pressed && intents.get(i).action {
+            p.pressed = true;
+            if delta.abs() <= WIN {
+                p.steps += 1.0;
+                if p.steps >= TOP {
+                    p.finish = Some(clock.elapsed);
+                    sfx.write(Sfx::Win);
+                }
             }
         }
-        intents.set(i, it);
     }
-}
-
-/// После такта: боты планируют новое нажатие, а иногда решают подставить команду.
-fn bots_after_beat(st: &mut Divan, roster: &Roster, rng: &mut GameRng) {
-    for i in 0..st.ps.len().min(roster.len()) {
-        if !roster.players[i].is_bot {
-            continue;
-        }
-        st.ps[i].bot_press = None;
-        if st.ps[i].traitor || st.ps[i].bot_hold > 0.0 {
-            continue;
-        }
-        let team = st.ps[i].team;
-        let other = 1 - team;
-        let tm = &st.teams[team];
-        let active = tm.members.iter().filter(|&&m| !st.ps[m].traitor).count();
-        if active < 2 || tm.ride > 0.0 || tm.stun > 0.0 || tm.finished || tm.prog < STEPS {
-            continue;
-        }
-        // кто-то в команде уже держит
-        if tm.members.iter().any(|&m| st.ps[m].bot_hold > 0.0) {
-            continue;
-        }
-        let behind = st.teams[other].prog - tm.prog;
-        let mut p = 0.0022;
-        if behind > 3.0 {
-            p *= 3.0;
-        }
-        if st.teams[other].finished {
-            p = 0.0;
-        }
-        if rng.chance(p) {
-            st.ps[i].bot_hold = HOLD_BETRAY + 0.15;
+    if delta >= 0.0 && delta < time.delta_secs() {
+        sfx.write(Sfx::Click);
+    }
+    if delta >= WIN {
+        st.beat += BEAT;
+        for p in &mut st.players {
+            p.pressed = false;
+            p.bot_at = 0.0;
         }
     }
+    if clock.time_up() || st.players.iter().all(|p| p.finish.is_some()) {
+        st.end.mark(&clock);
+    }
 }
-
-// ---------------------------------------------------------------- логика
 
 #[allow(clippy::too_many_arguments)]
-fn logic(
-    time: Res<Time>,
-    clock: Res<RoundClock>,
-    roster: Res<Roster>,
-    intents: Res<Intents>,
-    mut st: ResMut<Divan>,
-    mut rng: ResMut<GameRng>,
-    mut sfx: MessageWriter<Sfx>,
-    mut out: MessageWriter<RoundOver>,
-    mut hud: ResMut<HudLine>,
-    mut commands: Commands,
-) {
-    let dt = time.delta_secs().min(0.1);
-    if st.done {
-        return;
-    }
-    let n = roster.len().min(st.ps.len());
-    st.t += dt;
-    let t = st.t;
-
-    // конец раунда с паузой
-    if let Some(at) = st.end_at {
-        if t >= at {
-            st.done = true;
-            let mut r = RoundOver { places: st.places.clone(), ..default() };
-            r.bonus = (0..n).filter(|&i| st.ps[i].traitor).map(|i| (i, BONUS)).collect();
-            r.note = st.note.clone();
-            out.write(r);
-        }
-        return;
-    }
-
-    // ввод: нажатия в такт и удержание «отпустить угол»
-    let mut betray: Vec<usize> = Vec::new();
-    for i in 0..n {
-        let it = intents.get(i);
-        let team = st.ps[i].team;
-        let busy = {
-            let tm = &st.teams[team];
-            tm.ride > 0.0 || tm.stun > 0.0 || tm.finished
-        };
-        if st.ps[i].traitor || busy {
-            st.ps[i].hold = 0.0;
-            continue;
-        }
-        if it.action {
-            let c = st.next_beat;
-            if (t - c).abs() <= WIN {
-                if !st.ps[i].fumble && !st.ps[i].hit {
-                    st.ps[i].hit = true;
-                    st.ps[i].lift = 1.0;
-                } else {
-                    // двойное нажатие — сбил ритм
-                    st.ps[i].hit = false;
-                    st.ps[i].fumble = true;
-                }
-            } else if t < c - WIN && t > c - BEAT + WIN + 0.12 {
-                // рано (поздние нажатия сразу после окна прощаем)
-                st.ps[i].fumble = true;
-                st.ps[i].hit = false;
-            }
-        }
-        let active = st.teams[team].members.iter().filter(|&&m| !st.ps[m].traitor).count();
-        if it.alt_held && active >= 2 {
-            st.ps[i].hold += dt;
-            if st.ps[i].hold >= HOLD_BETRAY {
-                betray.push(i);
-            }
-        } else {
-            st.ps[i].hold = 0.0;
-        }
-        st.ps[i].lift = (st.ps[i].lift - dt * 4.0).max(0.0);
-    }
-    for i in betray {
-        let team = st.ps[i].team;
-        if st.teams[team].ride > 0.0 || st.ps[i].traitor {
-            continue;
-        }
-        let active = st.teams[team].members.iter().filter(|&&m| !st.ps[m].traitor).count();
-        if active < 2 {
-            continue;
-        }
-        // где он стоит сейчас
-        let (pos, dir, _) = path(st.teams[team].shown);
-        let slot = st.teams[team].members.iter().filter(|&&m| !st.ps[m].traitor).position(|&m| m == i).unwrap_or(0);
-        let off = slot_offset(slot, active) * dir;
-        let fl = (st.teams[team].shown.clamp(0.0, TOP) / STEPS).floor().min((FLOORS - 2) as f32);
-        let x = (pos.x + off).clamp(4.0, 156.0);
-        st.ps[i].stay = Vec2::new(x, stair_y(fl, dir, x));
-        st.ps[i].stay_facing_left = dir > 0.0;
-        st.ps[i].traitor = true;
-        st.ps[i].hold = 0.0;
-        st.ps[i].betray_t = t;
-        st.ps[i].hit = false;
-        let drop = DROP.min(st.teams[team].prog);
-        st.teams[team].ride = drop.max(0.01);
-        for &m in &st.teams[team].members.clone() {
-            if !st.ps[m].traitor {
-                st.ps[m].ride_dist += drop;
-                st.ps[m].hit = false;
-                st.ps[m].fumble = false;
-            }
-        }
-        let name = roster.players[i].name.clone();
-        st.note = Some(format!("{name} отпустил угол!"));
-        sfx.write(Sfx::Whoosh);
-        sfx.write(Sfx::Coin);
-        let w = Vec2::new(half_x(team), ANCHOR - st.teams[team].cam) + st.ps[i].stay + Vec2::new(0.0, 18.0);
-        burst(&mut commands, &mut rng, w, LAMP, 14, 50.0, 46.0);
-    }
-
-    // поездка вниз и отходняк
-    for tm in st.teams.iter_mut() {
-        if tm.ride > 0.0 {
-            let d = (dt * 22.0).min(tm.ride);
-            tm.ride -= d;
-            tm.prog = (tm.prog - d).max(0.0);
-            tm.wob = (t * 30.0).sin() * 1.5;
-            if tm.ride <= 1e-4 {
-                tm.ride = 0.0;
-                tm.stun = 1.3;
-                tm.prog = tm.prog.round();
-            }
-        } else if tm.stun > 0.0 {
-            tm.stun = (tm.stun - dt).max(0.0);
-        }
-    }
-    if st.teams.iter().any(|tm| tm.ride > 0.0) && (t * 8.0).fract() < dt * 8.0 {
-        sfx.write(Sfx::Thud);
-    }
-
-    // такт: бип в центре, разрешение после окна
-    if !st.beeped && t >= st.next_beat {
-        st.beeped = true;
-        st.box_flash = 0.14;
-        sfx.write(Sfx::Beep);
-    }
-    st.box_flash = (st.box_flash - dt).max(0.0);
-    if t > st.next_beat + WIN {
-        let mut stepped = false;
-        let mut slipped = false;
-        for k in 0..2 {
-            let busy = st.teams[k].ride > 0.0 || st.teams[k].stun > 0.0 || st.teams[k].finished;
-            let active: Vec<usize> = st.teams[k].members.iter().copied().filter(|&m| !st.ps[m].traitor).collect();
-            if busy || active.is_empty() {
-                continue;
-            }
-            let hits = active.iter().filter(|&&m| st.ps[m].hit && !st.ps[m].fumble).count();
-            let na = active.len();
-            for &m in &active {
-                if st.ps[m].hit && !st.ps[m].fumble {
-                    st.ps[m].hits += 1;
-                }
-            }
-            let tm = &mut st.teams[k];
-            if hits == na {
-                tm.prog += 1.0;
-                tm.flash = 0.2;
-                stepped = true;
-            } else if hits * 2 >= na {
-                tm.prog += hits as f32 / na as f32;
-                tm.wob_v += if rng.chance(0.5) { 2.0 } else { -2.0 };
-                stepped = true;
-            } else {
-                tm.prog = (tm.prog - 0.4).max(0.0);
-                tm.wob_v += if rng.chance(0.5) { 6.0 } else { -6.0 };
-                slipped = true;
-            }
-            if tm.prog >= TOP - 1e-3 {
-                tm.prog = TOP;
-                tm.finished = true;
-                if st.winner.is_none() {
-                    st.winner = Some(k);
-                }
-            }
-        }
-        if slipped {
-            sfx.write(Sfx::Thud);
-        } else if stepped {
-            sfx.write(Sfx::Click);
-        }
-        for p in st.ps.iter_mut() {
-            p.hit = false;
-            p.fumble = false;
-        }
-        st.next_beat += BEAT;
-        st.beeped = false;
-        bots_after_beat(&mut st, &roster, &mut rng);
-    }
-
-    // качание дивана
-    for tm in st.teams.iter_mut() {
-        tm.wob_v += (-40.0 * tm.wob - 5.0 * tm.wob_v) * dt;
-        tm.wob += tm.wob_v * dt;
-        tm.flash = (tm.flash - dt).max(0.0);
-        if tm.ride <= 0.0 {
-            tm.shown += (tm.prog - tm.shown) * (dt * 8.0).min(1.0);
-        } else {
-            tm.shown = tm.prog;
-        }
-    }
-
-    // HUD
-    let human = roster.me();
-    let f0 = floor_of(st.teams[0].prog);
-    let f1 = floor_of(st.teams[1].prog);
-    hud.0 = match human {
-        Some(h) if h < n => {
-            let my = st.ps[h].team;
-            let (a, b) = if my == 0 { (f0, f1) } else { (f1, f0) };
-            if st.ps[h].traitor {
-                format!("Ты сбросил диван (+{BONUS}). Этаж {a}/{FLOORS}")
-            } else {
-                format!("Этаж {a}/{FLOORS} · соседи {b}/{FLOORS}")
-            }
-        }
-        _ => format!("Этаж {f0}/{FLOORS} · {f1}/{FLOORS}"),
-    };
-
-    // решающее событие или время вышло
-    let finished = st.winner.is_some();
-    if finished || clock.time_up() {
-        st.places = compute_places(&st, n);
-        if finished {
-            sfx.write(Sfx::Win);
-        }
-        st.end_at = Some(t + 1.3);
-    }
-}
-
-/// Места: команда выше → внутри по вкладу; предатели ниже; ниже всех — тот, кто больше всех проехал вниз.
-fn compute_places(st: &Divan, n: usize) -> Vec<u32> {
-    let mut teams = [0usize, 1usize];
-    let key = |k: usize| -> f32 {
-        let tm = &st.teams[k];
-        let mut v = tm.prog;
-        if st.winner == Some(k) {
-            v += 1000.0;
-        }
-        v
-    };
-    teams.sort_by(|a, b| key(*b).partial_cmp(&key(*a)).unwrap_or(std::cmp::Ordering::Equal));
-    // жертва: больше всех проехал вниз
-    let victim = (0..n)
-        .filter(|&i| !st.ps[i].traitor && st.ps[i].ride_dist > 0.0)
-        .max_by(|&a, &b| st.ps[a].ride_dist.partial_cmp(&st.ps[b].ride_dist).unwrap_or(std::cmp::Ordering::Equal));
-    let mut order: Vec<usize> = Vec::new();
-    for &k in &teams {
-        let mut ms: Vec<usize> = st.teams[k].members.iter().copied().filter(|&m| m < n && !st.ps[m].traitor && Some(m) != victim).collect();
-        ms.sort_by(|a, b| st.ps[*b].hits.cmp(&st.ps[*a].hits));
-        order.extend(ms);
-    }
-    let mut tr: Vec<usize> = (0..n).filter(|&i| st.ps[i].traitor).collect();
-    tr.sort_by(|a, b| st.ps[*b].hits.cmp(&st.ps[*a].hits));
-    order.extend(tr);
-    if let Some(v) = victim {
-        order.push(v);
-    }
-    let mut places = RoundOver::from_order(&order, n).places;
-    // равные команды при равном прогрессе — общие места по вкладу не ломаем, но ничьи не нужны
-    places.truncate(n);
-    places
-}
-
-/// Смещение носильщика вдоль дивана.
-fn slot_offset(slot: usize, count: usize) -> f32 {
-    if count <= 1 {
-        return 0.0;
-    }
-    -16.0 + 32.0 * slot as f32 / (count - 1) as f32
-}
-
-// ---------------------------------------------------------------- картинка
-
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn visuals(
-    time: Res<Time>,
-    st: Option<ResMut<Divan>>,
-    dart: Option<Res<DivanArt>>,
-    mut roots: Query<(&HalfRoot, &mut Transform), (Without<Sofa>, Without<Carrier>, Without<HoldBar>, Without<BeatMark>)>,
-    mut sofas: Query<(&Sofa, &mut Transform), (Without<HalfRoot>, Without<Carrier>, Without<HoldBar>, Without<BeatMark>)>,
-    mut carriers: Query<(&Carrier, &mut Transform, &mut Critter), (Without<HalfRoot>, Without<Sofa>, Without<HoldBar>, Without<BeatMark>)>,
-    mut bars: Query<(&HoldBar, &mut Transform, &mut Sprite, &mut Visibility), (Without<HalfRoot>, Without<Sofa>, Without<Carrier>, Without<BeatMark>)>,
-    mut marks: Query<(&BeatMark, &mut Transform), (Without<HalfRoot>, Without<Sofa>, Without<Carrier>, Without<HoldBar>)>,
-    mut boxes: Query<(&BeatBox, &mut Sprite), (Without<HoldBar>, Without<FloorDigit>)>,
-    mut digits: Query<(&FloorDigit, &mut Sprite), (Without<HoldBar>, Without<BeatBox>)>,
+    time: Res<Time>, clock: Res<RoundClock>, st: Option<ResMut<Divan>>, dart: Option<Res<DivanArt>>,
+    mut roots: Query<(&Stairwell, &mut Transform)>,
+    mut sofas: Query<(&Sofa, &mut Transform), Without<Stairwell>>,
+    mut carriers: Query<(&Carrier, &mut Transform, &mut Critter), (Without<Stairwell>, Without<Sofa>)>,
+    mut marks: Query<(&BeatMark, &mut Transform), (Without<Stairwell>, Without<Sofa>, Without<Carrier>)>,
+    mut boxes: Query<&mut Sprite, With<BeatBox>>,
+    mut digits: Query<(&FloorDigit, &mut Sprite), Without<BeatBox>>,
 ) {
-    let Some(mut st) = st else { return };
-    let Some(dart) = dart else { return };
-    let dt = time.delta_secs().min(0.1);
-    let ending = st.end_at.is_some();
-
-    // камеры половин
-    for k in 0..2 {
-        let (pos, _, _) = path(st.teams[k].shown);
-        let target = pos.y;
-        let tm = &mut st.teams[k];
-        tm.cam += (target - tm.cam) * (dt * 6.0).min(1.0);
+    let (Some(mut st), Some(dart)) = (st, dart) else { return };
+    let n = st.players.len();
+    for p in &mut st.players {
+        p.shown = (p.shown + time.delta_secs() * 6.0).min(p.steps);
     }
     for (r, mut tf) in &mut roots {
-        if let Some(tm) = st.teams.get(r.0) {
-            tf.translation.y = ANCHOR - tm.cam;
-        }
+        tf.translation.y = ANCHOR - path(st.players[r.0].shown).0.y;
     }
-
-    let sh = FH / STEPS;
-    // диваны
-    let mut sofa_pose = [(Vec2::ZERO, 0.0f32, 1.0f32); 2];
-    for k in 0..2 {
-        let tm = &st.teams[k];
-        let (pos, dir, frac) = path(tm.shown);
-        let ease = (frac * 3.0).min((1.0 - frac) * 3.0).clamp(0.35, 1.0);
-        let base = Vec2::new(half_x(k), ANCHOR - tm.cam);
-        let tilt = dir * (FH / SPAN).atan() * ease + tm.wob * 0.05;
-        let riding = tm.ride > 0.0;
-        let lift = if riding { 6.0 } else { 24.0 + sh * 0.5 };
-        let c = base + pos + Vec2::new(0.0, lift);
-        sofa_pose[k] = (c, tilt, dir);
-    }
+    let pose = |i: usize| {
+        let (pos, dir) = path(st.players[i].shown);
+        let offset = (pos.x * 2.0 / n as f32).clamp(11.0, 320.0 / n as f32 - 11.0);
+        (lane_x(i, n) + offset, dir)
+    };
     for (s, mut tf) in &mut sofas {
-        let Some(&(c, tilt, dir)) = sofa_pose.get(s.0) else { continue };
-        tf.translation.x = c.x;
-        tf.translation.y = c.y;
-        tf.rotation = Quat::from_rotation_z(tilt);
-        tf.scale.x = if dir < 0.0 { -1.0 } else { 1.0 };
+        let (x, dir) = pose(s.0);
+        tf.translation = Vec3::new(x, ANCHOR + 34.0, 11.0);
+        tf.rotation = Quat::from_rotation_z(dir * 0.18);
     }
-
-    // носильщики
-    let now = st.t;
-    let places = st.places.clone();
-    let worst = places.iter().copied().max().unwrap_or(0);
-    // команда-победитель для анимации (или лидер, если время вышло)
-    let win_team = st.winner.or_else(|| places.iter().position(|&p| p == 0).and_then(|i| st.ps.get(i)).map(|p| p.team));
-    for (cr, mut tf, mut c) in &mut carriers {
-        let i = cr.0;
-        let Some(p) = st.ps.get(i) else { continue };
-        let k = p.team;
-        let tm = &st.teams[k];
-        let base = Vec2::new(half_x(k), ANCHOR - tm.cam);
-        if p.traitor {
-            let w = base + p.stay;
-            tf.translation = Vec3::new(w.x, w.y, 10.5);
-            c.facing_left = p.stay_facing_left;
-            c.anim = if now - p.betray_t < 1.6 { Anim::Win } else { Anim::Idle };
-        } else {
-            let active: Vec<usize> = tm.members.iter().copied().filter(|&m| !st.ps[m].traitor).collect();
-            let slot = active.iter().position(|&m| m == i).unwrap_or(0);
-            let (pos, dir, _) = path(tm.shown);
-            let off = slot_offset(slot, active.len()) * dir;
-            let (sc, tilt, _) = sofa_pose[k];
-            if tm.ride > 0.0 {
-                // едут вниз верхом на диване
-                let along = Vec2::new(tilt.cos(), tilt.sin()) * slot_offset(slot, active.len()) * 0.8;
-                let w = sc + along + Vec2::new(0.0, 6.0);
-                tf.translation = Vec3::new(w.x, w.y, 11.5 + slot as f32 * 0.01);
-                c.anim = Anim::Fail;
-            } else {
-                let fl = (tm.shown.clamp(0.0, TOP) / STEPS).floor().min((FLOORS - 2) as f32);
-                let x = (pos.x + off).clamp(2.0, 158.0);
-                let y = stair_y(fl, dir, x) + p.lift * 2.0;
-                let w = base + Vec2::new(x, y);
-                tf.translation = Vec3::new(w.x, w.y, 10.0 + slot as f32 * 0.01);
-                c.facing_left = dir < 0.0;
-                c.carry_prop = false;
-                c.anim = if tm.stun > 0.0 { Anim::Fail } else { Anim::Carry };
-            }
-        }
-        if ending && !places.is_empty() {
-            let pl = places.get(i).copied().unwrap_or(0);
-            if Some(p.team) == win_team && !p.traitor && pl != worst {
-                c.anim = Anim::Win;
-            } else if pl == worst {
-                c.anim = Anim::Fail;
-            } else if !p.traitor && c.anim == Anim::Carry {
-                c.anim = Anim::Idle;
-            }
-        }
+    for (id, mut tf, mut c) in &mut carriers {
+        let (x, dir) = pose(id.0);
+        tf.translation = Vec3::new(x, ANCHOR, 10.0);
+        c.facing_left = dir < 0.0;
+        c.anim = if st.players[id.0].finish.is_some() { Anim::Win } else { Anim::Carry };
     }
-
-    // полоски «отпускаю угол»
-    let carriers_pos: Vec<(usize, Vec3)> = carriers.iter().map(|(cr, tf, _)| (cr.0, tf.translation)).collect();
-    for (hb, mut tf, mut sp, mut vis) in &mut bars {
-        let hold = st.ps.get(hb.0).map(|p| p.hold).unwrap_or(0.0);
-        if hold > 0.05 {
-            if let Some((_, pos)) = carriers_pos.iter().find(|(i, _)| *i == hb.0) {
-                let w = (hold / HOLD_BETRAY).min(1.0) * 14.0;
-                sp.custom_size = Some(Vec2::new(w.max(1.0), 2.0));
-                tf.translation = Vec3::new(pos.x - 7.0 + w / 2.0, pos.y - 4.0, 45.0);
-                *vis = Visibility::Visible;
-                continue;
-            }
-        }
-        *vis = Visibility::Hidden;
-    }
-
-    // такт
-    let phase = ((st.next_beat - st.t) / BEAT).clamp(0.0, 1.0);
+    let delta = (clock.elapsed - st.beat).abs();
     for (m, mut tf) in &mut marks {
-        let cx = half_x(m.0) + 80.0;
-        tf.translation.x = cx + m.1 * (4.0 + 36.0 * phase);
+        tf.translation.x = m.0 * 58.0 * (delta / BEAT).min(1.0);
     }
-    for (b, mut sp) in &mut boxes {
-        let tm = &st.teams[b.0];
-        sp.color = if st.box_flash > 0.0 {
-            LAMP
-        } else if tm.ride > 0.0 || tm.stun > 0.0 {
-            RED
-        } else if tm.flash > 0.0 {
-            GRASS
-        } else {
-            PANEL_DARK
-        };
+    for mut sp in &mut boxes {
+        sp.color = if delta <= WIN { GRASS } else { PANEL_DARK };
     }
     for (d, mut sp) in &mut digits {
-        let f = floor_of(st.teams[d.0].prog);
-        sp.image = dart.digits[f % 10].clone();
+        sp.image = dart.digits[floor_of(st.players[d.0].steps)].clone();
     }
 }
 
-/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+#[test]
+fn finish_time_breaks_ties_only_at_the_top() {
+    let score = |steps, finish| Climb { steps, finish, ..default() }.score();
+    let scores = [score(21.0, None), score(TOP, Some(31.0)), score(21.0, None), score(TOP, Some(24.0)), score(20.0, None)];
+    assert_eq!(RoundOver::from_scores(&scores).places, [2, 1, 2, 0, 4]);
+}
+
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.comp::<HalfRoot>();
+    r.comp::<Stairwell>();
     r.comp::<Sofa>();
     r.comp::<Carrier>();
-    r.comp::<HoldBar>();
     r.comp::<BeatMark>();
     r.comp::<BeatBox>();
     r.comp::<FloorDigit>();
