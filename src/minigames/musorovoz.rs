@@ -686,7 +686,8 @@ fn trucks(
             if !lane.contains(p, 1.0) {
                 continue;
             }
-            if t.lead < lane.s(p) - R {
+            // ещё не доехал или хвост уже проехал — за машиной полоса безопасна
+            if t.lead < lane.s(p) - R || t.lead - TRUCK_LEN > lane.s(p) + R {
                 continue;
             }
             t.passed.push(mp.i);
