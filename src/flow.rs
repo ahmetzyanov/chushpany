@@ -1136,7 +1136,7 @@ struct Voter {
 }
 
 /// Выключены из голосования (через --game запускаются).
-const DISABLED: [Game; 3] = [Game::Fortochka, Game::Duel, Game::Raid];
+const DISABLED: [Game; 4] = [Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka];
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
 fn vote_options(played: &[Game], rng: &mut GameRng) -> Vec<Game> {
