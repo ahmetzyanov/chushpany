@@ -272,6 +272,7 @@ pub enum Icon {
     Heart,
     Clock,
     Menu,
+    Copy,
 }
 
 /// Узел-значок: картинку ставит `dress_brushes` (помощникам интерфейса не нужен `Art`).

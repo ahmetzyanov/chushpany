@@ -119,7 +119,7 @@ function keyHooks() {
   const html = fs.readFileSync(path.join(root, 'docs/DESIGN.html'), 'utf8');
   const defs = html.match(/<defs>([\s\S]*?)<\/defs>/)[1];
   const icons = ['star', 'cap', 'play', 'solo', 'people', 'book', 'gear', 'next', 'back', 'check', 'close', 'audio',
-    'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu'];
+    'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu', 'copy'];
   const n = icons.length;
   const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${n * 24} 24"><defs>${defs}</defs>` +
     icons.map((id, i) => `<use href="#${id}" x="${i * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';

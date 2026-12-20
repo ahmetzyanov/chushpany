@@ -110,7 +110,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let badges = ld.load("badges.png", true);
     let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
     let icons = ld.load("icons.png", true);
-    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 21, 1, None, None));
+    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 22, 1, None, None));
     let mut posters = HashMap::new();
     for g in crate::minigames::Game::ALL {
         let key = g.info().key;

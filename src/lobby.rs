@@ -790,7 +790,7 @@ struct HeadFace(u8);
 /// Значки, которые то видны, то нет.
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Mark {
-    /// Значок на плашке кода: «позвать» (false) или «скопировано» (true).
+    /// Значок на плашке кода: «копировать» (false) или «скопировано» (true).
     Copy(bool),
     /// Подсказка «бегать / толкнуть» — до первых шагов и первого нажатия.
     Keys,
@@ -869,7 +869,7 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
             chip.with_children(|p| {
                 p.spawn(big(net.code.clone(), 22.0, T_INK));
                 if link.is_some() {
-                    p.spawn((Ico(Icon::People, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Mark::Copy(false)));
+                    p.spawn((Ico(Icon::Copy, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Mark::Copy(false)));
                     p.spawn((Ico(Icon::Check, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Copy(true)));
                 }
             });
