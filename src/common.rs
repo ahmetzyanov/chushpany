@@ -371,8 +371,6 @@ pub(crate) struct CritterShadow;
 #[derive(Component, Clone)]
 pub(crate) struct CritterMud(u32);
 #[derive(Component, Clone)]
-pub(crate) struct CritterMarker;
-#[derive(Component, Clone)]
 pub(crate) struct CritterBucket;
 
 /// Создаёт зверька игрока `player` в точке `feet`. Возвращает id.
@@ -411,9 +409,8 @@ pub fn spawn_critter_look(
     ));
     e.with_children(|p| {
         p.spawn((CritterShadow, Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(15.0, 4.6)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
-        if let Some((_, col)) = player {
+        if player.is_some() {
             p.spawn((ShoveArc, art.prop(Sheet::Fx, 5, 16.0), Transform::from_xyz(0.0, 0.0, 0.1), Visibility::Hidden));
-            p.spawn((CritterMarker, Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.1)));
         }
         p.spawn((CritterBody, art.chushpan(character, frame::IDLE), FOOT, Transform::default()));
         if hat > 0 {
@@ -751,32 +748,189 @@ impl Plugin for CommonPlugin {
     }
 }
 
+/// Контур своего чушпана или вещи у него в лапах: дочерний спрайт поверх всего (виден и за баком,
+/// гаражом, толпой). Внутри — то, что он обводит.
+#[derive(Component, Clone)]
+pub struct YouOutline(Entity);
+
+/// Над телом, но ниже стрелки «это ты» (z 60) — контур виден сквозь предметы.
+const OUTLINE_Z: f32 = 40.0;
+
+#[derive(Default)]
+struct YouState {
+    /// Сколько стоит на месте; первый шаг после паузы вспыхивает.
+    idle: f32,
+    flash: f32,
+}
+
+/// Что обвести: спрайт тела или вещи (из атласа) в этом кадре.
+struct Outlined {
+    e: Entity,
+    body: bool,
+    image: Handle<Image>,
+    index: usize,
+    size: Vec2,
+    anchor: Vec2,
+    flip: (bool, bool),
+    tf: Transform,
+    vis: Visibility,
+}
+
+/// Свой чушпан за этим экраном: стрелка над ним, белый контур вокруг него, шапки и вещей в лапах,
+/// вспышка на первом шаге после паузы, место поверх тех, кто стоит перед ним.
+/// Только картинка, в игру не входит.
+#[allow(clippy::type_complexity)]
 fn you_arrow(
+    mut commands: Commands,
     roster: Res<Roster>,
     time: Res<Time>,
+    art: Option<Res<Art>>,
+    loader: Option<ResMut<crate::art::ArtLoader>>,
+    mut images: ResMut<Assets<Image>>,
     state: Res<State<crate::flow::AppState>>,
-    critters: Query<(&Critter, &Transform, Has<YouMarker>, Option<&ChildOf>), Without<YouArrow>>,
-    parents: Query<&Transform, Without<YouArrow>>,
-    mut arrows: Query<(&mut Transform, &mut Visibility), With<YouArrow>>,
+    mut critters: Query<(Entity, &Critter, &mut Transform, Has<YouMarker>, Option<&ChildOf>, &Children, Has<YSort>), Without<YouArrow>>,
+    mut parts: Query<
+        (&mut Transform, Option<&mut Sprite>, Option<&Anchor>, &mut Visibility, Option<&YouOutline>, Has<CritterBody>, Has<CritterHat>, Has<CritterMud>, Has<ShoveArc>),
+        (Without<Critter>, Without<YouArrow>),
+    >,
+    mut arrows: Query<(&mut Transform, &mut Visibility), (With<YouArrow>, Without<Critter>)>,
+    mut st: Local<YouState>,
 ) {
     let Ok((mut atf, mut avis)) = arrows.single_mut() else { return };
-    // в подвале состав старый: стрелка над своим зверьком из подвала
+    // в подвале состав старый: стрелка над своим чушпаном из подвала
     let lobby = *state.get() == crate::flow::AppState::Lobby;
     let human = if lobby { None } else { roster.me() };
-    let mut found = false;
-    {
-        for (c, tf, marked, parent) in &critters {
-            let mine = if lobby { marked } else { Some(c.player) == human };
-            if mine && c.anim != Anim::Hidden {
-                // над тем местом, где чушпан нарисован в этом кадре (сглаженным или предсказанным)
-                let bob = (time.elapsed_secs() * 4.0).sin() * 1.5;
-                let pos = parent.and_then(|p| parents.get(p.parent()).ok()).map_or(tf.translation, |t| t.transform_point(tf.translation));
-                atf.translation = Vec3::new(pos.x, pos.y + CELL + 3.0 + bob, 60.0);
-                found = true;
-            }
+    let me = critters.iter().find(|(_, c, _, marked, ..)| if lobby { *marked } else { Some(c.player) == human }).map(|(e, ..)| e);
+    let Some(me) = me else {
+        *avis = Visibility::Hidden;
+        return;
+    };
+    // поверх чушпанов, что стоят перед своим и закрывают его
+    let others: Vec<Vec3> = critters.iter().filter(|o| o.0 != me && o.6 && o.1.anim != Anim::Hidden).map(|o| o.2.translation).collect();
+    let (_, c, mut tf, _, parent, children, sorted) = critters.get_mut(me).unwrap();
+    if sorted {
+        let p = tf.translation;
+        let top = others.iter().filter(|q| (q.x - p.x).abs() < 14.0 && q.y < p.y && p.y - q.y < 20.0).fold(p.z, |z, q| z.max(q.z + 0.001));
+        if top != p.z {
+            tf.translation.z = top;
         }
     }
-    *avis = if found { Visibility::Visible } else { Visibility::Hidden };
+    // над тем местом, где чушпан нарисован в этом кадре (сглаженным или предсказанным);
+    // спрятанный стоит не там, где его видно (уехал в кузове), — без стрелки
+    let feet = parent.and_then(|p| parents_tf(&parts, p.parent())).map_or(tf.translation, |t| t.transform_point(tf.translation));
+    let bob = (time.elapsed_secs() * 4.0).sin() * 1.5;
+    atf.translation = Vec3::new(feet.x, feet.y + CELL + 5.0 + bob, 60.0);
+    let hidden = c.anim == Anim::Hidden;
+    *avis = if hidden { Visibility::Hidden } else { Visibility::Visible };
+    let (character, hat) = (c.character, c.hat);
+    let kids: Vec<Entity> = children.iter().collect();
+
+    // что обвести; вещи перед телом (шапка, ящик, пистолет, полоски над головой) — над контуром,
+    // чтобы он их не перечёркивал
+    let mut todo = vec![];
+    let mut twins = vec![];
+    for &k in &kids {
+        let Ok((mut ptf, sprite, anchor, vis, twin, body, is_hat, mud, arc)) = parts.get_mut(k) else { continue };
+        if let Some(t) = twin {
+            twins.push((k, t.0));
+            continue;
+        }
+        let z = ptf.translation.z;
+        if !body && z > 0.0 && z < 1.5 {
+            ptf.translation.z = z + OUTLINE_Z + 0.01;
+        }
+        // шапка уже в контуре тела; пятно грязи и дуга толчка — на теле, их не обводим
+        if is_hat || mud || arc {
+            continue;
+        }
+        let (Some(sprite), Some(size)) = (sprite.as_deref(), sprite.as_deref().and_then(|s| s.custom_size)) else { continue };
+        let Some(atlas) = &sprite.texture_atlas else { continue };
+        todo.push(Outlined {
+            e: k,
+            body,
+            image: sprite.image.clone(),
+            index: atlas.index,
+            size,
+            anchor: anchor.map_or(Vec2::ZERO, |a| a.0),
+            flip: (sprite.flip_x, sprite.flip_y),
+            tf: *ptf,
+            vis: *vis,
+        });
+    }
+
+    let dt = time.delta_secs();
+    let frame_now = todo.iter().find(|o| o.body).map_or(0, |o| o.index);
+    if (frame::RUN..frame::RUN + 6).contains(&frame_now) {
+        if st.idle > 0.5 && !hidden {
+            st.flash = 1.0;
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                spawn_particle(&mut commands, feet.truncate(), Vec2::new(a.cos() * 22.0, a.sin() * 9.0), Color::WHITE, 0.3, 0.0, feet.z + 0.5, 1.2);
+            }
+        }
+        st.idle = 0.0;
+    } else {
+        st.idle += dt;
+    }
+    st.flash = (st.flash - dt * 3.0).max(0.0);
+
+    let (Some(art), Some(mut loader)) = (art, loader) else { return };
+    let color = Color::WHITE.mix(&palette::LAMP, st.flash);
+    let place = |o: &Outlined| o.tf.with_translation(o.tf.translation.truncate().extend(if o.body { OUTLINE_Z } else { o.tf.translation.z - 0.005 }));
+    for (te, src) in twins {
+        let Some(o) = todo.iter().find(|o| o.e == src) else {
+            commands.entity(te).despawn();
+            continue;
+        };
+        let Ok((mut ttf, Some(mut ts), _, mut tvis, ..)) = parts.get_mut(te) else { continue };
+        if let Some(a) = &mut ts.texture_atlas
+            && a.index != o.index
+        {
+            a.index = o.index;
+        }
+        (ts.flip_x, ts.flip_y) = o.flip;
+        ts.custom_size = Some(o.size * crate::art::OUTLINE_GROW);
+        ts.color = color;
+        *ttf = place(o);
+        if *tvis != o.vis {
+            *tvis = o.vis;
+        }
+    }
+    for o in &todo {
+        if parts.iter().any(|p| p.4.is_some_and(|t| t.0 == o.e)) {
+            continue;
+        }
+        // контур тела — вместе с шапкой; пока листы грузятся — без него
+        let image = if o.body { loader.outline(&mut images, &art, character, hat) } else { loader.prop_outline(&mut images, &art, &o.image) };
+        let Some(image) = image else { continue };
+        commands.entity(me).with_child((
+            YouOutline(o.e),
+            Sprite {
+                image,
+                texture_atlas: Some(TextureAtlas { layout: art.outline_grid.clone(), index: o.index }),
+                custom_size: Some(o.size * crate::art::OUTLINE_GROW),
+                flip_x: o.flip.0,
+                flip_y: o.flip.1,
+                color,
+                ..default()
+            },
+            Anchor(o.anchor / crate::art::OUTLINE_GROW),
+            place(o),
+            o.vis,
+        ));
+    }
+}
+
+/// Transform контейнера, в котором сидит чушпан (он не чушпан и не его часть).
+#[allow(clippy::type_complexity)]
+fn parents_tf(
+    parts: &Query<
+        (&mut Transform, Option<&mut Sprite>, Option<&Anchor>, &mut Visibility, Option<&YouOutline>, Has<CritterBody>, Has<CritterHat>, Has<CritterMud>, Has<ShoveArc>),
+        (Without<Critter>, Without<YouArrow>),
+    >,
+    e: Entity,
+) -> Option<Transform> {
+    parts.get(e).ok().map(|p| *p.0)
 }
 
 /// Применяет подлянки к намерениям и тикает их таймеры.
@@ -811,10 +965,14 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<CritterProp>();
     r.comp::<CritterShadow>();
     r.comp::<CritterMud>();
-    r.comp::<CritterMarker>();
     r.comp::<CritterBucket>();
     r.comp::<YouArrow>();
     r.comp::<YouMarker>();
+    r.comp_mapped::<YouOutline>(|o, map| {
+        if let Some(&e) = map.get(&o.0) {
+            o.0 = e;
+        }
+    });
     r.comp::<Particle>();
     r.res::<Roster>();
     r.res::<BotSkill>();

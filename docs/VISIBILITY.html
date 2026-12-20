@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Где я? — свой чушпан в толпе</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--deep:#1e1a22;--sky:#2f2c55;--paper:#fff1c4;--lamp:#ffd66b;--coral:#ff6f59;--soft:#a99bb0;--green:#8fd07a;--card:#2a2531}
+*{box-sizing:border-box}
+body{margin:0;background:var(--deep);color:var(--paper);font:16px/1.55 Rubik,system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:40px 20px 80px}
+h1{font-size:clamp(36px,6vw,56px);color:var(--lamp);text-shadow:3px 3px 0 var(--coral);margin:0 0 8px;line-height:1.05}
+h2{font-size:30px;color:var(--lamp);margin:56px 0 12px}
+h3{margin:0 0 6px;font-size:18px}
+.lead{font-size:19px;max-width:760px;color:#e9dcc0}
+.muted{color:var(--soft)}
+code{background:#0004;padding:1px 6px;border-radius:4px;font-size:.9em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.card{background:var(--card);border-radius:12px;padding:16px 18px;border:1px solid #fff1}
+.card b{color:var(--lamp)}
+.bad{border-left:4px solid var(--coral)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #fff1;vertical-align:top}
+th{color:var(--lamp);font-weight:700}
+td:first-child{font-weight:700;white-space:nowrap}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:700;background:#fff2;margin-right:4px}
+.t1{background:#8fd07a33;color:var(--green)}.t2{background:#ffd66b33;color:var(--lamp)}.t3{background:#ff6f5933;color:var(--coral)}
+#stage{position:relative;border-radius:12px;overflow:hidden;background:#000;border:2px solid #fff2}
+canvas{display:block;width:100%;height:auto;cursor:crosshair}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+button,label.chip{font:600 14px Rubik,sans-serif;border-radius:99px;padding:7px 14px;border:1px solid #fff3;background:#fff1;color:var(--paper);cursor:pointer;user-select:none}
+button:hover,label.chip:hover{background:#fff2}
+button.main{background:var(--lamp);color:var(--deep);border-color:var(--lamp)}
+label.chip input{display:none}
+label.chip:has(input:checked){background:var(--green);color:var(--deep);border-color:var(--green)}
+.kc{display:inline-block;min-width:22px;padding:0 5px;border:1px solid #fff5;border-bottom-width:3px;border-radius:5px;font:700 12px monospace;text-align:center}
+#res{margin-top:10px;font-size:15px}
+#res li{margin:2px 0}
+ol.plan li{margin:0 0 14px}
+ol.plan li b{color:var(--lamp)}
+</style>
+</head>
+<body>
+<main>
+<h1>Где я?</h1>
+<p class="lead">Свой чушпан теряется в куче. Ниже — что сейчас мешает его найти, как это решают другие пати-игры, живой стенд, где каждое решение можно включить и проверить на секундомере, и предлагаемый порядок работ.</p>
+
+<h2>Что сейчас</h2>
+<div class="grid">
+  <div class="card bad"><h3>Отметка у своего такая же, как у всех</h3>Кольцо 18×6 под ногами (<code>common.rs:416</code>) есть у каждого игрока, только цвет другой. Глаз ищет «другую форму», а находит десять одинаковых овалов.</div>
+  <div class="card bad"><h3>Стрелка мелкая и одна</h3>10 px на кадре 320×180 (<code>flow.rs:467</code>). В толпе её перекрывают головы и шапки, она теряется на фоне вывесок. Пока чушпан в <code>Anim::Hidden</code>, она пропадает совсем.</div>
+  <div class="card bad"><h3>Обводки нет</h3>В <code>DESIGN.md</code> («Где я?») обещаны светлая обводка, указатель и кольцо. Сделаны только указатель и общее кольцо.</div>
+  <div class="card bad"><h3>Цвет игрока 1 совпадает с фонарём</h3>Первый цвет палитры <code>#ffd66b</code> совпадает с <code>--lamp</code>: это пятна фонарей и окон. Ещё один цвет в палитре чисто белый, как блики. Кольцо сливается с фоном.</div>
+  <div class="card bad"><h3>Свой сортируется как все</h3>Работает <code>ysort</code>: стоит кому-то оказаться ниже по экрану, и он закрывает тебя целиком.</div>
+  <div class="card bad"><h3>Старт без представления</h3>Раунд начинается сразу. Первые полсекунды игрок жмёт клавиши и смотрит, кто зашевелился.</div>
+</div>
+
+<h2>Как это решают другие</h2>
+<p class="muted">Повторяется несколько приёмов. Набор зависит от того, следит ли камера за игроком: у нас камера неподвижная и общая, поэтому опираться приходится на сам рисунок.</p>
+<table>
+<tr><th>Игра</th><th>Что делает</th><th>Что берём</th></tr>
+<tr><td>Mario Party</td><td>Метка «1P/2P» цвета игрока над головой и цветной круг под ногами. Перед мини-игрой показывают, кто есть кто.</td><td>Представление на старте раунда</td></tr>
+<tr><td>Super Smash Bros.</td><td>Цветной тег P1–P8 над головой. Когда боец уходит за край экрана, появляется пузырь-лупа. После вылета игрок появляется на отдельной платформе.</td><td>Указатель не исчезает, а показывает, где ты</td></tr>
+<tr><td>LoL / Dota 2</td><td>У своего героя кольцо выбора и полоса здоровья другого цвета, чем у союзников и врагов. Каждый клиент рисует «себя» по-своему.</td><td>Свой стиль на своём экране, независимо от цвета игрока</td></tr>
+<tr><td>Brawl Stars</td><td>Под своим бойцом кольцо другого цвета и формы, чем у союзников и врагов.</td><td>Кольцо отличается формой, а не только цветом</td></tr>
+<tr><td>Diablo, Overwatch</td><td>Если персонаж зашёл за стену, виден его цветной силуэт поверх неё.</td><td>Силуэт за баком, гаражом, диваном</td></tr>
+<tr><td>TowerFall</td><td>При появлении над лучником мигает цветная стрелка, через пару секунд она гаснет.</td><td>Крупный указатель только в нужный момент</td></tr>
+<tr><td>Fall Guys</td><td>В толпе из 60 похожих бобов камера держит в центре своего.</td><td>Нам недоступно: камера общая. Тем важнее остальное</td></tr>
+<tr><td>Gang Beasts</td><td>Отличает игроков только цвет. В свалке теряются все, и это часть шутки.</td><td>Для мини-игр на точность так нельзя</td></tr>
+</table>
+<p class="muted">Общий вывод: себя находят по <b>движению в ответ на нажатие</b> (дёрнул стиком — увидел, кто дёрнулся). Отметка нужна, чтобы этот поиск занимал одно мгновение.</p>
+
+<h2>Стенд</h2>
+<p>Ходи своим чушпаном: <span class="kc">W</span><span class="kc">A</span><span class="kc">S</span><span class="kc">D</span> или стрелки. Включай приёмы и нажимай «Найди себя»: толпа перемешается, а ты кликни по своему. Время попадёт в таблицу, так можно сравнить наборы приёмов.</p>
+<div class="bar">
+  <button id="pNow">Как сейчас</button>
+  <button id="pAll" class="main">Всё предложенное</button>
+  <span style="flex:1"></span>
+  <button id="crowd">Куча-мала</button>
+  <button id="spot">Старт раунда</button>
+  <button id="find" class="main">Найди себя ⏱</button>
+</div>
+<div class="bar" id="opts">
+  <label class="chip"><input type="checkbox" data-k="top">Свой поверх толпы</label>
+  <label class="chip"><input type="checkbox" data-k="outline">Светлая обводка</label>
+  <label class="chip"><input type="checkbox" data-k="ring">Своё кольцо другой формы</label>
+  <label class="chip"><input type="checkbox" data-k="arrow">Крупная стрелка</label>
+  <label class="chip"><input type="checkbox" data-k="dim">Приглушить чужих</label>
+  <label class="chip"><input type="checkbox" data-k="xray">Силуэт за баком</label>
+  <label class="chip"><input type="checkbox" data-k="echo">Отклик на нажатие</label>
+  <label class="chip"><input type="checkbox" data-k="startSpot">Прожектор на старте</label>
+</div>
+<div id="stage"><canvas id="cv" width="960" height="540"></canvas></div>
+<ol id="res" class="muted"></ol>
+
+<h2>Предложение</h2>
+<ol class="plan">
+<li><span class="tag t1">дёшево</span><b>Свой поверх толпы.</b> В <code>ysort</code> своему чушпану добавить небольшой z-сдвиг поверх остальных чушпанов, но не поверх стен и предметов. Это одна строка, после неё тебя больше никто не закрывает.</li>
+<li><span class="tag t1">дёшево</span><b>Своё кольцо другой формы.</b> Кольцо толще и светлее, внутри него цвет игрока, оно медленно пульсирует. Чужие кольца сделать тоньше и полупрозрачнее. Каждый клиент рисует «себя» сам, как в MOBA, поэтому стиль своего можно не согласовывать с палитрой.</li>
+<li><span class="tag t1">дёшево</span><b>Крупная стрелка цвета игрока с тёмным контуром.</b> Около 16 px, она продолжает висеть над местом, где чушпан спрятан в <code>Anim::Hidden</code>. Цвет <code>#ffd66b</code> убрать из палитры игроков или сдвинуть, чтобы он не совпадал с фонарями.</li>
+<li><span class="tag t2">средне</span><b>Светлая обводка спрайта</b>, как обещано в <code>DESIGN.md</code>. Самый простой вариант — 4–8 белых копий силуэта под телом со сдвигом на 1 px. Без шейдера: это ещё один дочерний спрайт с <code>color</code> белого и маской альфы. Нужна заранее посчитанная маска силуэта для каждого кадра атласа.</li>
+<li><span class="tag t2">средне</span><b>Прожектор на старте раунда</b> (~1 с): всё темнеет, кроме круга вокруг своего, стрелка падает сверху, звучит короткий «бип». Совмещается с отсчётом, лишнего времени не добавляет.</li>
+<li><span class="tag t2">средне</span><b>Отклик на нажатие.</b> Первое нажатие после паузы даёт маленький подскок и волну от кольца. Это та самая проверка «дёрнул — увидел», только сразу.</li>
+<li><span class="tag t3">по надобности</span><b>Силуэт за препятствиями</b> там, где они есть: бак, гаражи, диван. Рисуется отдельным спрайтом поверх с маской силуэта из пункта 4.</li>
+<li><span class="tag t3">по надобности</span><b>Приглушать чужих</b> только в мини-играх, где главное — свой чушпан (скакалка, табуретки). В дуэлях и «Вышибалах» противника нужно видеть так же чётко.</li>
+</ol>
+<p class="muted">Первые три пункта закрывают большую часть случаев и делаются за вечер. Сначала их, потом снова прогнать стенд и посмотреть, нужны ли остальные.</p>
+</main>
+
+<script>
+const CAST=['krysa','enot','golub','krot','lisa','mol','mysh','opossum','vorona','zhaba'];
+const COLORS=['#ffd66b','#9fd3e6','#ff6f59','#8fd07a','#f5b3a6','#c09af0','#ffffff','#f2a740','#5b7cf0','#e05ab0'];
+const W=320,H=180,S=3,SZ=26;
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const imgs={},sil={};
+const bg=new Image();bg.src='design/art/maps/kucha.webp';
+for(const n of CAST){const i=new Image();i.src=`design/art/cast/${n}.webp`;i.onload=()=>sil[n]=mkSil(i);imgs[n]=i}
+// белый силуэт листа целиком — из него берём кадры для обводки
+function mkSil(img){const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const x=c.getContext('2d');x.drawImage(img,0,0);x.globalCompositeOperation='source-in';x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);return c}
+const opt={};
+const OCC={x:140,y:92,w:46,h:30}; // мусорный бак
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const field=()=>({x:rnd(20,300),y:rnd(70,172)});
+let crowdMode=false,cc={x:110,y:148};
+const ps=CAST.map((c,i)=>({c,col:COLORS[i],...field(),tx:0,ty:0,wait:0,flip:false,moving:false,t:Math.random()*9,hop:0,wave:-1}));
+const me=ps[0];ps.forEach(p=>{const f=field();p.tx=f.x;p.ty=f.y});
+const keys={};let lastKey=0,spotT=-9,test=null;
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(!['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(k))return;e.preventDefault();
+  if(!keys[k]&&opt.echo&&performance.now()-lastKey>600){me.hop=.25;me.wave=0}
+  keys[k]=1;lastKey=performance.now()});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=0;lastKey=performance.now()});
+
+function target(p){if(crowdMode){p.tx=cc.x+rnd(-26,26);p.ty=cc.y+rnd(-12,12)}else{const f=field();p.tx=f.x;p.ty=f.y}}
+function update(dt){
+  for(const p of ps){
+    p.t+=dt;p.hop=Math.max(0,p.hop-dt);if(p.wave>=0){p.wave+=dt;if(p.wave>.5)p.wave=-1}
+    let vx=0,vy=0;
+    if(p===me&&!test){vx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);vy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0)}
+    else{if(p.wait>0){p.wait-=dt}else{const dx=p.tx-p.x,dy=p.ty-p.y,d=Math.hypot(dx,dy);if(d<2){p.wait=rnd(0,.9);target(p)}else{vx=dx/d;vy=dy/d}}}
+    const l=Math.hypot(vx,vy);p.moving=l>0;
+    if(l){p.x+=vx/l*42*dt;p.y+=vy/l*42*dt*.8;if(vx)p.flip=vx<0}
+    p.x=Math.max(10,Math.min(310,p.x));p.y=Math.max(55,Math.min(176,p.y));
+  }
+}
+function frame(p){return p.moving?4+Math.floor(p.t*10)%4:0}
+function sprite(src,p,dx=0,dy=0){const f=frame(p),fx=f%4*320,fy=Math.floor(f/4)*320;
+  ctx.save();ctx.translate(p.x+dx,p.y+dy-Math.sin((p.hop/.25)*Math.PI)*5*(p.hop>0));if(p.flip)ctx.scale(-1,1);
+  ctx.drawImage(src,fx,fy,320,320,-SZ/2,-SZ+1,SZ,SZ);ctx.restore()}
+function ring(p,own){ctx.save();ctx.translate(p.x,p.y);
+  if(own&&opt.ring){const k=1+Math.sin(performance.now()/260)*.08;
+    ctx.scale(k,k);ctx.beginPath();ctx.ellipse(0,0,11,3.8,0,0,7);ctx.lineWidth=2.6;ctx.strokeStyle='#fff';ctx.stroke();
+    ctx.beginPath();ctx.ellipse(0,0,11,3.8,0,0,7);ctx.lineWidth=1.2;ctx.strokeStyle=p.col;ctx.stroke();
+  }else{ctx.globalAlpha=opt.ring?.55:1;ctx.beginPath();ctx.ellipse(0,0,9,3.1,0,0,7);ctx.lineWidth=opt.ring?.8:1.3;ctx.strokeStyle=p.col;ctx.stroke()}
+  if(own&&p.wave>=0){const r=p.wave/.5;ctx.globalAlpha=1-r;ctx.beginPath();ctx.ellipse(0,0,10+r*22,3.5+r*7,0,0,7);ctx.lineWidth=1.5;ctx.strokeStyle='#fff';ctx.stroke()}
+  ctx.restore()}
+function drawChar(p){const own=p===me,img=imgs[p.c];if(!img.complete)return;
+  ring(p,own);
+  if(own&&opt.outline&&sil[p.c])for(const[a,b]of[[1,0],[-1,0],[0,1],[0,-1],[.7,.7],[-.7,.7],[.7,-.7],[-.7,-.7]])sprite(sil[p.c],p,a*1.1,b*1.1);
+  if(!own&&opt.dim)ctx.filter='saturate(.35) brightness(.78)';
+  sprite(img,p);ctx.filter='none'}
+function drawOcc(){const{x,y,w,h}=OCC;ctx.fillStyle='#2f5a3f';ctx.fillRect(x,y,w,h);ctx.fillStyle='#24452f';ctx.fillRect(x-2,y-4,w+4,6);
+  ctx.fillStyle='#0003';ctx.fillRect(x,y+h-3,w,3);ctx.strokeStyle='#1e1a22';ctx.lineWidth=1;ctx.strokeRect(x-2,y-4,w+4,h+4)}
+function arrow(p){const bob=Math.sin(performance.now()/160)*1.5;
+  let drop=0;const st=(performance.now()-spotT)/1000;if(st<.5)drop=(1-st/.5)*-60;
+  ctx.save();ctx.translate(p.x,p.y-SZ-4+bob+drop);
+  if(opt.arrow){ctx.beginPath();ctx.moveTo(-6,-9);ctx.lineTo(6,-9);ctx.lineTo(0,0);ctx.closePath();ctx.lineJoin='round';ctx.lineWidth=2.5;ctx.strokeStyle='#1e1a22';ctx.stroke();ctx.fillStyle=p.col;ctx.fill()}
+  else{ctx.beginPath();ctx.moveTo(-3,-5);ctx.lineTo(3,-5);ctx.lineTo(0,0);ctx.closePath();ctx.fillStyle='#ffd66b';ctx.fill()}
+  ctx.restore()}
+function render(){
+  ctx.setTransform(S,0,0,S,0,0);
+  if(bg.complete){const r=Math.max(W/bg.width,H/bg.height);ctx.drawImage(bg,(W-bg.width*r)/2,(H-bg.height*r)/2,bg.width*r,bg.height*r)}else{ctx.fillStyle='#4a4652';ctx.fillRect(0,0,W,H)}
+  const base=OCC.y+OCC.h;
+  const order=list=>{list.sort((a,b)=>a.y-b.y);if(opt.top&&list.includes(me)){list.splice(list.indexOf(me),1);list.push(me)}return list};
+  order(ps.filter(p=>p.y<base)).forEach(drawChar);
+  drawOcc();
+  order(ps.filter(p=>p.y>=base)).forEach(drawChar);
+  // силуэт сквозь бак
+  if(opt.xray&&me.y<base&&me.x>OCC.x-10&&me.x<OCC.x+OCC.w+10&&me.y>OCC.y-2&&sil[me.c]){
+    ctx.save();ctx.globalAlpha=.6;ctx.beginPath();ctx.rect(OCC.x-2,OCC.y-4,OCC.w+4,OCC.h+4);ctx.clip();
+    ctx.filter='drop-shadow(0 0 0 '+me.col+')';sprite(sil[me.c],me);ctx.restore();ctx.filter='none'}
+  arrow(me);
+  // прожектор
+  const st=(performance.now()-spotT)/1000;
+  if(st<1.3){const a=st<1?.7:.7*(1-(st-1)/.3),r=st<.5?200-178*(st/.5):22;
+    ctx.save();ctx.fillStyle=`rgba(10,8,16,${a})`;ctx.beginPath();ctx.rect(0,0,W,H);ctx.ellipse(me.x,me.y-10,r,r,0,0,7,true);ctx.fill();ctx.restore()}
+  if(test){ctx.fillStyle='#1e1a22cc';ctx.fillRect(0,0,W,13);ctx.fillStyle='#ffd66b';ctx.font='bold 8px Rubik';
+    ctx.fillText('Где ты? Кликни по себе  ⏱ '+((performance.now()-test.t0)/1000).toFixed(1)+' c'+(test.miss?'   промахов: '+test.miss:''),6,9)}
+}
+let last=performance.now();
+function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;update(dt);render();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+// опции и пресеты
+const boxes=[...document.querySelectorAll('#opts input')];
+const sync=()=>boxes.forEach(b=>opt[b.dataset.k]=b.checked);
+boxes.forEach(b=>b.onchange=sync);
+const preset=on=>{boxes.forEach(b=>b.checked=on);sync()};
+document.getElementById('pNow').onclick=()=>preset(false);
+document.getElementById('pAll').onclick=()=>preset(true);
+document.getElementById('crowd').onclick=e=>{crowdMode=!crowdMode;e.target.classList.toggle('main',crowdMode);ps.forEach(target)};
+document.getElementById('spot').onclick=()=>spotT=performance.now();
+preset(false);
+
+// тест «найди себя»
+document.getElementById('find').onclick=()=>{
+  crowdMode=true;document.getElementById('crowd').classList.add('main');
+  const cx=rnd(60,260),cy=rnd(140,158);cc={x:cx,y:cy};
+  const sh=ps.slice().sort(()=>Math.random()-.5);
+  sh.forEach((p,i)=>{const a=i*2.4,r=4+Math.sqrt(i)*11;p.x=cx+Math.cos(a)*r;p.y=cy+Math.sin(a)*r*.55;p.tx=p.x;p.ty=p.y;p.wait=rnd(0,.5);p.flip=Math.random()<.5});
+  for(const k in keys)keys[k]=0;
+  test={t0:performance.now(),miss:0};
+  if(opt.startSpot)spotT=performance.now();
+};
+cv.onclick=e=>{if(!test)return;const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W,y=(e.clientY-r.top)/r.height*H;
+  // ближайший по центру тела
+  let best=null,bd=1e9;for(const p of ps){const d=Math.hypot(p.x-x,p.y-SZ/2-y);if(d<bd){bd=d;best=p}}
+  if(best===me&&bd<16){const t=(performance.now()-test.t0)/1000;
+    const on=boxes.filter(b=>b.checked).map(b=>b.parentElement.textContent.trim());
+    const li=document.createElement('li');li.innerHTML=`<b style="color:#ffd66b">${t.toFixed(2)} c</b>${test.miss?` · промахов ${test.miss}`:''} — ${on.length?on.join(', '):'как сейчас'}`;
+    document.getElementById('res').prepend(li);test=null}
+  else test.miss++};
+</script>
+</body>
+</html>

@@ -463,7 +463,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
     }
     let art = crate::art::build_art(&mut images, &mut layouts, &mut ld);
     // «это ты»-стрелка живёт всю игру: стрелка с вывесок, остриём вниз
-    let arrow = art.prop(crate::art::Sheet::Signals, 8, 10.0);
+    let arrow = art.prop(crate::art::Sheet::Signals, 8, 15.0);
     commands.spawn((YouArrow, arrow, Transform::from_xyz(0.0, 0.0, 60.0).with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)), Visibility::Hidden));
     commands.insert_resource(art);
     commands.insert_resource(ld);

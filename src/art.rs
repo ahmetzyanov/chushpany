@@ -53,6 +53,9 @@ pub fn make(images: &mut Assets<Image>, grid: &[&str], pal: &[(char, [u8; 3])]) 
 pub struct Art {
     /// Атласы чушпанов 4×3 (кадры — `frame`), в порядке `CHARACTERS`.
     pub cast: Vec<Handle<Image>>,
+    /// Сетка контуров своего чушпана и его вещей (`ArtLoader::outline`, `ArtLoader::prop_outline`):
+    /// ячейка 120 px (лист вдвое мельче) плюс запас `OUTLINE_PAD` со всех сторон.
+    pub outline_grid: Handle<TextureAtlasLayout>,
     /// Сетка 4×3 ячеек 240 px: атласы чушпанов и листы реквизита.
     pub grid: Handle<TextureAtlasLayout>,
     /// Листы реквизита в порядке `Sheet`.
@@ -93,8 +96,13 @@ pub const K: [u8; 3] = [0x1e, 0x1a, 0x22];
 pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLayout>, ld: &mut ArtLoader) -> Art {
     let wordmark = ld.load("wordmark.png", true);
     let grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(240), 4, 3, None, None));
-    let cast = CHARACTERS.iter().map(|c| ld.load(&format!("cast/{}.webp", c.key), true)).collect();
-    let props = Sheet::ALL.iter().map(|s| ld.load(&format!("props/{}.webp", s.file()), true)).collect();
+    let cast: Vec<_> = CHARACTERS.iter().map(|c| ld.load(&format!("cast/{}.webp", c.key), true)).collect();
+    let outline_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(OUTLINE_PADDED as u32), 4, 3, None, None));
+    let props: Vec<_> = Sheet::ALL.iter().map(|s| ld.load(&format!("props/{}.webp", s.file()), true)).collect();
+    // из них потом собирается контур своего чушпана вместе с шапкой
+    for h in cast.iter().chain(&props) {
+        ld.alpha.insert(h.id(), None);
+    }
     let portraits = [ld.load("portraits0.webp", true), ld.load("portraits1.webp", true)];
     let portrait_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(384), 3, 2, None, None));
     let goods = ld.load("goods.webp", true);
@@ -120,6 +128,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     );
     Art {
         cast,
+        outline_grid,
         grid,
         props,
         portraits,
@@ -352,6 +361,13 @@ pub struct ArtLoader {
     pub done: usize,
     /// Фоны арен: грузятся по требованию и отпускаются (`keep_maps`) — каждый 6 МБ в видеопамяти.
     maps: HashMap<&'static str, Handle<Image>>,
+    /// Прозрачность листов чушпанов и реквизита (второй мип-уровень, 480×360): после загрузки
+    /// пикселей в памяти нет, а контур своего чушпана собирается позже, когда известна шапка.
+    alpha: HashMap<AssetId<Image>, Option<Vec<u8>>>,
+    /// Готовые контуры по (чушпан, шапка).
+    outlines: HashMap<(usize, usize), Handle<Image>>,
+    /// Готовые контуры листов реквизита.
+    prop_outlines: HashMap<AssetId<Image>, Handle<Image>>,
 }
 
 impl ArtLoader {
@@ -363,7 +379,49 @@ impl ArtLoader {
             total: 0,
             done: 0,
             maps: HashMap::new(),
+            alpha: HashMap::new(),
+            outlines: HashMap::new(),
+            prop_outlines: HashMap::new(),
         }
+    }
+
+    /// Белый контур чушпана `character` в шапке `hat` (0 — без) на всех 12 кадрах, сетка `Art::outline_grid`.
+    /// Шапка входит в силуэт, поэтому контур обходит её, а не ложится поверх. None — листы ещё грузятся.
+    pub fn outline(&mut self, images: &mut Assets<Image>, art: &Art, character: usize, hat: usize) -> Option<Handle<Image>> {
+        if let Some(h) = self.outlines.get(&(character, hat)) {
+            return Some(h.clone());
+        }
+        let mut sil = padded(self.alpha.get(&art.cast[character].id())?.as_ref()?);
+        if hat > 0 {
+            let wardrobe = self.alpha.get(&art.props[Sheet::Wardrobe as usize].id())?.as_ref()?;
+            put_hat(&mut sil, wardrobe, character, hat);
+        }
+        let handle = images.add(outline_image(&sil));
+        self.outlines.insert((character, hat), handle.clone());
+        Some(handle)
+    }
+
+    /// Белый контур всех ячеек листа реквизита `sheet` (что чушпан держит в лапах), сетка `Art::outline_grid`.
+    /// None — лист ещё грузится или это не лист реквизита.
+    pub fn prop_outline(&mut self, images: &mut Assets<Image>, art: &Art, sheet: &Handle<Image>) -> Option<Handle<Image>> {
+        if let Some(h) = self.prop_outlines.get(&sheet.id()) {
+            return Some(h.clone());
+        }
+        if !art.props.contains(sheet) {
+            return None;
+        }
+        let handle = images.add(outline_image(&padded(self.alpha.get(&sheet.id())?.as_ref()?)));
+        self.prop_outlines.insert(sheet.id(), handle.clone());
+        Some(handle)
+    }
+
+    /// Готовая картинка: в ассеты; у листов для контура — ещё и прозрачность.
+    fn put(&mut self, images: &mut Assets<Image>, h: &Handle<Image>, img: Image) {
+        if let Some(slot) = self.alpha.get_mut(&h.id()) {
+            *slot = Some(alpha_half(&img));
+        }
+        let _ = images.insert(h, img);
+        self.done += 1;
     }
 
     /// Картинка из assets/art; `mips` — для того, что рисуется мельче оригинала (атласы, афиши).
@@ -407,6 +465,114 @@ fn decode(path: &str, mips: bool) -> Image {
         add_mips(&mut img);
     }
     img
+}
+
+/// Ячейка контура: лист 960×720 на втором мип-уровне.
+const OUTLINE_CELL: usize = 120;
+/// Толщина контура своего чушпана в пикселях ячейки 120 (≈ 0,8 единицы мира).
+const OUTLINE_PX: f32 = 4.5;
+/// Запас вокруг ячейки контура: шапка торчит над кадром до ~8 единиц (`HAT_ROOM`), да и сам контур шире фигуры.
+const OUTLINE_PAD: usize = 52;
+const OUTLINE_PADDED: usize = OUTLINE_CELL + 2 * OUTLINE_PAD;
+/// Во сколько раз ячейка контура больше ячейки листа: спрайт контура во столько же раз крупнее,
+/// а якорь (доля размера) во столько же раз ближе к центру — тогда контур ложится ровно на предмет.
+pub const OUTLINE_GROW: f32 = OUTLINE_PADDED as f32 / OUTLINE_CELL as f32;
+
+/// Прозрачность листа 4×3 по ячейкам 120 → ячейки с запасом `OUTLINE_PAD` (пустым) со всех сторон.
+fn padded(alpha: &[u8]) -> Vec<u8> {
+    let (n, p, pn) = (OUTLINE_CELL, OUTLINE_PAD, OUTLINE_PADDED);
+    let mut out = vec![0; 4 * pn * 3 * pn];
+    for f in 0..12 {
+        let (cx, cy) = (f % 4, f / 4);
+        for y in 0..n {
+            let src = (cy * n + y) * 4 * n + cx * n;
+            let dst = (cy * pn + p + y) * 4 * pn + cx * pn + p;
+            out[dst..dst + n].copy_from_slice(&alpha[src..src + n]);
+        }
+    }
+    out
+}
+
+/// Контур по силуэту в ячейках с запасом: белый, с мипами.
+fn outline_image(sil: &[u8]) -> Image {
+    let (w, h) = (4 * OUTLINE_PADDED, 3 * OUTLINE_PADDED);
+    let rgba = outline_alpha(w, h, 4, 3, sil, OUTLINE_PX).into_iter().flat_map(|a| [255, 255, 255, a]).collect();
+    let mut img = rgba_image(w as u32, h as u32, rgba);
+    add_mips(&mut img);
+    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    img.sampler = ImageSampler::linear();
+    img
+}
+
+/// Прозрачность второго мип-уровня листа 4×3 (он лежит в данных сразу за первым).
+fn alpha_half(img: &Image) -> Vec<u8> {
+    let (w0, h0) = (img.width() as usize, img.height() as usize);
+    let (w, h) = (4 * OUTLINE_CELL, 3 * OUTLINE_CELL);
+    let data = img.data.as_deref().unwrap_or_default();
+    if (w0, h0) != (2 * w, 2 * h) || data.len() < (w0 * h0 + w * h) * 4 {
+        return vec![0; w * h];
+    }
+    data[w0 * h0 * 4..].chunks_exact(4).take(w * h).map(|p| p[3]).collect()
+}
+
+/// Дорисовать шапку в силуэт каждого кадра так же, как её ставит `hat_pose` (без отражения:
+/// контур отражается вместе с телом, а `hat_pose` при отражении зеркалит ровно так же).
+fn put_hat(sil: &mut [u8], wardrobe: &[u8], character: usize, hat: usize) {
+    let (n, pad, pn) = (OUTLINE_CELL, OUTLINE_PAD, OUTLINE_PADDED);
+    let k = n as f32 / CELL; // пикселей ячейки в единице мира
+    let w = 4 * n;
+    let (hc, hr) = ((hat - 1) % 4, (hat - 1) / 4);
+    for f in 0..12 {
+        let (at, rot, size, anchor) = hat_pose(character, hat, f, false);
+        let (fx, fy) = (f % 4 * pn, f / 4 * pn);
+        let back = Rot2::radians(-rot);
+        for y in 0..pn {
+            for x in 0..pn {
+                // точка ячейки (с запасом) → единицы мира от ног → координаты на картинке шапки (0..1, y вниз)
+                let (cx, cy) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
+                let p = Vec2::new(cx / k - CELL / 2.0, (307.0 / 320.0) * CELL - cy / k);
+                let q = back * (p - at) / size + anchor.0;
+                let (u, v) = (q.x + 0.5, 0.5 - q.y);
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
+                let a = wardrobe[(hr * n + (v * n as f32) as usize) * w + hc * n + (u * n as f32) as usize];
+                let i = (fy + y) * 4 * pn + fx + x;
+                sil[i] = sil[i].max(a);
+            }
+        }
+    }
+}
+
+/// Прозрачность контура толщиной `r` вокруг непрозрачного: расстояние до фигуры (два прохода
+/// с шагом 1 и √2) отдельно в каждой ячейке листа `cols`×`rows`, чтобы не залезть в соседний кадр.
+/// Внутри фигуры контур только подбивает полупрозрачный край.
+fn outline_alpha(w: usize, h: usize, cols: usize, rows: usize, alpha: &[u8], r: f32) -> Vec<u8> {
+    const D: f32 = std::f32::consts::SQRT_2;
+    let mut d: Vec<f32> = alpha.iter().map(|&a| if a >= 128 { 0.0 } else { f32::MAX }).collect();
+    let (cw, ch) = (w / cols, h / rows);
+    for cy in 0..rows {
+        for cx in 0..cols {
+            let (x0, y0, x1, y1) = (cx * cw, cy * ch, (cx + 1) * cw, (cy + 1) * ch);
+            let near = |d: &[f32], x: usize, y: usize, dx: isize, dy: isize, step: f32| -> f32 {
+                let (nx, ny) = (x as isize + dx, y as isize + dy);
+                if nx < x0 as isize || ny < y0 as isize || nx >= x1 as isize || ny >= y1 as isize { f32::MAX } else { d[ny as usize * w + nx as usize] + step }
+            };
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let v = [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, D), (1, -1, D)].iter().fold(d[y * w + x], |v, &(dx, dy, s)| v.min(near(&d, x, y, dx, dy, s)));
+                    d[y * w + x] = v;
+                }
+            }
+            for y in (y0..y1).rev() {
+                for x in (x0..x1).rev() {
+                    let v = [(1, 0, 1.0), (0, 1, 1.0), (1, 1, D), (-1, 1, D)].iter().fold(d[y * w + x], |v, &(dx, dy, s)| v.min(near(&d, x, y, dx, dy, s)));
+                    d[y * w + x] = v;
+                }
+            }
+        }
+    }
+    alpha.iter().zip(&d).map(|(&a, &d)| if a >= 128 { 255 - a } else { ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8 }).collect()
 }
 
 /// Цепочка мип-уровней (среднее 2×2 с учётом прозрачности): атласы рисуются в 2–3 раза мельче и без них рябят.
@@ -457,8 +623,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
         while i < ld.running.len() {
             if let Some(img) = check_ready(&mut ld.running[i].1) {
                 let (h, _) = ld.running.swap_remove(i);
-                let _ = images.insert(&h, img);
-                ld.done += 1;
+                ld.put(&mut images, &h, img);
             } else {
                 i += 1;
             }
@@ -481,8 +646,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
             img.texture_descriptor.mip_level_count = levels;
             img.asset_usage = RenderAssetUsages::RENDER_WORLD;
             img.sampler = ImageSampler::linear();
-            let _ = images.insert(&h, img);
-            ld.done += 1;
+            ld.put(&mut images, &h, img);
         }
     }
 }
@@ -568,6 +732,18 @@ mod art_tests {
         assert_eq!(img.texture_descriptor.mip_level_count, 2);
         let d = img.data.unwrap();
         assert_eq!(&d[32..40], &[200, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn outline_rings_the_figure_and_stays_in_its_cell() {
+        // две ячейки 10×10, точка у правого края первой
+        let mut a = vec![0u8; 20 * 10];
+        a[5 * 20 + 8] = 255;
+        let o = outline_alpha(20, 10, 2, 1, &a, 1.5);
+        assert_eq!(o[5 * 20 + 8], 0, "сама фигура не закрашена");
+        assert_eq!(o[5 * 20 + 9], 255, "рядом — контур");
+        assert_eq!(o[5 * 20 + 5], 0, "дальше толщины — пусто");
+        assert_eq!(o[5 * 20 + 10], 0, "в соседний кадр не залезает");
     }
 
     #[test]
