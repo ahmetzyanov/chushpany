@@ -989,6 +989,15 @@ fn admit_late(
     if *state.get() == AppState::Intro && mstate.sub != 0 {
         return;
     }
+    // командную игру уже выбрали: опоздавшие ждут следующей, если с ними команды не делятся поровну
+    if *state.get() == AppState::Intro {
+        let max = crate::net::proto::MAX_PLAYERS;
+        let new = sim.players.iter().filter(|p| roster.index_of(p.slot).is_none()).count();
+        let n = (roster.len() + new).min(max).max(roster.len());
+        if n != roster.len() && mstate.current().team_count(n).is_none() {
+            return;
+        }
+    }
     let is_bot = cfg.autoplay && !cfg.monkey;
     for p in &sim.players {
         if roster.index_of(p.slot).is_some() {
@@ -1139,8 +1148,9 @@ struct Voter {
 const DISABLED: [Game; 4] = [Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka];
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
-fn vote_options(played: &[Game], rng: &mut GameRng) -> Vec<Game> {
-    let mut pool: Vec<_> = Game::ALL.into_iter().filter(|g| !DISABLED.contains(g)).collect();
+/// Командные — только если `n` игроков делятся на команды поровну.
+fn vote_options(played: &[Game], n: usize, rng: &mut GameRng) -> Vec<Game> {
+    let mut pool: Vec<_> = Game::ALL.into_iter().filter(|g| !DISABLED.contains(g) && g.team_count(n).is_some()).collect();
     if pool.iter().any(|g| !played.contains(g)) {
         pool.retain(|g| !played.contains(g));
     }
@@ -1338,7 +1348,7 @@ fn vote_heading(p: &mut ChildSpawnerCommands, mstate: &MatchState, title: &str, 
 fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::ArtLoader>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
     let scope = DespawnOnExit(AppState::Vote);
     let n = roster.len();
-    let options = vote_options(&mstate.schedule, &mut rng);
+    let options = vote_options(&mstate.schedule, n, &mut rng);
     vote_start(&mut ui, options, &roster, if cfg.monkey { 3.0 } else if cfg.autoplay { 0.3 } else { VOTE_T }, &mut rng);
     sel.0 = 0;
     night_bg(&mut commands, &art, scope.clone());
@@ -2235,7 +2245,7 @@ fn enter_shop(
 
     sel.0 = 0;
     // следующая игра: голосованием; с `--game` она уже в расписании — одна карточка
-    let options = if mstate.schedule.len() > mstate.round { vec![mstate.current()] } else { vote_options(&mstate.schedule, &mut rng) };
+    let options = if mstate.schedule.len() > mstate.round { vec![mstate.current()] } else { vote_options(&mstate.schedule, n, &mut rng) };
     let shelf = shop::shelf(&mstate.previous_shelf, options.len() > 1, &mut rng);
     mstate.previous_shelf.clone_from(&shelf);
     let lottery = (0..n).map(|_| rng.int(0, 5)).collect();
@@ -2793,7 +2803,7 @@ mod tests {
         let mut played = Vec::new();
         for _ in 0..2 {
             for _ in 0..Game::ALL.len() - DISABLED.len() {
-                let options = vote_options(&played, &mut rng);
+                let options = vote_options(&played, 10, &mut rng);
                 assert!(options.iter().all(|g| !DISABLED.contains(g)));
                 if played.len() == Game::ALL.len() - DISABLED.len() {
                     played.clear();
@@ -3032,7 +3042,7 @@ mod tests {
         // за ночь мини-игры не повторяются: 8 испытаний, каждый раз три новых варианта
         let mut played = vec![];
         for _ in 0..8 {
-            let o = vote_options(&played, &mut rng);
+            let o = vote_options(&played, 10, &mut rng);
             assert_eq!(o.len(), VOTE_OPTS);
             assert!(o.iter().all(|g| !played.contains(g)));
             played.push(o[0]);

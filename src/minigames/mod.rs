@@ -128,6 +128,26 @@ impl Game {
         Game::Duel,
     ];
 
+    /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
+    fn team_counts(self) -> &'static [usize] {
+        match self {
+            Game::Kanat | Game::Vyshibaly => &[2],
+            Game::Paintball => &[4, 3, 2],
+            Game::Shashlyk => &[3, 2],
+            _ => &[],
+        }
+    }
+
+    /// На сколько команд делить `n` игроков строго поровну; `None` — так не делится, не играем.
+    /// Все против всех — одна «команда».
+    pub fn team_count(self, n: usize) -> Option<usize> {
+        let ks = self.team_counts();
+        if ks.is_empty() {
+            return Some(1);
+        }
+        ks.iter().copied().find(|&k| n >= k && n % k == 0)
+    }
+
     pub fn from_key(k: &str) -> Option<Game> {
         Game::ALL.into_iter().find(|g| g.info().key == k)
     }
@@ -310,7 +330,7 @@ impl Game {
             Game::Paintball => GameInfo {
                 key: "paintball",
                 title: "Пейнтбол",
-                mode: Mode::Ffa,
+                mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "огонь по ближайшему")],
                 fail: "отмывает краску с гаражей",
@@ -386,6 +406,24 @@ impl Plugin for MiniGamesPlugin {
         zhiguli::plugin(app);
         duel::plugin(app);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn teams_split_evenly() {
+    for g in Game::ALL {
+        assert_eq!(g.team_counts().is_empty(), g.info().mode == Mode::Ffa, "{g:?}: режим и команды");
+        for n in 2..=crate::net::proto::MAX_PLAYERS {
+            if let Some(k) = g.team_count(n) {
+                assert_eq!(n % k, 0, "{g:?} на {n}");
+            }
+        }
+    }
+    let ok = |g: Game| (2..=10).filter(|&n| g.team_count(n).is_some()).collect::<Vec<_>>();
+    assert_eq!(ok(Game::Kanat), [2, 4, 6, 8, 10]);
+    assert_eq!(ok(Game::Paintball), [2, 3, 4, 6, 8, 9, 10]);
+    assert_eq!(ok(Game::Shashlyk), [2, 3, 4, 6, 8, 9, 10]);
+    assert_eq!((Game::Paintball.team_count(8), Game::Shashlyk.team_count(6)), (Some(4), Some(3)));
 }
 
 #[cfg(test)]

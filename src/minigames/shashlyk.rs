@@ -298,19 +298,15 @@ fn layout(teams: usize) -> (Vec2, Vec2, Vec<Vec2>, Vec<Vec2>) {
     match teams {
         0..=2 => (v(0.0, -4.0), v(-58.0, 20.0), vec![v(-134.0, -16.0), v(134.0, -16.0)], vec![v(-66.0, -54.0), v(66.0, -54.0)]),
         // миски на равном расстоянии от мангала
-        3 => (v(0.0, 22.0), v(-66.0, 20.0), vec![v(-100.0, -6.0), v(100.0, -6.0), v(0.0, -78.0)], vec![v(-70.0, -54.0), v(70.0, -54.0)]),
-        _ => (v(0.0, -12.0), v(-58.0, 20.0), vec![v(-134.0, 30.0), v(134.0, 30.0), v(-134.0, -70.0), v(134.0, -70.0)], vec![v(-70.0, -36.0), v(70.0, 14.0)]),
+        _ => (v(0.0, 22.0), v(-66.0, 20.0), vec![v(-100.0, -6.0), v(100.0, -6.0), v(0.0, -78.0)], vec![v(-70.0, -54.0), v(70.0, -54.0)]),
     }
 }
 
 fn make_teams(n: usize, rng: &mut GameRng) -> Vec<Vec<usize>> {
     let mut order: Vec<usize> = (0..n).collect();
     rng.shuffle(&mut order);
-    if n <= 3 {
-        return order.into_iter().map(|i| vec![i]).collect();
-    }
-    // пары, лишние — в тройки; мисок на поле 4, поэтому команд не больше 4 (10 игроков: 3+3+2+2)
-    let k = (n / 2).min(TEAM_NAMES.len());
+    // 3 или 2 команды строго поровну (`Game::team_count`); 5 и 7 игроков в голосование не попадают
+    let k = G.team_count(n).unwrap_or(2);
     let mut teams = vec![Vec::new(); k];
     for (j, i) in order.into_iter().enumerate() {
         teams[j % k].push(i);
@@ -323,15 +319,8 @@ fn make_teams(n: usize, rng: &mut GameRng) -> Vec<Vec<usize>> {
 #[allow(clippy::too_many_arguments)]
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut rng: ResMut<GameRng>) {
     let n = roster.len();
-    let mut teams = make_teams(n, &mut rng);
-    let (mut mangal, kennel, bowls, bushes) = layout(teams.len());
-    // тройке достаётся дальняя миска: мангал сдвинут к парам
-    if let Some(k) = teams.iter().position(|t| t.len() == 3) {
-        if teams.len() <= 3 {
-            teams.swap(0, k);
-            mangal.x += if teams.len() == 2 { 32.0 } else { 12.0 };
-        }
-    }
+    let teams = make_teams(n, &mut rng);
+    let (mangal, kennel, bowls, bushes) = layout(teams.len());
     let mut sh = Sh {
         teams: teams.clone(),
         score: vec![0; teams.len()],
@@ -1173,12 +1162,11 @@ mod tests {
     use rand::rngs::StdRng;
 
     #[test]
-    fn teams_fit_four_bowls() {
+    fn teams_are_even() {
         let mut rng = GameRng(StdRng::seed_from_u64(1));
-        for n in 2..=10 {
+        for n in [2, 3, 4, 6, 8, 9, 10] {
             let sizes: Vec<usize> = make_teams(n, &mut rng).iter().map(|t| t.len()).collect();
-            let (lo, hi) = (*sizes.iter().min().unwrap(), *sizes.iter().max().unwrap());
-            assert!(sizes.len() <= 4 && sizes.iter().sum::<usize>() == n && hi - lo <= 1, "{n}: {sizes:?}");
+            assert!(sizes.len() <= 3 && sizes.iter().sum::<usize>() == n && sizes.iter().all(|&s| s == sizes[0]), "{n}: {sizes:?}");
         }
     }
 }

@@ -22,13 +22,9 @@ const COVERS: [(Vec2, usize); 6] = [
 ];
 const COVER_R: f32 = 10.;
 /// Углы старта команд и цвета команд (шарики и полоска здоровья).
-const CORNERS: [Vec2; 3] = [Vec2::new(-1., 1.), Vec2::new(1., -1.), Vec2::new(1., 1.)];
-const TEAM_COLORS: [Color; 3] = [palette::SKY_BLUE, palette::LAMP, palette::PLUM];
-
-/// Делится на 3 — три команды, иначе две.
-fn team_count(n: usize) -> usize {
-    if n >= 3 && n % 3 == 0 { 3 } else { 2 }
-}
+/// Сколько команд — решает `Game::team_count` (4, 3 или 2, строго поровну).
+const CORNERS: [Vec2; 4] = [Vec2::new(-1., 1.), Vec2::new(1., -1.), Vec2::new(1., 1.), Vec2::new(-1., -1.)];
+const TEAM_COLORS: [Color; 4] = [palette::SKY_BLUE, palette::LAMP, palette::PLUM, palette::GRASS];
 
 #[derive(Clone, Default)]
 struct Fighter {
@@ -82,7 +78,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     for (at, cell) in COVERS {
         commands.spawn((art.prop(Sheet::Street, cell, 24.), Transform::from_translation((CENTER + at).extend(10.)), YSort { base: 10. }, DespawnOnExit(G)));
     }
-    let team = split_into(roster.len(), team_count(roster.len()), &mut rng);
+    let team = split_into(roster.len(), G.team_count(roster.len()).unwrap_or(2), &mut rng);
     for i in roster.ids() {
         let corner = CORNERS[team[i] as usize];
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
@@ -300,7 +296,6 @@ fn swept_hit_and_closing_arena() {
     assert!(contact(Vec2::ZERO, Vec2::X * 17., Vec2::Y * 7., 6.).is_none());
     assert_eq!(bounds(0.), FIELD);
     assert_eq!(bounds(31.), Vec2::ZERO);
-    assert_eq!((team_count(10), team_count(9), team_count(7), team_count(6)), (2, 3, 2, 3));
     let p = |out: Option<f32>| Fighter { out, ..default() };
     assert_eq!(sole_team(&[0, 1, 0], &[p(None), p(Some(1.)), p(None)]), Some(0));
     assert_eq!(sole_team(&[0, 1, 2], &[p(None), p(None), p(Some(1.))]), None);
