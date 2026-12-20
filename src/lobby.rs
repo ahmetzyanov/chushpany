@@ -1,6 +1,6 @@
 //! Подвал — лобби-локация. Пока все собираются: мяч и ворота из ящиков, толкотня, матрас-батут,
 //! зеркало-гардероб (чушпаны и шапки), холодильник с «Бодрячком», выключатель света, доска объявлений
-//! с настройками ночи. Ночь начинается, когда все встанут у двери во двор.
+//! с настройками ночи. Ночь начинается, когда все отметятся у двери во двор.
 //!
 //! Всё состояние подвала — ресурс `LobbySim`, шаг `LobbySim::step` — чистая функция от нажатий:
 //! у всех игроков по сети подвал считается одинаково, новичку его отдают снимком (`encode`).
@@ -88,6 +88,8 @@ pub struct LPlayer {
     pub cd: f32,
     /// Последнее движение (для анимации у всех одинаково).
     pub moving: bool,
+    /// Отметился у двери: готов идти во двор. Дальше ходит где хочет, толчки отметку не снимают.
+    pub ready: bool,
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
@@ -99,7 +101,7 @@ pub struct LobbySim {
     pub score: [u8; 2],
     pub dark: bool,
     pub night: Night,
-    /// Сколько осталось до выхода, пока все у двери.
+    /// Сколько осталось до выхода, пока все отмечены.
     pub door_t: f32,
     /// Отсчёт прошёл: хозяин отправляет старт.
     pub go: bool,
@@ -115,6 +117,8 @@ pub enum Fx {
     Can(Vec2),
     Switch,
     Mirror(Vec2),
+    /// Отметился у двери (true) или снял отметку.
+    Ready(Vec2, bool),
     Beep,
 }
 
@@ -161,6 +165,7 @@ impl LobbySim {
             p.stun = 0.0;
             p.hop = 0.0;
             p.boost = 0.0;
+            p.ready = false;
         }
         self.ball = BALL_START;
         self.ball_v = Vec2::ZERO;
@@ -177,6 +182,11 @@ impl LobbySim {
         }
         (p.character, p.hat) = look;
         Some(p.pos)
+    }
+
+    /// Все люди отметились у двери (ботов не ждут).
+    pub fn all_ready(&self) -> bool {
+        !self.players.is_empty() && self.players.iter().all(|p| p.ready)
     }
 
     pub fn at_door(p: &LPlayer) -> bool {
@@ -228,6 +238,11 @@ impl LobbySim {
             let pos = p.pos;
             if pos.distance(MIRROR) < NEAR || pos.distance(BOARD) < NEAR {
                 // гардероб и доска объявлений открываются у самого игрока
+            } else if Self::at_door(p) {
+                // отметиться (или снять отметку) можно только у двери
+                p.ready = !p.ready;
+                p.cd = 0.4;
+                fx.push(Fx::Ready(pos, p.ready));
             } else if pos.distance(FRIDGE) < NEAR {
                 p.boost = 6.0;
                 p.cd = 0.5;
@@ -276,8 +291,8 @@ impl LobbySim {
             p.pos = c.0.clamp(AREA_MIN, AREA_MAX);
         }
         self.step_ball(dt, &mut fx);
-        // дверь: все стоят — отсчёт, кто-то отошёл — заново
-        let all = !self.players.is_empty() && self.players.iter().all(Self::at_door);
+        // дверь: все отметились — отсчёт, кто-то снял отметку или пришёл новый — заново
+        let all = self.all_ready();
         if self.go {
         } else if all {
             let before = self.door_t.ceil();
@@ -339,7 +354,7 @@ impl LobbySim {
         for p in &self.players {
             w.u8(p.slot).str(&p.name).u8(p.character).u8(p.hat);
             w.f32(p.pos.x).f32(p.pos.y).f32(p.vel.x).f32(p.vel.y).bool(p.face_left);
-            w.f32(p.stun).f32(p.hop).f32(p.hop_len).f32(p.boost).f32(p.cd).bool(p.moving);
+            w.f32(p.stun).f32(p.hop).f32(p.hop_len).f32(p.boost).f32(p.cd).bool(p.moving).bool(p.ready);
         }
         w.f32(self.ball.x).f32(self.ball.y).f32(self.ball_v.x).f32(self.ball_v.y);
         w.u8(self.score[0]).u8(self.score[1]).bool(self.dark);
@@ -367,6 +382,7 @@ impl LobbySim {
                 boost: r.f32()?,
                 cd: r.f32()?,
                 moving: r.bool()?,
+                ready: r.bool()?,
             });
         }
         s.ball = Vec2::new(r.f32()?, r.f32()?);
@@ -406,6 +422,8 @@ impl Plugin for LobbyPlugin {
             .init_resource::<WardrobeUi>()
             .add_systems(Update, hover_wardrobe.run_if(in_state(AppState::Lobby)))
             .init_resource::<Toast>()
+            .init_resource::<Copied>()
+            .init_resource::<Learned>()
             .add_systems(OnEnter(AppState::Lobby), enter)
             .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>, mut w: ResMut<WardrobeUi>| {
                 b.open = false;
@@ -420,7 +438,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, reflection, hud, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_brushes).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, reflection, hud, hud_heads, paint_marks, door_glow, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_brushes).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -580,6 +598,8 @@ fn spawn_scene(commands: &mut Commands, art: &Art) {
     commands.spawn((art.prop(Sheet::Teams, 11, ms.x * 1.2), Transform::from_xyz(mc.x, mc.y, 0.05), scope.clone()));
     // тёплое пятно лампы; гаснет вместе со светом
     commands.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(1.0, 0.75, 0.35, 0.1), custom_size: Some(Vec2::new(220.0, 150.0)), ..default() }, Transform::from_xyz(-72.0, 20.0, 0.06), LampLight, scope.clone()));
+    // свет из двери во двор, пока идёт отсчёт
+    commands.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(1.0, 0.8, 0.4, 0.3), custom_size: Some(Vec2::new(70.0, 90.0)), ..default() }, Transform::from_xyz(122.0, 10.0, 0.07), Visibility::Hidden, DoorGlow, scope.clone()));
     // темнота при выключенном свете
     commands.spawn((Sprite::from_color(Color::srgba(0.02, 0.01, 0.05, 0.86), Vec2::new(340.0, 200.0)), Transform::from_xyz(0.0, 0.0, 30.0), Visibility::Hidden, Dark, scope));
 }
@@ -701,6 +721,12 @@ fn visuals(
                 sfx.write(Sfx::Whoosh);
                 burst(&mut commands, &mut rng.0, p + Vec2::new(0.0, 10.0), palette::SKY_BLUE, 8, 30.0, 25.0);
             }
+            Fx::Ready(p, on) => {
+                sfx.write(if on { Sfx::Cap } else { Sfx::Click });
+                if on {
+                    burst(&mut commands, &mut rng.0, p + Vec2::new(0.0, 14.0), palette::LAMP, 6, 35.0, 20.0);
+                }
+            }
             Fx::Beep => {
                 sfx.write(Sfx::Beep);
             }
@@ -737,15 +763,14 @@ fn reflection(mut commands: Commands, art: Res<Art>, sim: Res<LobbySim>, net: Re
 // ================================================================= надписи
 
 #[derive(Component, Clone)]
-struct HudPrompt;
-#[derive(Component, Clone)]
-struct HudPlayers;
-#[derive(Component, Clone)]
 struct HudScore;
 #[derive(Component, Clone)]
 struct HudToast;
 #[derive(Component, Clone)]
 struct HudHead;
+/// Отсчёт над дверью: 3 · 2 · 1, когда все отметились.
+#[derive(Component, Clone)]
+struct DoorCount;
 /// Подсказка над своим чушпаном: клавиша и что будет у того, рядом с чем стоишь.
 #[derive(Component, Clone)]
 struct HudHint;
@@ -753,16 +778,42 @@ struct HudHint;
 struct HintKey;
 #[derive(Component, Clone)]
 struct HintText;
-/// Кнопка «Скопировать ссылку» (в браузере): ссылка-приглашение в этот подвал.
+/// Плашка с кодом (в браузере): по нажатию копирует ссылку-приглашение в этот подвал.
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
 struct CopyLink(String);
+/// Головы людей в углу: кто в подвале и кто отметился. Хранит, по какому составу построены.
+#[derive(Component, Clone)]
+struct HudHeads(Vec<(u8, u8, bool)>);
+#[derive(Component, Clone)]
+struct HeadFace(u8);
+/// Значки, которые то видны, то нет.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Mark {
+    /// Значок на плашке кода: «позвать» (false) или «скопировано» (true).
+    Copy(bool),
+    /// Подсказка «бегать / толкнуть» — до первых шагов и первого нажатия.
+    Keys,
+    /// У двери: отметиться (true) или снять отметку (false).
+    Door(bool),
+    /// На голове в углу: отметился, плохая связь, свернул игру.
+    Tick(u8),
+    Lag(u8),
+    Away(u8),
+}
+
+/// Сколько ещё показывать «скопировано» на плашке кода.
+#[derive(Resource, Default, Clone)]
+struct Copied(f32);
+/// Игрок уже бегал и нажимал действие: подсказка клавиш больше не нужна.
+#[derive(Resource, Default, Clone)]
+struct Learned(bool, bool);
 
 /// Вывеска над предметом подвала: мировая точка, куда её прибить.
 #[derive(Component, Clone)]
 struct Pin(Vec2);
 
-/// Вывески «зеркало», «во двор» — как бумажки на стене, над своими предметами.
+/// Вывеска «во двор» и отсчёт — над дверью.
 fn pin_signs(cams: Query<(&Camera, &GlobalTransform)>, ui_scale: Res<UiScale>, mut pins: Query<(&Pin, &mut Node)>) {
     let Ok((cam, cgt)) = cams.single() else { return };
     let k = ui_scale.0.max(0.01);
@@ -771,6 +822,24 @@ fn pin_signs(cams: Query<(&Camera, &GlobalTransform)>, ui_scale: Res<UiScale>, m
             node.left = Val::Px(v.x / k);
             node.top = Val::Px(v.y / k);
         }
+    }
+}
+
+/// Значок поверх угла головы: `at` — (left, top, right, bottom), заданные стороны в пикселях.
+fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
+    let v = |x: Option<f32>| x.map(Val::Px).unwrap_or(Val::Auto);
+    Node {
+        position_type: PositionType::Absolute,
+        left: v(at[0]),
+        top: v(at[1]),
+        right: v(at[2]),
+        bottom: v(at[3]),
+        width: Val::Px(size),
+        height: Val::Px(size),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        display,
+        ..default()
     }
 }
 
@@ -783,54 +852,32 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
         top: top.map(Val::Px).unwrap_or(Val::Auto),
         bottom: bottom.map(Val::Px).unwrap_or(Val::Auto),
         flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(4.0),
+        row_gap: Val::Px(10.0),
         ..default()
     };
-    commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone(), HudHead)).with_children(|p| {
-        p.spawn(hud_title("Подвал", 48.0, HUD_TEXT));
+    // слева сверху: код комнаты жёлтой плашкой и, пока не освоился, клавиши
+    commands.spawn((abs(Some(16.0), None, Some(14.0), None), scope.clone(), HudHead)).with_children(|p| {
         if net.online {
-            match crate::net::ws::invite_link(&net.code) {
-                Some(link) => {
-                    p.spawn(hud_text(format!("код {}", net.code), SMALL, HUD_ACCENT));
-                    p.spawn((chip(KEY, INK), CopyLink(link))).with_child(text("Скопировать ссылку для друзей", SMALL, INK));
-                }
-                None => {
-                    p.spawn(hud_text(format!("код {} — продиктуй друзьям", net.code), SMALL, HUD_ACCENT));
-                }
-            }
-        } else {
-            p.spawn(hud_text("один, с ботами", SMALL, HUD_DIM));
-        }
-    });
-    commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_title("", 36.0, HUD_TEXT), HudScore));
-    commands.spawn((abs(None, Some(16.0), Some(12.0), None), scope.clone())).with_child((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Right), HudPlayers));
-    commands
-        .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, None, Some(14.0)) }, scope.clone()))
-        .with_children(|p| {
-            p.spawn((hud_text("", SMALL, HUD_ACCENT), HudToast));
-            p.spawn((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Center), HudPrompt));
-        });
-    // Вывески на предметах, подсказки под заголовком подвала.
-    for (at, label, icon) in [(Vec2::new(MIRROR.x, 52.0), "Зеркало", None), (Vec2::new(119.0, 24.0), "Во двор", Some(Icon::Next))] {
-        commands
-            .spawn((
-                Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..hbox(6.0) },
-                UiTransform { translation: Val2::percent(-50.0, -50.0), rotation: Rot2::degrees(-3.0), ..default() },
+            let link = crate::net::ws::invite_link(&net.code);
+            let mut chip = p.spawn((
+                Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), align_self: AlignSelf::FlexStart, ..hbox(8.0) },
+                UiTransform { rotation: Rot2::degrees(-2.0), ..default() },
                 BackgroundColor(T_GOLD),
                 Outline::new(Val::Px(2.0), Val::ZERO, T_INK),
                 BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO),
-                Pin(at),
-                scope.clone(),
-            ))
-            .with_children(|p| {
-                p.spawn(big(label, 15.0, T_INK));
-                if let Some(i) = icon {
-                    p.spawn(ico(i, 15.0, T_INK));
+            ));
+            chip.with_children(|p| {
+                p.spawn(big(net.code.clone(), 22.0, T_INK));
+                if link.is_some() {
+                    p.spawn((Ico(Icon::People, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Mark::Copy(false)));
+                    p.spawn((Ico(Icon::Check, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Copy(true)));
                 }
             });
-    }
-    commands.spawn((abs(Some(16.0), None, Some(if net.online { 126.0 } else { 100.0 }), None), scope.clone())).with_children(|p| {
-        p.spawn(hbox(6.0)).with_children(|p| {
+            if let Some(link) = link {
+                chip.insert(CopyLink(link));
+            }
+        }
+        p.spawn((hbox(6.0), Mark::Keys)).with_children(|p| {
             control_keys(p, settings, crate::settings::Ctl::Move);
             p.spawn(hud_text("бегать", SMALL, HUD_TEXT));
             p.spawn(gap(8.0));
@@ -838,6 +885,20 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
             p.spawn(hud_text("толкнуть", SMALL, HUD_TEXT));
         });
     });
+    // счёт — только после первого гола
+    commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_title("", 36.0, HUD_TEXT), HudScore));
+    // справа сверху: головы людей
+    commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(12.0), ..abs(None, Some(18.0), Some(16.0), None) }, HudHeads(vec![]), scope.clone()));
+    commands
+        .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, None, Some(14.0)) }, scope.clone()))
+        .with_child((hud_text("", SMALL, HUD_ACCENT), HudToast));
+    // над дверью: стрелка во двор, выше — отсчёт
+    let pinned = |at: Vec2| (Node { position_type: PositionType::Absolute, ..default() }, UiTransform { translation: Val2::percent(-50.0, -50.0), rotation: Rot2::degrees(-3.0), ..default() }, Pin(at), scope.clone());
+    commands
+        .spawn((pinned(Vec2::new(119.0, 24.0)), BackgroundColor(T_GOLD), Outline::new(Val::Px(2.0), Val::ZERO, T_INK), BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO)))
+        .insert(Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..default() })
+        .with_child(ico(Icon::Next, 18.0, T_INK));
+    commands.spawn(pinned(Vec2::new(119.0, 48.0))).with_child((hud_title("", 72.0, HUD_ACCENT), DoorCount));
     // под ногами на тёмной плашке: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
     commands.spawn((
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)), ..hbox(6.0) },
@@ -850,16 +911,21 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
     .with_children(|p| {
         keycap_with(p, "", HintKey);
         p.spawn((hud_text("", SMALL, HUD_TEXT), HintText));
+        p.spawn((Ico(Icon::Check, T_MINT), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Door(true)));
+        p.spawn((Ico(Icon::Close, T_RED), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Door(false)));
     });
 }
 
 /// Что будет по «действию» там, где стоит игрок (в том же порядке, что в `LobbySim::step`). Нечего — None.
+/// У двери — пустая строка: вместо слов галочка или крестик (`Mark::Door`).
 fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<&'static str> {
     let at = |q: Vec2| p.pos.distance(q) < NEAR;
     Some(if at(MIRROR) {
         "переодеться"
     } else if at(BOARD) {
         "настроить ночь"
+    } else if LobbySim::at_door(p) {
+        ""
     } else if at(FRIDGE) {
         "бегать быстрее"
     } else if at(SWITCH) {
@@ -884,7 +950,7 @@ fn hud(
     time: Res<Time>,
     mut toast: ResMut<Toast>,
     heads: Query<(), With<HudHead>>,
-    mut texts: Query<(&mut Text, Option<&HudPrompt>, Option<&HudPlayers>, Option<&HudScore>, Option<&HudToast>, Option<&HintKey>, Option<&HintText>), Without<NameTag>>,
+    mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&HintKey>, Option<&HintText>, Option<&DoorCount>), Without<NameTag>>,
     mut tags: Query<(Entity, &NameTag, &mut Node, &mut Text)>,
     mut hint_box: Query<(&mut Node, &mut Visibility, &bevy::ui::ComputedNode), (With<HudHint>, Without<NameTag>)>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
@@ -899,55 +965,18 @@ fn hud(
     let act = settings.name(Bind::Action);
     let windows = board.open || wardrobe.open;
     let hint = me.filter(|p| !sim.go && !windows && p.stun <= 0.0).and_then(|p| action_hint(&sim, p));
-    let prompt = match me {
-        None => String::new(),
-        Some(p) => {
-            let waiting = sim.players.iter().filter(|p| LobbySim::at_door(p)).count();
-            if windows {
-                String::new()
-            } else if sim.go {
-                "Выходим во двор…".to_string()
-            } else if LobbySim::at_door(p) {
-                if waiting == sim.players.len() {
-                    format!("Все у двери! Выходим через {}", sim.door_t.ceil() as i32)
-                } else {
-                    format!("Ждём у двери остальных: {waiting} из {}", sim.players.len())
-                }
-            } else if hint.is_some() {
-                // что можно сделать — подсказка над головой
-                String::new()
-            } else {
-                String::new()
-            }
-        }
-    };
-    let host = sim.host();
-    let mut list = String::new();
-    for (i, p) in sim.players.iter().enumerate() {
-        let ping = net.pings.iter().find(|x| x.0 == p.slot).map(|x| if x.1 == u16::MAX { " свернул игру".into() } else { format!(" {} мс", x.1) }).unwrap_or_default();
-        let mark = if LobbySim::at_door(p) { "у двери " } else { "" };
-        let crown = if Some(p.slot) == host && net.online { " (хозяин)" } else { "" };
-        let you = if p.slot == net.slot { " ← ты" } else { "" };
-        list.push_str(&format!("{mark}{}. {}{crown}{ping}{you}\n", i + 1, p.name));
-    }
-    let bots = sim.night.bots_for(sim.players.len());
-    if bots > 0 {
-        list.push_str(&format!("+ {bots} {}", plural(bots, "бот", "бота", "ботов")));
-    }
-    let list = list.trim_end().to_string();
-    for (mut t, pr, pl, sc, to, hk, ht) in &mut texts {
+    let count = if sim.all_ready() && !sim.go { (sim.door_t.ceil() as i32).to_string() } else { String::new() };
+    for (mut t, sc, to, hk, ht, dc) in &mut texts {
         let s = if hk.is_some() {
             act.to_string()
         } else if ht.is_some() {
             hint.unwrap_or_default().to_string()
-        } else if pr.is_some() {
-            prompt.clone()
-        } else if pl.is_some() {
-            list.clone()
         } else if sc.is_some() {
-            format!("{} : {}", sim.score[1], sim.score[0])
+            if sim.score == [0, 0] { String::new() } else { format!("{} : {}", sim.score[1], sim.score[0]) }
         } else if to.is_some() {
             if toast.1 > 0.0 { toast.0.clone() } else { String::new() }
+        } else if dc.is_some() {
+            count.clone()
         } else {
             continue;
         };
@@ -975,12 +1004,13 @@ fn hud(
             node.top = Val::Px(top);
         }
     }
+    // над своим имени нет: его видно по контуру и стрелке
     for (e, tag, _, _) in &tags {
-        if sim.player(tag.0).is_none() {
+        if sim.player(tag.0).is_none() || tag.0 == net.slot {
             commands.entity(e).despawn();
         }
     }
-    for p in &sim.players {
+    for p in sim.players.iter().filter(|p| p.slot != net.slot) {
         if !tags.iter().any(|(_, t, _, _)| t.0 == p.slot) {
             commands.spawn((
                 Node { position_type: PositionType::Absolute, ..default() },
@@ -996,8 +1026,7 @@ fn hud(
         if text.0 != p.name {
             text.0 = p.name.clone();
         }
-        let height = if p.slot == net.slot { 40.0 } else { 30.0 };
-        let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + height, 0.0);
+        let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
         if let Ok(v) = cam.world_to_viewport(cgt, world) {
             node.left = Val::Px(v.x / k);
             node.top = Val::Px(v.y / k);
@@ -1005,15 +1034,111 @@ fn hud(
     }
 }
 
-fn copy_link(mouse: Res<ButtonInput<MouseButton>>, touches: Res<Touches>, buttons: Query<(&CopyLink, &bevy::ui::RelativeCursorPosition)>, mut toast: ResMut<Toast>) {
+/// Головы людей в углу. Состав сменился — построить заново; каждый кадр — кто отметился и как связь.
+/// В одиночной игре голов нет: ждать некого.
+#[allow(clippy::type_complexity)]
+fn hud_heads(
+    mut commands: Commands,
+    art: Res<Art>,
+    sim: Res<LobbySim>,
+    net: Res<Net>,
+    mut roots: Query<(Entity, &mut HudHeads)>,
+    mut faces: Query<(&HeadFace, &mut ImageNode)>,
+) {
+    let host = sim.host();
+    let want: Vec<(u8, u8, bool)> = if net.online { sim.players.iter().map(|p| (p.slot, p.character, Some(p.slot) == host)).collect() } else { vec![] };
+    for (e, mut heads) in &mut roots {
+        if heads.0 == want {
+            continue;
+        }
+        heads.0 = want.clone();
+        commands.entity(e).despawn_related::<Children>().with_children(|p| {
+            for &(slot, character, host) in &want {
+                let me = slot == net.slot;
+                p.spawn((
+                    art.face(character as usize),
+                    Node { width: Val::Px(44.0), height: Val::Px(44.0), ..default() },
+                    Outline::new(Val::Px(if me { 3.0 } else { 2.0 }), Val::ZERO, if me { CHALK } else { T_INK }),
+                    HeadFace(slot),
+                ))
+                .with_children(|p| {
+                    p.spawn((Node { border_radius: BorderRadius::MAX, ..corner([None, None, Some(-7.0), Some(-7.0)], 20.0, Display::None) }, BackgroundColor(Color::srgb(0.18, 0.48, 0.29)), Outline::new(Val::Px(2.0), Val::ZERO, T_INK), Mark::Tick(slot)))
+                        .with_child(ico(Icon::Check, 14.0, CHALK));
+                    if host {
+                        p.spawn((Ico(Icon::Star, T_GOLD), corner([Some(-8.0), Some(-8.0), None, None], 18.0, Display::Flex)));
+                    }
+                    p.spawn((Ico(Icon::Clock, T_RED), BackgroundColor(T_INK), corner([Some(-7.0), None, None, Some(-7.0)], 18.0, Display::None), Mark::Lag(slot)));
+                    p.spawn((Ico(Icon::Pause, CHALK), corner([Some(11.0), Some(11.0), None, None], 22.0, Display::None), Mark::Away(slot)));
+                });
+            }
+        });
+    }
+    for (f, mut img) in &mut faces {
+        let ready = sim.player(f.0).is_some_and(|p| p.ready);
+        let away = net.pings.iter().any(|x| x.0 == f.0 && x.1 == u16::MAX);
+        let c = if away { Color::srgba(0.35, 0.35, 0.35, 0.8) } else if ready { Color::WHITE } else { Color::srgba(0.62, 0.62, 0.62, 0.7) };
+        if img.color != c {
+            img.color = c;
+        }
+    }
+}
+
+/// Значки, которые то видны, то нет: «скопировано», клавиши, галочка у двери, значки на головах.
+fn paint_marks(
+    sim: Res<LobbySim>,
+    net: Res<Net>,
+    time: Res<Time>,
+    mut copied: ResMut<Copied>,
+    mut learned: ResMut<Learned>,
+    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
+    mut marks: Query<(&Mark, &mut Node)>,
+) {
+    copied.0 -= time.delta_secs();
+    let me = sim.player(net.slot);
+    if let Some(p) = me {
+        learned.0 |= p.moving;
+        learned.1 |= p.cd > 0.0;
+    }
+    let windows = board.open || wardrobe.open;
+    // у двери: что сделает нажатие (как в `hud`, только вместо слова — значок)
+    let door = me.filter(|p| !sim.go && !windows && p.stun <= 0.0 && action_hint(&sim, p) == Some("")).map(|p| !p.ready);
+    let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
+    for (m, mut node) in &mut marks {
+        let on = match *m {
+            Mark::Copy(done) => (copied.0 > 0.0) == done,
+            Mark::Keys => !(learned.0 && learned.1),
+            Mark::Door(mark) => door == Some(mark),
+            Mark::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
+            Mark::Lag(s) => (150..u16::MAX).contains(&ping(s)),
+            Mark::Away(s) => ping(s) == u16::MAX,
+        };
+        let d = if on { Display::Flex } else { Display::None };
+        if node.display != d {
+            node.display = d;
+        }
+    }
+}
+
+/// Свет из двери, пока идёт отсчёт.
+#[derive(Component, Clone)]
+struct DoorGlow;
+
+fn door_glow(sim: Res<LobbySim>, time: Res<Time>, mut glow: Query<(&mut Sprite, &mut Visibility), With<DoorGlow>>) {
+    for (mut s, mut v) in &mut glow {
+        let on = sim.all_ready() && !sim.go;
+        *v = if on { Visibility::Visible } else { Visibility::Hidden };
+        s.color = s.color.with_alpha(0.25 + 0.12 * (time.elapsed_secs() * 6.0).sin());
+    }
+}
+
+fn copy_link(mouse: Res<ButtonInput<MouseButton>>, touches: Res<Touches>, buttons: Query<(&CopyLink, &bevy::ui::RelativeCursorPosition)>, mut copied: ResMut<Copied>) {
     if !(mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed()) {
         return;
     }
     for (link, at) in &buttons {
         if at.cursor_over() {
             crate::net::ws::copy(&link.0);
-            toast.0 = "Ссылка скопирована — кинь друзьям".into();
-            toast.1 = 4.0;
+            copied.0 = 2.0;
         }
     }
 }
@@ -1444,19 +1569,49 @@ mod tests {
         let before = (m.players[0].character, m.players[0].hat);
         m.step(|_| Intent { action: true, alt: true, ..default() }, 1.0 / 60.0);
         assert_eq!((m.players[0].character, m.players[0].hat), before);
-        // все у двери → отсчёт → можно стартовать; ушёл один — не мешает остальным
+        // просто стоять у двери — не отметка
         let mut d = LobbySim::new(Night::default());
         d.join(&joined(1));
         d.join(&joined(2));
+        d.join(&joined(3));
         for p in &mut d.players {
             p.pos = Vec2::new(122.0, -24.0);
         }
-        d.leave(2);
+        let idle = |_| Intent::default();
         for _ in 0..(COUNTDOWN * 60.0) as usize + 2 {
-            d.step(|_| Intent::default(), 1.0 / 60.0);
+            d.step(idle, 1.0 / 60.0);
+        }
+        assert!(!d.go);
+        // нажали у двери — отмечены; первый ушёл к мячу и толкнули его — отметка на месте
+        let fx = d.step(|s| Intent { action: s != 3, ..default() }, 1.0 / 60.0);
+        assert_eq!(fx.iter().filter(|e| matches!(e, Fx::Ready(_, true))).count(), 2);
+        assert!(d.players[0].ready && d.players[1].ready && !d.players[2].ready);
+        for _ in 0..60 {
+            d.step(|s| Intent { mv: if s == 1 { Vec2::NEG_X } else { Vec2::ZERO }, ..default() }, 1.0 / 60.0);
+        }
+        assert!(!LobbySim::at_door(&d.players[0]) && d.players[0].ready);
+        d.players[0].vel = Vec2::new(-150.0, 0.0);
+        d.players[0].stun = 0.8;
+        // ушёл неотмеченный — отсчёт по оставшимся, снимок помнит отметки
+        d.leave(3);
+        assert_eq!(LobbySim::decode(&d.encode()).unwrap(), d);
+        for _ in 0..(COUNTDOWN * 60.0) as usize - 10 {
+            d.step(idle, 1.0 / 60.0);
+        }
+        assert!(!d.go && d.players[0].ready);
+        // второй передумал у двери — отсчёт заново; отметился снова — дотикал
+        d.step(|s| Intent { action: s == 2, ..default() }, 1.0 / 60.0);
+        assert!(!d.players[1].ready && d.door_t == COUNTDOWN);
+        d.players[1].cd = 0.0;
+        d.step(|s| Intent { action: s == 2, ..default() }, 1.0 / 60.0);
+        for _ in 0..(COUNTDOWN * 60.0) as usize + 2 {
+            d.step(idle, 1.0 / 60.0);
         }
         assert!(d.go);
         assert_eq!(d.host(), Some(1));
+        // новичок не отмечен; после ночи отметки сброшены
+        d.regroup();
+        assert!(d.players.iter().all(|p| !p.ready));
         // гол: мяч в левых воротах
         let mut g = LobbySim::new(Night::default());
         g.ball = Vec2::new(-146.0, -52.0);
@@ -1478,12 +1633,15 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BallSprite>();
     r.comp::<Dark>();
     r.comp::<LampLight>();
-    r.comp::<HudPrompt>();
-    r.comp::<HudPlayers>();
     r.comp::<HudScore>();
     r.comp::<HudToast>();
     r.comp::<HudHead>();
     r.comp::<CopyLink>();
+    r.comp::<HudHeads>();
+    r.comp::<HeadFace>();
+    r.comp::<Mark>();
+    r.comp::<DoorCount>();
+    r.comp::<DoorGlow>();
     r.comp::<BoardRoot>();
     r.comp::<BoardValue>();
     r.comp::<BoardNote>();
@@ -1500,4 +1658,6 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<LobbyFx>();
     r.res::<BoardUi>();
     r.res::<Toast>();
+    r.res::<Copied>();
+    r.res::<Learned>();
 }

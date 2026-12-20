@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Подвал — готовность у двери</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--deep:#1e1a22;--paper:#fff1c4;--ink:#1e1a22;--soft:#75665c;--lamp:#ffd66b;--stamp:#c83c32;--coral:#ff6f59;--green:#2f7a4a;--mint:#8fd07a;--cream:#fff1c4;--hud:#c4b8cc}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--deep);color:var(--cream);font:16px/1.55 Rubik,system-ui,sans-serif}
+h1,h2,h3{font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(40px,7vw,64px);color:var(--lamp);text-shadow:3px 3px 0 var(--coral)}
+h2{font-size:clamp(26px,3.6vw,36px);color:var(--lamp)}
+h3{font-size:18px;color:var(--cream);margin-bottom:6px}
+p{margin:.4em 0}
+code{font-size:.88em;background:#ffffff14;padding:1px 5px;border-radius:3px}
+.band{padding:clamp(28px,4vw,52px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+section:nth-of-type(even){background:#26222f}
+.lead{font-size:clamp(18px,2.2vw,21px);max-width:900px;margin-top:14px}
+.lead b{color:var(--lamp)}
+.tag{display:inline-block;font:700 13px Rubik,sans-serif;padding:3px 9px;border-radius:3px;transform:rotate(-2deg);margin-left:8px;vertical-align:middle}
+.prop{background:var(--lamp);color:var(--ink)}
+.ask{background:var(--coral);color:var(--ink)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(16px,3vw,36px);align-items:start;margin-top:18px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+dt{font:700 14px Rubik,sans-serif;color:var(--hud);margin-top:12px}
+dd{margin:2px 0 0}
+dd ul{margin:4px 0;padding-left:20px}
+kbd{font:500 13px Rubik,sans-serif;background:#fbf7ee;color:var(--ink);border:2px solid var(--ink);border-bottom-width:4px;border-radius:4px;padding:0 6px}
+.cap{font-size:13px;color:var(--hud);margin:8px 2px 0}
+.more{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px;margin-top:16px}
+.more div{background:#ffffff0a;border-radius:4px;padding:14px 16px}
+.more div.q{border:2px solid var(--coral)}
+.more .was{color:var(--hud);font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:14px}
+th{text-align:left;font:500 13px Rubik,sans-serif;color:var(--hud);padding:6px 10px;border-bottom:2px solid #ffffff2a}
+td{padding:9px 10px;border-bottom:1px solid #ffffff14;vertical-align:top}
+td:first-child{font-weight:700;color:var(--lamp);white-space:nowrap}
+td.old{color:var(--hud);font-size:14px}
+.steps{counter-reset:s;list-style:none;padding:0;margin:16px 0 0;display:grid;gap:10px}
+.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;background:#ffffff0a;border-radius:4px;padding:12px}
+.steps li::before{content:counter(s);font-weight:800;font-size:26px;color:var(--lamp);text-align:center;line-height:1.1}
+
+/* ---------- мокап подвала ---------- */
+.stage{position:relative;aspect-ratio:16/9;background:url(design/art/cellar.webp) center/cover;border-radius:6px;overflow:hidden;container-type:inline-size;font-size:1.25cqw}
+.stage.old .new,.stage.new .old{display:none}
+/* закрасить старый текстовый HUD на скриншоте */
+.stage.new .patch{position:absolute;background:#2a3036;filter:blur(.4cqw);opacity:.96}
+/* шапка — старая */
+.o-title{position:absolute;left:1.2cqw;top:1cqw;font:800 3.6cqw Rubik,sans-serif;color:#fff1c4;text-shadow:.25cqw .25cqw 0 #000}
+.o-list{position:absolute;right:1.2cqw;top:1cqw;text-align:right;font-size:1cqw;line-height:1.35;color:#fff;text-shadow:1px 1px 0 #000}
+.o-prompt{position:absolute;left:0;right:0;bottom:1.2cqw;text-align:center;font-size:1.25cqw;color:#fff;text-shadow:1px 1px 0 #000}
+/* код комнаты — новый */
+.code{position:absolute;left:1.2cqw;top:1.2cqw;display:flex;align-items:center;gap:.6cqw;background:var(--lamp);color:var(--ink);border:.2cqw solid var(--ink);box-shadow:.3cqw .3cqw 0 var(--ink);padding:.3cqw .9cqw;font:800 2cqw Rubik,sans-serif;letter-spacing:.3cqw;transform:rotate(-2deg)}
+.code svg{width:1.8cqw;height:1.8cqw}
+/* головы в углу */
+.heads{position:absolute;right:1.2cqw;top:1.2cqw;display:flex;gap:.8cqw}
+.hd{position:relative;width:4.4cqw;height:4.4cqw;border-radius:50%;background:url(design/art/cast.webp) 0 0/300% 200%;border:.25cqw solid var(--ink);transition:filter .25s,opacity .25s,transform .25s}
+.hd.me{outline:.3cqw solid #fff1c4;outline-offset:.1cqw}
+.hd:not(.on){filter:grayscale(.85) brightness(.75);opacity:.7}
+.hd.on{transform:translateY(-.3cqw)}
+.hd .ck{position:absolute;right:-.5cqw;bottom:-.4cqw;width:2.1cqw;height:2.1cqw;border-radius:50%;background:var(--green);border:.2cqw solid var(--ink);display:none;place-items:center;animation:pop .3s ease-out}
+.hd.on .ck{display:grid}
+.hd .ck svg{width:1.3cqw;height:1.3cqw}
+.hd .key{position:absolute;left:-.5cqw;top:-.6cqw;width:1.9cqw;height:1.9cqw}
+.hd .net{position:absolute;left:-.4cqw;bottom:-.4cqw;width:1.9cqw;height:1.9cqw;background:var(--deep);border-radius:.3cqw;padding:.15cqw}
+.hd.away{filter:grayscale(1) brightness(.5)}
+.hd .zz{position:absolute;inset:0;display:none;place-items:center;font:800 1.6cqw Rubik;color:#fff1c4}
+.hd.away .zz{display:grid}
+@keyframes pop{from{transform:scale(0)}60%{transform:scale(1.3)}}
+/* чушпаны на сцене (условно — портретом) */
+.cr{position:absolute;width:8cqw;height:8cqw;margin:-7.4cqw 0 0 -4cqw;background:var(--fig) 0 0/400% 300% no-repeat;transition:left .7s cubic-bezier(.4,0,.2,1),top .7s cubic-bezier(.4,0,.2,1);filter:drop-shadow(0 .2cqw .1cqw #000a)}
+.cr.flip{transform:scaleX(-1)}
+.cr.me{filter:drop-shadow(.18cqw 0 #fff1c4) drop-shadow(-.18cqw 0 #fff1c4) drop-shadow(0 -.18cqw #fff1c4) drop-shadow(0 .2cqw .1cqw #000a)}
+.cr .nm{position:absolute;left:50%;top:-.4cqw;transform:translateX(-50%);font-size:1.1cqw;color:#fff;text-shadow:1px 1px 0 #000;white-space:nowrap}
+.cr.flip .nm{transform:translateX(-50%) scaleX(-1)}
+.cr.me .nm{display:none}
+.o-sign{position:absolute;transform:translate(-50%,-50%) rotate(-3deg);background:var(--lamp);color:var(--ink);border:.2cqw solid var(--ink);box-shadow:.25cqw .25cqw 0 var(--ink);padding:.1cqw .7cqw;font:800 1.2cqw Rubik;text-transform:uppercase}
+.o-keys{position:absolute;left:1.2cqw;top:11cqw;font-size:1cqw;color:#fff;text-shadow:1px 1px 0 #000}
+.o-keys kbd{font-size:.9cqw;padding:0 .3cqw}
+.o-score{position:absolute;left:50%;top:1cqw;transform:translateX(-50%);font:800 3cqw Rubik;color:#fff1c4;text-shadow:.2cqw .2cqw 0 #000}
+.o-sub{position:absolute;left:1.2cqw;top:6cqw;font-size:1cqw;color:var(--lamp);text-shadow:1px 1px 0 #000}
+.cr.me::after{content:"";position:absolute;left:50%;top:-1.2cqw;margin-left:-.9cqw;border:.9cqw solid transparent;border-top:1.4cqw solid #fff1c4}
+.cr .ck{position:absolute;left:50%;top:-1.6cqw;margin-left:-.9cqw;width:1.8cqw;height:1.8cqw;border-radius:50%;background:var(--green);border:.2cqw solid var(--ink);display:none;place-items:center}
+.cr.on .ck{display:none}
+.cr.me.on::after{top:-3.6cqw}
+.cr .ck svg{width:1.1cqw;height:1.1cqw}
+/* подсказка у двери */
+.hint{position:absolute;display:none;align-items:center;gap:.5cqw;background:#1f1a21cc;padding:.25cqw .6cqw;font-size:1.15cqw;color:#fff;transform:translateX(-50%)}
+.hint kbd{font-size:1cqw;padding:0 .4cqw}
+.hint .stair{width:1.8cqw;height:1.5cqw}
+/* свет из двери и отсчёт */
+.glow{position:absolute;left:83%;top:18%;width:12%;height:40%;background:radial-gradient(ellipse at 50% 60%,#ffd66bcc,#ffd66b00 70%);opacity:0;transition:opacity .4s;mix-blend-mode:screen;pointer-events:none}
+.stage.go .glow{opacity:1;animation:breathe 1s ease-in-out infinite alternate}
+@keyframes breathe{to{opacity:.55}}
+.count{position:absolute;left:89.5%;top:24%;transform:translateX(-50%) rotate(-4deg);font:800 7cqw Rubik;color:var(--lamp);text-shadow:.4cqw .4cqw 0 var(--coral),.15cqw .15cqw 0 var(--ink);display:none}
+.stage.go .count{display:block;animation:pop .35s ease-out}
+.dsign{position:absolute;left:84%;top:35.5%;transform:rotate(-3deg);background:var(--lamp);border:.2cqw solid var(--ink);box-shadow:.25cqw .25cqw 0 var(--ink);padding:.2cqw .7cqw;display:flex;align-items:center}
+.dsign svg{width:2.3cqw;height:1.8cqw}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.ctl button{font:500 15px Rubik,sans-serif;min-height:42px;padding:0 14px;border-radius:4px;border:2px solid var(--lamp);background:transparent;color:var(--cream);cursor:pointer}
+.ctl button[aria-pressed=true]{background:var(--lamp);color:var(--ink)}
+.ctl .sep{width:16px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-ck" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-key" viewBox="0 0 20 20"><circle cx="6" cy="10" r="4.2" fill="#ffd66b" stroke="#1e1a22" stroke-width="1.6"/><circle cx="6" cy="10" r="1.4" fill="#1e1a22"/><path d="M10 10h8M15 10v3M17.5 10v2.4" stroke="#1e1a22" stroke-width="3.6" stroke-linecap="round"/><path d="M10 10h8M15 10v3M17.5 10v2.4" stroke="#ffd66b" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-net" viewBox="0 0 16 16"><rect x="1" y="10" width="3" height="5" fill="#ff6f59"/><rect x="6" y="6" width="3" height="9" fill="#ffffff33"/><rect x="11" y="2" width="3" height="13" fill="#ffffff33"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" fill="none" stroke="#1e1a22" stroke-width="2"/><path d="M3 11V2h9" fill="none" stroke="#1e1a22" stroke-width="2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="#ff6f59" stroke-width="2.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-ck2" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#8fd07a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-next" viewBox="0 0 22 16"><path d="M2 8h15M11 2l7 6-7 6" fill="none" stroke="#1e1a22" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="band"><div class="wrap">
+  <h1>Подвал: готов — у двери</h1>
+  <p class="lead">Готовность — <b>поступок, а не место</b>: подошёл к двери, нажал <kbd>Пробел</kbd>, твоя голова в углу загорелась с галочкой — и дальше бегай где хочешь. Кто готов — видно только по <b>головам в углу</b>, над чушпанами ничего не висит. Текстовый список и строка «ждём у двери 1 из 3» уходят.</p>
+</div></header>
+
+<!-- ============================================ мокап -->
+<section class="band" id="mock"><div class="wrap">
+  <h2>Как это выглядит <span class="tag prop">мокап</span></h2>
+  <div class="stage new" id="st">
+    <!-- старый HUD (для сравнения) -->
+    <div class="old o-title">ПОДВАЛ</div>
+    <div class="old o-sub">код 7KQ4 · Скопировать ссылку для друзей</div>
+    <div class="old o-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> бегать <kbd>Пробел</kbd> толкнуть</div>
+    <div class="old o-score">0 : 0</div>
+    <div class="old o-sign" style="left:36%;top:21%">Зеркало</div>
+    <div class="old o-sign" style="left:87.5%;top:37%">Во двор →</div>
+    <div class="old o-list" id="olist"></div>
+    <div class="old o-prompt" id="oprompt"></div>
+    <!-- новый HUD -->
+    <div class="new code">7KQ4 <svg><use href="#i-copy"/></svg></div>
+    <div class="new heads" id="heads"></div>
+    <div class="new dsign"><svg><use href="#i-next"/></svg></div>
+    <div class="new hint" id="hint"><kbd>Пробел</kbd><svg class="stair"><use href="#i-ck2"/></svg></div>
+    <div class="new glow"></div>
+    <div class="new count" id="cnt">3</div>
+    <div id="crs"></div>
+  </div>
+  <div class="ctl" role="group" aria-label="Состояние">
+    <button data-s="0">Бегают</button>
+    <button data-s="1">Я у двери</button>
+    <button data-s="2">Нажал — отметился</button>
+    <button data-s="3">Ушёл к мячу — галочка осталась</button>
+    <button data-s="4">Все отметились → 3·2·1</button>
+    <button data-s="5">Снял отметку у двери</button>
+    <span class="sep"></span>
+    <button id="cmp" aria-pressed="false">Как сейчас</button>
+  </div>
+  <p class="cap">Ты — Сёма (крыса, светлый контур и стрелка). У Карги ключ — она хозяйка, у Жабы плохая связь. Кнопка «Как сейчас» показывает текущий HUD поверх той же сцены.</p>
+</div></section>
+
+<!-- ============================================ механика -->
+<section class="band" id="door"><div class="wrap">
+  <h2>Готовность — нажатием у двери <span class="tag prop">предлагаю</span></h2>
+  <div class="grid">
+    <dl>
+      <dt>Сейчас</dt>
+      <dd>Готов = стоишь в прямоугольнике у двери (<code>LobbySim::at_door</code>). Встал случайно — уже «готов»; толкнули — отсчёт сбросился у всех. Понять, готов ли ты, можно только по списку справа сверху.</dd>
+      <dt>Будет</dt>
+      <dd><ul>
+        <li>У двери подсказка под ногами: <kbd>Пробел</kbd> + галочка (тот же механизм, что «переодеться» у зеркала). Чтобы отметиться, надо дойти до двери.</li>
+        <li>Нажал → <b>отметился</b>: его голова в углу загорается с галочкой, короткий звук и искры у ног. Над самим чушпаном ничего не появляется. Больше ничего — чушпан не блокируется.</li>
+        <li>Дальше <b>ходи где хочешь</b>: мяч, зеркало, холодильник, толкотня. Галочка остаётся, толчки её не снимают.</li>
+        <li>Передумал — снова к двери и <kbd>Пробел</kbd>: отметка снимается (у двери подсказка тогда с крестиком).</li>
+        <li>Отметились все люди → дверь светится сильнее, над ней крупно <b>3 · 2 · 1</b> с бипами (бипы уже есть). Где бы кто ни стоял — на нуле все выходят во двор. Снял кто-то отметку — цифры пропадают.</li>
+        <li>Ботов не ждём. Один с ботами: отметился у двери — сразу 3·2·1.</li>
+        <li>Пришёл новый игрок — он не отмечен, отсчёт останавливается, пока не отметится.</li>
+      </ul></dd>
+    </dl>
+    <div class="more" style="margin-top:0;grid-template-columns:minmax(0,1fr)">
+      <div><h3>Почему нажатием, а не стоянием</h3>
+        <p>Случайно встать у двери — не значит быть готовым. И не надо всем толпиться у выхода, пока последний переодевается: отметился и пошёл пинать мяч.</p></div>
+      <div><h3>Почему отмена — тоже у двери</h3>
+        <p>Одно место и одна клавиша на оба действия: где отметился, там и снял. Толчок или ход отметку не трогают — её нельзя сбить случайно или назло.</p></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- ============================================ головы -->
+<section class="band" id="heads"><div class="wrap">
+  <h2>Головы в углу вместо списка <span class="tag prop">предлагаю</span></h2>
+  <table>
+    <thead><tr><th>Что</th><th>Сейчас — текстом</th><th>Будет — нарисовано</th></tr></thead>
+    <tbody>
+      <tr><td>Кто в подвале</td><td class="old">«1. Базар», «2. Лиса»…</td><td>Ряд портретов (<code>art.face</code>), по порядку входа.</td></tr>
+      <tr><td>Готов</td><td class="old">«у двери» перед именем</td><td>Цветная голова чуть приподнята + зелёная галочка в углу. Не готов — серая, приглушённая.</td></tr>
+      <tr><td>Это ты</td><td class="old">«← ты»</td><td>Светлый контур, как у своего чушпана на поле.</td></tr>
+      <tr><td>Хозяин</td><td class="old">«(хозяин)»</td><td>Ключ на голове (тот же ключ, что у Карги).</td></tr>
+      <tr><td>Пинг</td><td class="old">«40 мс» у всех</td><td>Ничего, пока связь нормальная. Плохая (&gt;150 мс) — красная полоска сигнала.</td></tr>
+      <tr><td>Свернул игру</td><td class="old">«свернул игру»</td><td>Голова тёмная, «z z» поверх.</td></tr>
+      <tr><td>Боты</td><td class="old">«+ 7 ботов»</td><td>Не показываем — их не ждут. Число ботов живёт на доске объявлений.</td></tr>
+      <tr><td>Имя</td><td class="old">в списке</td><td>Уже висит над чушпаном на поле; в углу — только по наведению/долгому тапу, если вообще нужно.</td></tr>
+    </tbody>
+  </table>
+  <p class="cap">Это та же «полоска готовности», что уже есть на итогах (<code>flow.rs: ready_strip</code>): портрет, галочка, приглушение. В подвале — тот же вид, только в углу и без подписей.</p>
+</div></section>
+
+<!-- ============================================ ещё -->
+<section class="band" id="more"><div class="wrap">
+  <h2>Что ещё в подвале не в нашем стиле</h2>
+  <div class="more">
+    <div><h3>Строка внизу</h3><p class="was">«Ждём у двери остальных: 1 из 3», «Все у двери! Выходим через 3», «Выходим во двор…»</p><p>Убрать целиком. Ждём кого — видно по головам; отсчёт — цифрами над дверью; выход — свет из двери и шаги вверх по лестнице.</p></div>
+    <div><h3>«ПОДВАЛ» и «один, с ботами»</h3><p class="was">Огромный заголовок и подпись в левом верхнем углу.</p><p>Где мы — видно по подвалу. Заголовок убрать. «Один, с ботами» — тоже: в углу нет голов, кроме твоей, — значит один.</p></div>
+    <div><h3>Код и кнопка ссылки</h3><p class="was">«код 7KQ4» + кнопка «Скопировать ссылку для друзей» + тост «Ссылка скопирована — кинь друзьям».</p><p>Жёлтая плашка с кодом и значком копирования. Нажал — значок на секунду становится галочкой. Без тоста.</p></div>
+    <div><h3>Счёт 0 : 0</h3><p class="was">Крупно по центру сверху, даже когда в мяч никто не играл.</p><p>Прятать до первого гола. Лучше — мелом над воротами (у каждых свои палочки), а не в HUD.</p></div>
+    <div><h3>Подсказка WASD / Пробел</h3><p class="was">Висит всё время под заголовком.</p><p>Показывать, пока игрок не сделал первый шаг и первый толчок, потом плавно убрать. Подсказки у предметов (зеркало, холодильник…) остаются — они к месту.</p></div>
+    <div><h3>Вывеска «Во двор →»</h3><p class="was">Слово на табличке над дверью.</p><p>Оставить табличку, но только стрелкой (или стрелкой + лестницей). Слово «Зеркало» — то же: зеркало и так зеркало, подсказка «переодеться» появляется у него.</p></div>
+    <div><h3>Своё имя над головой</h3><p class="was">Над своим чушпаном и имя, и стрелка.</p><p>Своему хватит стрелки и контура — имя над своим убрать, над чужими оставить.</p></div>
+  </div>
+</div></section>
+
+<!-- ============================================ работа -->
+<section class="band" id="steps"><div class="wrap">
+  <h2>Порядок работ</h2>
+  <ol class="steps">
+    <li><div><b>Симуляция.</b> В <code>LPlayer</code> — <code>ready: bool</code> (идёт в снимок <code>encode/decode</code>). В <code>step</code>: действие в зоне двери → <code>ready = !ready</code> (в <code>action_hint</code> — подсказка у двери). Движение и толчки отметку не трогают. Условие отсчёта: <code>all(ready)</code> вместо <code>all(at_door)</code>. Тест у двери (<code>lobby.rs</code>, «все у двери → отсчёт») переписать: отметился и ушёл — отсчёт идёт; снял отметку — сброс.</div></li>
+    <li><div><b>Головы.</b> Вместо <code>HudPlayers</code> — ряд портретов, логика как в <code>paint_ready</code>. Ключ хозяину, сигнал при плохом пинге, «z z» для свернувших.</div></li>
+    <li><div><b>Убрать текст.</b> <code>HudPrompt</code> у двери, «ПОДВАЛ», «один, с ботами», тост ссылки; 3·2·1 над дверью и свет; счёт прятать до гола; WASD-подсказка гаснет после первых шагов.</div></li>
+    <li><div><b>Проверка.</b> Соло: нажал у двери — 3·2·1. Сеть на двоих: отметка переживает толчок и уход от двери, повторное нажатие у двери снимает её у обоих, новичок останавливает отсчёт.</div></li>
+  </ol>
+</div></section>
+
+<footer class="band" style="color:var(--hud);font-size:14px">Фон и спрайты — из <code>docs/design/art/</code>.</footer>
+
+<script>
+const P = [ // character index → позиция в portraits0 (3×2)
+  '0% 0%','50% 0%','100% 0%','0% 100%','50% 100%','100% 100%'];
+// игроки: портрет, имя, место на полу (в % кадра)
+const ppl = [
+  {c:3,f:'vorona', n:'Карга',host:1, floor:[30,80]},
+  {c:2,f:'krysa',  n:'Сёма',me:1,    floor:[56,78]},
+  {c:0,f:'enot',   n:'Шнырь',        floor:[70,92]},
+  {c:4,f:'zhaba',  n:'Жаба',net:1,   floor:[18,90]},
+];
+const DOOR = [84,80];
+const BALL = [24,70];
+// состояния: [где стоит, отмечен] для каждого
+const S = [
+  [['floor',0],['floor',0],['floor',0],['floor',0]],
+  [['floor',0],['door',0],['floor',0],['floor',0]],
+  [['floor',0],['door',1],['floor',0],['floor',0]],
+  [['floor',0],['ball',1],['floor',1],['floor',0]],
+  [['floor',1],['ball',1],['floor',1],['floor',1]],
+  [['floor',1],['door',0],['floor',1],['floor',1]],
+];
+const st=document.getElementById('st'), crs=document.getElementById('crs'), heads=document.getElementById('heads'), hint=document.getElementById('hint');
+const svg=id=>`<svg><use href="#${id}"/></svg>`;
+ppl.forEach((p,i)=>{
+  const c=document.createElement('div'); c.className='cr'+(p.me?' me':''); c.style.setProperty('--fig',`url(design/art/cast/${p.f}.webp)`);
+  c.innerHTML=`<span class="nm">${p.n}</span><i class="ck">${svg('i-ck')}</i>`; crs.append(c); p.el=c;
+  const h=document.createElement('div'); h.className='hd'+(p.me?' me':''); h.style.backgroundPosition=P[p.c]; h.title=p.n;
+  h.innerHTML=`<i class="ck">${svg('i-ck')}</i>`+(p.host?`<svg class="key"><use href="#i-key"/></svg>`:'')+(p.net?`<svg class="net"><use href="#i-net"/></svg>`:'');
+  heads.append(h); p.hd=h;
+});
+let timer;
+function show(k){
+  document.querySelectorAll('[data-s]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s==k));
+  let s=0; const row=S[k];
+  ppl.forEach((p,i)=>{
+    const [w,r]=row[i], on=!!r;
+    const [x,y]= w==='floor'?p.floor : w==='door'?DOOR : BALL;
+    p.el.style.left=x+'%'; p.el.style.top=y+'%';
+    p.el.classList.toggle('on',on); p.hd.classList.toggle('on',on);
+    p.at = w; p.on = on;
+  });
+  const me=ppl.find(p=>p.me);
+  hint.style.display = me.at==='door' ? 'flex':'none';
+  hint.querySelector('use').setAttribute('href', me.on?'#i-x':'#i-ck2');
+  hint.style.left=DOOR[0]+'%'; hint.style.top=(DOOR[1]+1.5)+'%';
+  const all=ppl.every(p=>p.on);
+  st.classList.toggle('go',all);
+  clearInterval(timer);
+  const cnt=document.getElementById('cnt');
+  if(all){let n=3;cnt.textContent=n;timer=setInterval(()=>{n=n>1?n-1:3;cnt.textContent=n;cnt.style.animation='none';cnt.offsetWidth;cnt.style.animation=''},1000)}
+  // старый HUD для сравнения
+  const at=ppl.filter(p=>p.at==='door').length;
+  document.getElementById('olist').innerHTML=ppl.map((p,i)=>`${p.at==='door'?'у двери ':''}${i+1}. ${p.n}${p.host?' (хозяин)':''} ${p.net?'240':'40'} мс${p.me?' ← ты':''}`).join('<br>')+'<br>+ 2 бота';
+  document.getElementById('oprompt').textContent = me.at==='floor'?'' : at===ppl.length?'Все у двери! Выходим через 3':`Ждём у двери остальных: ${at} из ${ppl.length}`;
+}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>show(b.dataset.s));
+document.getElementById('cmp').onclick=e=>{const on=e.currentTarget.getAttribute('aria-pressed')!=='true';e.currentTarget.setAttribute('aria-pressed',on);st.className='stage '+(on?'old':'new')+(st.classList.contains('go')?' go':'');};
+show(2);
+</script>
+</body>
+</html>
