@@ -204,10 +204,11 @@ pub enum Sheet {
     Signals,
     Traces,
     Fx,
+    Hats,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 10] = [Sheet::Wardrobe, Sheet::Street, Sheet::Actors2, Sheet::Field, Sheet::Garden, Sheet::Teams, Sheet::Rigging, Sheet::Signals, Sheet::Traces, Sheet::Fx];
+    pub const ALL: [Sheet; 11] = [Sheet::Wardrobe, Sheet::Street, Sheet::Actors2, Sheet::Field, Sheet::Garden, Sheet::Teams, Sheet::Rigging, Sheet::Signals, Sheet::Traces, Sheet::Fx, Sheet::Hats];
     fn file(self) -> &'static str {
         match self {
             Sheet::Wardrobe => "wardrobe",
@@ -220,6 +221,7 @@ impl Sheet {
             Sheet::Signals => "signals",
             Sheet::Traces => "traces",
             Sheet::Fx => "fx",
+            Sheet::Hats => "hats",
         }
     }
 }
@@ -241,34 +243,47 @@ pub const CELL: f32 = 22.0;
 /// Точка ног в ячейке 320 px — (160, 307); якорь спрайта от центра, y вверх.
 pub const FOOT: Anchor = Anchor(Vec2::new(0.0, 0.5 - 307.0 / 320.0));
 
-/// Привязки к кадрам (docs/design/costumes.js): ширина шапки в % ячейки, опоры рук в Carry,
-/// край шапки на каждом кадре — x %, y % от левого верха ячейки и наклон в градусах по часовой.
-pub struct Costume {
-    pub width: f32,
-    pub hands: [(f32, f32); 2],
-    pub head: [(f32, f32, f32); 12],
+/// Опоры рук в Carry и посадка на каждом кадре. В процентах ячейки от левого верха:
+/// центр края шапки (x, y), наклон по часовой в градусах и ширина головы.
+struct Costume {
+    hands: [(f32, f32); 2],
+    head: [(u8, u8, i16, u8); 12],
 }
 
 #[rustfmt::skip]
-pub const COSTUMES: [Costume; 12] = [
-    Costume { width: 44.0, hands: [(30.0, 17.0), (78.0, 17.0)], head: [(52.0, 23.0, 0.0), (54.0, 24.0, 0.0), (41.0, 26.0, -17.0), (20.0, 51.0, -62.0), (61.0, 32.0, 6.0), (63.0, 31.0, 7.0), (62.0, 31.0, 6.0), (60.0, 31.0, 6.0), (62.0, 31.0, 6.0), (62.0, 31.0, 6.0), (42.0, 23.0, -14.0), (67.0, 61.0, 22.0)] }, // enot
-    Costume { width: 36.0, hands: [(22.0, 13.0), (77.0, 13.0)], head: [(59.0, 15.0, 0.0), (47.0, 21.0, 0.0), (38.0, 19.0, -25.0), (20.0, 46.0, -46.0), (66.0, 33.0, 0.0), (64.0, 34.0, 0.0), (66.0, 31.0, 0.0), (66.0, 34.0, 0.0), (62.0, 33.0, 0.0), (64.0, 33.0, 0.0), (41.0, 19.0, -14.0), (68.0, 45.0, 23.0)] }, // golub
-    Costume { width: 34.0, hands: [(30.0, 14.0), (76.0, 14.0)], head: [(55.0, 25.0, 0.0), (54.0, 28.0, 0.0), (43.0, 26.0, -27.0), (25.0, 54.0, -65.0), (61.0, 35.0, 0.0), (61.0, 35.0, 0.0), (62.0, 35.0, 0.0), (62.0, 35.0, 0.0), (62.0, 34.0, 0.0), (62.0, 35.0, 0.0), (44.0, 24.0, -23.0), (68.0, 62.0, 16.0)] }, // krysa
-    Costume { width: 38.0, hands: [(30.0, 15.0), (75.0, 18.0)], head: [(42.0, 18.0, 0.0), (46.0, 21.0, 0.0), (29.0, 24.0, -12.0), (18.0, 50.0, -50.0), (52.0, 31.0, 0.0), (51.0, 30.0, 0.0), (53.0, 31.0, 0.0), (51.0, 30.0, 0.0), (51.0, 31.0, 0.0), (51.0, 32.0, 0.0), (36.0, 23.0, -16.0), (56.0, 51.0, 15.0)] }, // vorona
-    Costume { width: 35.0, hands: [(28.0, 22.0), (75.0, 22.0)], head: [(60.0, 26.0, 0.0), (54.0, 38.0, 0.0), (40.0, 36.0, -29.0), (21.0, 56.0, -52.0), (66.0, 37.0, 0.0), (66.0, 43.0, 0.0), (65.0, 40.0, 0.0), (62.0, 37.0, 0.0), (65.0, 39.0, 0.0), (66.0, 39.0, 0.0), (45.0, 33.0, -23.0), (59.0, 55.0, 14.0)] }, // zhaba
-    Costume { width: 36.0, hands: [(30.0, 16.0), (78.0, 17.0)], head: [(60.0, 24.0, 0.0), (54.0, 27.0, 0.0), (39.0, 32.0, -29.0), (18.0, 65.0, -69.0), (63.0, 31.0, 6.0), (63.0, 30.0, 6.0), (63.0, 31.0, 5.0), (64.0, 31.0, 6.0), (62.0, 31.0, 5.0), (64.0, 31.0, 6.0), (43.0, 23.0, -25.0), (67.0, 55.0, 26.0)] }, // opossum
-    Costume { width: 33.0, hands: [(30.0, 14.0), (69.0, 14.0)], head: [(48.0, 26.0, 0.0), (47.0, 33.0, 0.0), (36.0, 30.0, -19.0), (19.0, 60.0, -49.0), (54.0, 35.0, 0.0), (54.0, 34.0, 0.0), (53.0, 34.0, 0.0), (54.0, 35.0, 0.0), (54.0, 36.0, 0.0), (54.0, 36.0, 0.0), (33.0, 23.0, -13.0), (59.0, 55.0, 16.0)] }, // chayka
-    Costume { width: 29.0, hands: [(35.0, 32.0), (68.0, 31.0)], head: [(58.0, 40.0, 0.0), (54.0, 39.0, 0.0), (41.0, 38.0, -24.0), (26.0, 59.0, -55.0), (66.0, 49.0, 8.0), (66.0, 44.0, 8.0), (66.0, 44.0, 8.0), (65.0, 47.0, 8.0), (67.0, 47.0, 8.0), (65.0, 47.0, 8.0), (48.0, 34.0, -20.0), (50.0, 71.0, 180.0)] }, // mysh
-    Costume { width: 37.0, hands: [(37.0, 33.0), (77.0, 32.0)], head: [(54.0, 24.0, 0.0), (54.0, 26.0, 0.0), (40.0, 26.0, -23.0), (35.0, 50.0, -57.0), (66.0, 41.0, 8.0), (66.0, 42.0, 10.0), (65.0, 42.0, 8.0), (66.0, 41.0, 9.0), (66.0, 40.0, 8.0), (66.0, 40.0, 8.0), (47.0, 30.0, -18.0), (68.0, 52.0, 30.0)] }, // lisa
-    Costume { width: 39.0, hands: [(24.0, 17.0), (75.0, 17.0)], head: [(56.0, 21.0, 0.0), (57.0, 24.0, 0.0), (45.0, 21.0, -22.0), (19.0, 57.0, -71.0), (58.0, 28.0, 7.0), (58.0, 31.0, 7.0), (59.0, 28.0, 7.0), (59.0, 29.0, 7.0), (60.0, 28.0, 7.0), (58.0, 30.0, 7.0), (43.0, 22.0, -19.0), (65.0, 56.0, 22.0)] }, // blokha
-    Costume { width: 31.0, hands: [(27.0, 38.0), (76.0, 36.0)], head: [(59.0, 29.0, 0.0), (58.0, 31.0, 0.0), (45.0, 36.0, -28.0), (22.0, 61.0, -54.0), (63.0, 40.0, 12.0), (64.0, 39.0, 12.0), (64.0, 41.0, 12.0), (64.0, 42.0, 12.0), (64.0, 38.0, 10.0), (64.0, 40.0, 12.0), (52.0, 31.0, -14.0), (63.0, 55.0, 24.0)] }, // mol
-    Costume { width: 36.0, hands: [(23.0, 27.0), (73.0, 27.0)], head: [(50.0, 27.0, 0.0), (49.0, 30.0, 0.0), (33.0, 33.0, -33.0), (18.0, 57.0, -62.0), (53.0, 36.0, 0.0), (54.0, 35.0, 0.0), (53.0, 35.0, 0.0), (54.0, 36.0, 0.0), (53.0, 35.0, 0.0), (54.0, 35.0, 0.0), (40.0, 31.0, -24.0), (53.0, 46.0, 20.0)] }, // krot
+const COSTUMES: [Costume; 12] = [
+    Costume { hands: [(30.0, 17.0), (78.0, 17.0)], head: [(49, 24, 5, 46), (53, 25, 4, 43), (39, 27, -25, 42), (21, 57, -54, 42), (59, 31, 7, 42), (60, 30, 7, 42), (59, 30, 7, 42), (59, 31, 7, 42), (60, 31, 7, 42), (59, 29, 6, 42), (41, 23, -13, 43), (65, 62, 25, 43)] }, // enot
+    Costume { hands: [(22.0, 13.0), (77.0, 13.0)], head: [(57, 15, 6, 34), (47, 22, 5, 32), (33, 28, -30, 31), (17, 53, -53, 32), (65, 31, 7, 33), (63, 34, 7, 33), (65, 31, 7, 33), (64, 33, 7, 33), (61, 32, 7, 33), (64, 30, 7, 33), (40, 22, -14, 34), (64, 45, 21, 36)] }, // golub
+    Costume { hands: [(30.0, 14.0), (76.0, 14.0)], head: [(53, 27, 7, 34), (52, 29, 6, 32), (42, 29, -31, 33), (29, 53, -55, 31), (60, 34, 14, 32), (60, 35, 14, 32), (60, 34, 14, 32), (60, 35, 14, 32), (60, 34, 14, 32), (60, 35, 14, 32), (44, 25, -18, 32), (58, 58, 17, 32)] }, // krysa
+    Costume { hands: [(30.0, 15.0), (75.0, 18.0)], head: [(40, 21, 10, 41), (45, 24, 6, 38), (29, 26, -11, 39), (22, 54, -35, 39), (51, 31, 8, 38), (49, 31, 8, 38), (51, 30, 8, 38), (50, 29, 8, 38), (50, 30, 8, 38), (51, 31, 8, 38), (36, 24, -15, 38), (56, 47, 24, 40)] }, // vorona
+    Costume { hands: [(28.0, 22.0), (75.0, 22.0)], head: [(55, 23, 3, 36), (51, 35, 2, 33), (34, 34, -21, 35), (23, 53, -24, 32), (60, 34, 4, 33), (60, 37, 5, 33), (61, 34, 4, 33), (60, 34, 4, 33), (59, 35, 4, 33), (61, 31, 4, 33), (45, 30, -15, 35), (65, 56, 10, 34)] }, // zhaba
+    Costume { hands: [(30.0, 16.0), (78.0, 17.0)], head: [(55, 25, 10, 37), (52, 27, 7, 34), (37, 33, -24, 35), (20, 61, -62, 33), (59, 31, 12, 34), (60, 32, 12, 34), (59, 31, 12, 34), (59, 30, 12, 34), (60, 30, 12, 34), (60, 29, 12, 34), (42, 22, -21, 35), (61, 63, 22, 35)] }, // opossum
+    Costume { hands: [(30.0, 14.0), (69.0, 14.0)], head: [(48, 23, 0, 29), (45, 29, 0, 28), (33, 33, -19, 29), (20, 60, -32, 27), (54, 31, 4, 29), (53, 32, 4, 29), (53, 30, 4, 29), (53, 31, 4, 29), (52, 30, 4, 29), (52, 25, 4, 29), (33, 23, -16, 29), (61, 54, 20, 32)] }, // chayka
+    Costume { hands: [(35.0, 32.0), (68.0, 31.0)], head: [(55, 41, 9, 31), (51, 37, 2, 30), (40, 40, -18, 30), (31, 55, -35, 28), (63, 46, 13, 28), (63, 43, 13, 28), (63, 43, 13, 28), (63, 45, 13, 28), (63, 44, 13, 28), (63, 43, 13, 28), (49, 35, -15, 29), (50, 76, 180, 31)] }, // mysh
+    Costume { hands: [(37.0, 33.0), (77.0, 32.0)], head: [(53, 25, 8, 36), (52, 26, 8, 35), (42, 25, -20, 34), (33, 51, -48, 32), (63, 39, 12, 33), (64, 39, 12, 33), (64, 39, 12, 33), (64, 41, 12, 33), (63, 37, 12, 33), (64, 36, 12, 33), (45, 25, -17, 35), (66, 53, 20, 35)] }, // lisa
+    Costume { hands: [(24.0, 17.0), (75.0, 17.0)], head: [(51, 23, 7, 37), (52, 25, 5, 36), (37, 25, -25, 36), (22, 58, -56, 32), (57, 30, 10, 34), (58, 32, 10, 34), (59, 35, 10, 34), (58, 32, 10, 34), (58, 30, 10, 34), (58, 31, 10, 34), (45, 22, -21, 36), (60, 55, 19, 36)] }, // blokha
+    Costume { hands: [(27.0, 38.0), (76.0, 36.0)], head: [(55, 30, 1, 34), (52, 31, 2, 33), (43, 38, -30, 33), (22, 62, -44, 31), (61, 40, 13, 32), (63, 42, 13, 32), (63, 42, 13, 32), (63, 42, 13, 32), (63, 40, 13, 32), (63, 40, 13, 32), (50, 29, -13, 34), (57, 58, 15, 35)] }, // mol
+    Costume { hands: [(23.0, 27.0), (73.0, 27.0)], head: [(46, 25, 0, 37), (46, 26, 0, 37), (28, 31, -31, 34), (20, 56, -37, 34), (51, 30, 1, 35), (52, 31, 1, 35), (52, 30, 1, 35), (52, 33, 1, 35), (52, 30, 1, 35), (53, 29, 1, 35), (38, 27, -18, 36), (51, 48, 19, 39)] }, // krot
 ];
 
-/// Где у рисунка шапки её край (в % высоты ячейки гардероба), по `HATS`; у ведра-подлянки — как у ведра.
-const HAT_BRIM: [f32; 8] = [0.0, 76.0, 78.0, 82.0, 89.0, 83.0, 91.0, 81.0];
-/// Насколько шапка садится глубже края головы у каждого чушпана, % ячейки.
-const HAT_INSET: [f32; 12] = [0.0, 4.0, 2.0, 0.0, 5.0, 1.0, 4.0, 2.0, 1.0, 1.0, 1.0, 2.0];
+/// Точка посадки в % рисунка, масштаб относительно головы, поправка наклона.
+type HatFit = (f32, f32, f32, f32);
+const HAT_FIT: [HatFit; HATS.len()] = [
+    (50., 50., 0., 0.),    // без шапки
+    (55., 52., 1.03, 0.),  // ушанка
+    (48., 71., 1.09, -5.), // восьмиклинка
+    (48., 74., 1.07, -5.), // кепка
+    (50., 65., 1.01, 0.),  // ведро — нижний обод, без ручки
+    (50., 78., 0.91, 0.),  // корона
+    (50., 83., 0.98, 0.),  // отворот шапки с помпоном
+    (50., 74., 1., 0.),    // сгиб пилотки
+];
+
+/// Ячейки листа hats от дальнего слоя к ближнему. См. tools/art.cjs.
+pub fn hat_layers(hat: usize) -> impl Iterator<Item = (usize, f32)> {
+    let back = matches!(hat, 1 | 4).then_some((hat + 7, -0.001));
+    back.into_iter().chain((hat > 0).then(|| (hat - 1, 0.003)))
+}
 
 /// Перевод точки ячейки (x %, y % от левого верха) в смещение от ног в мире; `flip` — смотрит влево.
 pub fn cell_point(x: f32, y: f32, flip: bool) -> Vec2 {
@@ -276,13 +291,25 @@ pub fn cell_point(x: f32, y: f32, flip: bool) -> Vec2 {
     Vec2::new(if flip { -dx } else { dx }, (307.0 / 320.0 - y / 100.0) * CELL)
 }
 
-/// Шапка (ячейка гардероба `hat - 1`) на кадре: смещение края от ног, поворот (рад, как у Bevy), размер и якорь.
-pub fn hat_pose(character: usize, hat: usize, frame: usize, flip: bool) -> (Vec2, f32, f32, Anchor) {
-    let c = &COSTUMES[character];
-    let (x, y, a) = c.head[frame];
-    let at = cell_point(x, y - HAT_INSET[character], flip);
-    let rot = if flip { a } else { -a }.to_radians();
-    (at, rot, c.width / 100.0 * CELL, Anchor(Vec2::new(0.0, 0.5 - HAT_BRIM[hat.min(7)] / 100.0)))
+pub fn hat_pose(character: usize, hat: usize, frame: usize, flip: bool) -> (Vec2, f32, f32) {
+    fit_head(character, frame, flip, HAT_FIT[hat])
+}
+
+/// У ведра-подлянки другой рисунок, обод ниже, чем у ведра из гардероба.
+pub fn bucket_pose(character: usize, frame: usize, flip: bool) -> (Vec2, f32, f32) {
+    fit_head(character, frame, flip, (50., 89., 1.1, 0.))
+}
+
+/// Центр спрайта от ног, поворот и размер. И UI, и мир вращают картинку вокруг центра.
+/// Смещение от края до центра поворачиваем вместе с головой, затем отражаем всю позу.
+fn fit_head(character: usize, frame: usize, flip: bool, fit: HatFit) -> (Vec2, f32, f32) {
+    let (x, y, angle, width) = COSTUMES[character].head[frame];
+    let (ax, ay, scale, tilt) = fit;
+    let size = width as f32 * 0.01 * CELL * scale;
+    let rot = -(angle as f32 + tilt).to_radians();
+    let offset = Rot2::radians(rot) * Vec2::new(50. - ax, ay - 50.) * (size * 0.01);
+    let center = cell_point(x as f32, y as f32, false) + offset;
+    if flip { (Vec2::new(-center.x, center.y), -rot, size) } else { (center, rot, size) }
 }
 
 /// Ящик в лапах (Carry): точка между опорами рук, низ ящика чуть ниже неё.
@@ -393,8 +420,8 @@ impl ArtLoader {
         }
         let mut sil = padded(self.alpha.get(&art.cast[character].id())?.as_ref()?);
         if hat > 0 {
-            let wardrobe = self.alpha.get(&art.props[Sheet::Wardrobe as usize].id())?.as_ref()?;
-            put_hat(&mut sil, wardrobe, character, hat);
+            let hats = self.alpha.get(&art.props[Sheet::Hats as usize].id())?.as_ref()?;
+            put_hat(&mut sil, hats, character, hat);
         }
         let handle = images.add(outline_image(&sil));
         self.outlines.insert((character, hat), handle.clone());
@@ -517,13 +544,12 @@ fn alpha_half(img: &Image) -> Vec<u8> {
 
 /// Дорисовать шапку в силуэт каждого кадра так же, как её ставит `hat_pose` (без отражения:
 /// контур отражается вместе с телом, а `hat_pose` при отражении зеркалит ровно так же).
-fn put_hat(sil: &mut [u8], wardrobe: &[u8], character: usize, hat: usize) {
+fn put_hat(sil: &mut [u8], hats: &[u8], character: usize, hat: usize) {
     let (n, pad, pn) = (OUTLINE_CELL, OUTLINE_PAD, OUTLINE_PADDED);
     let k = n as f32 / CELL; // пикселей ячейки в единице мира
     let w = 4 * n;
-    let (hc, hr) = ((hat - 1) % 4, (hat - 1) / 4);
     for f in 0..12 {
-        let (at, rot, size, anchor) = hat_pose(character, hat, f, false);
+        let (at, rot, size) = hat_pose(character, hat, f, false);
         let (fx, fy) = (f % 4 * pn, f / 4 * pn);
         let back = Rot2::radians(-rot);
         for y in 0..pn {
@@ -531,14 +557,16 @@ fn put_hat(sil: &mut [u8], wardrobe: &[u8], character: usize, hat: usize) {
                 // точка ячейки (с запасом) → единицы мира от ног → координаты на картинке шапки (0..1, y вниз)
                 let (cx, cy) = (x as f32 - pad as f32 + 0.5, y as f32 - pad as f32 + 0.5);
                 let p = Vec2::new(cx / k - CELL / 2.0, (307.0 / 320.0) * CELL - cy / k);
-                let q = back * (p - at) / size + anchor.0;
+                let q = back * (p - at) / size;
                 let (u, v) = (q.x + 0.5, 0.5 - q.y);
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
-                let a = wardrobe[(hr * n + (v * n as f32) as usize) * w + hc * n + (u * n as f32) as usize];
                 let i = (fy + y) * 4 * pn + fx + x;
-                sil[i] = sil[i].max(a);
+                let pixel = (v * n as f32) as usize * w + (u * n as f32) as usize;
+                for (cell, _) in hat_layers(hat) {
+                    sil[i] = sil[i].max(hats[(cell / 4 * w + cell % 4) * n + pixel]);
+                }
             }
         }
     }
@@ -747,6 +775,42 @@ mod art_tests {
     }
 
     #[test]
+    fn worn_hats_hide_the_lining_but_keep_the_brim() {
+        let hats = alpha_half(&decode("props/hats.webp", true));
+        let n = OUTLINE_CELL;
+        // Середина отворота и сгиба по x, координаты в ячейке контура 120×120.
+        for (cell, rim, inside) in [(5usize, 95, 109), (6, 87, 96)] {
+            let alpha = |y: usize| hats[(cell / 4 * n + y) * 4 * n + cell % 4 * n + n / 2];
+            assert!(alpha(rim) >= 128 && alpha(inside) < 128, "ячейка {cell}");
+        }
+    }
+
+    #[test]
+    fn hats_touch_the_character_in_every_frame() {
+        let mut hats = alpha_half(&decode("props/hats.webp", true));
+        // Не засчитываем касание ручкой ведра или дальним ухом ушанки.
+        hats[8 * OUTLINE_CELL * OUTLINE_CELL..].fill(0);
+        let n = OUTLINE_PADDED;
+        for (c, character) in CHARACTERS.iter().enumerate() {
+            let body = padded(&alpha_half(&decode(&format!("cast/{}.webp", character.key), true)));
+            for (h, hat) in HATS.iter().enumerate().skip(1) {
+                let mut layer = vec![0; body.len()];
+                put_hat(&mut layer, &hats, c, h);
+                for f in 0..12 {
+                    let (p, angle, size) = hat_pose(c, h, f, false);
+                    assert_eq!(hat_pose(c, h, f, true), (Vec2::new(-p.x, p.y), -angle, size));
+                    let start = (f / 4 * 4 * n + f % 4) * n;
+                    let touches = (0..n).any(|y| {
+                        let row = start + y * 4 * n;
+                        (row..row + n).any(|i| body[i] >= 128 && layer[i] >= 128)
+                    });
+                    assert!(touches, "{} / {} / кадр {f}", character.key, hat.key);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_file_is_known() {
         for c in CHARACTERS {
             file(&format!("cast/{}.webp", c.key));
@@ -756,7 +820,7 @@ mod art_tests {
         }
         assert_eq!(COSTUMES.len(), CHARACTERS.len());
         // шапка Шныря в покое — над головой, в пределах ячейки
-        let (at, _, w, _) = hat_pose(0, 2, frame::IDLE, false);
+        let (at, _, w) = hat_pose(0, 2, frame::IDLE, false);
         assert!(at.y > CELL * 0.6 && at.y < CELL && w > 5.0, "{at:?} {w}");
     }
 }

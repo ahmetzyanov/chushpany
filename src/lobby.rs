@@ -727,9 +727,9 @@ fn reflection(mut commands: Commands, art: Res<Art>, sim: Res<LobbySim>, net: Re
     // ноги у низа стекла (зеркало на карте подвала)
     commands.spawn((Reflection((c as u8, h as u8, left)), Transform::from_xyz(MIRROR.x, 26.0, 0.415).with_scale(Vec3::splat(0.85)), Visibility::default(), DespawnOnExit(AppState::Lobby))).with_children(|p| {
         p.spawn((Sprite { color: tint, flip_x: left, ..art.chushpan(c, crate::art::frame::IDLE) }, crate::art::FOOT, Transform::default()));
-        if h > 0 {
-            let (at, rot, w, anchor) = crate::art::hat_pose(c, h, crate::art::frame::IDLE, left);
-            p.spawn((Sprite { color: tint, flip_x: left, ..art.prop(Sheet::Wardrobe, h - 1, w) }, anchor, Transform::from_translation(at.extend(0.001)).with_rotation(Quat::from_rotation_z(rot))));
+        for (cell, z) in crate::art::hat_layers(h) {
+            let (at, rot, w) = crate::art::hat_pose(c, h, crate::art::frame::IDLE, left);
+            p.spawn((Sprite { color: tint, flip_x: left, ..art.prop(Sheet::Hats, cell, w) }, Transform::from_translation(at.extend(z)).with_rotation(Quat::from_rotation_z(rot))));
         }
     });
 }
@@ -1373,13 +1373,14 @@ fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize),
             p.spawn((ImageNode::new(art.ring_hd.clone()).with_color(c), at(fx - w / 2.0, fy - h / 2.0, w, h)));
         }
         p.spawn((ImageNode { flip_x: left, ..art.figure(ch, crate::art::frame::IDLE) }, at(0.0, top, side, side)));
-        if hat > 0 {
-            let (o, rot, w, anchor) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, left);
+        for (cell, z) in crate::art::hat_layers(hat) {
+            let (o, rot, w) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, left);
             let size = w * u;
             let (ax, ay) = (fx + o.x * u, fy - o.y * u);
             p.spawn((
-                ImageNode { flip_x: left, ..art.prop_node(Sheet::Wardrobe, hat - 1) },
-                at(ax - (anchor.0.x + 0.5) * size, ay - (0.5 - anchor.0.y) * size, size, size),
+                ImageNode { flip_x: left, ..art.prop_node(Sheet::Hats, cell) },
+                at(ax - size / 2.0, ay - size / 2.0, size, size),
+                ZIndex(if z < 0.0 { -1 } else { 1 }),
                 UiTransform::from_rotation(Rot2::radians(-rot)),
             ));
         }

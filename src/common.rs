@@ -413,9 +413,9 @@ pub fn spawn_critter_look(
             p.spawn((ShoveArc, art.prop(Sheet::Fx, 5, 16.0), Transform::from_xyz(0.0, 0.0, 0.1), Visibility::Hidden));
         }
         p.spawn((CritterBody, art.chushpan(character, frame::IDLE), FOOT, Transform::default()));
-        if hat > 0 {
-            let (at, rot, w, anchor) = hat_pose(character, hat, frame::IDLE, false);
-            p.spawn((CritterHat, art.prop(Sheet::Wardrobe, hat - 1, w), anchor, Transform::from_translation(at.extend(0.003)).with_rotation(Quat::from_rotation_z(rot))));
+        for (cell, z) in crate::art::hat_layers(hat) {
+            let (at, rot, w) = hat_pose(character, hat, frame::IDLE, false);
+            p.spawn((CritterHat, art.prop(Sheet::Hats, cell, w), Transform::from_translation(at.extend(z)).with_rotation(Quat::from_rotation_z(rot))));
         }
         if mess > 0 {
             // след беды: свой у каждого чушпана, с каждой бедой чуть крупнее
@@ -423,8 +423,7 @@ pub fn spawn_critter_look(
             p.spawn((CritterMud(mess), art.prop(Sheet::Traces, character, size), Transform::from_translation(cell_point(59.0, 78.0, false).extend(0.002))));
         }
         p.spawn((CritterProp, art.prop(Sheet::Street, 11, CELL * 0.6), Anchor(Vec2::new(0.0, 0.5 - 0.89)), Transform::from_translation(carry_pose(character, false).extend(0.004)), Visibility::Hidden));
-        let (at, _, w, anchor) = hat_pose(character, 4, frame::IDLE, false);
-        p.spawn((CritterBucket, art.prop(Sheet::Wardrobe, 9, w * 1.1), anchor, Transform::from_translation(at.extend(0.0035)), Visibility::Hidden));
+        p.spawn((CritterBucket, art.prop(Sheet::Wardrobe, 9, CELL), Transform::from_xyz(0.0, 0.0, 0.0035), Visibility::Hidden));
     });
     e.id()
 }
@@ -544,12 +543,18 @@ fn animate_critters(
                     tf.rotation = Quat::from_rotation_z(reach.to_angle());
                     sprite.color = Color::WHITE.with_alpha(reach.length().min(1.0));
                 }
-            } else if is_hat.is_some() {
-                let (at, rot, _, _) = hat_pose(c.character, c.hat, fr, flip);
+            } else if is_hat.is_some() || is_bucket.is_some() {
+                let bucket = is_bucket.is_some();
+                set_vis(&mut cvis, bucket == bucket_on);
+                if bucket != bucket_on {
+                    continue;
+                }
+                let (at, rot, size) = if bucket { crate::art::bucket_pose(c.character, fr, flip) } else { hat_pose(c.character, c.hat, fr, flip) };
+                sprite.custom_size = Some(Vec2::splat(size));
                 sprite.flip_x = flip;
                 tf.translation = on_body(at).extend(tf.translation.z);
                 tf.rotation = Quat::from_rotation_z(rot + lean);
-                set_vis(&mut cvis, !bucket_on);
+                tf.scale = scale.extend(1.0);
             } else if is_prop.is_some() {
                 set_vis(&mut cvis, c.anim == Anim::Carry && c.carry_prop);
                 tf.translation = on_body(carry_pose(c.character, flip)).extend(tf.translation.z);
@@ -557,12 +562,6 @@ fn animate_critters(
                 set_vis(&mut cvis, !lying);
                 sprite.flip_x = flip;
                 tf.translation = on_body(cell_point(59.0, 78.0, flip)).extend(tf.translation.z);
-            } else if is_bucket.is_some() {
-                set_vis(&mut cvis, bucket_on);
-                let (at, rot, _, _) = hat_pose(c.character, 4, fr, flip);
-                sprite.flip_x = flip;
-                tf.translation = on_body(at).extend(tf.translation.z);
-                tf.rotation = Quat::from_rotation_z(rot + lean);
             }
         }
     }
@@ -822,7 +821,7 @@ fn you_arrow(
     atf.translation = Vec3::new(feet.x, feet.y + CELL + 5.0 + bob, 60.0);
     let hidden = c.anim == Anim::Hidden;
     *avis = if hidden { Visibility::Hidden } else { Visibility::Visible };
-    let (character, hat) = (c.character, c.hat);
+    let mut hat = 0;
     let kids: Vec<Entity> = children.iter().collect();
 
     // что обвести; вещи перед телом (шапка, ящик, пистолет, полоски над головой) — над контуром,
@@ -840,6 +839,9 @@ fn you_arrow(
             ptf.translation.z = z + OUTLINE_Z + 0.01;
         }
         // шапка уже в контуре тела; пятно грязи и дуга толчка — на теле, их не обводим
+        if is_hat && *vis != Visibility::Hidden {
+            hat = c.hat;
+        }
         if is_hat || mud || arc {
             continue;
         }
@@ -875,6 +877,8 @@ fn you_arrow(
     st.flash = (st.flash - dt * 3.0).max(0.0);
 
     let (Some(art), Some(mut loader)) = (art, loader) else { return };
+    // Ведро-подлянка временно прячет шапку. Контур должен смениться вместе с ней.
+    let body_outline = loader.outline(&mut images, &art, c.character, hat);
     let color = Color::WHITE.mix(&palette::LAMP, st.flash);
     let place = |o: &Outlined| o.tf.with_translation(o.tf.translation.truncate().extend(if o.body { OUTLINE_Z } else { o.tf.translation.z - 0.005 }));
     for (te, src) in twins {
@@ -883,6 +887,9 @@ fn you_arrow(
             continue;
         };
         let Ok((mut ttf, Some(mut ts), _, mut tvis, ..)) = parts.get_mut(te) else { continue };
+        if o.body && let Some(image) = &body_outline && ts.image != *image {
+            ts.image = image.clone();
+        }
         if let Some(a) = &mut ts.texture_atlas
             && a.index != o.index
         {
@@ -901,7 +908,7 @@ fn you_arrow(
             continue;
         }
         // контур тела — вместе с шапкой; пока листы грузятся — без него
-        let image = if o.body { loader.outline(&mut images, &art, character, hat) } else { loader.prop_outline(&mut images, &art, &o.image) };
+        let image = if o.body { body_outline.clone() } else { loader.prop_outline(&mut images, &art, &o.image) };
         let Some(image) = image else { continue };
         commands.entity(me).with_child((
             YouOutline(o.e),

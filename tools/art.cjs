@@ -1,5 +1,6 @@
-// Графика для игры из дизайна: docs/design → assets/art. Игра встраивает assets/art в бинарник (src/assets.rs).
+// Графика для игры из дизайна: docs/design → assets/art. Игра встраивает assets/art в бинарник (build.rs).
 // Запуск (нужен sharp): NODE_PATH=путь/к/node_modules node tools/art.cjs
+// С --costumes собирает только надетые шапки и Каргу с ключом.
 // Атласы чушпанов и реквизита — 75 % (ячейка 240 px), афиши и фоны как есть, SVG растрируются.
 const sharp = require('sharp');
 const fs = require('fs');
@@ -20,8 +21,55 @@ async function svg(svgText, to, w, h) {
   await sharp(Buffer.from(svgText), { density: 300 }).resize(w, h, { fit: 'fill' }).png().toFile(to);
 }
 
+// Игровые слои в координатах исходного листа 4×3. В wardrobe предметы остаются целыми.
+function atlasSvg(content, cell = 320) {
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="720"
+    viewBox="0 0 ${4 * cell} ${3 * cell}">${content}</svg>`);
+}
+
+async function hats() {
+  // Дальнее ухо и ручка ведра уходят за голову (ячейки 8 и 11).
+  // У шапки и пилотки виден только передний край, без изнанки.
+  const front = atlasSvg(`
+    <path d="M0 0H320V145L143 159L130 234L95 320H0Z"/>
+    <rect x="320" width="640" height="320"/>
+    <path transform="translate(960 0)" d="M0 0H320V216L261 209Q160 243 59 209L0 216Z"/>
+    <rect y="320" width="320" height="320"/>
+    <path transform="translate(320 320)" d="M0 0H320V285L275 291Q221 244 53 292L0 320Z"/>
+    <path transform="translate(640 320)" d="M0 0H320V251L257 234L210 237L35 281H0Z"/>`);
+  const source = await sharp(src('art/props/wardrobe.webp')).resize(960, 720).png().toBuffer();
+  const back = await sharp(source).composite([{ input: front, blend: 'dest-out' }]).png().toBuffer();
+  const layers = [{ input: front, blend: 'dest-in' }];
+  for (const left of [0, 720]) {
+    const input = await sharp(back).extract({ left, top: 0, width: 240, height: 240 }).png().toBuffer();
+    layers.push({ input, left, top: 480 });
+  }
+  await sharp(source).composite(layers).webp(webp).toFile(out('props/hats.webp'));
+}
+
+// Дужка ключа на кончике клюва Карги, в координатах игровых кадров. Во сне ключа нет.
+function keyHooks() {
+  const links = [
+    [186, 92, 192, 80], [180, 89, 185, 77], [155, 88, 158, 78], [123, 113, 121, 97],
+    [204, 116, 210, 105], [196, 123, 201, 113], [196, 113, 201, 103], [200, 111, 205, 101],
+    [201, 120, 206, 109], [196, 119, 202, 107], [162, 81, 165, 70],
+  ];
+  return atlasSvg(links.map(([x, y, b, t], i) => `
+    <g transform="translate(${i % 4 * 240} ${Math.floor(i / 4) * 240})" fill="none" stroke-linecap="round">
+      <path d="M${x} ${y}L${b} ${t}q2 -4 5 1" stroke="#211a18" stroke-width="5.6"/>
+      <path d="M${x - 1} ${y + 2}L${b} ${t}q2 -4 5 1" stroke="#efc54b" stroke-width="2.8"/>
+    </g>`).join(''), 240);
+}
+
 (async () => {
-  for (const f of fs.readdirSync(src('art/cast'))) await resize(src('art/cast', f), out('cast', f), 960, 720);
+  fs.mkdirSync(out('cast'), { recursive: true });
+  fs.mkdirSync(out('props'), { recursive: true });
+  await sharp(src('art/cast/vorona.webp')).resize(960, 720).composite([{ input: keyHooks() }]).webp(webp).toFile(out('cast/vorona.webp'));
+  await hats();
+  if (process.argv.includes('--costumes')) return;
+  for (const f of fs.readdirSync(src('art/cast'))) {
+    if (f !== 'vorona.webp') await resize(src('art/cast', f), out('cast', f), 960, 720);
+  }
   for (const f of fs.readdirSync(src('art/props'))) await resize(src('art/props', f), out('props', f), 960, 720);
   await resize(src('art/cast.webp'), out('portraits0.webp'), 1152, 768);
   await resize(src('art/more.webp'), out('portraits1.webp'), 1152, 768);
