@@ -81,6 +81,10 @@ pub struct Config {
     pub net_create: bool,
     pub net_join: Option<String>,
     pub net_players: usize,
+    /// Отладочное окно: из подвала сразу в ночь, без двери.
+    pub quick: bool,
+    /// Время раунда вместо заданного в мини-игре, секунды.
+    pub limit: Option<f32>,
 }
 
 /// Что выбрал этот игрок: вид (меняется у зеркала в подвале) и настройки ночи для нового подвала.
@@ -300,7 +304,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
 /// Мышь и касания в меню: наведение выбирает строку, клик — действие кнопки.
 /// Если открыто окно (`Modal`), работает только то, что внутри верхнего окна.
 #[allow(clippy::too_many_arguments)]
-fn mouse_ui(
+pub(crate) fn mouse_ui(
     mouse: Res<ButtonInput<MouseButton>>,
     touches: Res<Touches>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -1601,7 +1605,8 @@ fn enter_intro(
 ) {
     ready.reset(roster.len());
     let g = mstate.current();
-    let info = g.info();
+    let mut info = g.info();
+    info.limit = cfg.limit.unwrap_or(info.limit);
     let n = roster.len();
     game.set(g);
     hud.0.clear();

@@ -7,6 +7,7 @@ mod art;
 mod art_data;
 mod audio;
 mod common;
+mod debug;
 mod flow;
 mod lobby;
 mod minigames;
@@ -41,6 +42,8 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
         net_create: false,
         net_join: None,
         net_players: 1,
+        quick: false,
+        limit: None,
     };
     let mut mute = false;
     let mut speed = 1.0;
@@ -177,6 +180,7 @@ fn main() {
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,
         net::NetPlugin,
+        debug::DebugPlugin,
     ));
     // Системы игры — в одном потоке в одном и том же порядке: по сети у всех должна выйти одна игра.
     // ponytail: всё в одном потоке, игре 320×180 хватает; вернуть многопоточность рендеру, если упрёмся
