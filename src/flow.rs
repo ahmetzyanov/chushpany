@@ -1179,7 +1179,7 @@ struct Voter {
 }
 
 /// Выключены из голосования (через --game запускаются).
-const DISABLED: [Game; 4] = [Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka];
+const DISABLED: [Game; 5] = [Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka, Game::Kroty];
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
 /// Командные — только если `n` игроков делятся на команды поровну.
