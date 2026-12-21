@@ -160,7 +160,7 @@ impl Game {
                 title: "Мусоровоз",
                 mode: Mode::Ffa,
                 rules: "Полоса мигает — прячься в тень за укрытием",
-                controls: &[(Ctl::Move, "бегать")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
                 fail: "уезжает в кузове и машет лапкой",
                 limit: 35.0,
             },

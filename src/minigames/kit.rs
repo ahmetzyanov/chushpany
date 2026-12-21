@@ -17,7 +17,7 @@ const HIT_DIST: f32 = 11.0;
 const PUSH_R: f32 = 15.0;
 const PUSH_CD: f32 = 0.4;
 /// Толкнутый на миг замирает.
-pub(super) const STUN: f32 = 0.45;
+pub(super) const STUN: f32 = 0.5;
 
 /// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
 #[derive(Default, Clone, Copy)]

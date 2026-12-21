@@ -3,7 +3,8 @@
 //! Укрытия (бачки, лавки, блоки, кусок гаража) трескаются и ломаются от ударов.
 use bevy::prelude::*;
 
-use super::{playing, Game};
+use super::kit::{add_stun_stars, pos, pushes, sorted, stun_stars, walk, Body};
+use super::{on_screen, playing, Game};
 use crate::art::{Art, Sheet};
 use bevy::sprite::Anchor;
 use crate::audio::Sfx;
@@ -254,7 +255,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (move_players, waves, trucks, caught_follow, covers_fx, warn_fx, end_check).chain().in_set(GameSet::Logic).run_if(playing(g)),
-        );
+        )
+        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(g)));
 }
 
 fn setup(
@@ -310,7 +312,8 @@ fn setup(
             }
         }
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
-        commands.entity(e).insert((MPlayer { i, alive: true, caught_t: None, truck: None }, scope.clone()));
+        commands.entity(e).insert((MPlayer { i, alive: true, caught_t: None, truck: None }, Body::new(i), scope.clone()));
+        add_stun_stars(&mut commands, &art, e);
     }
 }
 
@@ -366,49 +369,43 @@ fn clamp_yard(p: Vec2) -> Vec2 {
 
 // ---------------------------------------------------------------- движение игроков
 
+/// Ходьба, рывок (Shift) и толчок (Пробел) — как в остальных играх; укрытия выталкивают.
+#[allow(clippy::too_many_arguments)]
 fn move_players(
+    mut commands: Commands,
     time: Res<Time>,
     intents: Res<Intents>,
+    st: Res<MState>,
     covers: Query<&Cover>,
-    mut q: Query<(&mut MPlayer, &mut Transform, &mut Critter)>,
+    players: Query<&MPlayer>,
+    mut rng: ResMut<GameRng>,
+    mut sfx: MessageWriter<Sfx>,
+    mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
 ) {
+    if st.end_at.is_some() {
+        return;
+    }
     let dt = time.delta_secs().min(0.1);
     let cl: Vec<(Vec2, Vec2, i32)> = covers.iter().map(|c| (c.pos, c.half(), c.hp)).collect();
-    let mut pts: Vec<Vec2> = Vec::new();
-    for (mp, mut tf, mut c) in &mut q {
-        if !mp.alive {
-            continue;
+    let caught: Vec<usize> = players.iter().filter(|m| !m.alive).map(|m| m.i).collect();
+    let mut list = sorted(&mut q);
+    for (b, _, _) in list.iter_mut() {
+        b.out = caught.contains(&b.i);
+        if b.try_dash_alt(&intents) {
+            sfx.write(Sfx::Whoosh);
         }
-        let it = intents.get(mp.i);
-        let mv = it.mv.clamp_length_max(1.3);
-        let mut p = tf.translation.truncate() + mv * SPEED * dt;
-        p = clamp_yard(push_out(p, &cl));
-        tf.translation.x = p.x;
-        tf.translation.y = p.y;
-        if mv.length() > 0.1 {
-            c.anim = Anim::Run;
-            if mv.x.abs() > 0.1 {
-                c.facing_left = mv.x < 0.0;
-            }
-        } else if c.anim == Anim::Run {
-            c.anim = Anim::Idle;
-        }
-        pts.push(p);
     }
-    // толкотня зверьков
-    let mut circles: Vec<(Vec2, f32)> = pts.iter().map(|p| (*p, R)).collect();
-    separate(&mut circles);
-    let mut k = 0;
-    for (mp, mut tf, _) in &mut q {
-        if !mp.alive {
-            continue;
-        }
-        if let Some((p, _)) = circles.get(k) {
-            let p = clamp_yard(push_out(*p, &cl));
+    for (_, v) in pushes(&mut list, &intents) {
+        burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+        sfx.write(Sfx::Hit);
+    }
+    walk(&mut list, &intents, dt, SPEED, Vec2::new(YX0, YY0), Vec2::new(YX1, YY1), |_, _| 1.0);
+    for (b, tf, _) in list.iter_mut() {
+        if !b.out {
+            let p = clamp_yard(push_out(pos(tf), &cl));
             tf.translation.x = p.x;
             tf.translation.y = p.y;
         }
-        k += 1;
     }
 }
 
@@ -889,15 +886,15 @@ fn bots(
     covers: Query<&Cover>,
     warns: Query<&Warn>,
     trucks: Query<&Truck>,
-    players: Query<(&MPlayer, &Transform)>,
+    players: Query<(&MPlayer, &Transform, &Body)>,
 ) {
     let now = clock.elapsed;
     let dt = time.delta_secs();
     let dl = danger(&warns, &trucks);
     let cl = cover_list(&covers, None);
     let solid: Vec<(Vec2, Vec2, i32)> = covers.iter().map(|c| (c.pos, c.half(), c.hp)).collect();
-    let others: Vec<Vec2> = players.iter().filter(|(m, _)| m.alive).map(|(_, t)| t.translation.truncate()).collect();
-    for (mp, tf) in &players {
+    let others: Vec<Vec2> = players.iter().filter(|(m, _, _)| m.alive).map(|(_, t, _)| t.translation.truncate()).collect();
+    for (mp, tf, body) in &players {
         let i = mp.i;
         if i >= roster.len() || !roster.players[i].is_bot {
             continue;
@@ -971,7 +968,12 @@ fn bots(
             Some(t) if t.distance(p) > 2.0 => avoid(p, bot_steer(&mut rng, p, t, sk), t, &solid) * speed,
             _ => Vec2::ZERO,
         };
-        intents.set(i, Intent { mv, ..default() });
+        // спасаясь: далеко до места — рывок; место занято — столкнуть того, кто там
+        let rush = aware && !in_danger.is_empty();
+        let alt = rush && body.cd <= 0.0 && target.is_some_and(|t| t.distance(p) > 40.0) && rng.chance(0.05 + 0.15 * sk);
+        let blocker = target.is_some_and(|t| others.iter().any(|o| o.distance(t) < 8.0 && o.distance(p) < 13.0 && o.distance(p) > 0.5));
+        let action = rush && body.push_cd <= 0.0 && blocker && rng.chance(0.05 + 0.2 * sk);
+        intents.set(i, Intent { mv, action, alt, ..default() });
     }
 }
 
