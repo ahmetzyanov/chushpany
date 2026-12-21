@@ -429,7 +429,8 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, results_update.after(after_input()).run_if(in_state(AppState::Results)))
             .add_systems(OnEnter(AppState::Shop), enter_shop)
             .add_systems(Update, shop_update.after(after_input()).run_if(in_state(AppState::Shop)))
-            .add_systems(Update, (paint_shop, shop_reveal).after(walk_voters).run_if(in_state(AppState::Shop)))
+            .add_systems(Update, (shop_modal, paint_shop).chain().after(walk_voters).run_if(in_state(AppState::Shop)))
+            .add_systems(Update, shop_reveal.after(walk_voters).run_if(in_state(AppState::Shop)))
             .add_systems(OnEnter(AppState::Podium), enter_podium)
             .add_systems(Update, podium_update.after(after_input()).run_if(in_state(AppState::Podium)))
             .add_systems(Update, tick_state_timers);
@@ -2457,7 +2458,7 @@ struct ShopUi {
     free: Vec<bool>,
     /// Что купил этот игрок и кому: это на чеке.
     mine: Option<(usize, usize)>,
-    /// Покупка требует второго нажатия: атака показывает цель, товар на себя — клавишу Enter.
+    /// Открыто окно покупки этого товара: в нём цель и подтверждение.
     confirm: Option<usize>,
     pending: bool,
     /// Карточка игры, на которой стоит выбор в ряду игр.
@@ -2488,11 +2489,6 @@ enum ShopBit {
     Cross(usize),
     Name(usize),
     Goods(usize),
-    /// Взведённый товар на себя: ценник стал клавишей Enter.
-    Enter(usize),
-    /// Взведённая атака: «→ мордочка цели».
-    Aim(usize),
-    AimFace(usize),
     Chip(usize),
     ChipCaps(usize),
     /// Звезда лидера по крышкам: у всех поровну — ни у кого.
@@ -2508,8 +2504,14 @@ enum ShopBit {
     /// Крышки под ногами чушпана.
     Over(usize),
     OverCaps(usize),
-    Reticle,
+    /// Соперник в окне покупки и прицел на нём.
+    Target(usize),
+    TargetRing(usize),
 }
+
+/// Окно покупки поверх ларька.
+#[derive(Component, Clone)]
+struct ShopModal;
 
 /// Куда выкладываются записи на ставне.
 #[derive(Component, Clone)]
@@ -2678,11 +2680,6 @@ fn enter_shop(
                             let cross = Node { position_type: PositionType::Absolute, left: Val::Px(-5.0), right: Val::Px(-5.0), top: Val::Percent(42.0), height: Val::Px(4.0), display: Display::None, ..default() };
                             p.spawn((cross, BackgroundColor(STAMP), UiTransform::from_rotation(Rot2::degrees(-14.0)), ShopBit::Cross(k)));
                         });
-                        p.spawn((Node { display: Display::None, ..default() }, UiTransform::default(), ShopBit::Enter(k))).with_children(|p| keycap(p, "Enter"));
-                        p.spawn((Node { display: Display::None, ..hbox(6.0) }, ShopBit::Aim(k))).with_children(|p| {
-                            p.spawn(big("→", 26.0, T_GOLD));
-                            p.spawn((art.face(0), Node { width: Val::Px(44.0), height: Val::Px(44.0), ..default() }, Outline::new(Val::Px(3.0), Val::ZERO, T_GOLD), ShopBit::AimFace(k)));
-                        });
                     });
                 }
                 p.spawn(gap(18.0));
@@ -2690,7 +2687,7 @@ fn enter_shop(
                     for i in rivals {
                         let pl = &roster.players[i];
                         let chip = Node { width: Val::Px(50.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(1.0), padding: UiRect::vertical(Val::Px(3.0)), border: UiRect::bottom(Val::Px(4.0)), ..default() };
-                        p.spawn((chip, BackgroundColor(T_INK), BorderColor::all(pl.color), Outline::new(Val::Px(3.0), Val::ZERO, Color::NONE), UiTransform::default(), ShopBit::Chip(i), Hot(usize::MAX, Act::Pick(i)))).with_children(|p| {
+                        p.spawn((chip, BackgroundColor(T_INK), BorderColor::all(pl.color), ShopBit::Chip(i))).with_children(|p| {
                             p.spawn((art.face(pl.character), Node { width: Val::Px(38.0), height: Val::Px(38.0), ..default() }));
                             p.spawn(hbox(2.0)).with_children(|p| {
                                 p.spawn(ico(Icon::Cap, 12.0, T_GOLD));
@@ -2706,7 +2703,7 @@ fn enter_shop(
                     keycap(p, "↑ ↓");
                     p.spawn(text("товар", 15.0, PAPER));
                     keycap(p, "← →");
-                    p.spawn(text("цель или игра", 15.0, PAPER));
+                    p.spawn(text("игра", 15.0, PAPER));
                 });
                 p.spawn(gap(8.0));
                 p.spawn(hbox(7.0)).with_children(|p| {
@@ -2744,7 +2741,7 @@ fn enter_shop(
             // записи на ставне после закрытия
             let log = Node { position_type: PositionType::Absolute, left: Val::Px(54.0), top: Val::Px(124.0), width: Val::Px(390.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() };
             p.spawn((log, ShopLogBox));
-            // крышки под ногами у каждого и прицел над целью
+            // крышки под ногами у каждого
             for i in 0..n {
                 let over = Node { position_type: PositionType::Absolute, ..hbox(2.0) };
                 p.spawn((over, ShopBit::Over(i))).with_children(|p| {
@@ -2752,11 +2749,6 @@ fn enter_shop(
                     p.spawn((big("", 15.0, PAPER), ShopBit::OverCaps(i)));
                 });
             }
-            let reticle = Node {
-                position_type: PositionType::Absolute, width: Val::Px(52.0), height: Val::Px(52.0), border: UiRect::all(Val::Px(4.0)),
-                border_radius: BorderRadius::MAX, display: Display::None, ..default()
-            };
-            p.spawn((reticle, BorderColor::all(T_RED), ShopBit::Reticle));
             let head = Node { position_type: PositionType::Absolute, top: Val::Px(22.0), left: Val::Px(505.0), width: Val::Px(710.0), flex_direction: FlexDirection::Column, ..default() };
             p.spawn(head).with_children(|p| vote_heading(p, &mstate, "Следующая игра", 46.0));
         });
@@ -2861,6 +2853,10 @@ fn shop_update(
     if vote.winner.is_some() || closed_shelf {
         sel.0 = SHOP_GAMES + ui.pick;
     }
+    // ставня упала или уже купил — окно покупки закрывается само
+    if vote.winner.is_some() || ui.used[h] {
+        ui.confirm = None;
+    }
     if !open {
         return;
     }
@@ -2869,6 +2865,37 @@ fn shop_update(
         ui.pick = sel.0 - SHOP_GAMES;
     }
     let in_games = sel.0 >= SHOP_GAMES;
+    // окно покупки: стрелки и клик выбирают цель, Enter покупает, Esc закрывает
+    if let Some(k) = ui.confirm {
+        let item = ui.shelf[k];
+        if item.targeted() {
+            if let Some(t) = input.pick
+                && t != h
+                && t < n
+                && t != ui.target
+            {
+                ui.target = t;
+                sfx.write(Sfx::Click);
+            }
+            if (input.left || input.right) && n > 1 {
+                // по соперникам слева направо: они стоят по крышкам
+                let order: Vec<usize> = standings(&roster).into_iter().filter(|&i| i != h).collect();
+                let at = order.iter().position(|&i| i == ui.target).unwrap_or(0);
+                let j = if input.right { (at + 1) % order.len() } else { (at + order.len() - 1) % order.len() };
+                ui.target = order[j];
+                sfx.write(Sfx::Click);
+            }
+        }
+        if input.back {
+            ui.confirm = None;
+            sfx.write(Sfx::Click);
+        } else if input.confirm && !bought_now {
+            ui.confirm = None;
+            ui.pending = true;
+            out.0.push(Cmd::Buy { item: k as u8, target: ui.target as u8 });
+        }
+        return;
+    }
     if input.up || input.down {
         // купил — товары больше не нужны, остаётся ряд игр
         sel.0 = match (in_games, input.down) {
@@ -2881,30 +2908,11 @@ fn shop_update(
         };
         sfx.write(Sfx::Click);
     }
-    if let Some(t) = input.pick
-        && ui.shelf.get(sel.0).is_some_and(|it| it.targeted())
-        && !ui.used[h]
-        && t != h
-        && t < n
-    {
-        ui.target = t;
-        sfx.write(Sfx::Click);
-    }
     if (input.left || input.right) && in_games {
         let d = if input.right { 1 } else { opts - 1 };
         ui.pick = (ui.pick + d) % opts;
         sel.0 = SHOP_GAMES + ui.pick;
         sfx.write(Sfx::Click);
-    } else if (input.left || input.right) && n > 1 && ui.shelf.get(sel.0).is_some_and(|it| it.targeted()) {
-        // по фишкам слева направо: они стоят по крышкам
-        let order: Vec<usize> = standings(&roster).into_iter().filter(|&i| i != h).collect();
-        let at = order.iter().position(|&i| i == ui.target).unwrap_or(0);
-        let k = if input.right { (at + 1) % order.len() } else { (at + order.len() - 1) % order.len() };
-        ui.target = order[k];
-        sfx.write(Sfx::Click);
-    }
-    if input.back || ui.confirm != Some(sel.0) {
-        ui.confirm = None;
     }
     if input.confirm && !closed_shelf && !bought_now {
         if sel.0 >= SHOP_GAMES {
@@ -2916,19 +2924,113 @@ fn shop_update(
                 sfx.write(Sfx::Go);
             }
         } else if !ui.used[h] {
-            let item = ui.shelf[sel.0];
-            if roster.players[h].caps < ui.price(h, item) {
+            if roster.players[h].caps < ui.price(h, ui.shelf[sel.0]) {
                 sfx.write(Sfx::Hit);
-            } else if ui.confirm == Some(sel.0) {
-                ui.pending = true;
-                ui.confirm = None;
-                out.0.push(Cmd::Buy { item: sel.0 as u8, target: ui.target as u8 });
             } else {
+                if ui.target == h || ui.target >= n {
+                    ui.target = standings(&roster).into_iter().find(|&i| i != h).unwrap_or(0);
+                }
                 ui.confirm = Some(sel.0);
                 sfx.write(Sfx::Click);
             }
         }
     }
+}
+
+/// Крупная клавиша для окна покупки.
+fn fat_key(p: &mut ChildSpawnerCommands, key: &str) {
+    let shape = Node {
+        min_width: Val::Px(54.0), height: Val::Px(52.0), padding: UiRect::horizontal(Val::Px(12.0)),
+        border: UiRect { left: Val::Px(3.0), right: Val::Px(3.0), top: Val::Px(3.0), bottom: Val::Px(7.0) },
+        border_radius: BorderRadius::all(Val::Px(9.0)), flex_shrink: 0.0, ..hbox(0.0)
+    };
+    p.spawn((shape, BackgroundColor(KEY), BorderColor::all(INK))).with_child((Text::new(key), TextFont { weight: FontWeight(800), ..font(26.0) }, TextColor(INK)));
+}
+
+/// Окно покупки по центру: товар крупно, у подлянки — ряд соперников с крышками и прицелом.
+fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>, ui: Res<ShopUi>, open: Query<Entity, With<ShopModal>>, mut shown: Local<Option<usize>>) {
+    let want = ui.confirm;
+    if *shown == want && (want.is_none() || !open.is_empty()) {
+        return;
+    }
+    *shown = want;
+    for e in &open {
+        commands.entity(e).despawn();
+    }
+    let (Some(k), Some(art), Some(h)) = (want, art, roster.me()) else { return };
+    let item = ui.shelf[k];
+    let price = ui.price(h, item);
+    let rivals: Vec<usize> = standings(&roster).into_iter().filter(|&i| i != h).collect();
+    let best = rivals.iter().map(|&i| roster.players[i].caps).max().unwrap_or(0);
+    let leader = |i: usize| best > 0 && roster.players[i].caps == best && rivals.iter().any(|&j| roster.players[j].caps < best);
+    // много соперников — мордочки мельче, чтобы ряд влез
+    let face = if rivals.len() > 6 { 76.0 } else { 100.0 };
+    let root = (root_center(), ShopModal, Modal(12), GlobalZIndex(12), DespawnOnExit(AppState::Shop), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)));
+    commands.spawn(root).with_children(|p| {
+        let (mut win, mark) = panel(1120.0);
+        win.align_items = AlignItems::Center;
+        win.row_gap = Val::Px(24.0);
+        win.padding = UiRect::axes(Val::Px(36.0), Val::Px(30.0));
+        p.spawn((win, mark)).with_children(|p| {
+            timer_bar(p, 560.0);
+            // товар
+            p.spawn(hbox(30.0)).with_children(|p| {
+                let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: item as usize };
+                p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(210.0), height: Val::Px(210.0), ..default() }, UiTransform::from_rotation(Rot2::degrees(-5.0))));
+                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), max_width: Val::Px(520.0), ..default() }).with_children(|p| {
+                    p.spawn(big(item.name().to_uppercase(), 46.0, PAPER));
+                    p.spawn(text(item.desc(), 24.0, HUD_DIM));
+                    let tag = Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)), align_self: AlignSelf::Start, margin: UiRect::top(Val::Px(8.0)), ..hbox(6.0) };
+                    p.spawn((tag, BackgroundColor(if price == 0 { T_MINT } else { PAPER }), UiTransform::from_rotation(Rot2::degrees(-3.0)))).with_children(|p| {
+                        p.spawn(ico(Icon::Cap, 30.0, INK));
+                        p.spawn(big(price.to_string(), 30.0, INK));
+                    });
+                });
+            });
+            // кому: соперники по крышкам, стрелки по бокам
+            if item.targeted() {
+                p.spawn(hbox(18.0)).with_children(|p| {
+                    fat_key(p, "←");
+                    for &i in &rivals {
+                        let pl = &roster.players[i];
+                        let card = Node {
+                            flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0),
+                            padding: UiRect::all(Val::Px(8.0)), border: UiRect::bottom(Val::Px(6.0)), ..default()
+                        };
+                        p.spawn((card, BackgroundColor(T_INK), BorderColor::all(pl.color), Outline::new(Val::Px(5.0), Val::ZERO, Color::NONE), UiTransform::default(), ShopBit::Target(i), Hot(usize::MAX, Act::Pick(i))))
+                            .with_children(|p| {
+                                p.spawn((art.face(pl.character), Node { width: Val::Px(face), height: Val::Px(face), ..default() }));
+                                p.spawn(hbox(4.0)).with_children(|p| {
+                                    p.spawn(ico(Icon::Cap, 22.0, T_GOLD));
+                                    p.spawn(big(pl.caps.to_string(), 26.0, PAPER));
+                                });
+                                let ring = Node {
+                                    position_type: PositionType::Absolute, left: Val::Px(-4.0), top: Val::Px(-4.0), width: Val::Px(face + 24.0), height: Val::Px(face + 24.0),
+                                    border: UiRect::all(Val::Px(6.0)), border_radius: BorderRadius::MAX, display: Display::None, ..default()
+                                };
+                                p.spawn((ring, BorderColor::all(T_RED), ShopBit::TargetRing(i)));
+                                if leader(i) {
+                                    let star = Node { position_type: PositionType::Absolute, top: Val::Px(-16.0), right: Val::Px(-12.0), ..default() };
+                                    p.spawn(star).with_child(ico(Icon::Star, 34.0, T_GOLD));
+                                }
+                            });
+                    }
+                    fat_key(p, "→");
+                });
+            }
+            // купить / назад
+            p.spawn(hbox(48.0)).with_children(|p| {
+                p.spawn((hbox(14.0), Hot(usize::MAX, Act::Ok))).with_children(|p| {
+                    fat_key(p, "Enter");
+                    primary_button(p, "Купить", ());
+                });
+                p.spawn((hbox(12.0), Hot(usize::MAX, Act::Back))).with_children(|p| {
+                    fat_key(p, "Esc");
+                    p.spawn(ico(Icon::Close, 30.0, HUD_DIM));
+                });
+            });
+        });
+    });
 }
 
 /// Вид ларька: ценники и замки, взведённый товар, фишки, ставня с чеком, крышки под ногами и прицел.
@@ -2956,9 +3058,7 @@ fn paint_shop(
     let caps = h.map_or(0, |h| roster.players[h].caps);
     let price = |k: usize| h.map_or(0, |h| ui.price(h, ui.shelf[k]));
     let short = |k: usize| k < ui.shelf.len() && caps < price(k);
-    let targeted = |k: usize| ui.shelf.get(k).is_some_and(|it| it.targeted());
-    let armed = ui.confirm.filter(|_| !used);
-    let aiming = !used && vote.winner.is_none() && sel.0 < SHOP_GAMES && targeted(sel.0);
+    let aiming = ui.confirm.is_some_and(|k| ui.shelf[k].targeted());
     let mine = ui.mine.filter(|_| h.is_some());
     let mine_item = mine.and_then(|(k, _)| ui.shelf.get(k).copied());
     let show = |b: bool| if b { Display::Flex } else { Display::None };
@@ -2969,14 +3069,13 @@ fn paint_shop(
     let spot = |i: usize| voters.iter().find(|v| v.i == i).map(|v| Vec2::new(640.0 + v.pos.x * 4.0, 360.0 - v.pos.y * 4.0));
     for (bit, mut node) in &mut nodes {
         let d = match *bit {
-            ShopBit::Price(k) => show(!used && armed != Some(k)),
+            ShopBit::Price(_) => show(!used),
             ShopBit::Cross(k) => show(short(k)),
-            ShopBit::Enter(k) => show(armed == Some(k) && !targeted(k)),
-            ShopBit::Aim(k) => show(armed == Some(k) && targeted(k)),
             ShopBit::Check => show(mine.is_some() && ui.shut > 0.9 && vote.winner.is_none()),
             ShopBit::CheckTo => show(mine_item.is_some_and(|it| it.targeted())),
             ShopBit::CheckWin => show(mine_item == Some(ShopItem::Lottery)),
             ShopBit::Star(i) => show(leader(i)),
+            ShopBit::TargetRing(i) => show(aiming && i == ui.target),
             ShopBit::Shutter => {
                 let hgt = Val::Px(SHUTTER.3 * shutter);
                 if node.height != hgt {
@@ -2993,17 +3092,6 @@ fn paint_shop(
                 }
                 continue;
             }
-            ShopBit::Reticle => {
-                // голова чушпана (масштаб 0.8) — около 0.55 клетки над ногами
-                if let Some(at) = spot(ui.target) {
-                    let (l, t) = (Val::Px(at.x - 26.0), Val::Px(at.y - crate::art::CELL * 0.8 * 0.55 * 4.0 - 26.0));
-                    if node.left != l || node.top != t {
-                        node.left = l;
-                        node.top = t;
-                    }
-                }
-                show(aiming)
-            }
             _ => continue,
         };
         if node.display != d {
@@ -3015,7 +3103,7 @@ fn paint_shop(
             ShopBit::Price(k) if short(k) => T_RED,
             ShopBit::Price(k) if price(k) == 0 => T_MINT,
             ShopBit::Price(_) => PAPER,
-            ShopBit::Chip(i) => if aiming && i == ui.target { Color::srgb(0.23, 0.17, 0.07) } else { T_INK },
+            ShopBit::Target(i) => if aiming && i == ui.target { Color::srgb(0.23, 0.17, 0.07) } else { T_INK },
             ShopBit::Edge => if closing { T_RED } else { SLAT_EDGE },
             _ => continue,
         };
@@ -3033,7 +3121,6 @@ fn paint_shop(
                 else if ui.pending { "…" }
                 else if sel.0 >= SHOP_GAMES { if voted == Some(sel.0 - SHOP_GAMES) { "твой голос" } else { "голосовать" } }
                 else if short(sel.0) { "" }
-                else if armed.is_some() { "купить" }
                 else { "выбрать" }.to_string()
             }
             _ => continue,
@@ -3044,22 +3131,21 @@ fn paint_shop(
     }
     for (bit, mut rt) in &mut rows {
         if let ShopBit::Name(k) = *bit {
-            rt.1 = if used || short(k) || armed.is_some_and(|a| a != k) { HUD_DIM } else { PAPER };
+            rt.1 = if used || short(k) { HUD_DIM } else { PAPER };
         }
     }
     for (bit, mut o) in &mut outlines {
-        if let ShopBit::Chip(i) = *bit {
+        if let ShopBit::Target(i) = *bit {
             let c = if aiming && i == ui.target { MARKER } else { Color::NONE };
             if o.color != c {
                 o.color = c;
             }
         }
     }
-    let pulse = 1.0 + 0.08 * (time.elapsed_secs() * 8.0).sin();
     for (bit, mut tf) in &mut moves {
         let want = match *bit {
-            ShopBit::Enter(_) => UiTransform::from_scale(Vec2::splat(pulse)),
-            ShopBit::Chip(i) => UiTransform::from_translation(Val2::px(0.0, if aiming && i == ui.target { -7.0 } else { 0.0 })),
+            ShopBit::Target(i) if aiming && i == ui.target => UiTransform { translation: Val2::px(0.0, -14.0), scale: Vec2::splat(1.1), ..default() },
+            ShopBit::Target(_) => UiTransform::default(),
             _ => continue,
         };
         tf.set_if_neq(want);
@@ -3082,7 +3168,6 @@ fn paint_shop(
                     img.color = c;
                 }
             }
-            ShopBit::AimFace(_) => set_face(&mut img, face(ui.target)),
             ShopBit::CheckFace => set_face(&mut img, mine.and_then(|(_, t)| face(t))),
             ShopBit::CheckGoods => {
                 if let (Some(it), Some(a)) = (mine_item, img.texture_atlas.as_mut())
@@ -3577,8 +3662,13 @@ mod tests {
         // голос первым: полка после него не закрыта
         assert_eq!(step(&mut w, SHOP_GAMES, false, vec![]), [Cmd::Vote { pick: 0 }]);
         let buy = Cmd::Buy { item: 0, target: 1 };
-        assert!(step(&mut w, 0, false, vec![]).is_empty(), "первое нажатие взводит");
-        assert!(step(&mut w, 0, true, vec![]).is_empty(), "Esc снимает");
+        assert!(step(&mut w, 0, false, vec![]).is_empty(), "первое нажатие открывает окно");
+        assert_eq!(w.resource::<ShopUi>().confirm, Some(0));
+        w.insert_resource(MenuInput { down: true, ..default() });
+        w.run_system_once(shop_update).unwrap();
+        assert_eq!((w.resource::<Sel>().0, w.resource::<ShopUi>().confirm), (0, Some(0)), "в окне стрелки не листают полку");
+        assert!(step(&mut w, 0, true, vec![]).is_empty(), "Esc закрывает");
+        assert_eq!(w.resource::<ShopUi>().confirm, None);
         assert!(step(&mut w, 0, false, vec![]).is_empty());
         assert_eq!(step(&mut w, 0, false, vec![]), [buy.clone()], "проголосовал — всё равно купил");
         assert!(step(&mut w, 0, false, vec![]).is_empty(), "ждём такта");
@@ -3765,6 +3855,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<ShopBit>();
     r.comp::<ShopLogBox>();
     r.comp::<ShopLogEntry>();
+    r.comp::<ShopModal>();
     r.comp::<HudKey>();
     r.comp::<FxBadge>();
     r.comp::<FxDot>();
