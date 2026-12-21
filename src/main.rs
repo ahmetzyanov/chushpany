@@ -180,7 +180,7 @@ fn main() {
     .insert_resource(cfg.clone())
     .add_plugins((
         common::CommonPlugin,
-        audio::SfxPlugin { enabled: !mute && !autoplay },
+        audio::SfxPlugin { enabled: !mute && !autoplay && !headless },
         settings::SettingsPlugin { persist: !autoplay },
         flow::FlowPlugin,
         lobby::LobbyPlugin,
