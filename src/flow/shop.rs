@@ -86,9 +86,35 @@ pub(super) fn shelf(previous: &[ShopItem], voting: bool, rng: &mut GameRng) -> V
     items
 }
 
+/// Что вышло из покупки: записи на ставне ларька и журнал на карточке правил.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Подлянка дошла до цели (у «Ментов» цель — все соперники).
+    Hit,
+    /// Цель отразила зеркальцем: прилетело покупателю.
+    Reflected,
+    /// Цель закрылась кепкой.
+    Blocked,
+    /// Стащил столько крышек (у «Магнита» — со всех вместе).
+    Stole(i32),
+    /// Товар на себя.
+    Own,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub buyer: usize,
+    pub item: ShopItem,
+    /// Кого задело; None — себя или всех сразу.
+    pub target: Option<usize>,
+    pub fate: Fate,
+}
+
 /// Все успевают купить защиту до расчёта атак. Отражение не запускает цепочку зеркал.
-pub(super) fn settle(pending: &mut PendingPranks, roster: &mut Roster, rng: &mut GameRng) {
+/// Возвращает исходы по порядку покупок. Неиспользованные кепки и зеркальца в них не попадают.
+pub(super) fn settle(pending: &mut PendingPranks, roster: &mut Roster, rng: &mut GameRng) -> Vec<Outcome> {
     let purchases = std::mem::take(&mut pending.0);
+    let mut log = vec![];
     let mut shields = vec![None; roster.len()];
     let chaos = purchases.iter().any(|x| x.1 == Chaos);
     for &(buyer, item, _) in &purchases {
@@ -97,9 +123,13 @@ pub(super) fn settle(pending: &mut PendingPranks, roster: &mut Roster, rng: &mut
         }
     }
     for (buyer, item, target) in purchases {
+        let note = |target, fate| Outcome { buyer, item, target, fate };
         if !item.targeted() && !matches!(item, Police | Magnet) {
             if matches!(item, Energy | Seeds | Belt | Bet) {
                 pending.0.push((buyer, item, buyer));
+            }
+            if !matches!(item, Cap | Mirror) {
+                log.push(note(None, Fate::Own));
             }
             continue;
         }
@@ -109,24 +139,42 @@ pub(super) fn settle(pending: &mut PendingPranks, roster: &mut Roster, rng: &mut
         } else {
             roster.ids()
         };
+        let mut stolen = 0;
         for victim in targets {
             if victim == buyer && !item.targeted() {
                 continue;
             }
             let (source, t) = match shields[victim].take() {
-                Some(Cap) => continue,
-                Some(Mirror) => (victim, buyer),
+                Some(Cap) => {
+                    log.push(note(Some(victim), Fate::Blocked));
+                    continue;
+                }
+                Some(Mirror) => {
+                    log.push(note(Some(victim), Fate::Reflected));
+                    (victim, buyer)
+                }
                 _ => (buyer, victim),
             };
             if matches!(item, Steal | Magnet) {
                 let amount = roster.players[t].caps.min(if item == Steal { 3 } else { 2 });
                 roster.players[t].caps -= amount;
                 roster.players[source].caps += amount;
+                if source == buyer {
+                    stolen += amount;
+                }
             } else {
                 pending.0.push((source, item, t));
             }
+            if source == buyer && item.targeted() {
+                log.push(note(Some(t), if item == Steal { Fate::Stole(stolen) } else { Fate::Hit }));
+            }
+        }
+        // «Менты» и «Магнит» бьют всех: одна запись на всех, отдельные — только у кепок и зеркал
+        if !item.targeted() {
+            log.push(note(None, if item == Magnet { Fate::Stole(stolen) } else { Fate::Hit }));
         }
     }
+    log
 }
 
 pub(super) fn activate(purchases: &[(usize, ShopItem, usize)], effects: &mut Effects, rng: &mut GameRng, limit: f32) {

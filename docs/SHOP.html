@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ларёк — что болит и как чинить</title>
+<style>
+@font-face{font-family:Russo;src:url(design/fonts/RussoOne.ttf)}
+@font-face{font-family:Golos;src:url(design/fonts/GolosText.ttf);font-weight:100 900}
+:root{--ink:#091416;--deep:#13282b;--paper:#ffeac0;--gold:#ffbf42;--orange:#ff6c2e;--red:#e2483a;--chalk:#fff8e8;--mint:#a9deb7;--muted:#bad0cc;--dim:#7d9592;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ink);color:var(--chalk);font:500 16px/1.5 Golos,sans-serif}
+h1,h2,h3,.disp{font-family:Russo,sans-serif;font-weight:400;text-transform:uppercase;line-height:1.05;margin:0}
+h1{font-size:clamp(38px,6vw,64px);color:var(--paper);text-shadow:.04em .07em #a0391d;transform:rotate(-2deg);display:inline-block}
+h2{font-size:clamp(24px,3.2vw,34px);color:var(--gold);margin-bottom:14px}
+h3{font-size:19px;color:var(--paper);margin-bottom:6px}
+p{margin:.4em 0}
+code{font:600 .86em ui-monospace,Menlo,monospace;background:#ffffff14;padding:1px 5px;border-radius:3px;color:var(--mint)}
+.band{padding:clamp(26px,4vw,50px) max(5vw,16px)}
+.band:nth-of-type(even){background:#0f1f22}
+.wrap{max-width:1240px;margin:0 auto}
+.lead{font-size:clamp(17px,2vw,20px);max-width:880px;margin-top:16px;color:var(--muted)}
+.lead b{color:var(--paper)}
+/* поток */
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin-top:18px}
+.step{background:#1b3236;border-radius:6px;padding:10px 14px;flex:1 1 150px;position:relative}
+.step b{display:block;color:var(--paper)}
+.step small{color:var(--dim)}
+.step .pain{position:absolute;top:-10px;right:8px;display:flex;gap:4px}
+.pn{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--red);color:#fff;font:800 12px Golos}
+/* боли */
+.pains{display:grid;gap:16px;margin-top:10px}
+.painc{display:grid;grid-template-columns:44px minmax(0,1fr) minmax(0,1fr);gap:18px;background:#16292c;border-radius:8px;padding:18px 20px;border-left:5px solid var(--red)}
+.painc.found{border-left-color:var(--gold)}
+.painc .num{font:400 34px Russo;color:var(--red)}
+.painc.found .num{color:var(--gold)}
+.painc dt{font:700 12px Golos;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-bottom:3px}
+.painc dd{margin:0}
+.painc .fix dt{color:var(--mint)}
+.painc a{color:var(--gold)}
+@media(max-width:860px){.painc{grid-template-columns:minmax(0,1fr)}}
+ul.more{padding-left:20px;margin:8px 0}
+ul.more li{margin:6px 0}
+/* макеты */
+.mock{margin:22px 0 40px}
+.mock h3{display:flex;gap:10px;align-items:baseline}
+.mock h3 .tag{font:800 13px Golos;background:var(--gold);color:var(--ink);padding:2px 8px;border-radius:3px;transform:rotate(-2deg)}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 22px;margin-top:12px;color:var(--muted);font-size:15px}
+.notes b{color:var(--paper)}
+.frame{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:8px;box-shadow:0 0 0 2px #ffffff14,0 18px 40px #0008;margin-top:10px}
+.stage{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;overflow:hidden;background:radial-gradient(ellipse at 60% 40%,#1d3a3e,#0f2326 70%);color:var(--paper);font-family:Golos}
+.stage>*,.ab>*,.panel>*{position:absolute}
+.chip{position:relative}
+.ab{position:absolute}
+.gold{color:var(--gold)}
+/* спрайты: фон ставит скрипт внизу */
+.g,.b,.f,.fig,.i{display:inline-block;background-repeat:no-repeat}
+.i{background:currentColor!important;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+kbd{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:30px;padding:0 8px;background:var(--paper);color:var(--ink);font:800 14px Golos;border-radius:4px;box-shadow:0 3px 0 #b49a6a}
+/* ларёк */
+.row{left:0;width:398px;height:92px;display:flex;align-items:center;gap:12px;padding:0 6px;border-radius:6px}
+.row>*{position:relative}
+.row .g{width:84px;height:84px}
+.row b{display:block;font:400 23px Russo;text-transform:uppercase}
+.row small{display:block;font-size:14px;color:#c4d0cc}
+.price{display:flex;align-items:center;gap:3px;background:var(--paper);color:var(--ink);font:400 16px Russo;padding:2px 6px;transform:rotate(-4deg);margin-left:auto}
+.price .i{width:17px;height:17px}
+.row.aim{background:linear-gradient(90deg,#ffbf4230,#ffbf4208);box-shadow:inset 4px 0 var(--gold);transform:translateX(10px)}
+.row.aim b{color:var(--gold)}
+.row.dimr{opacity:.45}
+.row.short .g{filter:grayscale(1) brightness(.6)}
+.row.short b,.row.short small{color:var(--dim)}
+.row.short .price{background:var(--red);color:#fff;text-decoration:line-through 2px}
+.lock{width:26px;height:26px;margin-left:auto;margin-right:-4px;color:var(--red)}
+.to{display:flex;align-items:center;gap:6px;margin-left:auto;font:400 26px Russo;color:var(--gold)}
+.to .f{width:44px;height:44px;outline:3px solid var(--gold);border-radius:3px}
+.chips{display:flex;gap:6px;align-items:flex-end}
+.chips>*{position:relative}
+.chip{width:62px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:5px 0 4px;background:#091416;border-bottom:4px solid var(--c)}
+.chip .f{width:48px;height:48px}
+.chip span{font:400 15px Russo;display:flex;align-items:center;gap:2px}
+.chip span .i{width:14px;height:14px;color:var(--gold)}
+.chip.on{background:#3a2c12;outline:3px solid var(--gold);transform:translateY(-8px)}
+.chip .star{position:absolute;top:-12px;right:-6px;width:24px;height:24px;color:var(--gold)}
+.chip .cross{position:absolute;top:-16px;left:50%;translate:-50%;width:26px;height:26px}
+.keys{display:flex;gap:7px;align-items:center;font-size:15px}
+.keys>*{position:relative}
+.poster{width:222px;height:400px;background:var(--paper);padding:6px;box-shadow:0 0 0 3px #141411,5px 9px 0 #091416ae}
+.poster img{position:static;display:block;width:100%;height:300px;object-fit:cover}
+.poster b{position:static;display:block;color:var(--ink);font:400 21px Russo;text-transform:uppercase;padding:8px 4px 0}
+.poster.out{filter:brightness(.45) saturate(.5)}
+.poster .won{position:absolute;left:6%;top:30%;width:88%;text-align:center;font:400 34px Russo;color:var(--ink);background:var(--gold);border:4px double var(--ink);transform:rotate(-12deg);padding:4px 0}
+.fig{width:104px;height:104px}
+.me-arrow{width:0;height:0;border:9px solid transparent;border-top:12px solid var(--gold)}
+.over{display:flex;align-items:center;gap:2px;font:400 17px Russo;color:var(--paper);text-shadow:0 2px #000a}
+.over>*{position:relative}
+.over .i{width:16px;height:16px;color:var(--gold)}
+.bar{height:6px;background:#ffffff1c;border-radius:3px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--gold)}
+.call{background:var(--red);color:#fff;font:800 13px Golos;border-radius:50%;width:26px;height:26px;display:grid;place-items:center;box-shadow:0 0 0 3px #0b1a1c;z-index:5}
+/* состояния полки */
+.states{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:12px}
+.st{background:radial-gradient(ellipse at 40% 30%,#1d3a3e,#10262a);border-radius:8px;padding:12px;position:relative;overflow:hidden}
+.st .row{position:relative;width:100%;color:var(--paper)}
+.st .row .g{position:relative}
+.st p{color:var(--muted);font-size:14px;margin:10px 4px 0}
+.st p b{color:var(--paper)}
+.stamp{margin-left:auto;transform:rotate(-8deg);border:3px solid #c83c32;color:#c83c32;background:var(--paper);font:400 18px Russo;padding:2px 9px;text-transform:uppercase}
+.price.free{background:var(--mint)}
+.grate{position:absolute;inset:0;background:repeating-linear-gradient(90deg,#0b1517 0 5px,transparent 5px 26px),repeating-linear-gradient(0deg,#0b1517 0 5px,#0b151799 5px 30px);border-top:10px solid #34494c;animation:shut 1.2s ease-out both}
+@keyframes shut{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
+.st .grate{position:absolute}
+.pulse{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.12);box-shadow:0 3px 0 #b49a6a,0 0 18px var(--gold)}}
+.closing{position:absolute;left:0;right:0;top:0;height:8px;background:var(--red);transform-origin:left;animation:closing 3s linear infinite}
+@keyframes closing{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+/* разбор */
+.fly{offset-rotate:0deg;width:40px;height:40px;opacity:0;animation:fly .9s ease-in-out both}
+@keyframes fly{0%{offset-distance:0%;opacity:0}10%{opacity:1}100%{offset-distance:100%;opacity:1}}
+.arc{fill:none;stroke:var(--gold);stroke-width:3;stroke-dasharray:6 7;opacity:0;animation:show .3s both}
+.arc.red{stroke:var(--red)}
+.arc.mint{stroke:var(--mint)}
+@keyframes show{to{opacity:.85}}
+.pop{opacity:0;animation:pop .35s both}
+@keyframes pop{0%{opacity:0;transform:scale(2.2)}100%{opacity:1;transform:scale(1)}}
+.gone{animation:gone .5s both}
+@keyframes gone{to{opacity:0;transform:translateY(30px) rotate(40deg)}}
+.num{font:400 26px Russo;text-shadow:0 3px #000}
+.replay{position:absolute;right:14px;bottom:14px;z-index:9;font:800 14px Golos;background:var(--paper);color:var(--ink);border:0;border-radius:4px;padding:7px 12px;cursor:pointer}
+/* карточка правил */
+.panel{background:#10262a;border:3px solid #ffffff22;border-radius:10px;box-shadow:0 20px 60px #000a}
+.log{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.log>*{position:relative}
+.ent{display:flex;align-items:center;gap:5px;padding:6px 8px;border-radius:6px;background:#ffffff0d}
+.ent>*{position:relative}
+.ent .f{width:36px;height:36px;border-radius:3px}
+.ent .b{width:30px;height:30px}
+.ent .ar{font:400 18px Russo;color:var(--dim)}
+.ent.hit{background:#e2483a33;box-shadow:inset 0 -3px var(--red)}
+.ent.mine{background:#ffbf4226;box-shadow:inset 0 -3px var(--gold)}
+.ent .x{color:var(--red);font:400 22px Russo}
+/* в игре */
+.fx{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--red) calc(var(--p)*1turn),#00000066 0)}
+.fx>.b{position:relative;width:32px;height:32px}
+.fx.wait{background:none;border:2px dashed #ffffffaa;opacity:.6}
+.fx.good{background:conic-gradient(var(--mint) calc(var(--p)*1turn),#00000066 0)}
+.swap{color:var(--red);font:400 26px Russo}
+kbd.bad{background:#ffd3cc;box-shadow:0 3px 0 var(--red),0 0 0 2px var(--red)}
+/* план */
+table{border-collapse:collapse;width:100%;margin-top:10px;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #ffffff14;vertical-align:top}
+th{color:var(--dim);font:700 12px Golos;letter-spacing:.08em;text-transform:uppercase}
+td:first-child{font:400 20px Russo;color:var(--gold)}
+.q{background:#16292c;border-radius:8px;padding:16px 20px;margin-top:12px;border-left:5px solid var(--gold)}
+.q b{color:var(--paper)}
+
+/* ставня */
+.shutter{left:0;top:0;width:480px;background:repeating-linear-gradient(#5a6c6f 0 15px,#3d4e51 15px 17px,#768a8d 17px 19px);border-bottom:12px solid #2b383a;box-shadow:0 14px 22px #000a;overflow:hidden}
+.shutter .spray{position:absolute;left:40px;top:40px;font:400 70px Russo;text-transform:uppercase;color:#ffeac055;transform:rotate(-6deg);filter:blur(.6px)}
+.shutter.falling{height:0;animation:fall 3s linear infinite;border-bottom-color:var(--red)}
+@keyframes fall{from{height:0}to{height:612px}}
+.check{width:300px;padding:18px 18px 34px;background:var(--paper);color:var(--ink);transform:rotate(-4deg);box-shadow:4px 8px 0 #0007;clip-path:polygon(0 0,100% 0,100% 94%,92% 100%,84% 94%,76% 100%,68% 94%,60% 100%,52% 94%,44% 100%,36% 94%,28% 100%,20% 94%,12% 100%,4% 94%,0 100%);overflow:visible}
+.check>*{position:relative}
+.check .flex{display:flex;align-items:center;gap:8px}
+.check .flex>*{position:relative}
+.check .tape{position:absolute;left:100px;top:-8px;width:100px;height:26px;background:#eed49fcc;transform:rotate(-5deg)}
+.trio{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;margin-top:10px}
+.trio p{color:var(--muted);font-size:14px;margin-top:8px}
+.trio p b{color:var(--paper)}
+.frame.mini{aspect-ratio:480/640}
+.stage .stamp{position:absolute}
+.log.col{flex-direction:column;align-items:flex-start;gap:14px}
+.ent.big{padding:8px 12px;background:#0b1517cc}
+.ent.big .f{width:52px;height:52px}
+.ent.big .b{width:40px;height:40px}
+.ent.big .ar{font-size:24px}
+/* значки у головы */
+.halo{width:0;height:0}
+.halo>*{position:absolute}
+.fx.boom{background:radial-gradient(#ffbf42,#e2483a 60%,transparent 62%);animation:boom 1s ease-out infinite}
+@keyframes boom{0%{transform:scale(.6)}30%{transform:scale(1.35) translateY(-8px)}100%{transform:scale(1)}}
+</style>
+</head>
+<body>
+
+<section class="band"><div class="wrap">
+  <h1>Ларёк: что болит</h1>
+  <p class="lead">Пять болей из плейтеста — у каждой нашлась причина в коде. Ещё семь мелочей нашёл, пока читал <code>src/flow.rs</code> и <code>src/flow/shop.rs</code>. Ниже: <b>почему так</b>, <b>что делаем</b>, <b>как это будет выглядеть</b> (макеты на настоящих спрайтах игры) и <b>порядок работ</b>.</p>
+  <div class="flow">
+    <div class="step"><b>Итоги</b><small>10 с, «готов»</small></div>
+    <div class="step"><span class="pain"><i class="pn">1</i><i class="pn">2</i><i class="pn">4</i></span><b>Ларёк + голос</b><small>25 с, одна покупка, голос сразу закрывает полку</small></div>
+    <div class="step"><span class="pain"><i class="pn">3</i></span><b>Расчёт</b><small><code>shop::settle</code> — молча: зеркало, кепка, кража</small></div>
+    <div class="step"><b>Рулетка ничьей</b><small>до 3 с</small></div>
+    <div class="step"><span class="pain"><i class="pn">5</i></span><b>Карточка правил</b><small>значки подлянок — только здесь</small></div>
+    <div class="step"><span class="pain"><i class="pn">5</i></span><b>Мини-игра</b><small>видно одно ведро</small></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Боли и причины</h2>
+  <div class="pains">
+
+    <div class="painc"><div class="num">1</div>
+      <dl><dt>Боль</dt><dd><b>После выбора игры в ларьке ничего не купить.</b></dd>
+        <dt style="margin-top:10px">Почему</dt><dd>Голос — это и «я готов», и закрытая полка. Покупку игрока, который уже проголосовал, такт выбрасывает (<code>flow.rs:2406</code>). Ввод полки требует <code>!vote.sent</code> (<code>:2437</code>). Курсор насильно ставится на афиши после голоса <em>и после покупки</em> (<code>:2421</code>, <code>:2439</code>), так что следующий Enter — это уже голос. А когда голосует последний человек, ларёк закрывается мгновенно (<code>:1445</code>), и остальные не успевают купить.</dd></dl>
+      <dl class="fix"><dt>Что делаем</dt><dd>Покупка и голос не зависят друг от друга, порядок любой. Голос можно перекинуть: чушпан просто перебегает к другой афише. Когда проголосовали все, ларёк закрывается не сразу: <b>3 секунды ползёт вниз ставня</b> с красной кромкой, и пока она не закрылась, купить ещё можно. После покупки курсор остаётся на полке. <a href="#mock-b">Макет Б</a>.</dd></dl>
+    </div>
+
+    <div class="painc"><div class="num">2</div>
+      <dl><dt>Боль</dt><dd><b>Не видно, когда купить нельзя.</b></dd>
+        <dt style="margin-top:10px">Почему</dt><dd>Сигналов всего два: красный ценник, если не хватает крышек, и бледное название. Купил — ценники молча пропадают (<code>:2525</code>), а что покупка за визит одна, нигде не сказано. Проголосовал — полка выглядит живой, но не отвечает. «Покупаем…» и «голосование завершено» пишутся мелким текстом в подсказке внизу.</dd></dl>
+      <dl class="fix"><dt>Что делаем</dt><dd>У товара шесть состояний, и каждое нарисовано: можно, не хватает (замок, ценник перечёркнут), взведён, даром, взято (штамп), закрыто. Когда купил, на весь ларёк опускается <b>рольставня</b>, а на ней чек: что взял и кому. Это видно с другого конца экрана. <a href="#mock-b">Макет Б</a>.</dd></dl>
+    </div>
+
+    <div class="painc"><div class="num">3</div>
+      <dl><dt>Боль</dt><dd><b>Не видно, кто кому что накинул.</b></dd>
+        <dt style="margin-top:10px">Почему</dt><dd>Покупки уходят только в консоль (<code>info!("Ларёк: …")</code>, <code>:2287</code>, <code>:2413</code>). Значок над головой говорит, <em>что</em> прилетит в цель, но не <em>от кого</em>. <code>settle</code> молча отражает зеркалом, глушит кепкой, перекидывает цель при «В натуре рандом». «Стырить» и «Магнит» просто меняют число крышек.</dd></dl>
+      <dl class="fix"><dt>Что делаем</dt><dd><code>settle</code> возвращает список исходов, а не меняет всё втихую. Ларёк закрылся — на ставне по одной всплывают записи <b>значками</b>: мордочка → товар → мордочка, отражение ↩, блок ✕, кража «+3». Тот же журнал потом на карточке правил. <a href="#mock-c">Макеты В</a> и <a href="#mock-d">Г</a>.</dd></dl>
+    </div>
+
+    <div class="painc"><div class="num">4</div>
+      <dl><dt>Боль</dt><dd><b>Неясно, как подтвердить и на кого вешать: не видно, у кого сколько крышек.</b></dd>
+        <dt style="margin-top:10px">Почему</dt><dd>Первый Enter на товаре только «взводит» покупку, а видно это лишь по слову в подсказке внизу (<code>:2549</code>). ←→ листают цель на полке, но игры в ряду афиш. Фишки соперников стоят в порядке подключения, без крышек и мест. Крышки видны только у текущей цели, строкой «КОМУ / Карга · 12 кр.» (<code>:2542</code>). По умолчанию цель — лидер по крышкам (<code>:2249</code>), но об этом нигде не сказано. Мышь, наведённая на другую строку, молча снимает взвод.</dd></dl>
+      <dl class="fix"><dt>Что делаем</dt><dd><b>Выбор цели и есть подтверждение.</b> Строка атаки выезжает и показывает «Кожура → [мордочка]». Фишки отсортированы по крышкам, у каждой число, у лидера звезда. Прицел висит и на фишке, и над самим чушпаном под афишами, у всех чушпанов под ногами крышки (над головой место значкам). Для товара на себя ценник превращается в пульсирующий Enter. <a href="#mock-a">Макет А</a>.</dd></dl>
+    </div>
+
+    <div class="painc"><div class="num">5</div>
+      <dl><dt>Боль</dt><dd><b>На карте непонятно, что на тебе: кажется, что сломался ввод.</b></dd>
+        <dt style="margin-top:10px">Почему</dt><dd>Значки подлянок живут только на карточке правил и уничтожаются вместе с ней (<code>DespawnOnExit(AppState::Intro)</code>, <code>:1776</code>). В самой игре нарисовано только ведро на голове (<code>common.rs:491</code>). «Цыганский гипноз» меняет кнопки, «Кирпич» замедляет, «Шнурки», «Кожура», «Петарда» и «Тапок» ждут своего момента — ничего из этого не видно.</dd></dl>
+      <dl class="fix"><dt>Что делаем</dt><dd>Значки действующих подлянок <b>полукругом у головы</b> (верх оставлен под стрелку), каждый с <b>кольцом-таймером</b>. Ждущие — бледные, с пунктиром. Сработало — вспышка, и значок подпрыгивает. В подсказке клавиш при гипнозе клавиши действия <b>меняются местами</b> со стрелкой ⇄, при ведре разворачиваются стрелки бега. <a href="#mock-e">Макет Д</a>.</dd></dl>
+    </div>
+  </div>
+
+  <h3 style="margin-top:30px">Ещё нашёл</h3>
+  <div class="pains">
+    <div class="painc found"><div class="num">+</div>
+      <dl><dt>Значки в ларьке выдают защиту и Ментов</dt><dd>До расчёта «Кепка» и «Зеркальце» висят над покупателем (<code>:1755–1760</code>): атакующий видит зеркало и просто бьёт другого. Атаки видны над целью, так что жертва успевает купить кепку. «Менты!» висят над всеми, кроме покупателя, и покупателя видно сразу. <b>Решено: оставляем видимым.</b> Переглядки и ответная кепка — часть игры, а зеркальце осознанно слабее: его видно.</dd></dl>
+      <dl><dt>Боты покупают в первом кадре</dt><dd>Все боты закупаются ещё в <code>enter_shop</code> (<code>:2266</code>), и их значки появляются сразу. Это выглядит не как покупка, а как данность. Лучше раскидать их покупки по первым 5–12 секундам: тогда ларёк выглядит живым.</dd></dl>
+    </div>
+    <div class="painc found"><div class="num">+</div>
+      <dl><dt>Таймер ларька не там</dt><dd>Тонкая полоска стоит справа вверху у «Следующей игры». Кто стоит у полки, её не видит. В макете полоска переехала к полке, а под конец её сменяет ставня.</dd>
+        <dt style="margin-top:10px">«Даром» — без причины</dt><dd>Последнему атака даётся даром, но почему, не видно. На ценнике «0» мятного цвета, его чушпан и так грязнее всех — этого хватит, если ценник «даром» будет тем же значком, что и на итогах.</dd></dl>
+      <dl><dt>←→ значат разное</dt><dd>На полке ←→ листают цель, в ряду афиш — игры. Если цель выбирается после выбора атаки (макет А), ←→ на полке больше не нужны для двух дел сразу.</dd>
+        <dt style="margin-top:10px">Тест закрепляет старое</dt><dd><code>shop_confirm_cancel_and_vote</code> проверяет нынешний взвод и голос — его придётся переписать вместе с п.1 и п.4.</dd></dl>
+    </div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Как это будет выглядеть</h2>
+
+  <!-- ======================= А ======================= -->
+  <div class="mock" id="mock-a">
+    <h3><span class="tag">А</span> Ларёк: атака выбрана, выбираем цель</h3>
+    <div class="frame"><div class="stage">
+      <div class="ab" style="left:46px;top:34px;width:398px;height:60px">
+        <span class="disp" style="left:0;top:0;font-size:54px">Ларёк</span>
+        <i class="i" data-i="1" style="right:40px;top:12px;width:32px;height:32px;color:var(--gold)"></i>
+        <span class="disp gold" style="right:4px;top:8px;font-size:38px">3</span>
+      </div>
+      <div class="bar" style="left:46px;top:100px;width:398px"><i style="width:62%"></i></div>
+      <div class="row aim" style="top:118px"><span class="g" data-g="0"></span><div><b>Кожура</b><small>Соперник поскользнётся</small></div><span class="to">→<span class="f" data-f="3"></span></span></div>
+      <div class="row dimr" style="top:214px"><span class="g" data-g="1"></span><div><b>Ведро</b><small>Инверсия на 3 секунды</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row dimr" style="top:310px"><span class="g" data-g="2"></span><div><b>Бодрячок</b><small>Тебе +25% к скорости</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row dimr short" style="top:406px"><span class="g" data-g="16"></span><div><b>Менты!</b><small>Все соперники замрут на 1 с</small></div><svg class="lock" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h2v12H5V10zm2 0h6V7a3 3 0 0 0-6 0z" fill="currentColor"/></svg><span class="price"><i class="i" data-i="1"></i>4</span></div>
+
+      <div class="chips" style="left:46px;top:522px">
+        <kbd>←</kbd>
+        <div class="chip on" style="--c:#7fd6c2"><i class="i star" data-i="0"></i><span class="f" data-f="3"></span><span><i class="i" data-i="1"></i>12</span></div>
+        <div class="chip" style="--c:#ff6f59"><span class="f" data-f="2"></span><span><i class="i" data-i="1"></i>9</span></div>
+        <div class="chip" style="--c:#9ad36a"><span class="f" data-f="4"></span><span><i class="i" data-i="1"></i>4</span></div>
+        <div class="chip" style="--c:#c58cf0"><span class="f" data-f="8"></span><span><i class="i" data-i="1"></i>3</span></div>
+        <div class="chip" style="--c:#f4a3c0"><span class="f" data-f="1"></span><span><i class="i" data-i="1"></i>0</span></div>
+        <kbd>→</kbd>
+      </div>
+      <div class="keys" style="left:46px;top:640px"><kbd>Enter</kbd><span>купить</span><kbd>Esc</kbd><span>назад к товарам</span></div>
+
+      <div class="ab" style="left:505px;top:22px;width:710px;height:80px">
+        <span class="gold" style="left:0;top:0;font:800 15px Golos">★ РАССВЕТ ×2</span>
+        <span class="disp" style="left:0;top:22px;font-size:46px">Следующая игра</span>
+      </div>
+      <div class="poster" style="left:505px;top:116px;transform:rotate(-3deg)"><img src="../assets/art/posters/musorovoz.webp" alt=""><b>Мусоровоз</b></div>
+      <div class="poster" style="left:749px;top:116px;transform:rotate(2deg)"><img src="../assets/art/posters/vyshibaly.webp" alt=""><b>Вышибалы</b></div>
+      <div class="poster" style="left:993px;top:116px;transform:rotate(-2deg)"><img src="../assets/art/posters/kucha.webp" alt=""><b>Куча песка</b></div>
+
+      <!-- чушпаны под афишами: крышки над головой, прицел над целью -->
+      <div class="over" style="left:540px;top:536px"><i class="i" data-i="1"></i>3</div>
+      <div class="me-arrow" style="left:576px;top:520px"></div>
+      <span class="fig" data-c="enot" style="left:524px;top:560px"></span>
+      <div class="over" style="left:658px;top:536px"><i class="i" data-i="1"></i>9</div>
+      <span class="fig" data-c="krysa" style="left:640px;top:560px;transform:scaleX(-1)"></span>
+      <div class="over" style="left:786px;top:512px"><i class="i" data-i="1"></i>12</div>
+      <svg style="left:780px;top:534px;width:60px;height:60px" viewBox="0 0 60 60"><circle cx="30" cy="30" r="21" fill="none" stroke="#e2483a" stroke-width="4"/><path d="M30 2v14M30 44v14M2 30h14M44 30h14" stroke="#e2483a" stroke-width="4"/></svg>
+      <span class="b" data-b="0" style="left:834px;top:506px;width:30px;height:30px;opacity:.6"></span>
+      <span class="fig" data-c="vorona" style="left:758px;top:560px"></span>
+      <div class="over" style="left:904px;top:536px"><i class="i" data-i="1"></i>3</div>
+      <span class="fig" data-c="lisa" style="left:884px;top:560px"></span>
+      <div class="over" style="left:1062px;top:536px"><i class="i" data-i="1"></i>4</div>
+      <span class="fig" data-c="zhaba" style="left:1042px;top:560px;transform:scaleX(-1)"></span>
+      <div class="over" style="left:1168px;top:536px"><i class="i" data-i="1"></i>0</div>
+      <span class="fig" data-c="golub" style="left:1150px;top:560px"></span>
+
+      <span class="call" style="left:20px;top:130px">1</span>
+      <span class="call" style="left:20px;top:420px">2</span>
+      <span class="call" style="left:20px;top:548px">3</span>
+      <span class="call" style="left:762px;top:500px">4</span>
+      <span class="call" style="left:20px;top:94px">5</span>
+    </div></div>
+    <div class="notes">
+      <div><b>1.</b> Взведённая атака выезжает из ряда и показывает, кому полетит: «Кожура → Карга». Остальные товары гаснут, пока выбираешь.</div>
+      <div><b>2.</b> Не хватает крышек — серая картинка, замок, перечёркнутый красный ценник. Видно и без попытки купить.</div>
+      <div><b>3.</b> Фишки идут по крышкам, у каждой число, у лидера звезда. ←→ двигают прицел, Enter покупает, Esc возвращает к товарам.</div>
+      <div><b>4.</b> Тот же прицел над самим чушпаном под афишами, у каждого чушпана под ногами крышки. Бледная кожура — то, что прилетит.</div>
+      <div><b>5.</b> Таймер ларька — над полкой, а не только у афиш.</div>
+    </div>
+  </div>
+
+  <!-- ======================= Б ======================= -->
+  <div class="mock" id="mock-b">
+    <h3><span class="tag">Б</span> Товар: состояния</h3>
+    <div class="states">
+      <div class="st"><div class="row"><span class="g" data-g="1"></span><div><b>Ведро</b><small>Инверсия на 3 секунды</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div><p><b>Можно.</b> Как сейчас.</p></div>
+      <div class="st"><div class="row short"><span class="g" data-g="16"></span><div><b>Менты!</b><small>Все соперники замрут</small></div><svg class="lock" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h2v12H5V10zm2 0h6V7a3 3 0 0 0-6 0z" fill="currentColor"/></svg><span class="price"><i class="i" data-i="1"></i>4</span></div><p><b>Не хватает.</b> Замок, серое, ценник перечёркнут. Enter — строка трясётся, звучит «бум».</p></div>
+      <div class="st"><div class="row aim"><span class="g" data-g="2"></span><div><b>Бодрячок</b><small>Тебе +25% к скорости</small></div><kbd class="pulse" style="margin-left:auto">Enter</kbd></div><p><b>Взведён (товар на себя).</b> Строка выехала, ценник превратился в пульсирующую клавишу. Мышью — второй клик по той же строке.</p></div>
+      <div class="st"><div class="row"><span class="g" data-g="5"></span><div><b>Петарда</b><small>Через 3 с оглушит на 1 с</small></div><span class="price free"><i class="i" data-i="1"></i>0</span></div><p><b>Даром.</b> Мятный ценник «0»: последнему первая атака бесплатно.</p></div>
+    </div>
+
+    <h3 style="margin-top:26px"><span class="tag">Б2</span> После покупки и при закрытии: ставня на весь ларёк (решено)</h3>
+    <div class="trio">
+      <div><div class="frame mini"><div class="stage" style="width:480px;height:640px">
+        <div class="ab" style="left:40px;top:20px;width:398px;height:60px"><span class="disp" style="left:0;top:0;font-size:54px">Ларёк</span><i class="i" data-i="1" style="right:40px;top:12px;width:32px;height:32px;color:var(--gold)"></i><span class="disp gold" style="right:4px;top:8px;font-size:38px">1</span></div>
+      <div class="bar" style="left:40px;top:90px;width:398px"><i style="width:48%"></i></div>
+      <div class="row" style="left:40px;top:108px"><span class="g" data-g="0"></span><div><b>Кожура</b><small>Соперник поскользнётся</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:204px"><span class="g" data-g="1"></span><div><b>Ведро</b><small>Инверсия на 3 секунды</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:300px"><span class="g" data-g="2"></span><div><b>Бодрячок</b><small>Тебе +25% к скорости</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:396px"><span class="g" data-g="9"></span><div><b>Пацанская кепка</b><small>Блок одной подлянки</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+        <div class="shutter" style="height:612px"><span class="spray">Ларёк</span></div>
+        <div class="check" style="left:84px;top:200px"><span class="tape"></span>
+          <div class="flex"><span class="g" data-g="0" style="width:120px;height:120px"></span><span class="to" style="font-size:34px">→<span class="f" data-f="3" style="width:64px;height:64px"></span></span></div>
+          <span class="stamp" style="position:absolute;right:-18px;bottom:22px">Взято</span></div>
+      </div></div><p><b>Купил.</b> Опускается рольставня на весь ларёк, на ней скотчем чек: что купил и кому. Сразу понятно, что ларёк для тебя закрыт и что ты взял.</p></div>
+      <div><div class="frame mini"><div class="stage" style="width:480px;height:640px">
+        <div class="ab" style="left:40px;top:20px;width:398px;height:60px"><span class="disp" style="left:0;top:0;font-size:54px">Ларёк</span><i class="i" data-i="1" style="right:40px;top:12px;width:32px;height:32px;color:var(--gold)"></i><span class="disp gold" style="right:4px;top:8px;font-size:38px">3</span></div>
+      <div class="bar" style="left:40px;top:90px;width:398px"><i style="width:48%"></i></div>
+      <div class="row" style="left:40px;top:108px"><span class="g" data-g="0"></span><div><b>Кожура</b><small>Соперник поскользнётся</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:204px"><span class="g" data-g="1"></span><div><b>Ведро</b><small>Инверсия на 3 секунды</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:300px"><span class="g" data-g="2"></span><div><b>Бодрячок</b><small>Тебе +25% к скорости</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+      <div class="row" style="left:40px;top:396px"><span class="g" data-g="9"></span><div><b>Пацанская кепка</b><small>Блок одной подлянки</small></div><span class="price"><i class="i" data-i="1"></i>2</span></div>
+        <div class="shutter falling"><span class="spray">Ларёк</span></div>
+      </div></div><p><b>Все проголосовали.</b> Та же ставня ползёт вниз 3 с, кромка красная, ниже неё ещё можно купить. Одна ставня на оба случая: опущена — значит закрыто.</p></div>
+    </div>
+  </div>
+
+  <!-- ======================= В ======================= -->
+  <div class="mock" id="mock-c">
+    <h3><span class="tag">В</span> Разбор при закрытии: значками на ставне</h3>
+    <div class="frame"><div class="stage" id="reveal">
+      <div class="shutter" style="left:30px;width:440px;height:690px"><span class="spray" style="top:60px">Ларёк</span></div>
+      <div class="log col" style="left:60px;top:150px;width:380px">
+        <div class="ent big mine pop" style="animation-delay:.3s"><span class="f" data-f="0"></span><span class="b" data-b="0"></span><span class="ar">→</span><span class="f" data-f="3"></span></div>
+        <div class="ent big hit pop" style="animation-delay:.8s"><span class="f" data-f="2"></span><span class="b" data-b="1"></span><span class="ar">→</span><span class="f" data-f="4"></span><span class="b" data-b="10"></span><span class="ar" style="color:var(--red)">↩</span><span class="f" data-f="2"></span></div>
+        <div class="ent big pop" style="animation-delay:1.3s"><span class="f" data-f="8"></span><span class="b" data-b="8"></span><span class="ar">→</span><span class="f" data-f="3"></span><span class="b" data-b="9"></span><span class="x">✕</span></div>
+        <div class="ent big pop" style="animation-delay:1.8s"><span class="f" data-f="1"></span><span class="b" data-b="3"></span><span class="ar">←</span><span class="f" data-f="2"></span><span class="num" style="font-size:22px;color:var(--mint)">+3</span></div>
+        <div class="ent big hit pop" style="animation-delay:2.3s"><span class="f" data-f="4"></span><span class="b" data-b="8"></span><span class="ar">→</span><span class="f" data-f="0"></span></div>
+      </div>
+      <div class="ab" style="left:505px;top:22px;width:710px;height:80px"><span class="disp" style="left:0;top:22px;font-size:46px">Следующая игра</span></div>
+      <div class="poster out" style="left:505px;top:116px;transform:rotate(-3deg)"><img src="../assets/art/posters/musorovoz.webp" alt=""><b>Мусоровоз</b></div>
+      <div class="poster out" style="left:749px;top:116px;transform:rotate(2deg)"><img src="../assets/art/posters/vyshibaly.webp" alt=""><b>Вышибалы</b></div>
+      <div class="poster" style="left:993px;top:116px;transform:rotate(-2deg)"><img src="../assets/art/posters/kucha.webp" alt=""><b>Куча песка</b><div class="won">Играем!</div></div>
+      <span class="fig" data-c="enot" style="left:540px;top:560px"></span>
+      <span class="fig" data-c="krysa" style="left:660px;top:560px;transform:scaleX(-1)"></span>
+      <span class="fig" data-c="vorona" style="left:1010px;top:560px"></span>
+      <span class="fig" data-c="zhaba" style="left:1100px;top:560px;transform:scaleX(-1)"></span>
+      <span class="fig" data-c="lisa" style="left:790px;top:560px"></span>
+      <span class="fig" data-c="golub" style="left:900px;top:560px"></span>
+      <button class="replay" onclick="replay('reveal')">↻ ещё раз</button>
+    </div></div>
+    <div class="notes">
+      <div><b>Где:</b> ставня ларька уже опущена (макет Б2), и на ней по одной всплывают записи — тот же язык, что в журнале на карточке правил (макет Г). Ни дуг, ни полётов через экран.</div>
+      <div><b>Когда:</b> сразу после <code>settle</code>, пока идёт рулетка ничьей и штамп «Играем!». Запись раз в 0,5 с, каждая со своим звуком: шлёп, звон кепки, дзынь зеркала, звон крышек.</div>
+      <div><b>Что надо в коде:</b> <code>settle</code> возвращает <code>Vec&lt;Outcome&gt;</code> (покупатель, товар, задуманная цель, итоговая цель, что вышло: попал / отражено / заблокировано / украдено N). Его же показывает журнал.</div>
+    </div>
+  </div>
+
+  <!-- ======================= Г ======================= -->
+  <div class="mock" id="mock-d">
+    <h3><span class="tag">Г</span> Карточка правил: журнал значками</h3>
+    <div class="frame"><div class="stage" style="background:linear-gradient(#0008,#0008),url(../assets/art/posters/kucha.webp) center/cover">
+      <div class="panel" style="left:320px;top:120px;width:640px;height:440px">
+        <span class="disp" style="left:0;width:100%;top:26px;text-align:center;font-size:48px">Куча песка</span>
+        <span style="left:0;width:100%;top:92px;text-align:center;font-size:17px;color:var(--chalk)">Залезь на вершину и удержись</span>
+        <div class="keys" style="left:0;width:100%;top:130px;justify-content:center"><kbd>← →</kbd><span>бег</span><kbd>Пробел</kbd><span>прыжок</span><kbd>Shift</kbd><span>толчок</span></div>
+        <div style="left:60px;width:520px;top:186px;height:2px;background:#ffffff1a"></div>
+        <div class="log" style="left:20px;width:600px;top:208px">
+          <div class="ent mine"><span class="f" data-f="0"></span><span class="b" data-b="0"></span><span class="ar">→</span><span class="f" data-f="3"></span></div>
+          <div class="ent hit"><span class="f" data-f="2"></span><span class="b" data-b="1"></span><span class="ar">→</span><span class="f" data-f="4"></span><span class="b" data-b="10"></span><span class="ar" style="color:var(--red)">↩</span><span class="f" data-f="2"></span></div>
+          <div class="ent"><span class="f" data-f="8"></span><span class="b" data-b="8"></span><span class="ar">→</span><span class="f" data-f="3"></span><span class="b" data-b="9"></span><span class="x">✕</span></div>
+          <div class="ent"><span class="f" data-f="1"></span><span class="b" data-b="3"></span><span class="ar">←</span><span class="f" data-f="2"></span><span class="num" style="font-size:18px;color:var(--mint)">+3</span></div>
+          <div class="ent hit"><span class="f" data-f="4"></span><span class="b" data-b="8"></span><span class="ar">→</span><span class="f" data-f="0"></span></div>
+        </div>
+        <div style="left:0;width:100%;top:340px;display:flex;justify-content:center"><span style="position:relative;background:var(--gold);color:var(--ink);font:400 26px Russo;padding:10px 34px;text-transform:uppercase">Готов!</span></div>
+        <div class="bar" style="left:200px;width:240px;top:404px"><i style="width:70%"></i></div>
+        <span class="call" style="left:-14px;top:214px">1</span>
+        <span class="call" style="left:-14px;top:280px">2</span>
+      </div>
+    </div></div>
+    <div class="notes">
+      <div><b>1.</b> Запись — это «мордочка → значок → мордочка», без слов. Свои покупки подчёркнуты золотом, то, что прилетит в тебя, — красным. Отражение: ↩ и зеркальце, блок: кепка и ✕, кража: стрелка к вору и «+3».</div>
+      <div><b>2.</b> «Зина → гипноз → Шнырь» прямо говорит тебе: кнопки поменяются местами. Тот же журнал можно открыть в паузе, пока подлянки действуют.</div>
+      <div>Подлянки работают только в первом раунде серии (<code>apply_round_pranks</code>, <code>sub == 0</code>), поэтому журнал появляется только на первой карточке. На карточке между раундами его нет, как и сейчас.</div>
+    </div>
+  </div>
+
+  <!-- ======================= Д ======================= -->
+  <div class="mock" id="mock-e">
+    <h3><span class="tag">Д</span> В игре: что на тебе прямо сейчас</h3>
+    <div class="frame"><div class="stage" style="background:linear-gradient(#0a1e22 0 55%,#2b2620 55% 100%)">
+      <div style="left:0;top:560px;width:1280px;height:160px;background:linear-gradient(#5b4a36,#3a2f24)"></div>
+      <span class="disp" style="left:0;width:1280px;top:18px;text-align:center;font-size:30px;color:var(--chalk)">0:41</span>
+      <div class="bar" style="left:540px;top:60px;width:200px"><i style="width:68%;background:var(--mint)"></i></div>
+
+      <!-- я: стрелка сверху, гипноз и шнурки по бокам -->
+      <span class="fig" data-c="enot" style="left:228px;top:440px;width:150px;height:150px"></span>
+      <div class="me-arrow" style="left:294px;top:408px"></div>
+      <div class="halo" style="left:303px;top:476px"><div class="fx" style="--p:.62"><span class="b" data-b="8"></span></div><div class="fx wait"><span class="b" data-b="7"></span></div></div>
+
+      <!-- Сёма: ведро на голове, значок сбоку -->
+      <span class="fig" data-c="krysa" style="left:478px;top:440px;width:150px;height:150px;transform:scaleX(-1)"></span>
+      <div class="halo" style="left:553px;top:476px"><div class="fx" style="--p:.35"><span class="b" data-b="1"></span></div></div>
+
+      <!-- Карга: три значка — справа, слева, выше справа -->
+      <span class="fig" data-c="vorona" style="left:728px;top:440px;width:150px;height:150px"></span>
+      <div class="halo" style="left:803px;top:476px"><div class="fx wait"><span class="b" data-b="0"></span></div><div class="fx good" style="--p:1"><span class="b" data-b="2"></span></div><div class="fx" style="--p:.8"><span class="b" data-b="4"></span></div></div>
+
+      <!-- Зина: только что сработала петарда -->
+      <span class="fig" data-c="zhaba" style="left:978px;top:440px;width:150px;height:150px;transform:scaleX(-1)"></span>
+      <div class="halo" style="left:1053px;top:476px"><div class="fx boom"><span class="b" data-b="5"></span></div></div>
+
+      <!-- клавиши: гипноз поменял действие -->
+      <div class="keys" style="left:36px;top:648px">
+        <kbd>← →</kbd><span>бег</span>
+        <span class="b" data-b="8" style="width:30px;height:30px;margin-left:12px"></span>
+        <kbd class="bad">Shift</kbd><span>прыжок</span><span class="swap">⇄</span><kbd class="bad">Пробел</kbd><span>толчок</span>
+      </div>
+
+      <span class="call" style="left:200px;top:400px">1</span>
+      <span class="call" style="left:700px;top:400px">2</span>
+      <span class="call" style="left:1150px;top:400px">3</span>
+      <span class="call" style="left:14px;top:640px">4</span>
+    </div></div>
+    <div class="notes">
+      <div><b>1.</b> Значки встают полукругом у головы: первый справа, второй слева, дальше выше по бокам. Верх свободен под стрелку «это ты» — ничего не наслаивается и не уезжает высоко. Гипноз с кольцом (осталось ~3 с), шнурки бледные, с пунктиром: ждут первого шага.</div>
+      <div><b>2.</b> Третья подлянка встаёт выше справа, четвёртая — выше слева, пятая и шестая — ниже по бокам. Больше обычно не набирается: каждый соперник за визит покупает одну.</div>
+      <div><b>3.</b> Сработало: значок вспыхивает, подпрыгивает и гаснет, звучит «бум». Видно, почему чушпан упал.</div>
+      <div><b>4.</b> Подсказка клавиш внизу слева показывает честно: при гипнозе действия поменялись местами и горят красным, при ведре вместо «← →» стоит «→ ←». Подлянка ушла — клавиши встают обратно.</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Порядок работ</h2>
+  <table>
+    <tr><th></th><th>Что</th><th>Где</th><th>Объём</th><th>Закрывает</th></tr>
+    <tr><td>1</td><td>Развязать голос и покупку: <code>Buy</code> принимается и после голоса, голос можно перекинуть, курсор не прыгает. Все проголосовали — 3 с ставней, потом <code>settle</code>.</td><td><code>flow.rs</code>: <code>shop_update</code>, <code>vote_logic</code>; тест <code>shop_confirm_cancel_and_vote</code></td><td>S</td><td>1</td></tr>
+    <tr><td>2</td><td>Состояния товара: замок, перечёркнутый ценник, взвод на строке, рольставня с чеком после покупки и при закрытии, таймер над полкой.</td><td><code>flow.rs</code>: <code>enter_shop</code>, <code>shop_update</code></td><td>S–M</td><td>2</td></tr>
+    <tr><td>3</td><td>Цель как подтверждение: строка «товар → мордочка», фишки по крышкам с числом и звездой, прицел над чушпаном, крышки под ногами.</td><td><code>flow.rs</code>: ларёк, <code>walk_voters</code></td><td>M</td><td>4</td></tr>
+    <tr><td>4</td><td>Значки подлянок в игре полукругом у головы, с кольцом-таймером, вспышка при срабатывании, клавиши в HUD меняются при гипнозе и ведре.</td><td><code>common.rs</code> (система в <code>GameSet::Visual</code> по <code>Effects</code>), <code>flow.rs</code>: <code>enter_minigame</code></td><td>M</td><td>5</td></tr>
+    <tr><td>5</td><td><code>settle</code> → <code>Vec&lt;Outcome&gt;</code> в <code>MatchState</code>; записи значками на ставне при закрытии; тот же журнал на карточке правил.</td><td><code>flow/shop.rs</code>, <code>flow.rs</code></td><td>M–L</td><td>3</td></tr>
+    <tr><td>6</td><td>Боты покупают по ходу таймера, а не в первом кадре.</td><td><code>flow.rs</code>: <code>enter_shop</code> → <code>shop_update</code></td><td>S</td><td>+</td></tr>
+  </table>
+  <p style="color:var(--muted);margin-top:12px">1–2 дают больше всего за меньшие деньги и не требуют решений. 4 — самая заметная боль в игре, и от остального она не зависит. Покупки остаются видимыми, поэтому записи на ставне (5) показывают то, чего до расчёта не видно: кто купил, что отразилось, что заблокировано, сколько украдено.</p>
+
+  <h2 style="margin-top:34px">Решения</h2>
+  <div class="q"><b>После покупки — ставня на весь ларёк</b> (решено) с чеком «что купил → кому». Та же ставня опускается за 3 с, когда все проголосовали.</div>
+  <div class="q"><b>Покупки до закрытия — видимые</b> (решено). Значки висят над целью, как сейчас; ставня с записями при закрытии добавляет «от кого» и исходы расчёта.</div>
+  <div class="q"><b>Голос можно перекинуть</b> (решено): Enter на другой афише — чушпан перебегает к ней. Ставня при закрытии ограничивает время.</div>
+</div></section>
+
+<script>
+const A='../assets/art/';
+const pos=(i,c,r)=>`${(i%c)*100/(c-1)}% ${Math.floor(i/c)*100/(r-1)}%`;
+document.querySelectorAll('[data-g]').forEach(e=>{e.style.background=`url(${A}goods.webp) ${pos(+e.dataset.g,4,5)}/400% 500% no-repeat`});
+document.querySelectorAll('[data-b]').forEach(e=>{e.style.background=`url(${A}badges.png) ${pos(+e.dataset.b,4,5)}/400% 500% no-repeat`});
+document.querySelectorAll('[data-f]').forEach(e=>{const c=+e.dataset.f;e.style.background=`#0b1517 url(${A}portraits${c<6?0:1}.webp) ${pos(c%6,3,2)}/300% 200% no-repeat`});
+document.querySelectorAll('[data-c]').forEach(e=>{e.style.background=`url(${A}cast/${e.dataset.c}.webp) 0 0/400% 300% no-repeat`});
+document.querySelectorAll('[data-i]').forEach(e=>{const m=`url(${A}icons.png) ${+e.dataset.i*100/21}% 0/2200% 100% no-repeat`;e.style.webkitMask=m;e.style.mask=m});
+function fit(){document.querySelectorAll('.frame').forEach(f=>{const st=f.querySelector('.stage');st.style.scale=f.clientWidth/st.offsetWidth})}
+addEventListener('resize',fit);fit();
+// ponytail: слоты по кругу r=78 у головы; верх (90°) оставлен под стрелку «это ты»
+document.querySelectorAll('.halo').forEach(h=>[...h.children].forEach((c,k)=>{const a=[10,170,48,132,-28,208][k]*Math.PI/180;c.style.left=Math.cos(a)*80-22+'px';c.style.top=-Math.sin(a)*80-22+'px'}));
+function replay(id){const s=document.getElementById(id);s.querySelectorAll('.fly,.pop,.arc').forEach(e=>{const a=e.dataset.an??=e.style.animationName;e.style.animationName='none';e.getBoundingClientRect();e.style.animationName=a})}
+</script>
+<style>
+/* вылет до цели и исчезновение — для отражённого и заблокированного */
+@keyframes flyout{0%{offset-distance:0%;opacity:0}10%{opacity:1}90%{offset-distance:100%;opacity:1}100%{offset-distance:100%;opacity:0}}
+</style>
+</body>
+</html>
