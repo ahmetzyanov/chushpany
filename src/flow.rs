@@ -87,6 +87,8 @@ pub struct Config {
     pub quick: bool,
     /// Время раунда вместо заданного в мини-игре, секунды.
     pub limit: Option<f32>,
+    /// Для проверок: сразу пьедестал, крышечки по игрокам (первый — ты).
+    pub podium: Option<Vec<i32>>,
 }
 
 /// Что выбрал этот игрок: вид (меняется у зеркала в подвале) и настройки ночи для нового подвала.
@@ -520,6 +522,7 @@ fn boot(
     mut settings: ResMut<Settings>,
     mut net: ResMut<Net>,
     mut rng: ResMut<GameRng>,
+    mut roster: ResMut<Roster>,
 ) {
     // вид из гардероба помнится между запусками; впервые — случайный чушпан
     match crate::art::parse_look(&settings.look) {
@@ -538,7 +541,28 @@ fn boot(
     if let Some(n) = &cfg.name {
         settings.name = n.clone();
     }
-    if cfg.net_create || cfg.net_join.is_some() {
+    if let Some(caps) = &cfg.podium {
+        // ponytail: `--podium` для проверок — сразу пьедестал, без ночи
+        roster.players = caps
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let ch = i % CHARACTERS.len();
+                PlayerInfo {
+                    name: CHARACTERS[ch].name.to_string(),
+                    character: ch,
+                    hat: i % HATS.len(),
+                    is_bot: i > 0,
+                    caps: c,
+                    mess: 0,
+                    color: palette::player_color(i),
+                    slot: None,
+                    you: i == 0,
+                }
+            })
+            .collect();
+        next.set(AppState::Podium);
+    } else if cfg.net_create || cfg.net_join.is_some() {
         let url = crate::net::server_url(&cfg);
         net.connect(url, crate::net::hello(&settings, &lobby, cfg.net_join.clone()));
         next.set(AppState::Net);
@@ -2310,6 +2334,16 @@ fn pause_update(
 
 // ================================================================= итоги испытания и беда
 
+/// Место на пьедестале по `standings`: равные крышечки — одно место, следующее идёт подряд (1, 2, 2, 3).
+fn podium_ranks(roster: &Roster, order: &[usize]) -> Vec<usize> {
+    let caps = |k: usize| roster.players[order[k]].caps;
+    let mut rank = vec![0; order.len()];
+    for k in 1..order.len() {
+        rank[k] = rank[k - 1] + (caps(k) != caps(k - 1)) as usize;
+    }
+    rank
+}
+
 fn standings(roster: &Roster) -> Vec<usize> {
     let mut v: Vec<usize> = roster.ids().collect();
     v.sort_by_key(|&i| -roster.players[i].caps);
@@ -3260,30 +3294,36 @@ fn enter_podium(
     // рассвет на крыше; тройка на пьедестале (плиты — интерфейс, чушпаны стоят на них в мире)
     scenery::backdrop(&mut commands, "roof", scope.clone());
     let order = standings(&roster);
+    let rank = podium_ranks(&roster, &order);
+    // равные по крышечкам стоят на одной плите: сколько их и кто какой по счёту
+    let group = |k: usize| order.iter().enumerate().filter(|&(j, _)| rank[j] == rank[k]).map(|(j, _)| j).collect::<Vec<_>>();
     let mut rest = 0;
     for (k, &i) in order.iter().enumerate() {
-        let (pos, anim, scale) = if k < 3 {
-            // стоят на плитах в рост, как в ките
-            let (cx, top, _, scale) = PODIUM[k];
-            (Vec2::new((cx - 640.0) / 4.0, (360.0 - top) / 4.0 - 2.0), Anim::Win, scale)
+        let (pos, anim, scale) = if rank[k] < 3 {
+            // стоят на плитах в рост, как в ките; вдвоём-втроём — теснее и мельче
+            let (cx, top, _, scale) = PODIUM[rank[k]];
+            let g = group(k);
+            let (m, j) = (g.len() as f32, g.iter().position(|&x| x == k).unwrap_or(0) as f32);
+            let dx = (j + 0.5) * 64.0 / m - 32.0;
+            (Vec2::new((cx - 640.0) / 4.0 + dx, (360.0 - top) / 4.0 - 2.0), Anim::Win, scale / (1.0 + 0.3 * (m - 1.0)))
         } else {
             // остальные спят по краям крыши, за плитами
             let (side, j) = (rest % 2, rest / 2);
             rest += 1;
-            (Vec2::new(if side == 0 { -1.0 } else { 1.0 } * (124.0 + j as f32 * 11.0), -58.0 - (j % 2) as f32 * 9.0), Anim::Sleep, 1.0)
+            (Vec2::new(if side == 0 { -1.0 } else { 1.0 } * (130.0 + j as f32 * 11.0), -58.0 - (j % 2) as f32 * 9.0), Anim::Sleep, 1.0)
         };
         let e = spawn_critter(&mut commands, &art, &roster, i, pos);
         commands.entity(e).insert(scope.clone()).remove::<YSort>();
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| {
-            t.translation.z = 10.0;
+            t.translation.z = 10.0 + k as f32 * 0.01;
             t.scale = Vec3::new(scale, scale, 1.0);
         });
     }
     let mut table = String::new();
     for (k, &i) in order.iter().enumerate() {
         let p = &roster.players[i];
-        table.push_str(&format!("{}. {:<10} {} кр.{}\n", k + 1, p.name, p.caps, if p.you { "  ← ты" } else { "" }));
+        table.push_str(&format!("{}. {:<10} {} кр.{}\n", rank[k] + 1, p.name, p.caps, if p.you { "  ← ты" } else { "" }));
     }
     info!("ИТОГ МАТЧА:\n{}", table);
     if cfg.autoplay {
@@ -3299,11 +3339,19 @@ fn enter_podium(
         });
         p.spawn((big("Король двора", 80.0, T_INK), shadow(80.0, T_ORANGE)));
     });
-    // плиты пьедестала: место, имя, крышечки; первая — золотая
-    for (k, &i) in order.iter().take(3).enumerate() {
-        let (cx, top, h, _) = PODIUM[k];
-        let pl = &roster.players[i];
-        let gold = k == 0;
+    // плиты пьедестала: место, имя (у равных — лица), крышечки; первая — золотая.
+    // Рамка 1280×720 по центру окна, как мир: иначе в окне не 16:9 чушпаны съезжают с плит.
+    let frame = commands
+        .spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, scope.clone()))
+        .id();
+    let plates = commands.spawn((Node { width: Val::Px(1280.0), height: Val::Px(720.0), flex_shrink: 0.0, ..default() }, ChildOf(frame))).id();
+    for r in 0..3 {
+        let Some(k) = rank.iter().position(|&x| x == r) else { break };
+        let g = group(k);
+        let (cx, top, h, _) = PODIUM[r];
+        let pl = &roster.players[order[k]];
+        let you = g.iter().any(|&j| roster.players[order[j]].you);
+        let gold = r == 0;
         let (bg, fg) = if gold { (T_GOLD, T_INK) } else { (Color::srgb_u8(0x13, 0x28, 0x2C), PAPER) };
         commands
             .spawn((
@@ -3321,16 +3369,26 @@ fn enter_podium(
                 },
                 BackgroundColor(bg),
                 BorderColor::all(T_INK),
-                scope.clone(),
+                ChildOf(plates),
             ))
             .with_children(|p| {
-                p.spawn((Text::new((k + 1).to_string()), display(60.0), TextColor(fg)));
+                p.spawn((Text::new((r + 1).to_string()), display(60.0), TextColor(fg)));
                 p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
-                    p.spawn((big(pl.name.clone(), 24.0, fg), Node { align_self: AlignSelf::Start, ..default() }));
+                    if g.len() == 1 {
+                        p.spawn((big(pl.name.clone(), 24.0, fg), Node { align_self: AlignSelf::Start, ..default() }));
+                    } else {
+                        // лица равных в ряд; восьмерым тоже хватает места на плите
+                        let size = (170.0 / g.len() as f32).min(30.0);
+                        p.spawn(hbox(2.0)).with_children(|p| {
+                            for &j in &g {
+                                p.spawn((art.face(roster.players[order[j]].character), Node { width: Val::Px(size), height: Val::Px(size), ..default() }));
+                            }
+                        });
+                    }
                     p.spawn(hbox(8.0)).with_children(|p| {
                         p.spawn(ico(Icon::Cap, 22.0, if gold { T_INK } else { T_GOLD }));
                         p.spawn((Text::new(pl.caps.to_string()), display(20.0), TextColor(if gold { T_INK } else { T_GOLD })));
-                        if pl.you {
+                        if you {
                             p.spawn(chip(T_ORANGE, T_INK)).with_child(big("ты", SMALL, T_INK));
                         }
                     });
@@ -3357,10 +3415,10 @@ fn enter_podium(
                 ready_strip(p, &art, &roster);
             }
             p.spawn(hbox(10.0)).with_children(|p| {
-            for (k, &i) in order.iter().enumerate().skip(3) {
+            for (k, &i) in order.iter().enumerate().filter(|&(k, _)| rank[k] >= 3) {
                 let pl = &roster.players[i];
                 p.spawn(chip(if pl.you { T_ORANGE } else { PAPER }, T_INK)).with_children(|p| {
-                    p.spawn(text((k + 1).to_string(), SMALL, T_INK));
+                    p.spawn(text((rank[k] + 1).to_string(), SMALL, T_INK));
                     p.spawn((art.face(pl.character), Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() }));
                     p.spawn(ico(Icon::Cap, 14.0, T_INK));
                     p.spawn(text(pl.caps.to_string(), SMALL, T_INK));

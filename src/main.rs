@@ -44,6 +44,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
         net_players: 1,
         quick: false,
         limit: None,
+        podium: None,
     };
     let mut mute = false;
     let mut speed = 1.0;
@@ -112,6 +113,10 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
                 cfg.net_players = val(i).parse().unwrap_or(1);
                 i += 1;
             }
+            "--podium" => {
+                cfg.podium = Some(val(i).split(',').filter_map(|x| x.trim().parse().ok()).collect());
+                i += 1;
+            }
             "--screenshot-every" => {
                 cfg.screenshot_every = val(i).parse().unwrap_or(2.0);
                 i += 1;
@@ -123,6 +128,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
+                     --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
                      Мини-игры: {}",
                     Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
