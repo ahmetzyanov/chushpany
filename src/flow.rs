@@ -483,11 +483,12 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 
 #[allow(clippy::too_many_arguments)]
 /// Загрузка: название и полоска, пока в фоне декодируются картинки.
-/// Фон игры (assets/art/maps): у лужи — затопленный двор, у заглушки — крыша.
+/// Фон игры (assets/art/maps): у лужи — затопленный двор, у заглушки — крыша, у пейнтбола — квартал «Зелёнки».
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" => "roof",
+        "paintball" => "zelenka",
         k => k,
     }
 }

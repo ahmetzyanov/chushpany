@@ -337,7 +337,7 @@ impl Game {
                 rules: "Останься последним внутри сужающейся арены",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "огонь по ближайшему")],
                 fail: "отмывает краску с гаражей",
-                limit: 35.0,
+                limit: 45.0,
             },
             Game::Raid => GameInfo {
                 key: "raid",
