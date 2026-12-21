@@ -98,7 +98,7 @@ pub fn plugin(app: &mut App) {
         })
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (stool_fall, notes, bell).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (stool_fall, notes, bell, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
@@ -121,6 +121,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         let y = -50.0 + if i % 2 == 0 { 12.0 } else { -12.0 };
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y).round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
+        add_stun_stars(&mut commands, &art, e);
     }
     let note = art::make(&mut images, &[".kk", ".k.", ".k.", "kk.", "kk."], &[('k', [0xff, 0xf1, 0xc4])]);
     commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: MUSIC_T, seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), note });

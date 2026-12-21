@@ -17,7 +17,7 @@ const HIT_DIST: f32 = 11.0;
 const PUSH_R: f32 = 15.0;
 const PUSH_CD: f32 = 0.4;
 /// Толкнутый на миг замирает.
-pub(super) const STUN: f32 = 0.1;
+pub(super) const STUN: f32 = 0.35;
 
 /// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
 #[derive(Default, Clone, Copy)]
@@ -198,6 +198,28 @@ pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)
     hits
 }
 
+/// Звёздочки над головой, пока чушпан оглушён толчком.
+#[derive(Component, Clone)]
+pub(super) struct StunStars;
+
+/// Повесить звёздочки на чушпана (скрыты, пока не оглушат). Вызывать в `setup` игр с `pushes`.
+pub(super) fn add_stun_stars(commands: &mut Commands, art: &crate::art::Art, critter: Entity) {
+    commands.entity(critter).with_child((StunStars, art.prop(crate::art::Sheet::Fx, 9, 14.0), Transform::from_xyz(0.0, 22.0, 0.5), Visibility::Hidden));
+}
+
+/// Звёздочки видны и кружатся, пока идёт стан.
+pub(super) fn stun_stars(time: Res<Time>, bodies: Query<(&Body, &Children)>, mut stars: Query<(&mut Transform, &mut Visibility), With<StunStars>>) {
+    for (b, kids) in &bodies {
+        for &k in kids {
+            if let Ok((mut tf, mut vis)) = stars.get_mut(k) {
+                let on = b.stun > 0.0 && !b.out;
+                *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
+                tf.rotation = Quat::from_rotation_z(time.elapsed_secs() * 8.0);
+            }
+        }
+    }
+}
+
 /// Места по «прожил до»: `out_at[i]` — когда выбыл, None — дожил до конца (делят первое место).
 pub(super) fn by_survival(out_at: &[Option<f32>], extra: impl Fn(usize) -> f32) -> RoundOver {
     let scores: Vec<f32> = out_at.iter().enumerate().map(|(i, t)| t.unwrap_or(1.0e6) + extra(i)).collect();
@@ -254,4 +276,5 @@ mod tests {
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Body>();
+    r.comp::<StunStars>();
 }

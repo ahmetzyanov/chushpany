@@ -80,7 +80,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, visuals.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 /// Точку снаружи двора — обратно на бордюр по лучу из центра.
@@ -113,6 +113,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
         let p = C + Vec2::new(a.cos() * 100.0, a.sin() * 40.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
+        add_stun_stars(&mut commands, &art, e);
     }
     let ring = |color: Color| Sprite { image: art.ring_hd.clone(), color, custom_size: Some(Vec2::new(20.0, 7.0)), ..default() };
     commands
