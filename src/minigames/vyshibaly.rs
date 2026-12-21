@@ -1,6 +1,6 @@
 //! «Вышибалы»: вышибалы командами (как доджбол). Каждая команда на своей половине двора,
-//! мяч подбирается сам, бросок — по направлению (с лёгким доводом на врага). Попал — враг выбыл,
-//! поймал летящий мяч — выбыл бросивший.
+//! мяч подбирается сам, бросок — по направлению (с лёгким доводом на врага). Попал — враг выбыл.
+//! Shift — рывок, Пробел без мяча — толчок.
 use bevy::prelude::*;
 
 use super::kit::*;
@@ -23,8 +23,6 @@ const THROW_V: f32 = 183.75;
 const AIM_CONE: f32 = 0.4;
 const HIT_R: f32 = 8.0;
 const PICK_R: f32 = 9.0;
-const CATCH_WINDOW: f32 = 0.3;
-const CATCH_CD: f32 = 0.9;
 const FLY_T: f32 = 1.3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -50,9 +48,6 @@ struct St {
     team: Vec<u8>,
     out_at: Vec<Option<f32>>,
     hits: Vec<u32>,
-    catches: Vec<u32>,
-    /// Окно ловли и перезарядка.
-    catch: Vec<(f32, f32)>,
     /// Сколько держит мяч.
     hold: Vec<f32>,
     winner: Option<u8>,
@@ -79,14 +74,14 @@ struct Brain {
     aim_t: f32,
     think: f32,
     mv: Vec2,
-    catch_try: bool,
+    dodge: bool,
 }
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, ball_look.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (ball_look, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
@@ -105,6 +100,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
         b.face = Vec2::X * -side(team[i]);
         let left = team[i] == 1;
         commands.entity(e).insert((b, scope.clone()));
+        add_stun_stars(&mut commands, &art, e);
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = left);
     }
     let balls: &[Vec2] = if n <= 3 { &[Vec2::new(-30.0, -52.0)] } else { &[Vec2::new(-30.0, -52.0), Vec2::new(30.0, -52.0)] };
@@ -116,7 +112,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
                 c.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(0.0, 3.0, 0.1)));
             });
     }
-    commands.insert_resource(St { team, out_at: vec![None; n], hits: vec![0; n], catches: vec![0; n], catch: vec![(0.0, 0.0); n], hold: vec![0.0; n], winner: None, end: End::default() });
+    commands.insert_resource(St { team, out_at: vec![None; n], hits: vec![0; n], hold: vec![0.0; n], winner: None, end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
 }
@@ -155,6 +151,20 @@ fn logic(
     bl.sort_by_key(|b| (b.1.translation.x.to_bits(), b.1.translation.y.to_bits()));
     let mut holding: Vec<bool> = (0..n).map(|i| bl.iter().any(|b| b.0.st == Ball::Held(i))).collect();
     let slow = holding.clone();
+    for (b, _, _) in list.iter_mut() {
+        if b.try_dash_alt(&intents) {
+            sfx.write(Sfx::Whoosh);
+        }
+    }
+    // Пробел с мячом — бросок, без мяча — толчок
+    let mut push_in = intents.clone();
+    for (i, it) in push_in.0.iter_mut().enumerate() {
+        it.action &= !holding.get(i).copied().unwrap_or(false);
+    }
+    for (_, v) in pushes(&mut list, &push_in) {
+        burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+        sfx.write(Sfx::Hit);
+    }
     walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if slow[i] { 0.85 } else { 1.0 });
     for (b, tf, _) in list.iter_mut() {
         if b.out {
@@ -162,12 +172,6 @@ fn logic(
         }
         let s = side(st.team[b.i]);
         tf.translation.x = if s < 0.0 { tf.translation.x.min(-LINE_GAP) } else { tf.translation.x.max(LINE_GAP) };
-        let (w, cd) = st.catch[b.i];
-        st.catch[b.i] = ((w - dt).max(0.0), (cd - dt).max(0.0));
-        let it = intents.get(b.i);
-        if it.alt && cd <= 0.0 && !holding[b.i] {
-            st.catch[b.i] = (CATCH_WINDOW, CATCH_CD);
-        }
         st.hold[b.i] = if holding[b.i] { st.hold[b.i] + dt } else { 0.0 };
     }
     let body_at = |list: &Bodies, i: usize| pos(&list[i].1) + Vec2::new(0.0, 6.0);
@@ -200,24 +204,12 @@ fn logic(
                 let bt = st.team[by];
                 let target = (0..n).filter(|&j| st.team[j] != bt && !list[j].0.out).map(|j| (j, body_at(&list, j).distance(p))).filter(|x| x.1 < HIT_R).min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((j, _)) = target {
-                    if st.catch[j].0 > 0.0 && !holding[j] {
-                        // поймал: выбыл бросивший
-                        st.catches[j] += 1;
-                        holding[j] = true;
-                        ball.st = Ball::Held(j);
-                        ball.vel = Vec2::ZERO;
-                        sfx.write(Sfx::Coin);
-                        if !list[by].0.out {
-                            knock_out(&mut st, &mut list, by, &clock);
-                        }
-                    } else {
-                        st.hits[by] += 1;
-                        knock_out(&mut st, &mut list, j, &clock);
-                        ball.st = Ball::Free;
-                        ball.vel = Vec2::new(-ball.vel.x * 0.2, rng.range(-40.0, 40.0));
-                        burst(&mut commands, &mut rng, p, palette::CREAM, 8, 50.0, 25.0);
-                        sfx.write(Sfx::Hit);
-                    }
+                    st.hits[by] += 1;
+                    knock_out(&mut st, &mut list, j, &clock);
+                    ball.st = Ball::Free;
+                    ball.vel = Vec2::new(-ball.vel.x * 0.2, rng.range(-40.0, 40.0));
+                    burst(&mut commands, &mut rng, p, palette::CREAM, 8, 50.0, 25.0);
+                    sfx.write(Sfx::Hit);
                 } else if t + dt > FLY_T || p.x < MIN.x || p.x > MAX.x || p.y < MIN.y || p.y > MAX.y {
                     ball.st = Ball::Free;
                     ball.vel *= 0.35;
@@ -297,7 +289,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
         .map(|i| {
             let win = if Some(st.team[i]) == st.winner { 1000.0 } else { 0.0 };
             let alive = st.out_at[i].unwrap_or(200.0);
-            win + alive + (st.hits[i] + st.catches[i]) as f32 * 30.0
+            win + alive + st.hits[i] as f32 * 30.0
         })
         .collect();
     let mut r = RoundOver::from_scores(&scores);
@@ -325,7 +317,7 @@ fn ball_look(balls: Query<(&BallC, &Children)>, mut q: Query<&mut Transform, Wit
 }
 
 /// Боты: с мячом подходят к линии и бросают в ближнего с ошибкой; без мяча — за свободным,
-/// от летящего уворачиваются вбок или ловят (умелые чаще).
+/// от летящего уворачиваются вбок, умелые — рывком.
 #[allow(clippy::too_many_arguments)]
 fn bots(
     time: Res<Time>,
@@ -397,15 +389,12 @@ fn bots(
         if let Some((dist, bv)) = threat {
             if b.think <= 0.0 {
                 b.think = 0.05 + (1.0 - sk) * 0.25;
-                b.catch_try = rng.chance(0.1 + 0.35 * sk);
+                b.dodge = rng.chance(0.1 + 0.35 * sk);
                 let perp = Vec2::new(-bv.y, bv.x).normalize_or_zero();
                 b.mv = if rng.chance(0.5) { perp } else { -perp };
             }
             it.mv = b.mv;
-            if b.catch_try && dist < 18.0 {
-                it.alt = true;
-                it.mv = Vec2::ZERO;
-            }
+            it.alt = b.dodge && dist < 30.0;
             intents.set(i, it);
             continue;
         }
