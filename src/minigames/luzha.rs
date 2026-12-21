@@ -2,6 +2,7 @@
 //! зверьки толкаются рывками. Кто ногами в воде — выбыл. Последний сухой — первый.
 use bevy::prelude::*;
 
+use super::kit::{add_stun_stars, StunStars, STUN};
 use super::{on_screen, playing, Game};
 use crate::art::{self, Art};
 use crate::audio::Sfx;
@@ -27,8 +28,9 @@ const SLIDE: f32 = 75.0;
 const FRICTION: f32 = 4.5;
 /// Радиус тела для толкотни.
 const BODY_R: f32 = 5.0;
-/// Расстояние, на котором рывок попадает.
-const HIT_DIST: f32 = 11.0;
+/// Толчок (Пробел): дотягивается до соседа перед мордой, откат.
+const PUSH_R: f32 = 15.0;
+const PUSH_CD: f32 = 0.4;
 /// Пауза после решающего события.
 const END_PAUSE: f32 = 1.3;
 
@@ -133,6 +135,9 @@ struct Pl {
     cd: f32,
     /// Потеря управления после удара/промаха.
     lock: f32,
+    /// Оглушён толчком: стоит, пока не пройдёт.
+    stun: f32,
+    push_cd: f32,
     face: Vec2,
     out: bool,
 }
@@ -171,7 +176,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (puddle_step, logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (render_water, floaters, wet_rings).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (render_water, floaters, wet_rings, stars).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -243,7 +248,8 @@ fn setup(
         let p = center + Vec2::new(a.cos() * START_R * 0.5 * ASPECT, a.sin() * START_R * 0.5);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         let face = (center - p).normalize_or(Vec2::X);
-        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, face, out: false }, scope.clone()));
+        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false }, scope.clone()));
+        add_stun_stars(&mut commands, &art, e);
     }
     commands.insert_resource(pud);
     commands.insert_resource(Brains(vec![Brain::default(); n]));
@@ -327,13 +333,16 @@ fn logic(
         if pl.out {
             continue;
         }
-        let it = intents.get(pl.i);
+        let it = if pl.stun > 0.0 { Intent::default() } else { intents.get(pl.i) };
+        pl.stun = (pl.stun - dt).max(0.0);
         pl.cd = (pl.cd - dt).max(0.0);
+        pl.push_cd = (pl.push_cd - dt).max(0.0);
         pl.lock = (pl.lock - dt).max(0.0);
         if it.mv.length() > 0.2 && pl.lock <= 0.0 {
             pl.face = it.mv.normalize();
         }
-        if it.action && pl.cd <= 0.0 && pl.dash <= 0.0 && pl.lock <= 0.0 {
+        // рывок — Shift: только перемещение, в конце проскальзывает
+        if it.alt && pl.cd <= 0.0 && pl.dash <= 0.0 && pl.lock <= 0.0 {
             let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
             pl.dash = DASH_T;
             pl.dash_dir = dir;
@@ -344,7 +353,7 @@ fn logic(
         let v = if pl.dash > 0.0 {
             pl.dash -= dt;
             if pl.dash <= 0.0 {
-                // промах: проскальзываем
+                // мокрый асфальт: после рывка проскальзываем
                 pl.vel = pl.dash_dir * SLIDE;
                 pl.lock = 0.3;
             }
@@ -364,44 +373,28 @@ fn logic(
             c.facing_left = v.x < 0.0;
         }
     }
-    // попадания рывком
+    // толчок — Пробел: ближайший перед мордой отлетает и замирает
     let n = list.len();
     for a in 0..n {
-        if list[a].1.out || list[a].1.dash <= 0.0 {
+        let pl = &list[a].1;
+        if pl.out || pl.stun > 0.0 || pl.push_cd > 0.0 || !intents.get(pl.i).action {
             continue;
         }
-        let pa = list[a].2.translation.truncate();
-        let dir = list[a].1.dash_dir;
-        let mut hit: Option<usize> = None;
-        let mut best = HIT_DIST;
-        for b in 0..n {
-            if b == a || list[b].1.out {
-                continue;
-            }
-            let d = list[b].2.translation.truncate().distance(pa);
-            if d < best {
-                best = d;
-                hit = Some(b);
-            }
-        }
-        if let Some(b) = hit {
-            let pb = list[b].2.translation.truncate();
-            let push = (dir * 0.75 + (pb - pa).normalize_or(dir) * 0.25).normalize_or(dir);
-            {
-                let tb = &mut list[b].1;
-                tb.vel = push * KNOCK;
-                tb.lock = 0.45;
-                tb.dash = 0.0;
-            }
-            {
-                let ta = &mut list[a].1;
-                ta.dash = 0.0;
-                ta.vel = -dir * 25.0;
-                ta.lock = 0.15;
-            }
+        let (pa, face) = (list[a].2.translation.truncate(), pl.face);
+        let hit = (0..n)
+            .filter(|&b| b != a && !list[b].1.out)
+            .map(|b| (b, list[b].2.translation.truncate() - pa))
+            .filter(|(_, d)| d.length() < PUSH_R && (d.length() < BODY_R * 2.0 || d.dot(face) > 0.0))
+            .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
+        list[a].1.push_cd = PUSH_CD;
+        list[a].3.shove(face);
+        if let Some((b, d)) = hit {
+            let tb = &mut list[b].1;
+            tb.vel = d.normalize_or(face) * KNOCK;
+            tb.stun = STUN;
+            tb.dash = 0.0;
             sfx.write(Sfx::Hit);
-            let mid = (pa + pb) * 0.5 + Vec2::new(0.0, 8.0);
-            burst(&mut commands, &mut rng, mid, palette::CREAM, 6, 50.0, 25.0);
+            burst(&mut commands, &mut rng, pa + d * 0.5 + Vec2::new(0.0, 8.0), palette::CREAM, 6, 50.0, 25.0);
         }
     }
     // толкотня и края экрана
@@ -465,7 +458,7 @@ fn logic(
     let me = human.and_then(|h| list.iter().find(|x| x.1.i == h));
     hud.0 = match me {
         Some(x) if x.1.out => format!("На суше {alive}/{total} · ты мокрый"),
-        Some(x) if x.1.cd > 0.0 => format!("На суше {alive}/{total} · толчок…"),
+        Some(x) if x.1.push_cd > 0.0 => format!("На суше {alive}/{total} · толчок…"),
         Some(_) => format!("На суше {alive}/{total} · толчок готов"),
         None => format!("На суше {alive}/{total}"),
     };
@@ -528,7 +521,7 @@ fn bots(
             continue;
         }
         let sk = skill.get(i);
-        let me_cd = q.iter().find(|(pl, _)| pl.i == i).map(|(pl, _)| (pl.cd, pl.dash, pl.lock)).unwrap_or((1.0, 0.0, 0.0));
+        let me_cd = q.iter().find(|(pl, _)| pl.i == i).map(|(pl, _)| (pl.cd, pl.dash, pl.lock, pl.push_cd)).unwrap_or((1.0, 0.0, 0.0, 1.0));
         let b = &mut brains.0[i];
         b.offset_t -= dt;
         if b.offset_t <= 0.0 {
@@ -597,11 +590,11 @@ fn bots(
             b.react = 0.0;
         }
         // атака: толкнуть соседа у края наружу
-        let mut action = false;
+        let (mut action, mut alt) = (false, false);
         b.think -= dt;
-        if me_cd.0 <= 0.0 && me_cd.1 <= 0.0 && me_cd.2 <= 0.0 && threat.is_none() && b.think <= 0.0 {
+        if me_cd.1 <= 0.0 && me_cd.2 <= 0.0 && threat.is_none() && b.think <= 0.0 {
             b.think = rng.range(0.08, 0.2);
-            let mut best: Option<(f32, Vec2)> = None;
+            let mut best: Option<(f32, Vec2, f32)> = None;
             for &(j, pj, oj, _, _, _) in &all {
                 if j == i || oj {
                     continue;
@@ -619,32 +612,39 @@ fn bots(
                 let rj = pud.safe_ratio(pj, now);
                 let score = dir.dot(outv) * (0.3 + rj);
                 if score > 0.3 && rj > 0.3 && best.map(|x| score > x.0).unwrap_or(true) {
-                    best = Some((score, dir));
+                    best = Some((score, dir, dist));
                 }
             }
-            if let Some((score, dir)) = best {
+            if let Some((score, dir, dist)) = best {
                 // чем злее, тем чаще и аккуратнее
                 let rate = (0.5 + 1.2 * sk) * score.min(1.2);
-                if rng.chance(rate * 0.15) {
-                    // проверка, не улечу ли сам при промахе
+                // неточность прицела
+                let err = (1.0 - sk) * 0.5;
+                let a = dir.y.atan2(dir.x) + rng.range(-err, err);
+                let aim = Vec2::new(a.cos(), a.sin());
+                if dist < PUSH_R - 2.0 {
+                    // рядом: развернуться и толкнуть
+                    if me_cd.3 <= 0.0 && rng.chance(rate * 0.25) {
+                        mv = aim;
+                        action = true;
+                    }
+                } else if me_cd.0 <= 0.0 && rng.chance(rate * 0.1) {
+                    // далеко: подскочить рывком, если сам не улечу в воду
                     let land = p + dir * (DASH_V * DASH_T + SLIDE / FRICTION);
                     let risky = pud.water(land) > -2.0;
                     if !risky || rng.chance((1.0 - sk) * 0.5) {
-                        // неточность прицела
-                        let err = (1.0 - sk) * 0.5;
-                        let a = dir.y.atan2(dir.x) + rng.range(-err, err);
-                        mv = Vec2::new(a.cos(), a.sin());
-                        action = true;
+                        mv = aim;
+                        alt = true;
                     }
                 }
             }
         }
         // сглаживание
-        if !action {
+        if !action && !alt {
             mv = b.last_mv.lerp(mv, (dt * 10.0).min(1.0));
         }
         b.last_mv = mv;
-        intents.set(i, Intent { mv, action, action_held: action, ..default() });
+        intents.set(i, Intent { mv, action, action_held: action, alt, alt_held: alt });
     }
 }
 
@@ -797,6 +797,18 @@ fn wet_rings(time: Res<Time>, art: Res<Art>, mut q: Query<(&mut WetRing, &mut Sp
 }
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
+/// Звёздочки над оглушённым толчком.
+fn stars(time: Res<Time>, q: Query<(&Pl, &Children)>, mut stars: Query<(&mut Transform, &mut Visibility), With<StunStars>>) {
+    for (pl, kids) in &q {
+        for &k in kids {
+            if let Ok((mut tf, mut vis)) = stars.get_mut(k) {
+                *vis = if pl.stun > 0.0 && !pl.out { Visibility::Inherited } else { Visibility::Hidden };
+                tf.rotation = Quat::from_rotation_z(time.elapsed_secs() * 8.0);
+            }
+        }
+    }
+}
+
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<PuddleView>();
     r.comp::<Pl>();

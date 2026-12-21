@@ -187,7 +187,7 @@ impl Game {
                 title: "Лужа",
                 mode: Mode::Ffa,
                 rules: "Толкай соседей в воду. Последний сухой побеждает",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "толкнуть")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
                 fail: "ходит мокрым и грязным до конца матча",
                 limit: 35.0,
             },
