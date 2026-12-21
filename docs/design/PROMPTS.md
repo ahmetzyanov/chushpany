@@ -230,3 +230,33 @@ ROW TWO: brass pocket-watch hypnotist pendant with bold black and cream spiral f
 ROW THREE: curled brown leather dad belt with big brass buckle; torn yellow lottery ticket with one red star; battered gold trophy cup with handles; red and cream handheld megaphone.
 ROW FOUR: Soviet red police beacon with steel blue base and short signal rays; red horseshoe magnet with silver tips tied to a tan rope; tilted ivory die with black pips and motion lines; crooked gold crown with red gems.
 Exactly these 16 standalone drawings, one per cell, all in matching print texture and perspective, no duplicates, no missing cells. Transparent background.
+
+## «Двойники»
+
+Codex, встроенный ImageGen. Вырезы предметов — функция `pic` в `src/minigames/dvoyniki.rs`.
+
+### [props](../../assets/art/dvoyniki-props.webp)
+
+Create a TRANSPARENT sprite sheet for a 2D overhead game, landscape 1536x1024. EXACT uniform grid of 4 columns by 4 rows, 16 ISOLATED objects, one per cell, each centered with a clear transparent margin all around, nothing crossing cell borders. NO grid lines, NO text, NO people, NO animals, NO ground, NO cast shadows. Same camera as reference 1: very high three-quarter top-down, orthographic, front facade visible at the bottom, top surface visible, horizontal axis aligned, no isometric rotation. Style: hand-inked dark graphic novel, thick dark outlines, screenprint halftone grain, petrol teal, cream, rust orange and warm amber accents, Soviet apartment courtyard at night, readable at tiny size.
+Row 1 (playground): metal children's slide seen from the front-side; two-seat swing set with A-frame; square wooden sandbox with sand and a striped mushroom canopy; small round metal merry-go-round.
+Row 2 (yard life): WIDE clothesline between two posts with white sheets, striped shirt and red underwear hanging; wooden domino table with two benches and dominoes on it; round stone flower bed with orange flowers; tall wooden dovecote painted teal.
+Row 3 (market): bread kiosk with orange-white awning and lit amber window; WIDE market stall counter with crates of vegetables under a striped cloth roof; newspaper kiosk with amber light; yellow kvass barrel tank on wheels with a tap.
+Row 4 (garden): WIDE garden bed with rows of cabbages; small glass greenhouse glowing softly; metal carpet-beating frame with a red patterned rug hung on it; full round leafy autumn tree with trunk.
+
+### [street](../../assets/art/dvoyniki-street.webp)
+
+Create a TRANSPARENT sprite sheet for a 2D overhead game, landscape 1536x1024, with a strict layout. NO text, NO letters, NO people, NO ground, NO cast shadows, NO grid lines. Style as in the references: hand-inked dark graphic novel, thick dark outlines, screenprint grain, petrol teal, cream, rust orange, warm amber lit windows, Soviet apartment courtyard at night.
+TOP HALF (y from 0 to 512): ONE single very wide low section of a grey-teal concrete panel apartment block, seen straight from the front with a thin strip of flat roof on top, spanning the full width edge to edge so it can be tiled horizontally side by side (left and right edges are plain vertical panel seams and match). Two storeys of windows, some lit amber, small balconies, and exactly THREE identical entrances with open warmly lit doorways and small concrete canopies at 1/6, 3/6 and 5/6 of the width, door bottoms exactly at the bottom edge of the building.
+BOTTOM HALF (y from 512 to 1024): a uniform grid of 4 columns x 2 rows, 8 isolated objects, each centered in its own cell with clear transparent margins, same very high three-quarter top-down camera as reference 1, horizontally aligned: row A: street lamp post with a glowing amber lantern (tall thin); green park bench from the front; round concrete litter bin; WIDE straight segment of low trimmed hedge. row B: WIDE straight segment of low rusty teal iron yard fence; stack of three car tyres painted white-orange as a flower pot; basketball hoop on a pole with a backboard; transformer box with a yellow lightning sign.
+
+### [ground](../../assets/art/dvoyniki-ground.webp)
+
+Create an OPAQUE texture sheet, landscape 1536x1024, split into EXACTLY four equal quadrants (2x2), each quadrant 768x512, meeting at hard straight edges with no borders, gaps or lines between them. Each quadrant is a flat uniform ground material seen straight from above, evenly lit, calm, low contrast, no focal objects, no text, no shadows, no perspective, at the same small scale and same night mood as the reference asphalt (dark, muted). Hand-painted graphic novel gouache with dry brush and fine grain.
+Top-left: packed sandy playground earth, dark muted ochre brown, a few pebbles.
+Top-right: short mown courtyard grass, dark muted olive green with a few fallen orange leaves.
+Bottom-left: old square concrete paving slabs, dark bluish grey, straight regular grid of small slabs, moss in seams.
+Bottom-right: dark garden soil, deep brown with faint tiny weeds.
+
+### [poster](../../assets/art/posters/dvoyniki.webp)
+
+Original vertical 2:3 poster illustration (1024x1536) for a cartoon party game mini-game about hiding in a crowd of identical doubles. A dense crowd of IDENTICAL grey raccoons in identical navy tracksuits with white stripes and identical ochre flat caps, all calmly walking the same way with the same blank sleepy half-closed eyes and flat mouths. In the centre exactly ONE of them is the real one: same clothes, but wide nervous eyes looking sideways, a sweat drop and a guilty clenched grin, rim-lit by a warm amber street lamp. Another identical one just behind narrows his eyes suspiciously at him and raises a paw to tap his shoulder. Faces of these two clearly inside the middle square crop. Background: tall panel apartment blocks with amber windows, rusty garages, dark petrol teal night. Bold screen printed graphic novel exactly like the references: thick very dark ink outlines, dry brush, worn ink, halftone grain, limited palette of petrol teal, navy, ochre, cream, rust, big graphic shapes, warm golden rim light. Funny, tense. Full bleed, image ONLY, NO TEXT, no typography, no border, no letters.

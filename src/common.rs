@@ -353,6 +353,10 @@ impl Critter {
 #[derive(Component, Clone)]
 pub(crate) struct ShoveArc;
 
+/// Чушпан в маске («Двойники»): значки подлянок над ним не вешаем, иначе видно, кто настоящий.
+#[derive(Component, Clone)]
+pub struct Disguised;
+
 /// Повесьте на сущность, чтобы z считался из y (вид сверху). spawn_critter вешает сам.
 #[derive(Component, Clone)]
 pub struct YSort {
@@ -490,7 +494,7 @@ fn animate_critters(
         }
         let bucket_on = c.player != usize::MAX && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
         // дышат и моргают вразнобой
-        let phase = (c.player.min(16) as f32 * 1.7 + c.character as f32 * 0.9) % TAU;
+        let phase = ((c.player % 17) as f32 * 1.7 + c.character as f32 * 0.9) % TAU;
         let fr = match c.anim {
             _ if reach.length_squared() > 0.1 => frame::RUN + 2,
             Anim::Idle | Anim::Hidden => frame::IDLE,
@@ -968,6 +972,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<YSort>();
     r.comp::<CritterBody>();
     r.comp::<ShoveArc>();
+    r.comp::<Disguised>();
     r.comp::<CritterHat>();
     r.comp::<CritterProp>();
     r.comp::<CritterShadow>();

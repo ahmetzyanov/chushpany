@@ -488,7 +488,7 @@ fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" => "roof",
-        "paintball" => "zelenka",
+        "paintball" | "dvoyniki" => "zelenka",
         k => k,
     }
 }
@@ -1806,7 +1806,7 @@ fn prank_icons(
     pending: Res<PendingPranks>,
     vote: Res<VoteUi>,
     mstate: Res<MatchState>,
-    critters: Query<(Entity, &Critter, Has<PrankDone>)>,
+    critters: Query<(Entity, &Critter, Has<PrankDone>), Without<Disguised>>,
     icons: Query<Entity, With<PrankIcon>>,
     mut last: Local<Vec<(usize, ShopItem, usize)>>,
 ) {
@@ -1977,7 +1977,7 @@ fn effect_badges(
     clock: Res<RoundClock>,
     mstate: Res<MatchState>,
     effects: Res<Effects>,
-    critters: Query<(Entity, &Critter)>,
+    critters: Query<(Entity, &Critter), Without<Disguised>>,
     mut badges: Query<(Entity, &FxBadge, &mut Transform, &mut Sprite, &Children)>,
     mut dots: Query<(&FxDot, &mut Visibility, &mut Sprite), Without<FxBadge>>,
     mut memo: Local<(f32, Vec<(usize, ShopItem, f32)>, Vec<(usize, ShopItem)>)>,
