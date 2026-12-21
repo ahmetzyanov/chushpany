@@ -277,7 +277,7 @@ impl LobbySim {
                     if d.length() < 18.0 {
                         dir = d.try_normalize().unwrap_or(Vec2::X);
                         o.vel += dir * 150.0;
-                        o.stun = o.stun.max(0.8);
+                        o.stun = o.stun.max(1.0);
                         hit = true;
                     }
                 }

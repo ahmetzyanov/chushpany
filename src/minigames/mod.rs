@@ -15,6 +15,7 @@ pub mod domofon;
 pub mod duel;
 pub mod dvoyniki;
 pub mod fortochka;
+pub mod futbol;
 pub mod kanat;
 mod kit;
 pub mod kroty;
@@ -67,6 +68,7 @@ pub enum Game {
     Duel,
     Zelenka,
     Dvoyniki,
+    Futbol,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +108,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 25] = [
+    pub const ALL: [Game; 26] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -132,12 +134,13 @@ impl Game {
         Game::Duel,
         Game::Zelenka,
         Game::Dvoyniki,
+        Game::Futbol,
     ];
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
     fn team_counts(self) -> &'static [usize] {
         match self {
-            Game::Kanat | Game::Vyshibaly => &[2],
+            Game::Kanat | Game::Vyshibaly | Game::Futbol => &[2],
             Game::Paintball => &[4, 3, 2],
             Game::Shashlyk => &[3, 2],
             _ => &[],
@@ -378,6 +381,15 @@ impl Game {
                 fail: "отмывает зелёнку до утра",
                 limit: 45.0,
             },
+            Game::Futbol => GameInfo {
+                key: "futbol",
+                title: "Футбол",
+                mode: Mode::Teams,
+                rules: "Забей больше голов, чем соперники",
+                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Alt, "рывок"), (Ctl::Action, "пнуть, толкнуть")],
+                fail: "лезет за мячом на крышу гаража",
+                limit: 35.0,
+            },
             Game::Duel => GameInfo {
                 key: "duel",
                 title: "Дуэль",
@@ -431,6 +443,7 @@ impl Plugin for MiniGamesPlugin {
         duel::plugin(app);
         zelenka::plugin(app);
         dvoyniki::plugin(app);
+        futbol::plugin(app);
     }
 }
 
@@ -447,6 +460,7 @@ fn teams_split_evenly() {
     }
     let ok = |g: Game| (2..=10).filter(|&n| g.team_count(n).is_some()).collect::<Vec<_>>();
     assert_eq!(ok(Game::Kanat), [2, 4, 6, 8, 10]);
+    assert_eq!(ok(Game::Futbol), [2, 4, 6, 8, 10]);
     assert_eq!(ok(Game::Paintball), [2, 3, 4, 6, 8, 9, 10]);
     assert_eq!(ok(Game::Shashlyk), [2, 3, 4, 6, 8, 9, 10]);
     assert_eq!((Game::Paintball.team_count(8), Game::Shashlyk.team_count(6)), (Some(4), Some(3)));
@@ -490,4 +504,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     duel::sim_types(r);
     zelenka::sim_types(r);
     dvoyniki::sim_types(r);
+    futbol::sim_types(r);
 }

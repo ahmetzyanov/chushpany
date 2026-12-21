@@ -17,7 +17,7 @@ const HIT_DIST: f32 = 11.0;
 const PUSH_R: f32 = 15.0;
 const PUSH_CD: f32 = 0.4;
 /// Толкнутый на миг замирает.
-pub(super) const STUN: f32 = 0.5;
+pub(super) const STUN: f32 = 1.0;
 
 /// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
 #[derive(Default, Clone, Copy)]
@@ -196,6 +196,15 @@ pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)
         }
     }
     hits
+}
+
+/// Командные игры, сразу после `pushes`: свой от толчка своего замирает вдвое короче.
+pub(super) fn spare_mates(list: &mut Bodies, hits: &[(usize, usize)], team: &[u8]) {
+    for &(a, v) in hits {
+        if team[a] == team[v] {
+            list[v].0.stun = STUN * 0.5;
+        }
+    }
 }
 
 /// Звёздочки над головой, пока чушпан оглушён толчком.

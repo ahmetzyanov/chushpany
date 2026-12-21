@@ -118,7 +118,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
 }
 
 /// Бросок: по направлению, но если враг рядом с ним по углу — прямо в врага.
-fn aim(dir: Vec2, from: Vec2, enemies: &[Vec2]) -> Vec2 {
+pub(super) fn aim(dir: Vec2, from: Vec2, enemies: &[Vec2]) -> Vec2 {
     enemies
         .iter()
         .map(|&e| (e - from).normalize_or(dir))
@@ -161,7 +161,9 @@ fn logic(
     for (i, it) in push_in.0.iter_mut().enumerate() {
         it.action &= !holding.get(i).copied().unwrap_or(false);
     }
-    for (_, v) in pushes(&mut list, &push_in) {
+    let pushed = pushes(&mut list, &push_in);
+    spare_mates(&mut list, &pushed, &st.team);
+    for (_, v) in pushed {
         burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
         sfx.write(Sfx::Hit);
     }
