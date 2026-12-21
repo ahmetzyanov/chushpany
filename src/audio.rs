@@ -337,6 +337,10 @@ pub enum Track {
     Rush,
 }
 
+/// Музыка смолкла по сюжету мини-игры (табуретки: магнитола замолчала). Сбрасывает сама игра.
+#[derive(Resource, Default)]
+pub struct Hush(pub bool);
+
 #[derive(Component)]
 struct Music {
     track: Track,
@@ -366,6 +370,8 @@ fn music(
     mut bank: ResMut<MusicBank>,
     mut sources: ResMut<Assets<Pcm>>,
     mut q: Query<(Entity, &mut Music, Option<&mut AudioSink>)>,
+    hush: Res<Hush>,
+    mut duck: Local<f32>,
 ) {
     let want = settings.enabled.then(|| track_for(*state.get()));
     if let Some(w) = want
@@ -385,7 +391,9 @@ fn music(
     }
     let dt = time.delta_secs().min(0.1);
     // в паузе музыка тише, но не замолкает
-    let gain = settings.gain(settings.music) * if paused.0 { 0.35 } else { 1.0 };
+    // тишина наступает за 0.1 с — обрыв слышно, но без щелчка
+    *duck = if hush.0 { (*duck - dt / 0.1).max(0.0) } else { (*duck + dt / 0.3).min(1.0) };
+    let gain = settings.gain(settings.music) * if paused.0 { 0.35 } else { 1.0 } * *duck;
     for (e, mut m, sink) in &mut q {
         if Some(m.track) == want {
             m.level = (m.level + dt / 1.5).min(1.0);
@@ -412,6 +420,7 @@ impl Plugin for SfxPlugin {
             .add_message::<Sfx>()
             .insert_resource(AudioSettings { enabled: self.enabled, master: 0.8, music: 0.6, sfx: 0.8 })
             .init_resource::<MusicBank>()
+            .init_resource::<Hush>()
             .add_systems(Startup, setup)
             .add_systems(PostUpdate, (play, music));
     }

@@ -1,6 +1,7 @@
 //! «Петарда»: горячая картошка. У одного в лапах горит петарда, касанием она переходит к соседу.
-//! Фитиль скрытый; шарахнуло — держащий выбыл, новая петарда достаётся случайному.
+//! Фитиль виден и тикает; шарахнуло — держащий выбыл, новая прилетает тому, над кем прицел.
 use bevy::prelude::*;
+use bevy::sprite::Anchor;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
@@ -12,25 +13,39 @@ use crate::palette;
 use crate::scenery;
 
 const G: Game = Game::Petarda;
-const SPEED: f32 = 60.0;
+const SPEED: f32 = 75.0;
 /// Держащий чуть быстрее, иначе не догнать.
 const HOLDER_BOOST: f32 = 1.15;
-const MIN: Vec2 = Vec2::new(-150.0, -84.0);
-const MAX: Vec2 = Vec2::new(150.0, -18.0);
+/// Двор — овал по бордюру (суперэллипс), а не полоса, как у карт «сбоку».
+const C: Vec2 = Vec2::new(0.0, -12.0);
+const R: Vec2 = Vec2::new(150.0, 72.0);
+const MIN: Vec2 = Vec2::new(C.x - R.x, C.y - R.y);
+const MAX: Vec2 = Vec2::new(C.x + R.x, C.y + R.y);
 const TAG_R: f32 = 10.0;
 /// Сразу вернуть тому, кто передал, нельзя.
 const NO_TAGBACK: f32 = 0.9;
-const BETWEEN: f32 = 0.6;
+/// Фитиль одинаковый, чтобы ритм читался; в дуэли подольше.
+const FUSE: f32 = 7.0;
+const FUSE_DUEL: f32 = 9.0;
+/// После взрыва: сначала прицел над следующим, потом петарда летит к нему.
+const BETWEEN: f32 = 1.5;
+const FLY_T: f32 = 0.5;
+const WICK: f32 = 8.0;
 
 #[derive(Resource, Clone)]
 struct St {
     holder: Option<usize>,
-    /// Сколько ещё гореть фитилю.
+    /// Сколько ещё гореть фитилю и сколько было всего.
     fuse: f32,
+    fuse_len: f32,
+    /// До следующего тика.
+    tick: f32,
     /// Кто передал и сколько ему ещё нельзя вернуть.
     giver: Option<(usize, f32)>,
-    /// Пауза до новой петарды.
+    /// Пауза до новой петарды, кому она и откуда летит.
     next: f32,
+    next_holder: Option<usize>,
+    from: Vec2,
     out_at: Vec<Option<f32>>,
     end: End,
 }
@@ -41,8 +56,16 @@ impl St {
     }
 }
 
-#[derive(Component, Clone)]
-struct Cracker;
+/// Всё нарисованное поверх: петарда, фитиль, кольца, прицел.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Fx {
+    Cracker,
+    Wick,
+    Holder,
+    Giver,
+    Aim,
+    Arrow,
+}
 
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
@@ -57,7 +80,28 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, cracker.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, visuals.in_set(GameSet::Visual).run_if(on_screen(G)));
+}
+
+/// Точку снаружи двора — обратно на бордюр по лучу из центра.
+fn inside(p: Vec2) -> Vec2 {
+    let k = edge(p);
+    if k <= 1.0 { p } else { C + (p - C) / k }
+}
+
+/// 0 в центре двора, 1 на бордюре.
+fn edge(p: Vec2) -> f32 {
+    let d = (p - C) / R;
+    (d.x.abs().powi(3) + d.y.abs().powi(3)).cbrt()
+}
+
+fn fuse_for(alive: usize) -> f32 {
+    if alive <= 2 { FUSE_DUEL } else { FUSE }
+}
+
+/// Тиканье: раз в секунду в начале, к концу до 0.15 с.
+fn tick_gap(left: f32, len: f32) -> f32 {
+    0.15 + 0.85 * (left / len).clamp(0.0, 1.0)
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
@@ -66,21 +110,23 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     scenery::backdrop(&mut commands, G.info().key, scope.clone());
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        let p = Vec2::new(0.0, -50.0) + Vec2::new(a.cos() * 80.0, a.sin() * 24.0);
+        let p = C + Vec2::new(a.cos() * 100.0, a.sin() * 40.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
     }
-    commands.spawn((Cracker, art.prop(Sheet::Field, 2, 13.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope));
+    let ring = |color: Color| Sprite { image: art.ring_hd.clone(), color, custom_size: Some(Vec2::new(20.0, 7.0)), ..default() };
+    commands
+        .spawn((Fx::Cracker, art.prop(Sheet::Field, 2, 13.0), Transform::from_xyz(0.0, 0.0, 40.0), Visibility::Hidden, scope.clone()))
+        .with_child((Fx::Wick, Sprite::from_color(palette::CREAM, Vec2::new(1.0, WICK)), Anchor(Vec2::new(0.0, -0.5)), Transform::from_xyz(2.5, 4.0, -0.1).with_rotation(Quat::from_rotation_z(-0.6))));
+    commands.spawn((Fx::Holder, ring(palette::RED), YSort { base: 9.85 }, Transform::default(), Visibility::Hidden, scope.clone()));
+    commands.spawn((Fx::Giver, ring(palette::CREAM), YSort { base: 9.85 }, Transform::default(), Visibility::Hidden, scope.clone()));
+    commands.spawn((Fx::Aim, Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.0, 0.0, 0.0, 0.55), custom_size: Some(Vec2::new(22.0, 7.0)), ..default() }, YSort { base: 9.8 }, Transform::default(), Visibility::Hidden, scope.clone()));
+    commands.spawn((Fx::Arrow, art.prop(Sheet::Signals, 8, 13.0), Transform::from_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)), Visibility::Hidden, scope));
     let holder = rng.int(0, n as i32) as usize;
-    let fuse = fuse_for(n, &mut rng);
-    commands.insert_resource(St { holder: Some(holder), fuse, giver: None, next: 0.0, out_at: vec![None; n], end: End::default() });
+    let fuse = fuse_for(n);
+    commands.insert_resource(St { holder: Some(holder), fuse, fuse_len: fuse, tick: 1.0, giver: None, next: 0.0, next_holder: None, from: C, out_at: vec![None; n], end: End::default() });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
     hud.0 = String::new();
-}
-
-/// В финале больше места для погони. Даже девять взрывов с паузами укладываются в лимит.
-fn fuse_for(alive: usize, rng: &mut GameRng) -> f32 {
-    rng.range(6.0, 8.0) + 0.2 * (10 - alive.min(10)) as f32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,11 +135,9 @@ fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
-    roster: Res<Roster>,
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
-    mut hud: ResMut<HudLine>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -102,14 +146,22 @@ fn logic(
         return;
     }
     for (b, _, _) in list.iter_mut() {
-        if b.try_dash(&intents) {
+        if b.try_dash_alt(&intents) {
             sfx.write(Sfx::Whoosh);
         }
     }
+    for (_, v) in pushes(&mut list, &intents) {
+        burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+        sfx.write(Sfx::Hit);
+    }
     let holder = st.holder;
     walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if Some(i) == holder { HOLDER_BOOST } else { 1.0 });
-    for _ in shoves(&mut list) {
-        sfx.write(Sfx::Hit);
+    for (b, tf, _) in list.iter_mut() {
+        if !b.out {
+            let p = inside(pos(tf));
+            tf.translation.x = p.x;
+            tf.translation.y = p.y;
+        }
     }
     if let Some((g, t)) = st.giver {
         st.giver = if t - dt > 0.0 { Some((g, t - dt)) } else { None };
@@ -130,17 +182,25 @@ fn logic(
             sfx.write(Sfx::Cap);
         }
         st.fuse -= dt;
+        st.tick -= dt;
+        if st.tick <= 0.0 && st.fuse > 0.0 {
+            st.tick = tick_gap(st.fuse, st.fuse_len);
+            sfx.write(Sfx::Click);
+        }
         if st.fuse <= 0.0 {
             let h = st.holder.unwrap_or(h);
             st.out_at[h] = Some(clock.elapsed);
             st.holder = None;
             st.giver = None;
             st.next = BETWEEN;
+            let alive = st.alive();
+            st.next_holder = rng.pick(&alive);
             let (b, tf, c) = &mut list[h];
             b.out = true;
             b.dash = 0.0;
             c.anim = Anim::Fail;
             let p = pos(tf) + Vec2::new(0.0, 10.0);
+            st.from = p;
             burst(&mut commands, &mut rng, p, palette::LAMP, 14, 90.0, 30.0);
             burst(&mut commands, &mut rng, p, palette::INK, 10, 60.0, 30.0);
             sfx.write(Sfx::Thud);
@@ -152,8 +212,10 @@ fn logic(
         if alive.len() <= 1 {
             st.end.mark(&clock);
         } else if st.next <= 0.0 {
-            st.holder = rng.pick(&alive);
-            st.fuse = fuse_for(alive.len(), &mut rng);
+            st.holder = st.next_holder.take().or_else(|| rng.pick(&alive));
+            st.fuse = fuse_for(alive.len());
+            st.fuse_len = st.fuse;
+            st.tick = 1.0;
             sfx.write(Sfx::Beep);
         }
     }
@@ -162,6 +224,7 @@ fn logic(
     }
     if st.end.over() {
         st.holder = None;
+        st.next_holder = None;
         for (b, _, c) in list.iter_mut() {
             if !b.out {
                 c.anim = Anim::Win;
@@ -169,13 +232,6 @@ fn logic(
         }
         sfx.write(Sfx::Win);
     }
-    let me = roster.me();
-    hud.0 = match (me, st.holder) {
-        (Some(m), _) if st.out_at[m].is_some() => "Ты подорвался".into(),
-        (Some(m), Some(h)) if m == h => "Петарда у тебя! Передай!".into(),
-        (_, Some(h)) => format!("Петарда у: {}", roster.players[h].name),
-        _ => format!("В игре: {}", st.alive().len()),
-    };
 }
 
 fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut out: MessageWriter<RoundOver>) {
@@ -187,33 +243,81 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
     out.write(r);
 }
 
-/// Петарда над головой держащего; ближе к взрыву искрит чаще.
-fn cracker(
+/// Петарда с горящим фитилём над держащим, кольца под ногами, прицел и полёт новой петарды.
+fn visuals(
     mut commands: Commands,
     time: Res<Time>,
     st: Option<Res<St>>,
     mut fx: ResMut<FxRng>,
-    critters: Query<(&Body, &Transform), Without<Cracker>>,
-    mut q: Query<(&mut Transform, &mut Visibility), With<Cracker>>,
+    critters: Query<(&Body, &Transform), Without<Fx>>,
+    mut q: Query<(&Fx, &mut Transform, &mut Visibility, &mut Sprite), Without<Body>>,
 ) {
     let Some(st) = st else { return };
-    let Ok((mut tf, mut vis)) = q.single_mut() else { return };
-    let Some((_, htf)) = st.holder.and_then(|h| critters.iter().find(|(b, _)| b.i == h)) else {
-        *vis = Visibility::Hidden;
-        return;
-    };
-    *vis = Visibility::Inherited;
-    let shake = if st.fuse < 1.5 { (time.elapsed_secs() * 40.0).sin().signum() } else { 0.0 };
-    tf.translation = (pos(htf) + Vec2::new(shake, 26.0)).extend(40.0);
-    let rate = if st.fuse < 1.5 { 0.9 } else { 0.35 };
-    if fx.0.chance(rate) {
-        let v = Vec2::new(fx.0.range(-25.0, 25.0), fx.0.range(10.0, 40.0));
-        spawn_particle(&mut commands, tf.translation.truncate() + Vec2::new(0.0, 4.0), v, palette::LAMP, 0.3, 60.0, 41.0, 1.0);
+    let at = |i: Option<usize>| i.and_then(|i| critters.iter().find(|(b, _)| b.i == i)).map(|(_, tf)| pos(tf));
+    let t = time.elapsed_secs();
+    let holder = at(st.holder);
+    let aim = at(st.next_holder).filter(|_| st.holder.is_none());
+    let flying = aim.filter(|_| st.next < FLY_T);
+    let left = st.fuse / st.fuse_len;
+    let last = holder.is_some() && st.fuse < 1.0;
+    // петарда над держащим или в полёте к следующему
+    let cracker = holder.map(|h| h + Vec2::new(0.0, 26.0)).or_else(|| {
+        flying.map(|to| {
+            let k = 1.0 - st.next / FLY_T;
+            st.from.lerp(to + Vec2::new(0.0, 26.0), k) + Vec2::Y * 30.0 * (k * std::f32::consts::PI).sin()
+        })
+    });
+    let scale = if last { 1.0 + 0.3 * (1.0 - st.fuse) } else { 1.0 };
+    let mut tip = None;
+    for (kind, mut tf, mut vis, mut sprite) in &mut q {
+        let shown = match kind {
+            Fx::Cracker => cracker.inspect(|&p| {
+                tf.translation = p.extend(40.0);
+                tf.scale = Vec3::splat(scale);
+                let blink = last && (t * 10.0) as i32 % 2 == 0;
+                sprite.color = if blink { Color::srgb(1.0, 0.45, 0.4) } else { Color::WHITE };
+                // фитиль — дочерний спрайт, повёрнут на 0.6 рад вправо от вертикали
+                let dir = Vec2::new(0.6f32.sin(), 0.6f32.cos());
+                if holder.is_some() {
+                    tip = Some(p + (Vec2::new(2.5, 4.0) + dir * WICK * left) * scale);
+                }
+            }),
+            Fx::Wick => {
+                sprite.custom_size = Some(Vec2::new(1.0, WICK * if holder.is_some() { left } else { 1.0 }));
+                cracker
+            }
+            Fx::Holder => holder.inspect(|&p| {
+                tf.translation.x = p.x;
+                tf.translation.y = p.y;
+                sprite.color = palette::RED.with_alpha(0.55 + 0.45 * (t * 8.0).sin().abs());
+            }),
+            Fx::Giver => at(st.giver.map(|g| g.0)).filter(|_| (t * 12.0) as i32 % 2 == 0).inspect(|&p| {
+                tf.translation.x = p.x;
+                tf.translation.y = p.y;
+            }),
+            Fx::Aim => aim.inspect(|&p| {
+                tf.translation.x = p.x;
+                tf.translation.y = p.y;
+                let k = (1.0 - (st.next - FLY_T) / (BETWEEN - FLY_T)).clamp(0.3, 1.0);
+                tf.scale = Vec3::splat(k);
+            }),
+            Fx::Arrow => aim.filter(|_| flying.is_none()).inspect(|&p| {
+                tf.translation = (p + Vec2::new(0.0, 34.0 + 3.0 * (t * 8.0).sin())).extend(40.0);
+            }),
+        };
+        *vis = if shown.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    if let Some(tip) = tip {
+        let rate = if last { 0.9 } else { 0.35 };
+        if fx.0.chance(rate) {
+            let v = Vec2::new(fx.0.range(-25.0, 25.0), fx.0.range(10.0, 40.0));
+            spawn_particle(&mut commands, tip, v, palette::LAMP, 0.3, 60.0, 41.0, 1.0);
+        }
     }
 }
 
 /// Боты: держащий гонится за ближним (кроме того, кто передал) и делает рывок вблизи;
-/// остальные убегают от петарды к свободному месту.
+/// остальные убегают от петарды к свободному месту и отталкивают держащего, если он вплотную.
 #[allow(clippy::too_many_arguments)]
 fn bots(
     time: Res<Time>,
@@ -226,10 +330,10 @@ fn bots(
     q: Query<(&Body, &Transform)>,
 ) {
     let dt = time.delta_secs();
-    let mut all: Vec<(usize, Vec2, bool, f32)> = q.iter().map(|(b, tf)| (b.i, pos(tf), b.out, b.cd)).collect();
+    let mut all: Vec<(usize, Vec2, bool, f32, f32)> = q.iter().map(|(b, tf)| (b.i, pos(tf), b.out, b.cd, b.push_cd)).collect();
     all.sort_by_key(|x| x.0);
     let hp = st.holder.and_then(|h| all.iter().find(|x| x.0 == h)).map(|x| x.1);
-    for &(i, p, out, cd) in &all {
+    for &(i, p, out, cd, pcd) in &all {
         if !roster.players[i].is_bot {
             continue;
         }
@@ -242,23 +346,22 @@ fn bots(
         b.home_t -= dt;
         if b.home_t <= 0.0 {
             b.home_t = rng.range(1.0, 2.0);
-            b.home = Vec2::new(rng.range(MIN.x + 10.0, MAX.x - 10.0), rng.range(MIN.y + 6.0, MAX.y - 6.0));
+            b.home = inside(C + Vec2::new(rng.range(-R.x, R.x), rng.range(-R.y, R.y)) * 0.85);
         }
         let mut it = Intent::default();
         if st.holder == Some(i) {
             let blocked = st.giver.map(|g| g.0);
             let prey = all.iter().filter(|x| x.0 != i && !x.2 && Some(x.0) != blocked).min_by(|a, c| a.1.distance(p).total_cmp(&c.1.distance(p)));
-            if let Some(&(_, tp, _, _)) = prey {
+            if let Some(&(_, tp, _, _, _)) = prey {
                 it.mv = bot_steer(&mut rng, p, tp, sk);
-                it.action = cd <= 0.0 && tp.distance(p) < 28.0 && rng.chance(0.05 + 0.15 * sk);
+                it.alt = cd <= 0.0 && tp.distance(p) < 28.0 && rng.chance(0.05 + 0.15 * sk);
             }
         } else if let Some(h) = hp {
             let d = p - h;
             let dist = d.length().max(1.0);
-            // от петарды, от стен, немного к своей точке
+            // от петарды, от бордюра, немного к своей точке
             let mut v = d / dist * (60.0 / dist).min(2.0);
-            v.x += ((MIN.x + 20.0 - p.x).max(0.0) - (p.x - (MAX.x - 20.0)).max(0.0)) * 0.08;
-            v.y += ((MIN.y + 12.0 - p.y).max(0.0) - (p.y - (MAX.y - 12.0)).max(0.0)) * 0.12;
+            v -= ((p - C) / R).normalize_or_zero() * (edge(p) - 0.8).max(0.0) * 6.0;
             v += (b.home - p).normalize_or_zero() * 0.3;
             let wobble = (1.0 - sk) * 0.6;
             v += Vec2::new(rng.range(-wobble, wobble), rng.range(-wobble, wobble));
@@ -266,27 +369,39 @@ fn bots(
             if dist > 70.0 {
                 it.mv *= 0.5;
             }
-            it.action = cd <= 0.0 && dist < 20.0 && rng.chance(0.03 + 0.1 * sk);
+            it.alt = cd <= 0.0 && dist < 20.0 && rng.chance(0.03 + 0.1 * sk);
+            it.action = pcd <= 0.0 && dist < 14.0 && rng.chance(0.05 + 0.2 * sk);
         }
         intents.set(i, it);
     }
 }
 
 #[test]
-fn fuse_leaves_time_for_tag_and_all_nine_explosions() {
-    let mut rng = GameRng::default();
+fn fuse_leaves_time_for_all_nine_explosions() {
     let mut elapsed = 0.0;
     for alive in (2..=10).rev() {
-        let fuse = fuse_for(alive, &mut rng);
-        assert!(fuse >= 6.0);
-        elapsed += fuse + BETWEEN;
+        elapsed += fuse_for(alive) + BETWEEN;
     }
-    assert!(elapsed < G.info().limit);
+    assert!(elapsed < G.info().limit, "{elapsed}");
+    assert!(tick_gap(FUSE, FUSE) > 0.9 && tick_gap(0.0, FUSE) < 0.2);
+}
+
+#[test]
+fn yard_follows_the_curb() {
+    // центр не сдвигается, точки за бордюром возвращаются на него
+    assert_eq!(inside(C), C);
+    assert_eq!(inside(Vec2::new(0.0, 0.0)), Vec2::new(0.0, 0.0));
+    for p in [Vec2::new(-200.0, 0.0), Vec2::new(0.0, 120.0), Vec2::new(0.0, -150.0), Vec2::new(170.0, 40.0)] {
+        assert!((edge(inside(p)) - 1.0).abs() < 1e-3, "{p}");
+    }
+    // старая невидимая стена на y = -18 больше не мешает: верх двора у +60
+    assert_eq!(inside(Vec2::new(0.0, 40.0)), Vec2::new(0.0, 40.0));
+    assert!((inside(Vec2::new(0.0, 100.0)).y - 60.0).abs() < 0.5);
 }
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.comp::<Cracker>();
+    r.comp::<Fx>();
     r.res::<St>();
     r.res::<Brains>();
 }

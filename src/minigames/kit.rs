@@ -13,6 +13,11 @@ const KNOCK: f32 = 130.0;
 const FRICTION: f32 = 5.0;
 const BODY_R: f32 = 5.0;
 const HIT_DIST: f32 = 11.0;
+/// Толчок без разбега: дотягивается до соседа перед мордой.
+const PUSH_R: f32 = 15.0;
+const PUSH_CD: f32 = 0.4;
+/// Толкнутый на миг замирает.
+pub(super) const STUN: f32 = 0.1;
 
 /// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
 #[derive(Default, Clone, Copy)]
@@ -48,6 +53,9 @@ pub(super) struct Body {
     pub dash: f32,
     pub dash_dir: Vec2,
     pub cd: f32,
+    /// Оглушён толчком: не ходит, не толкается.
+    pub stun: f32,
+    pub push_cd: f32,
 }
 
 impl Body {
@@ -57,11 +65,19 @@ impl Body {
     /// Рывок по действию, если перезарядился. true — рванул.
     pub fn try_dash(&mut self, intents: &Intents) -> bool {
         let it = intents.get(self.i);
-        if !it.action || self.cd > 0.0 || self.dash > 0.0 || self.out {
+        self.dash_on(it.action, it.mv)
+    }
+    /// Рывок по второй кнопке (Shift) — там, где Пробел толкает.
+    pub fn try_dash_alt(&mut self, intents: &Intents) -> bool {
+        let it = intents.get(self.i);
+        self.dash_on(it.alt, it.mv)
+    }
+    fn dash_on(&mut self, pressed: bool, mv: Vec2) -> bool {
+        if !pressed || self.cd > 0.0 || self.dash > 0.0 || self.out || self.stun > 0.0 {
             return false;
         }
         self.dash = DASH_T;
-        self.dash_dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { self.face };
+        self.dash_dir = if mv.length() > 0.2 { mv.normalize() } else { self.face };
         self.cd = DASH_CD;
         true
     }
@@ -85,10 +101,12 @@ pub(super) fn pos(t: &Transform) -> Vec2 {
 pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, min: Vec2, max: Vec2, speed_of: impl Fn(usize, Vec2) -> f32) {
     for (b, tf, c) in list.iter_mut() {
         b.cd = (b.cd - dt).max(0.0);
+        b.push_cd = (b.push_cd - dt).max(0.0);
         if b.out {
             continue;
         }
-        let it = intents.get(b.i);
+        let it = if b.stun > 0.0 { Intent::default() } else { intents.get(b.i) };
+        b.stun = (b.stun - dt).max(0.0);
         if it.mv.length() > 0.2 {
             b.face = it.mv.normalize();
         }
@@ -146,6 +164,35 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
             list[a].0.dash = 0.0;
             list[a].0.knock = -dir * 25.0;
             hits.push((list[a].0.i, list[b].0.i));
+        }
+    }
+    hits
+}
+
+/// Толчок без разбега (Пробел): ближайший перед мордой отлетает и на `STUN` замирает.
+/// Промах тоже тратит перезарядку. Возвращает пары (кто, кого).
+pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)> {
+    let mut hits = vec![];
+    for a in 0..list.len() {
+        let b = &list[a].0;
+        if b.out || b.stun > 0.0 || b.push_cd > 0.0 || !intents.get(b.i).action {
+            continue;
+        }
+        let (pa, face) = (pos(&list[a].1), b.face);
+        let target = (0..list.len())
+            .filter(|&v| v != a && !list[v].0.out)
+            .map(|v| (v, pos(&list[v].1) - pa))
+            .filter(|(_, d)| d.length() < PUSH_R && (d.length() < BODY_R * 2.0 || d.dot(face) > 0.0))
+            .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
+        let who = b.i;
+        list[a].0.push_cd = PUSH_CD;
+        list[a].2.shove(face);
+        if let Some((v, d)) = target {
+            let victim = &mut list[v].0;
+            victim.knock = d.normalize_or(face) * KNOCK;
+            victim.dash = 0.0;
+            victim.stun = STUN;
+            hits.push((who, victim.i));
         }
     }
     hits

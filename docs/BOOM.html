@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Петарда и Табуретки — видно, когда рванёт</title>
+<style>
+@font-face{font-family:Russo;src:url(design/fonts/RussoOne.ttf)}
+@font-face{font-family:Golos;src:url(design/fonts/GolosText.ttf);font-weight:100 900}
+:root{color-scheme:dark;--ink:#091416;--deep:#0f1f23;--paper:#ffeac0;--gold:#ffbf42;--orange:#ff6c2e;--chalk:#fff8e8;--mint:#a9deb7;--muted:#bad0cc;--red:#e2453a;--line:#ffedbb30}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ink);color:var(--chalk);font:500 16px/1.5 Golos,system-ui,sans-serif}
+h1,h2,h3{font:400 1em/1.08 Russo,sans-serif;text-transform:uppercase;margin:0}
+h1{font-size:clamp(34px,6vw,58px);color:var(--gold);text-shadow:3px 3px 0 var(--orange)}
+h2{font-size:clamp(24px,3.4vw,34px);color:var(--gold);margin-bottom:14px}
+h3{font-size:18px;margin:22px 0 8px;color:var(--paper)}
+p{margin:.45em 0}
+kbd{font:700 13px Golos,sans-serif;background:var(--paper);color:var(--ink);padding:1px 7px;border-radius:3px;box-shadow:0 2px 0 #0008}
+code{font-size:.88em;background:#ffffff14;padding:1px 5px;border-radius:3px}
+pre{background:#00000055;border:1px solid var(--line);border-radius:6px;padding:12px 14px;overflow-x:auto;font-size:13.5px;line-height:1.45}
+pre code{background:none;padding:0}
+section{padding:clamp(28px,4vw,52px) max(5vw,16px);border-top:1px solid var(--line)}
+section:nth-of-type(even){background:var(--deep)}
+.wrap{max-width:1160px;margin:0 auto}
+.lead{font-size:clamp(17px,2vw,21px);max-width:840px;margin-top:12px;color:var(--muted)}
+.lead b{color:var(--gold)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(16px,3vw,36px);align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+.tag{display:inline-block;font:700 12px Golos,sans-serif;padding:3px 8px;border-radius:3px;transform:rotate(-2deg);margin-left:8px;vertical-align:middle;text-transform:none}
+.bad{background:var(--red);color:#fff}.new{background:#2f7a4a;color:#fff}.ask{background:var(--gold);color:var(--ink)}
+ul.pts{margin:6px 0;padding-left:20px}ul.pts li{margin:4px 0}
+.cap{font-size:13px;color:var(--muted);margin-top:6px}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin-top:8px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+td.was{color:#e9a29a}td.now{color:var(--mint)}
+/* шкалы времени */
+.tl{display:grid;gap:10px;margin:10px 0 4px}
+.tl .row{display:grid;grid-template-columns:70px minmax(0,1fr);gap:10px;align-items:center}
+.tl .lab{font-weight:700;font-size:14px;color:var(--muted);text-align:right}
+.bar{position:relative;display:flex;height:34px;gap:2px}
+.bar i{display:flex;align-items:center;justify-content:center;font-style:normal;font-size:12.5px;white-space:nowrap;overflow:hidden;border-radius:3px;color:var(--ink);font-weight:600}
+.bar .fog{background:repeating-linear-gradient(-45deg,#3a4448 0 6px,#2b3336 6px 12px);color:var(--muted)}
+.bar .fuse{background:linear-gradient(90deg,var(--gold),var(--orange) 85%,var(--red))}
+.bar .gap{background:#4c5a5e;color:var(--chalk)}
+.bar .mus{background:#5d79c9;color:#fff}
+.bar .shad{background:linear-gradient(90deg,#5d79c9,#273046);color:#fff}
+.bar .grab{background:var(--mint)}
+.bar .rest{background:#4c5a5e;color:var(--chalk)}
+.ticks{position:absolute;inset:auto 0 -9px 0;height:8px}
+.ticks b{position:absolute;bottom:0;width:2px;height:8px;background:var(--chalk)}
+/* мини-сцены */
+.stage{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#1b3a46 radial-gradient(ellipse at 50% 60%,#25505e,#132a33 75%);border:1px solid var(--line)}
+.stage svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted);margin-top:8px}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+/* карта */
+.map{position:relative;aspect-ratio:1672/941;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:#1b3a46}
+.map img{display:block;width:100%;height:100%}
+.map svg{position:absolute;inset:0;width:100%;height:100%}
+.toggles{display:flex;gap:8px;margin:10px 0}
+.toggles label{display:flex;align-items:center;gap:6px;font-size:14px;background:#ffffff10;padding:6px 10px;border-radius:4px;cursor:pointer}
+.shot{display:block;width:100%;border-radius:8px;border:1px solid var(--line)}
+ol.steps{padding-left:22px}ol.steps li{margin:6px 0}
+.q{border:2px solid var(--gold);border-radius:6px;padding:10px 14px;margin:10px 0}
+.q b{color:var(--gold)}
+</style>
+</head>
+<body>
+
+<section style="border:0;padding-top:clamp(36px,6vw,72px)">
+ <div class="wrap">
+  <h1>Петарда и Табуретки</h1>
+  <p class="lead">Сейчас в обеих играх главное событие — <b>взрыв</b> и <b>звонок</b> — случается «вдруг»: таймер скрыт или написан мелким текстом в углу. План: у каждого события появляется <b>свой часовой механизм прямо на поле</b> — фитиль, тени табуреток, колокол — и звук, который ускоряется к развязке. Заодно двор Петарды получает настоящие границы по бордюру.</p>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Что не так сейчас</h2>
+  <div class="grid">
+   <div>
+    <h3>Петарда <span class="tag bad">рандом</span></h3>
+    <ul class="pts">
+     <li>Фитиль скрытый и случайный: <code>6–8 с + 0.2 × выбывших</code> (<code>fuse_for</code>). Угадать нельзя.</li>
+     <li>Единственный намёк — петарда дрожит и чаще искрит <b>за 1.5 с</b> до взрыва. На мелком спрайте это почти не видно.</li>
+     <li>Новая петарда через <code>0.6 с</code> появляется у случайного — без предупреждения, кто следующий.</li>
+     <li>«Сразу вернуть нельзя» (<code>NO_TAGBACK 0.9 с</code>) никак не нарисовано — касание просто «не срабатывает».</li>
+     <li>Кто держит — текстом «Петарда у: Базар» в углу (против правил <code>CLAUDE.md</code>).</li>
+     <li>Двор — полоса внизу экрана, хотя нарисован большой овал (см. ниже).</li>
+    </ul>
+   </div>
+   <div>
+    <h3>Табуретки <span class="tag bad">рандом</span></h3>
+    <ul class="pts">
+     <li>Музыка «стихает» через случайные <code>3–4 с</code>, но <b>звук не меняется</b>: в мини-игре весь раунд играет трек <code>Rush</code>. Стихают только нотки над магнитолой.</li>
+     <li>Табуретки падают в случайные места, тень видна лишь <code>0.5 с</code> (<code>FALL_T</code>).</li>
+     <li>До звонка — только строка «До звонка 4.2 · ★ 1» в углу.</li>
+     <li>Очки (★) — тоже текстом, на поле их нет.</li>
+     <li><b>Никто не выбывает, и табуреток всегда <code>n/2</code></b> — это не баг, а переделка в <code>9e697dc</code> (по плейтесту): вместо «на одну меньше — не сел, выбыл» стали очки за 3 звонка. До неё было <code>живых − 1</code> (в толпе больше 6 — <code>−2</code>), а не севших уносило на бордюр.</li>
+    </ul>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Петарда: видимый фитиль</h2>
+  <div class="grid">
+   <div>
+    <div class="stage" aria-label="Мини-сцена: петарда с горящим фитилём над держащим">
+     <svg viewBox="0 0 160 90" id="pet">
+      <ellipse cx="80" cy="72" rx="16" ry="5" fill="none" stroke="#e2453a" stroke-width="1.5" id="petRing"/>
+      <ellipse cx="38" cy="66" rx="11" ry="3.5" fill="none" stroke="#fff8e8" stroke-width="1" stroke-dasharray="2 2" id="giverRing"/>
+      <circle cx="38" cy="56" r="8" fill="#9fb6c0"/><circle cx="80" cy="60" r="10" fill="#d9d1b8"/><circle cx="124" cy="64" r="8" fill="#b89fc0"/>
+      <g id="cracker" transform="translate(80 30)">
+       <rect x="-3" y="0" width="6" height="16" rx="1" fill="#c83c32" id="body"/>
+       <rect x="-3" y="5" width="6" height="2" fill="#fff1c4"/>
+       <rect x="-0.6" y="-10" width="1.2" height="10" fill="#e8d7a0" id="wick"/>
+       <circle cx="0" cy="-10" r="1.8" fill="#ffd66b" id="spark"/>
+      </g>
+      <g id="aim" opacity="0"><ellipse cx="124" cy="72" rx="12" ry="4" fill="#000" opacity=".45"/><path d="M124 40 l0 18 M119 53 l5 6 5-6" stroke="#ffbf42" stroke-width="1.5" fill="none"/></g>
+     </svg>
+    </div>
+    <div class="legend"><span style="--c:#e8d7a0">фитиль = сколько осталось</span><span style="--c:#e2453a">красное кольцо — держит</span><span style="--c:#fff8e8">пунктир — только что передал</span><span style="--c:#ffbf42">тень-прицел — следующий</span></div>
+   </div>
+   <div>
+    <h3>Как читается</h3>
+    <ul class="pts">
+     <li><b>Фитиль над петардой укорачивается</b>, по нему бежит искра. Длина фитиля = оставшееся время. Передал — фитиль <b>не</b> сбрасывается (горячая картошка как была).</li>
+     <li><b>Тиканье</b> (<code>Sfx::Click</code>): раз в секунду в начале, к концу всё чаще — до 0.15 с. Даже не глядя слышно, что скоро.</li>
+     <li>Последняя секунда — петарда <b>раздувается и мигает</b> белым/красным.</li>
+     <li>Фитиль <b>одинаковый</b>: <code>7 с</code>, в финальной дуэли (2 живых) — <code>9 с</code>. После первого взрыва ритм уже понятен.</li>
+     <li>Держащий — красное пульсирующее кольцо под ногами вместо текста в углу.</li>
+     <li>Только что передавший — кольцо пунктиром <code>0.9 с</code>: «его не осалить».</li>
+     <li>После взрыва — <b>тень-прицел</b> 1 с над тем, кому прилетит новая, потом петарда влетает дугой. Пауза <code>0.6 → 1.5 с</code>.</li>
+     <li><b>Скорость +25%</b>: <code>SPEED 60 → 75</code>. <code>HOLDER_BOOST 1.15</code> остаётся множителем, держащий — 86. Двор стал вдвое выше, так что быстрее бегать есть где.</li>
+     <li><b>Кнопки как в Табуретках</b> <span class="tag new">решено</span>: <kbd>Shift</kbd> — рывок, <kbd>Пробел</kbd> — толчок, толкнутый замирает на 100 мс. Отпихнуть держащего — способ не получить петарду.</li>
+    </ul>
+   </div>
+  </div>
+
+  <h3>Раунд из 10 чушпанов</h3>
+  <div class="tl">
+   <div class="row"><div class="lab">было</div><div class="bar" id="petWas"></div></div>
+   <div class="row"><div class="lab">станет</div><div class="bar" id="petNow"></div></div>
+  </div>
+  <p class="cap">Один взрыв крупно: штрихи снизу — тиканье. Было: 8 взрывов × 6–9.6 с скрытого фитиля. Станет: 8 × 7 с + дуэль 9 с + 9 пауз × 1.5 с = <b>78.5 с</b>, укладывается в <code>limit 85</code>; тест <code>fuse_leaves_time…</code> переписать под новые числа.</p>
+  <div class="tl">
+   <div class="row"><div class="lab">1 фитиль</div><div class="bar" id="petOne" style="margin-bottom:10px"></div></div>
+  </div>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Табуретки: тени — это часы, не сел — выбыл</h2>
+  <div class="grid">
+   <div>
+    <div class="stage" aria-label="Мини-сцена: тени табуреток растут под музыку, кому не хватило — лежит на асфальте">
+     <svg viewBox="0 0 160 90" id="tab">
+      <rect x="66" y="6" width="28" height="14" rx="2" fill="#3b3b44"/><circle cx="73" cy="13" r="4" fill="#222"/><circle cx="87" cy="13" r="4" fill="#222"/>
+      <g id="notes" fill="#fff1c4"><text x="62" y="6" font-size="7">♪</text><text x="92" y="5" font-size="7">♫</text></g>
+      <g id="bell" transform="translate(80 30)" opacity="0">
+       <circle r="8" fill="#0006"/><path id="pie" fill="#ffbf42"/>
+       <path d="M-4 3 Q-4 -5 0 -5 Q4 -5 4 3 Z" fill="#fff1c4"/>
+      </g>
+      <g id="shadows" fill="#000"></g>
+      <g id="stools"></g>
+      <g id="kids"></g>
+      <ellipse id="corpse" cx="0" cy="0" rx="7" ry="3" fill="#6b6f73" opacity="0"/>
+      <text id="skull" x="0" y="0" font-size="7" text-anchor="middle" opacity="0">☠</text>
+     </svg>
+    </div>
+    <div class="legend"><span style="--c:#5d79c9">музыка</span><span style="--c:#273046">тени растут</span><span style="--c:#a9deb7">садись / сталкивай</span><span style="--c:#ffbf42">колокол — до звонка</span><span style="--c:#6b6f73">не сел — лежит до конца</span></div>
+   </div>
+   <div>
+    <h3>Как читается</h3>
+    <ul class="pts">
+     <li><b>Табуреток на одну меньше, чем живых</b> — каждый звонок. Возвращаем выбывание из версии до <code>9e697dc</code>, без «−2 в большой толпе».</li>
+     <li><b>Не сел к звонку — выбыл</b>: падает (<code>Anim::Fail</code>), над ним ☠, и <b>лежит там же, где стоял, до конца раунда</b>. Сквозь труп ходят (<code>out</code> → радиус 0), толкнуть его нельзя; новые табуретки не падают ближе 14 к трупам.</li>
+     <li>Сидящего <b>до звонка можно столкнуть</b> толчком (<kbd>Пробел</kbd>) — место переходит толкнувшему. Борьба остаётся.</li>
+     <li><b>Музыка по-настоящему стихает</b>: трек мини-игры глушится, обрыв — скрежет плёнки (<code>Sfx::Slip</code>).</li>
+     <li>За <code>1.5 с</code> до обрыва на асфальте <b>растут тени табуреток</b>. Тень доросла — музыка обрывается, табуретки падают. Видно и <b>когда</b>, и <b>куда</b>.</li>
+     <li>Над магнитолой — <b>колокол с убывающим сектором</b> до звонка. Заняли последнюю табуретку — колокол сразу перескакивает на <code>1.5 с</code>: последний шанс столкнуть. На 3-2-1 качается и пищит.</li>
+     <li>Звёзды и строка «Звонков 1/3 · ★» уходят: счёт виден по трупам на асфальте. Итог — <code>by_survival</code>, как у Петарды: кто дольше продержался.</li>
+     <li>Боты: в последние 1.5 с музыки идут к ближней тени.</li>
+    </ul>
+    <h3>Рывок и толчок — разные кнопки</h3>
+    <ul class="pts">
+     <li><kbd>Shift</kbd> — <b>рывок</b>: только перемещение, никого не толкает (<code>shoves</code> здесь не вызываем). Кнопка уже есть во вводе: <code>Intent.alt</code>.</li>
+     <li><kbd>Пробел</kbd> — <b>толчок</b> без разбега: ближайший в радиусе ~14 перед мордой отлетает (<code>knock</code>), откат <code>0.4 с</code>. Сидящий слетает с табуретки, место — толкнувшему, как сейчас.</li>
+     <li>Толкнутый — <b>стан 100 мс</b> <span class="tag new">решено</span>: не идёт, не толкает, не делает рывок. Короткая вспышка/звёздочки над головой.</li>
+     <li>Подсказка: <code>controls: (Alt, "рывок"), (Action, "толкнуть")</code>. Боты: <code>alt</code> — когда до табуретки далеко, <code>action</code> — у занятой табуретки.</li>
+    </ul>
+   </div>
+  </div>
+  <h3>Один звонок</h3>
+  <div class="tl">
+   <div class="row"><div class="lab">было</div><div class="bar" id="tabWas"></div></div>
+   <div class="row"><div class="lab">станет</div><div class="bar" id="tabNow"></div></div>
+  </div>
+  <p class="cap">Звонков теперь <code>живых − 1</code>, поэтому каждый короче: музыка <code>3 с</code> (тени с 1.5 с), до звонка максимум <code>4 с</code>, а если все сели — <code>1.5 с</code> после последнего, отдых <code>1 с</code>. Обычно ~6.5 с, худшее 8 с. 10 чушпанов = 9 звонков ≈ <b>59 с</b>, худшее 72 → <code>limit 35 → 75</code> (плейтест разрешил выйти за 35). 4 чушпана ≈ 20 с.</p>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Карта Петарды: двор по бордюру</h2>
+  <div class="grid">
+   <div>
+    <div class="map">
+     <img src="../assets/art/maps/petarda.webp" alt="Фон Петарды: овальный двор с бордюром, скамейка и качели">
+     <svg viewBox="0 0 320 180" preserveAspectRatio="none" aria-hidden="true">
+      <rect id="oldR" x="10" y="108" width="300" height="66" fill="#e2453a22" stroke="#e2453a" stroke-width="1.2"/>
+      <path id="newR" fill="#a9deb722" stroke="#7dff8a" stroke-width="1.2"/>
+     </svg>
+    </div>
+    <div class="toggles">
+     <label><input type="checkbox" checked data-t="oldR"> было: <code>MIN/MAX</code> полосой</label>
+     <label><input type="checkbox" checked data-t="newR"> станет: овал</label>
+    </div>
+   </div>
+   <div>
+    <img class="shot" src="img/petarda.webp" alt="Кадр из игры: все чушпаны внизу, верхняя половина двора пустая">
+    <p class="cap">Кадр из игры: все чушпаны жмутся к нижней трети, у бордюра сверху никого — туда не пускает невидимая стена на <code>y = −18</code>.</p>
+   </div>
+  </div>
+  <h3>Почему так</h3>
+  <p><code>MIN/MAX</code> в <code>petarda.rs</code> скопированы с Табуреток/Кучи/Вышибал — там фон «вид сбоку», и поле — правда нижняя полоса асфальта (проверил наложением, у них совпадает). У Петарды фон нарисован сверху: двор — овал от бордюра до бордюра, примерно <code>y −84…+60</code>.</p>
+  <h3>Правка — только в petarda.rs</h3>
+<pre><code>/// Двор — овал по бордюру (суперэллипс), а не полоса, как у карт «сбоку».
+const C: Vec2 = Vec2::new(0.0, -12.0);
+const R: Vec2 = Vec2::new(150.0, 72.0);
+const MIN: Vec2 = Vec2::new(C.x - R.x, C.y - R.y);
+const MAX: Vec2 = Vec2::new(C.x + R.x, C.y + R.y);
+
+/// Точку снаружи — обратно на бордюр по лучу из центра.
+fn inside(p: Vec2) -> Vec2 {
+    let d = (p - C) / R;
+    let k = (d.x.abs().powi(3) + d.y.abs().powi(3)).cbrt();
+    if k &lt;= 1.0 { p } else { C + (p - C) / k }
+}</code></pre>
+  <ul class="pts">
+   <li><code>walk(…, MIN, MAX, …)</code> как есть (теперь это рамка овала), сразу после — живым <code>tf = inside(pos)</code>. Общий <code>kit::walk</code> не трогаем.</li>
+   <li>Старт — кольцо вокруг <code>C</code> радиусом <code>100 × 40</code> вместо <code>80 × 24</code> вокруг <code>(0, −50)</code>.</li>
+   <li>Боты: «домашняя» точка — через <code>inside</code>; отталкивание от стен — от бордюра: <code>v -= (p − C)/R × max(k − 0.85, 0)</code>.</li>
+   <li>Верх <code>+60</code>: голова не залезает под таймер раунда и флажки. Бордюр у качелей справа сверху — на глаз подогнать <code>R</code> в игре.</li>
+   <li>Тест: точки с бордюра (<code>(−154, 23)</code>, <code>(0, −86)</code>, <code>(158, 13)</code>) после <code>inside</code> не дальше 8 от него; центр не сдвигается.</li>
+  </ul>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Константы</h2>
+  <table>
+   <tr><th>Где</th><th>Что</th><th>Было</th><th>Станет</th></tr>
+   <tr><td>petarda</td><td>фитиль</td><td class="was">6–8 с + 0.2×выбывших, скрыт</td><td class="now"><code>FUSE 7</code>, дуэль <code>9</code>, виден</td></tr>
+   <tr><td>petarda</td><td>пауза после взрыва</td><td class="was"><code>BETWEEN 0.6</code></td><td class="now"><code>1.5</code> (1 с прицел + 0.5 полёт)</td></tr>
+   <tr><td>petarda</td><td>тиканье</td><td class="was">—</td><td class="now"><code>Click</code>, интервал 1 → 0.15 с</td></tr>
+   <tr><td>petarda</td><td>двор</td><td class="was">полоса −84…−18</td><td class="now">овал <code>C(0,−12) R(150,72)</code></td></tr>
+   <tr><td>petarda</td><td>скорость</td><td class="was"><code>SPEED 60</code></td><td class="now"><code>75</code> (+25%)</td></tr>
+   <tr><td>taburetki</td><td>табуреток</td><td class="was"><code>n/2</code>, всегда</td><td class="now"><code>живых − 1</code>, каждый звонок</td></tr>
+   <tr><td>taburetki</td><td>не сел</td><td class="was">нет очка</td><td class="now">выбыл, лежит трупом до конца</td></tr>
+   <tr><td>taburetki</td><td>звонков</td><td class="was"><code>BELLS 3</code></td><td class="now">пока не останется один</td></tr>
+   <tr><td>taburetki</td><td>музыка</td><td class="was">3–4 с, звук не меняется</td><td class="now">3 с, трек глушится</td></tr>
+   <tr><td>taburetki</td><td>тени</td><td class="was">0.5 с (<code>FALL_T</code>)</td><td class="now">1.5 с, растут под музыку</td></tr>
+   <tr><td>taburetki</td><td>до звонка / отдых</td><td class="was">5 / 1 с, текст</td><td class="now">≤4 с (все сели → 1.5 с) / 1 с, колокол</td></tr>
+   <tr><td>обе</td><td>кнопки</td><td class="was">Пробел: рывок = толчок</td><td class="now">Shift — рывок, Пробел — толчок, стан 0.1 с (<code>kit::pushes</code>)</td></tr>
+   <tr><td>taburetki</td><td>кнопки</td><td class="was">Пробел: рывок = толчок</td><td class="now">Shift — рывок, Пробел — толчок</td></tr>
+   <tr><td>taburetki</td><td>стан толкнутого</td><td class="was">—</td><td class="now"><code>0.1 с</code></td></tr>
+   <tr><td>taburetki</td><td>лимит</td><td class="was"><code>35</code></td><td class="now"><code>75</code></td></tr>
+   <tr><td>audio.rs</td><td>глушение трека</td><td class="was">—</td><td class="now"><code>Resource Hush(bool)</code>: громкость × 0 с фейдом 0.1 с</td></tr>
+  </table>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <h2>Порядок работ</h2>
+  <ol class="steps">
+   <li><b>Карта Петарды</b> — <code>inside</code>, старт, боты, тест. Самое маленькое и сразу видно.</li>
+   <li><b>Фитиль Петарды</b> — <code>FUSE</code>, фитиль-спрайт (2 прямоугольника под петардой: длина = <code>fuse/FUSE</code>), тиканье, мигание, кольца держащего и передавшего, убрать <code>HudLine</code>.</li>
+   <li><b>Прицел новой петарды</b> — поле <code>next_holder</code> в <code>St</code>, выбирается в момент взрыва; тень 1 с, полёт дугой.</li>
+   <li><b>Hush</b> в <code>audio.rs</code> и обрыв музыки в Табуретках.</li>
+   <li><b>Тени табуреток</b> — места выбираются при <code>t = 2.5</code> музыки, тень растёт, падение в конце; фаза <code>Drop</code> → <code>Grab</code> без <code>FALL_T</code>.</li>
+   <li><b>Выбывание</b> — <code>out_at</code> вместо <code>score</code>, табуреток <code>живых − 1</code>, труп на месте, <code>by_survival</code>, <code>limit 75</code>. Вернуть из <code>git show 9e697dc^:src/minigames/taburetki.rs</code>, кроме переноса на бордюр.</li>
+   <li><b>Кнопки</b> — Shift рывок, Пробел толчок, стан 0.1 с, подсказка и боты.</li>
+   <li><b>Колокол</b> — убрать <code>HudLine</code>, боты к теням.</li>
+   <li><b>Скорость Петарды</b> — <code>SPEED 75</code> (одна строка, можно сразу с картой).</li>
+  </ol>
+  <h3>Как проверю</h3>
+  <ul class="pts">
+   <li><code>cargo test</code> — тест бюджета фитилей и тест <code>inside</code>.</li>
+   <li><code>chushpany --game petarda --bots 9 --rounds 1</code>: боты разбегаются по всему овалу, никто не стоит на бордюре и под таймером; 10 чушпанов доигрывают до звонка.</li>
+   <li><code>chushpany --game taburetki --bots 5 --rounds 1</code>: музыка слышно обрывается, тени успевают собрать толпу, табуреток всегда на одну меньше, не севший лежит до конца, последний живой побеждает. Пробел у сидящего сталкивает его, Shift — нет.</li>
+  </ul>
+  <h2 style="margin-top:28px">Решить до начала</h2>
+  <div class="q"><b>Фитиль одинаковый или чуть плавает?</b> Предлагаю ровно 7 с: фитиль и так виден, а одинаковая длина учит ритму. Можно ±1 с — фитиль всё равно покажет.</div>
+  
+  <div class="q"><b>Музыка в Табуретках — ровно 3 с или 2–4?</b> Тени предупреждают за 1.5 с в любом случае, так что случайность не будет «вдруг». Предлагаю начать с ровных 4 с.</div>
+  <div class="q"><b>Кому новая петарда?</b> Сейчас — случайному. Вариант: тому, кто стоял ближе всех к взрыву (логично и предсказуемо). Предлагаю оставить случайного, но с прицелом.</div>
+ </div>
+</section>
+
+<script>
+const $=s=>document.querySelector(s);
+// шкалы
+function bar(el,parts){el.innerHTML=parts.map(([cls,w,t])=>`<i class="${cls}" style="flex:${w}" title="${t}">${t}</i>`).join('')}
+const was=[],now=[];
+[7.6,7.4,7.2,7.0,6.8,6.6,6.4,8.2].forEach((f,i)=>{was.push(['fog',f,'?'],['gap',.6,''])});was.push(['gap',85-was.reduce((a,b)=>a+b[1],0),'']);
+for(let i=0;i<8;i++)now.push(['fuse',7,'7 с'],['gap',1.5,'']);now.push(['fuse',9,'9 с'],['gap',85-(8*8.5+9),'']);
+bar($('#petWas'),was);bar($('#petNow'),now);
+bar($('#petOne'),[['fuse',7,'фитиль 7 с — виден и тикает']]);
+{const t=$('#petOne');const tk=document.createElement('div');tk.className='ticks';let s=0,h='';while(s<7){h+=`<b style="left:${s/7*100}%"></b>`;s+=0.15+0.85*(1-s/7)}tk.innerHTML=h;t.appendChild(tk)}
+bar($('#tabWas'),[['mus',3.5,'музыка 3–4 с ?'],['fog',.5,''],['grab',5,'до звонка 5 с (текст)'],['rest',1,'1 с']]);
+bar($('#tabNow'),[['mus',1.5,'музыка'],['shad',1.5,'тени'],['grab',3,'колокол ≤4 с'],['rest',1,'☠'],['gap',3.5,'']]);
+// карта
+{const C=[0,-12],R=[150,72],p=3,pts=[];for(let k=0;k<=180;k++){const t=k/180*2*Math.PI,c=Math.cos(t),s=Math.sin(t);const x=C[0]+R[0]*Math.sign(c)*Math.abs(c)**(2/p),y=C[1]+R[1]*Math.sign(s)*Math.abs(s)**(2/p);pts.push(`${(160+x).toFixed(1)},${(90-y).toFixed(1)}`)}$('#newR').setAttribute('d','M'+pts.join('L')+'Z')}
+document.querySelectorAll('[data-t]').forEach(b=>b.onchange=()=>$('#'+b.dataset.t).style.display=b.checked?'':'none');
+// мини-сцены
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const stools=[[40,60],[112,52],[96,76]];
+$('#shadows').innerHTML=stools.map(([x,y])=>`<ellipse cx="${x}" cy="${y}" rx="0" ry="0" opacity=".5"/>`).join('');
+const kids=[['#9fb6c0',30,40,40,60],['#d9d1b8',90,44,112,52],['#b89fc0',120,80,96,76],['#e2a35a',70,62,56,66]];
+$('#kids').innerHTML=kids.map(([c],i)=>`<circle id="kid${i}" r="5" fill="${c}"/>`).join('');
+$('#stools').innerHTML=stools.map(([x,y])=>`<g transform="translate(${x} ${y})" opacity="0"><rect x="-6" y="-8" width="12" height="3" fill="#b0763c"/><rect x="-5" y="-5" width="2" height="6" fill="#7a4c26"/><rect x="3" y="-5" width="2" height="6" fill="#7a4c26"/></g>`).join('');
+function frame(ms){
+ // петарда: 7 с фитиль, 1.5 с пауза
+ const P=8.5,tp=(ms/1000)%P,fuse=7,left=Math.max(0,fuse-tp);
+ const wick=$('#wick'),spark=$('#spark'),cr=$('#cracker'),aim=$('#aim');
+ const L=10*left/fuse;wick.setAttribute('y',-L);wick.setAttribute('height',L);spark.setAttribute('cy',-L);
+ const last=left<1&&left>0,blink=last&&Math.floor(tp*10)%2;
+ $('#body').setAttribute('fill',blink?'#fff':'#c83c32');
+ cr.setAttribute('transform',`translate(80 30) scale(${last?1+.25*(1-left):1})`);
+ cr.style.opacity=left>0?1:0;$('#petRing').style.opacity=left>0?.4+.6*Math.abs(Math.sin(tp*5)):0;
+ $('#giverRing').style.opacity=tp<.9?1:0;
+ aim.setAttribute('opacity',left<=0&&tp<fuse+1?1:0);
+ // табуретки: музыка 3 (тени с 1.5), до звонка 3, отдых 1.5; четвёртому не хватило
+ const T=7.5,t=(ms/1000)%T,music=t<3;
+ $('#notes').style.opacity=music?.5+.5*Math.abs(Math.sin(t*6)):0;
+ const g=Math.min(1,Math.max(0,(t-1.5)/1.5));
+ document.querySelectorAll('#shadows ellipse').forEach(e=>{e.setAttribute('rx',8*g);e.setAttribute('ry',3*g)});
+ document.querySelectorAll('#stools g').forEach((e,i)=>{const [x,y]=stools[i];const fall=Math.max(0,(3-t)/.5);e.setAttribute('opacity',t>2.5?1:0);e.setAttribute('transform',`translate(${x} ${y-40*Math.min(1,fall)**2})`)});
+ const m=Math.min(1,Math.max(0,(t-1.5)/1.7)),e=m*m*(3-2*m);
+ kids.forEach(([c,x0,y0,x1,y1],i)=>{const k=$('#kid'+i);k.setAttribute('cx',x0+(x1-x0)*e);k.setAttribute('cy',y0+(y1-y0)*e-5);k.style.opacity=i==3&&t>=6?0:1});
+ const dead=t>=6,[,,,cx,cy]=kids[3];
+ $('#corpse').setAttribute('cx',cx);$('#corpse').setAttribute('cy',cy);$('#corpse').setAttribute('opacity',dead?1:0);
+ $('#skull').setAttribute('x',cx);$('#skull').setAttribute('y',cy-6);$('#skull').setAttribute('opacity',dead?1:0);
+ const bell=$('#bell'),grab=t>=3&&t<6,f=grab?1-(t-3)/3:0;
+ bell.setAttribute('opacity',grab?1:0);
+ const a=f*2*Math.PI,x=8*Math.sin(a),y=-8*Math.cos(a);
+ $('#pie').setAttribute('d',f>=1?'M0 -8A8 8 0 1 1 -.01 -8Z':`M0 0L0 -8A8 8 0 ${a>Math.PI?1:0} 1 ${x.toFixed(2)} ${y.toFixed(2)}Z`);
+ bell.setAttribute('transform',`translate(80 30) rotate(${grab&&t>4.5?Math.sin(t*30)*15:0})`);
+ if(!still)requestAnimationFrame(frame);
+}
+frame(still?6000:0);
+</script>
+</body>
+</html>
