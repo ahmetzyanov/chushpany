@@ -1,40 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="900" height="640" viewBox="0 0 900 640" preserveAspectRatio="none">
   <defs>
-    <!-- Рваная кромка плаката. Второй оттиск под ним даёт тень по той же кромке. -->
+    <!-- Рваная кромка листа. Тень по той же кромке, светлый срез бумаги выглядывает из-под сажи. -->
     <path id="sheet" d="M6 11L87 6 91 9 124 7 160 12 181 6 344 8 358 4 496 7 502 10 543 7 672 9 724 5 740 9 845 4 888 8 885 82 890 114 883 131 887 142 885 251 890 266 885 363 888 428 880 451 885 448 888 526 884 541 887 610 870 626 776 622 751 627 665 623 660 619 640 624 468 626 424 622 382 628 228 623 195 627 96 624 88 620 75 625 6 626 10 571 5 558 8 490 5 468 9 367 4 351 12 319 6 325 8 215 5 181 10 169 6 134Z"/>
     <clipPath id="cut"><use xlink:href="#sheet"/></clipPath>
     <filter id="tear" x="-3%" y="-3%" width="106%" height="106%">
       <feTurbulence type="fractalNoise" baseFrequency=".12" numOctaves="4" seed="21" result="fibres"/>
       <feDisplacementMap in="SourceGraphic" in2="fibres" scale="12" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
-    <filter id="grain">
-      <feTurbulence type="fractalNoise" baseFrequency=".48" numOctaves="3" seed="5"/>
-      <feColorMatrix values="0 0 0 0 .55  0 0 0 0 .8  0 0 0 0 .74  1.6 0 0 0 -.7"/>
+    <!-- Неровный тон бумаги: мелкие тёмные затёки, не облака. -->
+    <filter id="tone">
+      <feTurbulence type="fractalNoise" baseFrequency=".035 .06" numOctaves="2" seed="3"/>
+      <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.4 .9"/>
     </filter>
-    <radialGradient id="ink" cx=".36" cy=".02" r=".98">
-      <stop stop-color="#234649"/><stop offset=".57" stop-color="#142e32"/><stop offset="1" stop-color="#0c1e23"/>
-    </radialGradient>
-    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
-      <circle cx="3" cy="3" r="1.55" fill="#5f9892"/>
-    </pattern>
+    <filter id="grain">
+      <feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" seed="5"/>
+      <feColorMatrix values="0 0 0 0 .85  0 0 0 0 .8  0 0 0 0 .7  1.7 0 0 0 -.75"/>
+    </filter>
   </defs>
   <g filter="url(#tear)">
     <use xlink:href="#sheet" x="8" y="9" fill="#030a0c"/>
-    <use xlink:href="#sheet" fill="#57837b"/>
-    <use xlink:href="#sheet" x="-2" y="3" fill="url(#ink)"/>
+    <use xlink:href="#sheet" fill="#cfc3a6"/>
+    <use xlink:href="#sheet" x="-2" y="3" fill="#1e1b17"/>
   </g>
   <g clip-path="url(#cut)">
-    <path fill="url(#dots)" opacity=".35" d="M0 158L212 0H0ZM900 417L643 640H900Z"/>
-    <path fill="#091b20" opacity=".45" d="M0 215L255 0H197L0 131ZM900 291L744 640H900Z"/>
-    <!-- Провода над крышами и антенны по краям, середина остаётся свободной. -->
-    <g fill="none" stroke="#07191d" stroke-width="3" opacity=".85">
-      <path d="M615 -8Q782 112 914 25M677 -8Q803 86 914 22M772 -5Q842 96 920 91"/>
-      <path d="M0 534Q98 625 268 637M0 552Q135 643 283 630"/>
-    </g>
-    <path fill="#07171b" d="M0 564L94 548V570H114V568H148V596H201V607L270 624V640H0ZM900 511L830 534V556L777 568V588L718 594V612L652 626V640H900Z"/>
-    <path stroke="#07171b" stroke-width="3" d="M53 566V503M30 515L79 509M39 528L70 524M848 544V461M824 475L876 483M836 493L864 497M790 582V521M777 534L808 531"/>
-    <path fill="#c57b44" opacity=".68" d="M31 577h8v11h-8zM44 575h8v11h-8zM110 594h8v10h-8zM842 558h9v12h-9zM856 555h9v12h-9zM801 590h7v10h-7zM747 607h9v10h-9z"/>
-    <path fill="#e16a37" d="M4 62L85 3H59L0 43ZM4 81L53 42 2 74Z"/>
-    <path fill="#fff" filter="url(#grain)" opacity=".21" d="M0 0H900V640H0Z"/>
+    <path filter="url(#tone)" opacity=".22" d="M0 0H900V640H0Z"/>
+    <path fill="#fff" filter="url(#grain)" opacity=".22" d="M0 0H900V640H0Z"/>
   </g>
 </svg>
