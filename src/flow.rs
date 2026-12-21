@@ -441,8 +441,7 @@ impl Plugin for FlowPlugin {
 
 fn setup_camera(mut commands: Commands) {
     // спрайтам и интерфейсу сглаживание краёв не нужно, а MSAA×4 — четыре сэмпла на точку экрана
-    commands.spawn((Camera2d, Msaa::Off));
-    scenery::spawn_letterbox(&mut commands);
+    commands.spawn((Camera2d, Msaa::Off)).with_children(scenery::spawn_letterbox);
 }
 
 /// Мир 320×180 вписан в окно целиком (рисованные карты и спрайты сглажены, целый масштаб им не нужен).

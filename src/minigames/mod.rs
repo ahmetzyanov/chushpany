@@ -35,6 +35,7 @@ pub mod stub;
 pub mod taburetki;
 pub mod tarzanka;
 pub mod vyshibaly;
+pub mod zelenka;
 
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Game {
@@ -63,6 +64,7 @@ pub enum Game {
     Raid,
     Zhiguli,
     Duel,
+    Zelenka,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +104,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 23] = [
+    pub const ALL: [Game; 24] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -126,6 +128,7 @@ impl Game {
         Game::Raid,
         Game::Zhiguli,
         Game::Duel,
+        Game::Zelenka,
     ];
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
@@ -354,6 +357,15 @@ impl Game {
                 fail: "толкает Жигули до гаража",
                 limit: 35.0,
             },
+            Game::Zelenka => GameInfo {
+                key: "zelenka",
+                title: "Зелёнка",
+                mode: Mode::Ffa,
+                rules: "Убегай от зелёных. Позеленел — лови остальных!",
+                controls: &[(Ctl::Move, "бегать, заражать касанием")],
+                fail: "отмывает зелёнку до утра",
+                limit: 45.0,
+            },
             Game::Duel => GameInfo {
                 key: "duel",
                 title: "Дуэль",
@@ -405,6 +417,7 @@ impl Plugin for MiniGamesPlugin {
         raid::plugin(app);
         zhiguli::plugin(app);
         duel::plugin(app);
+        zelenka::plugin(app);
     }
 }
 
@@ -462,4 +475,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     raid::sim_types(r);
     zhiguli::sim_types(r);
     duel::sim_types(r);
+    zelenka::sim_types(r);
 }

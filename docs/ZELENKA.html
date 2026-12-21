@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Зелёнка · Чушпаны!</title>
+<style>
+@font-face{font-family:Russo;src:url(design/fonts/RussoOne.ttf)}
+@font-face{font-family:Golos;src:url(design/fonts/GolosText.ttf);font-weight:100 900}
+:root{--ink:#091714;--paper:#fff0ce;--lime:#b4fc5b;--gold:#ffbf49;--muted:#adc3b9;--line:#bedcb533;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 24% 320px,#1b392d,transparent 64%),#091714;color:var(--paper);font:530 16px/1.46 Golos,sans-serif}
+body:before,.print:after{content:"";position:absolute;inset:0;pointer-events:none;background:url(design/art/noise.svg);mix-blend-mode:overlay;opacity:.53}
+body:before{position:fixed;z-index:5;opacity:.24}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3,.display{font:400 1em/1.08 Russo,sans-serif;text-transform:uppercase}
+button,a{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button{border:0;background:none;padding:0}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+a{text-decoration:none}
+button:hover,a:hover{color:var(--lime)}
+svg{width:1.3em;height:1.3em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.wrap{width:min(91%,1340px);margin:auto}
+@media(min-width:960px) and (min-height:821px){.wrap{max-width:145vh}}
+.flex,nav,button,nav a,.facts span,.key{display:flex;align-items:center}
+.flex,nav{justify-content:space-between}
+header{background:#071210ba;border-bottom:1px solid var(--line)}
+nav{height:68px;gap:36px;font-size:15px;font-weight:680}
+nav img{width:154px;transform:rotate(-3deg)}
+nav span{margin-right:auto;padding-left:22px;margin-left:-16px;border-left:1px solid var(--line);color:var(--muted);font-weight:550}
+.intro{padding:clamp(26px,4vh,48px) 0 28px}
+h1{position:relative;display:inline-block;font-size:clamp(58px,6.3vw,94px);line-height:1;letter-spacing:-.035em;transform:rotate(-2deg);color:var(--lime);text-shadow:-2px 4px #437b33,-4px 8px #061711}
+h1 span{position:relative;background:url(design/art/noise.svg) var(--lime);background-blend-mode:soft-light;background-clip:text;-webkit-text-fill-color:transparent;text-shadow:none;filter:drop-shadow(-2px 4px #457e32) drop-shadow(-2px 4px #071510)}
+.bottle{position:absolute;width:1.55em;height:1.45em;left:99%;bottom:-.17em;transform:rotate(15deg);stroke:none;filter:drop-shadow(0 5px #051310)}
+.intro p{margin-top:14px;font-size:clamp(17px,1.55vw,22px);font-weight:620}
+.facts{gap:26px;margin-top:36px;font-size:17px;font-weight:700}
+.facts span,.key{gap:9px}
+.facts svg{color:var(--lime);width:25px;height:25px}
+.board{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,26vw,355px);gap:clamp(28px,3.3vw,54px);align-items:start}
+.frame{position:relative;background:#06100f;box-shadow:0 0 0 3px #d2c3a1,0 0 0 6px #091512,0 14px 30px #030b0966}
+.frame:before,.frame:after{content:"";position:absolute;z-index:1;pointer-events:none;width:12%;height:6.5%;top:0;left:0;background:#ecd6a5cd url(design/art/noise.svg);transform:translate(-29%,-13%) rotate(-31deg);clip-path:polygon(0 0,100% 3%,96% 20%,100% 40%,97% 62%,99% 96%,2% 100%,4% 75%,0 63%,3% 33%)}
+.frame:after{top:auto;left:auto;bottom:0;right:0;transform:translate(29%,13%) rotate(-31deg)}
+canvas{display:block;width:100%;aspect-ratio:16/9;background:url(../assets/art/maps/zelenka.webp) center/cover;touch-action:pan-y}
+canvas.live{touch-action:none;cursor:crosshair}
+figcaption{margin-top:22px;gap:18px;font-weight:650;font-size:15px}
+.switch{display:flex;padding:4px;background:#05110fba;border:1px solid var(--line);border-radius:9px}
+.switch button{min-height:39px;padding:7px 15px;color:var(--muted);gap:9px;border-radius:5px}
+.switch button:hover{color:var(--paper)}
+.switch [aria-pressed=true]{color:var(--ink);background:var(--paper)}
+.legend{gap:20px}#shuffle{gap:8px;color:var(--lime);font-weight:720;min-height:42px}#shuffle:hover{color:var(--paper)}
+@media(max-width:1250px){.legend{display:none}}
+.key svg{color:var(--lime);fill:currentColor;stroke:none}
+.me svg{color:var(--gold);width:17px}
+aside{display:flex;flex-direction:column;align-self:stretch}
+.eyebrow{font-weight:780;font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);gap:14px;display:flex;align-items:center}
+.eyebrow:after{content:"";flex:1;border-top:1px solid var(--line)}
+.steps{margin:10px 0 20px;display:grid;flex:1}
+.step{display:grid;grid-template-columns:37px 1fr;gap:6px 10px;position:relative;text-align:left;padding:13px 0;align-content:center}
+.step+.step{border-top:1px solid var(--line)}
+.step .number{grid-row:1/3;align-self:start;text-align:center;font:24px/1.45 Russo;color:#91aaa0;border:1.5px solid #73978b88;border-radius:50%;transform:rotate(-6deg)}
+.step[aria-pressed=true] .number,.step:hover .number{background:var(--lime);border-color:var(--lime);color:var(--ink);box-shadow:-2px 3px #39622e}
+.step[aria-pressed=true] .display{color:var(--lime)}
+.step .display{font-size:clamp(19px,1.52vw,24px)}
+.step small{font-size:14px;font-weight:720;color:var(--gold);white-space:nowrap}
+.desc{color:#c3d2c9;font-size:clamp(15px,1.14vw,17px);line-height:1.4}
+.actions{gap:12px}
+#play{position:relative;flex:1;justify-content:center;min-height:54px;gap:11px;font-size:19px;background:var(--lime);color:var(--ink);transform:rotate(-1deg);box-shadow:-2px 4px #508236,-4px 8px #051210}
+#play:hover{background:#d1ff8a}
+#play svg{width:19px;fill:currentColor;stroke:none}
+#reset{width:50px;height:50px;border:1px solid #98afa3;border-radius:7px;justify-content:center}
+[hidden]{display:none!important}
+.hint{justify-content:center;gap:7px;margin-top:20px;min-height:28px;font-size:14px;color:var(--muted);text-align:center}
+kbd{color:var(--paper);font:700 13px/1.2 Golos;letter-spacing:.06em;padding:4px 7px;border:1px solid #91a69b88;border-bottom-width:3px;border-radius:4px}
+section{scroll-margin:24px}
+.rules{margin-top:clamp(42px,6vw,90px);border-top:1px solid var(--line);padding:44px 0 54px}
+h2{font-size:clamp(32px,3.4vw,50px);letter-spacing:-.02em}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;margin-top:36px}
+h3{font-size:21px;color:var(--lime);margin:0 0 12px;display:flex;gap:10px;align-items:center}
+article p{color:#d1dfd7;line-height:1.58}
+article b{color:var(--paper)}
+#balance{position:relative;padding:54px 0 72px;color:var(--ink);background:#f4e4bd url(design/art/noise.svg);background-blend-mode:soft-light;clip-path:polygon(0 7px,24% 0,56% 8px,68% 4px,100% 9px,100% 100%,0 100%)}
+.columns{display:grid;grid-template-columns:1fr 1.6fr;gap:9%}
+#balance p{margin-top:18px}
+dl{margin:0}
+dl div{display:grid;grid-template-columns:29% 1fr;gap:3%;padding:14px 0;border-bottom:1px solid #24352a40}
+dl div:first-child{padding-top:0}
+dt{font-weight:790}
+dd{margin:0}
+details{margin-top:30px}
+summary{cursor:pointer;font-weight:770}
+@media(min-width:960px) and (max-height:820px){
+ .wrap{max-width:max(1040px,151vh)}
+ nav{height:58px}.intro{padding:21px 0 24px}h1{font-size:62px}.intro p{margin-top:11px;font-size:18px}
+ .board{grid-template-columns:minmax(0,1fr) 305px;gap:36px}.step{padding:11px 0}.steps{margin:5px 0 16px}.desc{font-size:15px}
+}
+@media(max-width:1050px){
+ .wrap{width:93%}.facts{gap:14px;font-size:15px}.intro p{font-size:17px}
+ figcaption,.legend{gap:12px;font-size:14px}.switch button{padding:6px 10px}
+ .step{padding:10px 0}.steps{margin:4px 0 16px}.step .display{font-size:18px}
+}
+@media(max-width:959px){
+ .wrap{width:90%}nav span{display:none}nav a:first-child{margin-right:auto}
+ .board{grid-template-columns:1fr;gap:24px}
+ aside{display:grid;grid-template-columns:1fr 1fr;gap:8px 24px;align-items:center}
+ .actions{grid-area:1/1}.hint{grid-area:1/2;margin:0}.eyebrow,.steps{grid-column:1/-1}.eyebrow{margin-top:25px}
+ .steps,.notes{grid-template-columns:1fr;gap:0}.notes{gap:26px;margin-top:24px}
+ .rules{margin-top:15px;padding:32px 0}.columns{grid-template-columns:1fr;gap:24px}
+ .step .flex{justify-content:flex-start;gap:15px}
+ .facts{flex-direction:column;align-items:start;gap:8px;margin-top:0}
+}
+@media(max-width:700px){
+ nav{height:56px;gap:15px;font-size:13px}nav img{width:103px}nav a[href="#map"]:not(:first-child){display:none}
+ h1{font-size:12.7vw}.intro{display:block;padding:22px 0}.intro p{font-size:16px;margin:12px 0 13px;max-width:360px}
+ .facts{flex-direction:row;font-size:14px;gap:20px}.facts svg{width:20px;height:20px}
+ .legend{display:none}figcaption{flex-wrap:wrap;justify-content:center!important;gap:3px!important}.switch{width:100%}.switch button{justify-content:center;flex:1;white-space:nowrap}
+ figcaption{margin-top:16px}.board{gap:14px}aside{display:flex;align-items:stretch}.hint,.actions{order:-1}.hint{margin-top:6px}.eyebrow{margin-top:12px}
+ dl div{grid-template-columns:1fr;gap:4px}#balance{padding:40px 0}h3{font-size:19px}
+}
+</style>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="skull" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 15V9C3 0 21 0 21 9V15L17 17V21H14V18H13V21H11V18H10V21H7V17ZM6 9Q5 16 11 11ZM18 9Q19 16 13 11Z"/></symbol>
+<symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8.5"/><path d="M10 1h4M12 1v3M19 6l1.5-1.5M12 8v5l3 2"/></symbol>
+</svg>
+<header><nav class="wrap">
+<a href="#map"><img src="design/art/wordmark.svg" alt="Чушпаны!"></a><span>Спецификация режима</span>
+<a href="#map">Карта</a><a href="#rules">Механики</a><a href="#balance">Баланс</a>
+</nav></header>
+<main>
+<section id="map" class="wrap">
+<div class="flex intro">
+<div><h1><span>Зелёнка</span>
+<svg class="bottle" viewBox="0 0 132 126" aria-hidden="true">
+<g fill="#a8f94c"><path d="M47 72Q33 66 25 53Q20 46 22 58L29 73 4 69Q0 70 9 74L31 82 13 93Q11 97 17 95L39 91 32 115Q33 119 37 114L54 99Q57 97 59 112Q62 121 65 109L69 96 86 113Q91 116 88 107L84 90 115 84Q123 81 110 79L91 75 112 56Q114 51 108 54L84 66 95 35 67 58Z"/>
+<circle cx="13" cy="52" r="4"/><circle cx="44" cy="33" r="3"/><circle cx="111" cy="99" r="4"/><circle cx="121" cy="46" r="5"/><circle cx="26" cy="110" r="3"/></g>
+<g stroke="#061812" stroke-width="4" transform="rotate(12 64 61)">
+<path fill="#167451" d="M51 26H77V44L90 54V94Q87 103 40 98L39 56 51 44Z"/>
+<path fill="#bcfc55" d="M44 56L66 60 86 54V92L46 94Z" stroke="none"/>
+<path fill="#0b3723" d="M53 71H60V64H69V71H77V80H69V88H60V80H53Z" stroke="none"/>
+<path d="M47 32V13L80 11V32Z" fill="#ffb13b"/><path d="M54 19V26M62 18V26M70 18V25M50 38H77"/>
+<path d="M47 65V57L57 49" stroke="#f5ffd9"/></g></svg>
+</h1><p>Убегай от зелёных. Позеленел — лови остальных!</p></div>
+<div class="flex facts">
+<span><svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 6 0 0114 0v2M16 3q7 4 0 8M18 14q5 1 4 7"/></svg>2–10 игроков</span>
+<span><svg><use href="#clock"/></svg>45 секунд</span>
+</div></div>
+<div class="board">
+<figure>
+<div class="frame"><canvas width="1664" height="936" aria-label="Двор № 14. Твой чушпан отмечен жёлтой стрелкой, зомби — зелёным черепом."></canvas></div>
+<figcaption class="flex">
+<div class="switch" role="group" aria-label="Обзор карты">
+<button id="all" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 5L9 2l6 3 7-3v17l-7 3-6-3-7 3ZM9 2v17M15 5v17"/></svg>Весь двор</button>
+<button id="fog" aria-pressed="false"><svg><use href="#eye"/></svg>Туман войны</button>
+</div>
+<div class="flex legend"><span class="key me"><svg viewBox="0 0 20 20"><path d="M0 3L20 3 10 17Z"/></svg>Ты</span><span class="key"><svg><use href="#skull"/></svg>Зомби</span></div>
+<button id="shuffle"><svg viewBox="0 0 24 24"><path d="M3 6h3c5 0 6 12 12 12h3m-4-4 4 4-4 4M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-4-4 4 4-4 4"/></svg>Другой двор</button>
+</figcaption>
+</figure>
+<aside>
+<div class="eyebrow">Ход раунда</div>
+<div class="steps" role="group" aria-label="Показать момент раунда">
+<button class="step" aria-pressed="false"><span class="number">1</span><span class="flex"><span class="display">Разбег</span><small>0–5 с</small></span>
+<span class="desc">Все стартуют в круге. Разбегайтесь, пока все чистые!</span></button>
+<button class="step" aria-pressed="false"><span class="number">2</span><span class="flex"><span class="display">Первый зомби</span><small>5–6 с</small></span>
+<span class="desc">Случайный чушпан зеленеет и на секунду замирает.</span></button>
+<button class="step" aria-pressed="true"><span class="number">3</span><span class="flex"><span class="display">Охота</span><small>6–45 с</small></span>
+<span class="desc">Зомби на 15% быстрее. Одно касание — и ты тоже в стае.</span></button>
+</div>
+<div class="flex actions">
+<button id="play" class="print display"><svg viewBox="0 0 20 20"><path d="M3 1L19 10 3 19Z"/></svg><span>Сыграть раунд</span></button>
+<button id="reset" hidden title="Сначала" aria-label="Начать заново"><svg viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 3 8"/></svg></button>
+</div>
+<div class="flex hint" aria-live="polite"></div>
+</aside></div>
+</section>
+<section class="wrap rules" id="rules">
+<h2>Как играть</h2>
+<div class="notes">
+<article><h3><svg><use href="#eye"/></svg>Скройся за углом</h3>
+<p>У каждого свой круг обзора. За его краем виден только двор. <b>Стены, машины и даже кусты перекрывают взгляд</b> и касание. Обогни гараж и смени направление, пока зомби гадает, с какой стороны ты выйдешь.</p></article>
+<article><h3><svg viewBox="0 0 24 24"><path d="M3 10h4l5-5v14l-5-5H3ZM16 8q4 4 0 8M19 5q7 7 0 14"/></svg>Заметь шорох</h3>
+<p>Раз в 12 секунд зомби замечает шорох ближайшего чистого. <b>Вспышка у лап показывает направление</b> в момент шороха. Расстояние и маршрут остаются тайной. В последние 9 секунд интервал сокращается до 6 секунд.</p></article>
+<article><h3><svg><use href="#clock"/></svg>Доживи до звонка</h3>
+<p><b>Все оставшиеся чистыми делят победу.</b> Если зелёнка добралась до всех раньше, побеждает тот, кто заразил больше соседей лично. Даже первый зомби может забрать первое место.</p></article>
+</div>
+</section>
+<section id="balance"><div class="wrap columns">
+<div><h2>Баланс</h2>
+<p>Стартовые значения для плейтеста. В демо ты играешь за Шныря против семи ботов. Кнопки этапов открывают стоп-кадры. «Весь двор» позволяет проверить, кто пропал в тумане.</p>
+<p>В матче доступен только свой обзор. Для бега хватит <b>WASD</b> или стрелок. Заражение срабатывает само. На телефоне зажми палец на карте и потяни в сторону бега.</p>
+<details><summary>Что проверить в игре</summary>
+<p>Сыграть в 2, 3, 5, 8 и 10 чушпанов. Вдвоём проверить, успевает ли зомби найти цель. Вдесятером — успевают ли соседи разбежаться до первого касания. Отдельно замерить время первого заражения и долю побед чистых.</p>
+<p>Генерировать квартал из общего зерна раунда. В сети выбирать первого через GameRng по слоту на такте 300. Оба клиента считают все позиции. Отрисовка зависит от roster.me(). Проверить одинаковые места при разном обзоре и отсутствие чужих меток, теней и эффектов за стенами.</p></details>
+</div>
+<dl>
+<div><dt>Двор № 14</dt><dd>1280 × 720, по площади как 16 экранов. Камера 320 × 180 следует за тобой. Полосатый бордюр отмечает край двора и вспыхивает при столкновении.</dd></div>
+<div><dt>Планировка</dt><dd>Каждый раз заново расставляем гаражи, транспорт и ограды. В тупиках легко попасть в ловушку. Перегородки у забора вынуждают свернуть в переулок. Между группами укрытий оставляем проходы от 32 единиц. «Другой двор» меняет план и сбрасывает раунд.</dd></div>
+<div><dt>Видимость</dt><dd>Радиус 96 у обеих сторон. Боты тоже теряют цель за углом. На 12-й, 24-й, 36-й и 42-й секундах шорох на 0,8 с указывает один из восьми секторов.</dd></div>
+<div><dt>Скорость</dt><dd>100 единиц/с у чистого, 115 у зомби. На прямой каждая секунда погони съедает 15 единиц отрыва.</dd></div>
+<div><dt>Заражение</dt><dd>На пятой секунде у всех равный шанс, включая ботов. Дальше касание в пределах 12 единиц между лапами. Новый зомби застывает на 0,6 с и в это время никого не заражает.</dd></div>
+<div><dt>Места</dt><dd>После чистых идут зомби по числу личных заражений. Равный счёт даёт одно место. При одновременном касании очко получает ближайший, при равном расстоянии — меньший номер слота. На отметке 45 с звонок важнее касания.</dd></div>
+</dl></div></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const canvas = $('canvas'), ctx = canvas.getContext('2d');
+const yard = document.createElement('canvas');
+yard.width=3840; yard.height=2160;
+const g=yard.getContext('2d');
+g.scale(3,3);
+function load(path){
+  const img = new Image();
+  img.src=path+'.webp';
+  return img;
+}
+const ground=load('../assets/art/maps/zelenka'), atlas=load('../assets/art/zelenka-props');
+const asphalt=load('../assets/art/zelenka-asphalt');
+const cast=['enot','lisa','golub','zhaba','blokha','krysa','vorona','mysh'].map(k=>load('design/art/cast/'+k));
+const TAU=Math.PI*2, lime='#b4fc5b', gold='#ffbf49', ink='#071510', paper='#fff0ce';
+const clamp=(n,a,b)=>Math.max(a,Math.min(n,b));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const bearing=(a,b)=>Math.atan2(b.y-a.y,b.x-a.x);
+const shift=(p,a,d)=>({x:p.x+d*Math.cos(a),y:p.y+d*Math.sin(a)});
+const center={x:640,y:360};
+const left=52,north=64,right=1228,bottom=656;
+// Clockwise, with the playable side on the right of each segment.
+const edges=[
+  [left,north,0,right-left], [right,north,Math.PI/2,bottom-north],
+  [right,bottom,Math.PI,right-left], [left,bottom,-Math.PI/2,bottom-north]
+];
+let walls=[], players=[], fog=false, time=0, state='still', stage=2;
+const keys=new Set();
+let stick=null;
+// Source bounds in the 4 × 4 sheet, including roof details.
+const cells=[
+ [10,72,367,222],[405,54,342,238],[781,26,356,266],[1160,6,368,294],
+ [18,359,347,182],[386,349,378,196],[789,350,352,198],[1157,354,375,191],
+ [8,606,357,169],[389,604,373,168],[780,619,360,151],[1153,636,381,119],
+ [9,856,368,145],[391,838,368,167],[775,881,368,105],[1157,862,377,136]
+];
+function glow(c,x,y,r,color){
+  const grad=c.createRadialGradient(x,y,0,x,y,r);
+  grad.addColorStop(0,color);grad.addColorStop(1,'transparent');
+  c.fillStyle=grad;c.fillRect(x-r,y-r,2*r,2*r);
+}
+function drawCurb(){
+  for(const [x,y,angle,length] of edges){
+    g.save();g.translate(x,y);g.rotate(angle);
+    g.fillStyle='#0a1214';g.fillRect(-8,-9,length+16,10);
+    g.fillStyle='#d49a44';
+    for(let i=0;i<length-9;i+=14){
+      g.beginPath();g.moveTo(i,-1);g.lineTo(i+6,-1);
+      g.lineTo(i+10,-7);g.lineTo(i+4,-7);g.fill();
+    }
+    g.fillStyle='#ffda85';g.fillRect(0,-1,length,1);
+    g.restore();
+  }
+}
+function makeYard(n=Math.floor(Math.random()*0x100000000)){
+  const rand=()=>((n=Math.imul(n,1664525)+1013904223>>>0)/4294967296);
+  const pick=a=>a[Math.floor(rand()*a.length)];
+  walls=[];
+  const groups=[];
+  // Break the perimeter loop. Each barrier touches only one side.
+  for(let i=0;i<6;i++){
+    const vertical=i<4;
+    const x=vertical?Math.round(205+(i%2)*548+rand()*300):i===4?left:right-90;
+    const y=vertical?(i<2?north:bottom-90):Math.round(195+rand()*294);
+    const w=vertical?24:90,h=vertical?90:24;
+    groups.push({x,y,right:x+w,bottom:y+h});
+    walls.push({x,y,w,h,vertical,id:pick([11,12,14,15])});
+  }
+  // Keep a walkable loop around each free-standing compound.
+  for(let i=0;i<68;i++){
+    const corner=i<11, pocket=i<4;
+    const vertical=!corner && rand()<.32;
+    const id=corner?pick([0,1,2,3,5,13]):vertical?pick([4,9,11,12,13,14,15]):Math.floor(rand()*16);
+    const w=Math.round((corner?104:id<4?98:id===4?66:84)*(.83+rand()*.44));
+    const h=Math.round(w*cells[id][3]/cells[id][2]);
+    const width=vertical?h:w, height=corner?h+pick([62,81,98]):vertical?w:h;
+    for(let attempt=0;attempt<95;attempt++){
+      const x=Math.round(88+rand()*(1104-width)), y=Math.round(96+rand()*(528-height));
+      const right=x+width, bottom=y+height;
+      if(x<741 && right>539 && y<434 && bottom>286)continue;
+      if(groups.some(b=>x<b.right+32 && right>b.x-32 && y<b.bottom+32 && bottom>b.y-32))continue;
+      groups.push({x,y,right,bottom});
+      if(!corner)walls.push({x,y,w:width,h:height,id,vertical});
+      else{
+        const top=rand()<.5, left=rand()<.5;
+        walls.push({x,y:top?y:bottom-h,w,h,id});
+        for(const side of pocket?[0,1]:[left?0:1])
+          walls.push({x:side?right-23:x,y:top?y+h:y,w:23,h:height-h,id:pick([9,12,13,15]),vertical:true});
+      }
+      break;
+    }
+  }
+  g.drawImage(ground,0,0,1280,720);
+  const w=(right-left)/3,h=(bottom-north)/2;
+  for(let col=0;col<3;col++)for(let row=0;row<2;row++){
+    g.save();
+    g.globalAlpha=.82;
+    g.translate(left+(col+.5)*w,north+(row+.5)*h);
+    g.scale(col===1?1:-1,row===0?1:-1);
+    g.drawImage(asphalt,-w/2,-h/2,w,h);
+    g.restore();
+  }
+  drawCurb();
+  g.strokeStyle='#ffe8ac55';g.lineWidth=1.5;
+  g.beginPath();g.arc(640,360,52,0,TAU);g.moveTo(535,360);g.lineTo(745,360);g.stroke();
+  for(const b of walls){
+    const x=b.x+b.w/2,y=b.y+b.h/2;
+    if(b.id===1 || b.id===3)glow(g,x,b.y+b.h,117,'#ff970b9c');
+    if(!b.vertical && b.id>=4 && b.id<=7){
+      g.strokeStyle='#ffe7b146';g.lineWidth=2;
+      g.strokeRect(b.x-6,b.y-6,b.w+12,b.h+12);
+    }
+    g.save();g.translate(x,y);
+    if(b.vertical)g.rotate(Math.PI/2);
+    const w=b.vertical?b.h:b.w,h=b.vertical?b.w:b.h;
+    g.shadowColor='#000e';g.shadowBlur=16;g.shadowOffsetY=15;
+    g.drawImage(atlas,...cells[b.id],-w/2,-h/2,w,h);
+    g.restore();
+  }
+}
+function free(p,r=6){
+  return p.x>=left+r && p.x<=right-r && p.y>=north+r && p.y<=bottom-r &&
+    !walls.some(b=>p.x>b.x-r && p.x<b.x+b.w+r && p.y>b.y-r && p.y<b.y+b.h+r);
+}
+// Sight stops at the near face. Light reaches the far face of the first obstacle.
+function reach(a,b,r=0,light=false){
+  const dx=b.x-a.x||1e-8,dy=b.y-a.y||1e-8;
+  let t=1,far=1;
+  for(const k of walls){
+    const x1=(k.x-r-a.x)/dx, x2=(k.x+k.w+r-a.x)/dx;
+    const y1=(k.y-r-a.y)/dy, y2=(k.y+k.h+r-a.y)/dy;
+    const enter=Math.max(0,Math.min(x1,x2),Math.min(y1,y2));
+    const exit=Math.min(Math.max(x1,x2),Math.max(y1,y2));
+    if(enter<t && enter<exit){t=enter;far=Math.min(exit,1)}
+  }
+  return light?far:t;
+}
+const sees=(p,q)=>dist(p,q)<=96 && reach(p,q)===1;
+function nearest(p,list){
+  return list.reduce((a,b)=>!a||dist(p,b)<dist(p,a)?b:a,null);
+}
+function pawn(i,pos){
+  return {...pos,i,z:false,score:0,frozen:0,signal:-1,angle:i*Math.PI/4,run:false};
+}
+function snapshot(index){
+  stage=index;state='still';time=[.8,5.3,19][index];
+  keys.clear();stick=null;
+  const spots=index===1?
+    [[640,385],[704,381],[406,345],[970,174],[213,440],[566,148],[970,516],[604,554]]:
+    [[640,385],[554,367],[720,337],[977,252],[290,505],[350,177],[1032,506],[752,580]];
+  players=spots.map(([x,y],i)=>{
+    let pos=index===0?shift(center,i*TAU/8,51):{x,y};
+    if(!free(pos,18)){
+      const choices=[];
+      for(let a=0;a<200;a+=12) for(let j=0;j<16;j++){
+        const test=shift(pos,j*TAU/16,a);
+        if(free(test,18))choices.push(test);
+      }
+      pos=nearest(pos,choices);
+    }
+    const p=pawn(i,pos);
+    p.z=(index>0 && i===1)||(index===2 && i===4);
+    p.run=!(index===1 && i===1);
+    if(index>0)p.angle=[-.28,0,-.6,2,0.4,-1,3,4][i];
+    return p;
+  });
+  sync();draw();
+}
+function start(){
+  tick=0;time=0;stage=0;state='live';fog=true;
+  stick=null;keys.clear();
+  players=cast.map((_,i)=>pawn(i,shift(center,i*TAU/8,24)));
+  sync();
+}
+function infect(p){
+  p.z=true;p.frozen=time+(time===5?1:.6);
+}
+// A bot picks a clear heading. A lost target only leaves its last visible position.
+function steer(p){
+  const target=nearest(p,players.filter(q=>q.z!==p.z && sees(p,q)));
+  if(target){
+    p.last={x:target.x,y:target.y};p.until=time+.85;
+  }
+  const mark=p.until>time?p.last:null;
+  let goal=p.angle;
+  if(time<5)goal=p.i*TAU/8;
+  else if(mark)goal=bearing(p,mark)+(p.z?0:Math.PI);
+  else if(time<p.signal)goal=p.dir;
+  else goal+=(Math.random()-.5)*.92;
+  if(p.z && target && reach(p,target,5.99)===1)return goal;
+  let best=-Infinity,angle=goal;
+  for(let j=0;j<16;j++){
+    const a=goal+j*TAU/16;
+    const dest=shift(p,a,50);
+    const clear=reach(p,dest,5.99);
+    const room=free(dest)?clear:free(shift(p,a,22))?Math.min(clear,.5):0;
+    const score=room*3+Math.cos(a-goal)+.3*Math.cos(a-p.angle);
+    if(score>best){best=score;angle=a}
+  }
+  return angle;
+}
+function move(p,dt){
+  p.run=false;
+  if(time<p.frozen)return;
+  if(p.i===0){
+    const down=(a,b)=>Number(keys.has(a)||keys.has(b));
+    const x=down('KeyD','ArrowRight')-down('KeyA','ArrowLeft'),y=down('KeyS','ArrowDown')-down('KeyW','ArrowUp');
+    if(!x && !y && stick===null)return;
+    p.angle=stick??Math.atan2(y,x);
+  }else if(!(time<p.think)){
+    p.angle=steer(p);
+    p.think=time+.105;
+  }
+  const q=shift(p,p.angle,(p.z?115:100)*dt);
+  const x=clamp(q.x,left+6,right-6),y=clamp(q.y,north+6,bottom-6);
+  const oldX=p.x,oldY=p.y;
+  if(free({x,y:p.y}))p.x=x;
+  if(free({x:p.x,y}))p.y=y;
+  p.run=Math.hypot(p.x-oldX,p.y-oldY)>.01;
+}
+let tick=0;
+function step(){
+  time=++tick/60;
+  if(tick===2700){finish();return}
+  if(tick===300){
+    infect(players[Math.floor(Math.random()*players.length)]);
+    stage=1;sync();
+  }
+  if(tick===360){stage=2;sync()}
+  if(tick%((time<36?12:6)*60)===0){
+    const clean=players.filter(p=>!p.z);
+    for(const p of players)if(p.z){
+      p.dir=Math.round(bearing(p,nearest(p,clean))*8/TAU)*TAU/8;
+      p.signal=time+.8;
+    }
+  }
+  for(const p of players)move(p,1/60);
+  const hunters=players.filter(p=>p.z && time>=p.frozen);
+  for(const p of players)if(!p.z){
+    const z=nearest(p,hunters.filter(q=>dist(p,q)<=12 && sees(p,q)));
+    if(z){z.score++;infect(p);sync()}
+  }
+  if(players.every(p=>p.z))finish();
+}
+function finish(){state='end';sync()}
+function label(text,x,y,size,color=paper){
+  ctx.font=size+'px Russo';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.lineJoin='round';ctx.strokeStyle=ink;ctx.lineWidth=size*.26;
+  ctx.strokeText(text,x,y);ctx.fillStyle=color;ctx.fillText(text,x,y);
+}
+function actor(p){
+  ctx.save();ctx.translate(p.x,p.y);
+  const size=fog?29:70;
+  ctx.scale(size/64,size/64);
+  const frame=p.run?4+(Math.floor(time*12)+p.i)%6:0;
+  const img=cast[p.i];
+  ctx.fillStyle='#01110bc9';ctx.beginPath();ctx.ellipse(0,0,23,6,0,0,TAU);ctx.fill();
+  if(p.z){
+    glow(ctx,0,-18,53,'#8bff1190');
+    ctx.fillStyle='#83fa3c';
+    for(let i=0;i<9;i++){
+      ctx.beginPath();ctx.arc(28*Math.cos(i*7),6*Math.sin(i*7),i%4+1,0,TAU);ctx.fill();
+    }
+  }
+  ctx.save();
+  if(Math.cos(p.angle)<0)ctx.scale(-1,1);
+  const color=p.z?'#96ff32':!p.i?'#ffebae':'#000';
+  ctx.shadowColor=color;ctx.shadowBlur=fog?7:4;
+  if(p.z)ctx.filter='sepia(1) saturate(5) hue-rotate(52deg) brightness(1.18)';
+  const sprite=()=>ctx.drawImage(img,frame%4*320,Math.floor(frame/4)*320,320,320,-32,-61,64,64);
+  sprite();if(!p.i||p.z)sprite();
+  ctx.restore();
+  if(p.z){
+    ctx.save();ctx.translate(0,-68);ctx.fillStyle=lime;ctx.strokeStyle=ink;ctx.lineWidth=3;
+    const skull=new Path2D("M-12 1V-4C-12-17 12-17 12-4V1L7 4V10H-7V4Z");
+    ctx.fill(skull);ctx.stroke(skull);ctx.fillStyle=ink;
+    ctx.fill(new Path2D("M-8-6Q-8 4-1-2ZM8-6Q8 4 1-2ZM-2 6H2V11H-2Z"));
+    ctx.restore();
+  }
+  if(!p.i){
+    ctx.translate(0,p.z?-86:-61);
+    ctx.fillStyle=gold;ctx.lineWidth=3;ctx.strokeStyle=ink;
+    const arrow=new Path2D("M-16-16H16L0 0Z");
+    ctx.stroke(arrow);ctx.fill(arrow);
+    if(state==='still')label('ТЫ',0,-29,20,gold);
+  }
+  ctx.restore();
+}
+// A low-resolution shadow mask softens the silhouettes independently of the sight test.
+const mask=document.createElement('canvas');
+mask.width=mask.height=112;
+const shadow=mask.getContext('2d');
+const penumbra=shadow.createRadialGradient(56,56,35,56,56,55);
+penumbra.addColorStop(0,'#030c13b0');penumbra.addColorStop(1,'#030c1300');
+shadow.fillStyle=penumbra;
+function shade(me){
+  shadow.clearRect(0,0,112,112);
+  shadow.beginPath();shadow.rect(0,0,112,112);
+  for(let j=0;j<360;j++){
+    const a=j*TAU/360;
+    const d=56*reach(me,shift(me,a,112),0,true);
+    const x=56+d*Math.cos(a),y=56+d*Math.sin(a);
+    if(j)shadow.lineTo(x,y);else shadow.moveTo(x,y);
+  }
+  shadow.closePath();shadow.fill('evenodd');
+  ctx.drawImage(mask,me.x-112,me.y-112,224,224);
+  const fade=ctx.createRadialGradient(me.x,me.y,22,me.x,me.y,112);
+  fade.addColorStop(0,'#ffce7115');fade.addColorStop(.48,'#07222400');
+  fade.addColorStop(.82,'#06161c88');fade.addColorStop(1,'#041015e0');
+  ctx.fillStyle=fade;ctx.fillRect(0,0,1280,720);
+}
+function edgeFeedback(me){
+  for(const [x,y,angle,length] of edges){
+    const dx=me.x-x,dy=me.y-y;
+    const distance=dy*Math.cos(angle)-dx*Math.sin(angle);
+    if(distance>18)continue;
+    const along=dx*Math.cos(angle)+dy*Math.sin(angle);
+    ctx.save();ctx.translate(x,y);ctx.rotate(angle);
+    ctx.globalAlpha=clamp((18-distance)/12,0,1);
+    const edge=ctx.createLinearGradient(along-42,0,along+42,0);
+    edge.addColorStop(0,'#ff6b2300');edge.addColorStop(.5,'#fff7b5');edge.addColorStop(1,'#ff6b2300');
+    ctx.shadowBlur=15;ctx.shadowColor='#ff6b23';ctx.fillStyle=edge;
+    ctx.fillRect(0,-2,length,3);
+    ctx.restore();
+  }
+}
+function draw(){
+  const me=players[0];
+  const x=fog?clamp(me.x-160,0,960):0,y=fog?clamp(me.y-90,0,540):0;
+  const scale=canvas.width/(fog?320:1280);
+  ctx.setTransform(scale,0,0,scale,-x*scale,-y*scale);
+  ctx.drawImage(yard,0,0,1280,720);
+  if(fog)shade(me);
+  edgeFeedback(me);
+  const visible=players.filter(p=>!fog || p===me || sees(me,p));
+  visible.sort((a,b)=>a.y-b.y);
+  for(const p of visible)if(p.i)actor(p);
+  actor(me);
+  if(me.z && time<me.signal){
+    ctx.save();ctx.translate(me.x,me.y);ctx.rotate(me.dir);
+    ctx.scale(fog?1:2.6,fog?1:2.6);
+    ctx.strokeStyle=gold;ctx.lineWidth=2;
+    ctx.stroke(new Path2D('M18 -4L22 0 18 4M23 -4L27 0 23 4'));ctx.restore();
+  }
+  ctx.setTransform(1.625,0,0,1.625,0,0);
+  const clean=players.filter(p=>!p.z).length;
+  const still=state==='still';
+  if(!still){
+    label('00:'+String(Math.ceil(45-time)).padStart(2,'0'),512,32,33,time>=36?gold:paper);
+    label('ЧИСТЫХ  '+clean,919,32,23);
+    label(me.z?'ТЫ ЗОМБИ':'ТЫ ЧИСТ',136,32,23,me.z?lime:paper);
+  }
+  if(stage===0)label('РАЗБЕГ, ЧУШПАНЫ!',512,86,44,gold);
+  if(stage===1)label(me.z?'ТЫ ПЕРВЫЙ ЗОМБИ!':'ЗЕЛЁНКА ВО ДВОРЕ!',512,86,43,lime);
+  if(me.z && time<me.frozen && stage===2)label('ТЕПЕРЬ ТЫ ЗОМБИ!',512,86,40,lime);
+  if(state==='end'||state==='pause'){
+    ctx.fillStyle='#03100cbf';ctx.fillRect(0,218,1024,138);
+    if(state==='pause')label('ПАУЗА',512,289,53);
+    else{
+      const place=me.z?clean+1+players.filter(p=>p.score>me.score).length:1;
+      label(clean?'ЗВОНОК! ВЫЖИЛИ: '+clean:'ВСЕ ПОЗЕЛЕНЕЛИ!',512,266,43,lime);
+      label('ТВОЁ МЕСТО — '+place+'   /   ЗАРАЖЕНО ТОБОЙ — '+me.score,512,319,26);
+    }
+  }
+}
+const play=$('#play'),reset=$('#reset'),steps=[...document.querySelectorAll('.step')];
+function sync(){
+  const live=state==='live';
+  canvas.classList.toggle('live',live);
+  $('#fog').setAttribute('aria-pressed',fog);$('#all').setAttribute('aria-pressed',!fog);
+  steps.forEach((el,i)=>el.setAttribute('aria-pressed',stage===i));
+  play.querySelector('span').textContent=({still:'Сыграть раунд',live:'Пауза',pause:'Продолжить',end:'Ещё раунд'})[state];
+  play.querySelector('path').setAttribute('d',live?'M3 2H8V18H3ZM12 2H17V18H12Z':'M3 1L19 10 3 19Z');
+  reset.hidden=state==='still'||state==='end';
+  $('.hint').innerHTML=state==='end'?'Новый раунд — новая карта':matchMedia('(pointer:coarse)').matches?'Веди пальцем по карте, чтобы бежать':'<kbd>WASD</kbd> или <kbd>← ↑ ↓ →</kbd> бегать';
+}
+function pause(){
+  state='pause';stick=null;keys.clear();sync();draw();
+}
+let last=0,acc=0;
+function animate(now){
+  if(state!=='live')return;
+  acc+=Math.min(.1,(now-last)/1000);last=now;
+  while(acc>=1/60 && state==='live'){step();acc-=1/60}
+  draw();
+  if(state==='live')loop=requestAnimationFrame(animate);
+}
+function launch(restart){
+  if(restart)start();
+  else {state='live';sync()}
+  last=performance.now();acc=0;draw();
+  cancelAnimationFrame(loop);
+  loop=requestAnimationFrame(animate);
+}
+let loop;
+play.onclick=()=>{
+  if(state==='live')return pause();
+  if(state==='end')makeYard();
+  launch(state!=='pause');
+};
+reset.onclick=()=>launch(true);
+$('#shuffle').onclick=()=>{fog=false;makeYard();snapshot(stage)};
+steps.forEach((el,i)=>el.onclick=()=>snapshot(i));
+for(const id of ['all','fog'])$('#'+id).onclick=()=>{fog=id==='fog';sync();draw()};
+addEventListener('keydown',e=>{
+  if(state!=='live')return;
+  if(e.code==='Escape')pause();
+  if(/^(Arrow(Up|Down|Left|Right)|Key[WASD])$/.test(e.code)){e.preventDefault();keys.add(e.code)}
+});
+addEventListener('keyup',e=>keys.delete(e.code));
+addEventListener('blur',()=>{if(state==='live')pause()});
+let origin;
+canvas.onpointerdown=e=>{
+  if(state!=='live')return;
+  origin=e;canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{
+  if(!canvas.hasPointerCapture(e.pointerId))return;
+  const dx=e.clientX-origin.clientX,dy=e.clientY-origin.clientY;
+  stick=Math.hypot(dx,dy)<4?null:Math.atan2(dy,dx);
+};
+canvas.onlostpointercapture=()=>{stick=null};
+const buttons=document.querySelectorAll('button');
+buttons.forEach(b=>b.disabled=true);
+Promise.all([ground,asphalt,atlas,...cast].map(img=>img.decode()).concat(document.fonts.load('28px Russo'))).then(()=>{
+  makeYard();snapshot(2);buttons.forEach(b=>b.disabled=false);
+});
+</script>
+<!-- Иллюстрации · встроенный ImageGen
+../assets/art/maps/zelenka.webp
+Wide 16:9 empty game arena background illustration. Orthographic DIRECTLY FROM ABOVE. Enormous empty expanse of dark petrol teal asphalt on a rainy night in a Soviet urban superblock. No raised objects in the playable area, keep the whole surface of asphalt unobstructed and a subtle low-contrast almost uniform dark desaturated cool teal. Large irregular gritty patches, old asphalt repairs, scattered manhole covers, several subtle dark cracks, little puddles and leaves, and sparse faded broken yellow parking spot markings. Fine painterly ink texture, confident stylized graphic novel illustration with saturated amber street light reflections and cool atmospheric shadows. Framed along the VERY OUTER 6% on all four edges by a thin dark border of treetops, old low iron fences, amber street lamps and tenement apartments with glowing windows. No trees inside. Zoom way out to see a city block. Lots of tiny details and lights confined to the border, EMPTY MATTE GROUND IN THE CENTER 90 percent. No enclosing lines inside, no road, no sports court, no vehicles, no objects on the ground, no evenly spaced pattern. No characters or text or UI. Flat bird's eye, no horizon.
+
+../assets/art/zelenka-props.webp
+Create a TRANSPARENT wide landscape sprite sheet for a 2D overhead game, ratio 3:2. EXACT uniform 4 columns by 4 rows grid, 16 ISOLATED objects equally spaced on transparent background. NO lines or borders. Each object is a wide rectangle occupying most of its own cell with CLEAR transparent margin all around. Camera very high nearly top down, orthographic showing roofs and a tiny sliver of front facade, no horizon, no isometric tilt, horizontal axis aligned. 16 distinct freestanding low urban structures from a Soviet apartment courtyard at night. Style of a beautifully hand inked dark graphic novel with rich painterly hatching, gritty textured brushwork, strong clear silhouette, teal moonlight, rust orange and glowing amber light accents, deep ink shadows.
+Row 1: pair of rusty corrugated garages; warmly lit orange kiosk with awning; concrete electrical substation with graffiti; a brick boiler house.
+Row 2: old orange sedan; derelict blue city bus; cream ambulance van; red tanker truck.
+Row 3: row of overflowing dumpsters; rectangular fenced hedge of bushes; stack of wooden crates; low barrier of old tires.
+Row 4: long graffiti concrete wall; long rusty blue freight container; long red white construction barricade; long pile of dark steel pipes.
+Maintain strict grid. Exactly one wide horizontal object per cell, no overlaps. No people, no labels, no text, no ground, no cast shadows, no background, actual alpha transparency.
+-->
+<!-- Афиша для голосования · встроенный ImageGen
+../assets/art/posters/zelenka.webp
+Original vertical 2:3 poster illustration for a cartoon party game mini-game about zombie tag. A mischievous glowing lime green zombie fox in an old track jacket lunging forward with a tiny open glass bottle of brilliant emerald green antiseptic in one paw, splashes flying. In front in the foreground an alarmed gray raccoon in an ochre flat cap and navy sports tracksuit sprinting away at full speed looking back wide-eyed. Two main expressive anthropomorphic animal characters. Frame both faces and the bottle clearly in the middle square crop. Background of rusty Soviet garages and tall apartment blocks, warm yellow windows at night on wet teal asphalt in a courtyard. Bold screen printed graphic novel with thick very dark ink outlines, dry brush, worn ink and halftone screen grain, limited palette, big graphic shapes, dynamic diagonal composition and motion lines, emerald green splash on dark petrol teal, warm golden rim light. Fun and chaotic, no gore. Full bleed, image ONLY NO TEXT, no typography, no border, no signage, no letters.
+-->
+<!-- Текстура покрытия · встроенный ImageGen
+../assets/art/zelenka-asphalt.webp
+Game background texture. Wide landscape 4:3 ratio. Seamless tileable, flat straight overhead orthographic view looking down on a continuous surface of a very dark, weathered damp asphalt courtyard at night, from about 30 metres up. Full bleed, level flat diffuse dark petrol teal-blue lighting. Hand-painted graphic novel art with fine dry brush ink hatching and gritty gouache texture. Muted, rich low contrast deep blue-green asphalt with granular detailed paving texture, a handful of delicate hairline cracks, faint irregular weathered dark patchwork repairs, some small dim rain puddles catching broken streaks of pale turquoise lamplight, an occasional tiny scattered golden autumn leaf, just a couple small warm amber highlights reflecting in water. Make the details fine and small-scale. Seamless uniform asphalt extends in all directions to all edges. Calm dark readable even ground for cartoon game characters to run on top of. No perspective or horizon, no buildings, no people, no cars, no sidewalks, no road markings, no curbs, no grids, no objects, no text, no border, no vignette.
+-->
+</html>
