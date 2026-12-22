@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use crate::flow::AppState;
 use crate::settings::Ctl;
 
+pub mod balkon;
 pub mod divan;
 pub mod domofon;
 pub mod duel;
@@ -71,6 +72,7 @@ pub enum Game {
     Futbol,
     Dvoyniki,
     Nozhichki,
+    Balkon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +112,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 27] = [
+    pub const ALL: [Game; 28] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -138,6 +140,7 @@ impl Game {
         Game::Futbol,
         Game::Dvoyniki,
         Game::Nozhichki,
+        Game::Balkon,
     ];
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
@@ -393,6 +396,15 @@ impl Game {
                 fail: "сидит на бордюре без земли",
                 limit: 45.0,
             },
+            Game::Balkon => GameInfo {
+                key: "balkon",
+                title: "Балкон",
+                mode: Mode::Ffa,
+                rules: "Добеги до подъезда сухим. Стрелок — не пусти никого",
+                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Action, "толкнуть, стрелять"), (Ctl::Alt, "прицел")],
+                fail: "сохнет на верёвке до утра",
+                limit: 45.0,
+            },
             Game::Futbol => GameInfo {
                 key: "futbol",
                 title: "Футбол",
@@ -457,6 +469,7 @@ impl Plugin for MiniGamesPlugin {
         dvoyniki::plugin(app);
         futbol::plugin(app);
         nozhichki::plugin(app);
+        balkon::plugin(app);
     }
 }
 
@@ -519,4 +532,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     dvoyniki::sim_types(r);
     futbol::sim_types(r);
     nozhichki::sim_types(r);
+    balkon::sim_types(r);
 }

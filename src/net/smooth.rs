@@ -61,6 +61,11 @@ pub fn after_tick(world: &mut World) {
 
 /// Сколько точек экрана в пикселе игры (как `flow::pixel_perfect`); без окна — 4, как у снимков.
 pub fn screen_k(world: &mut World) -> f32 {
+    // в объёме точка экрана вблизи мельче единицы игры, а до какой округлять — зависит от дальности: не округляем
+    let mut cams = world.query::<&Projection>();
+    if cams.iter(world).any(|p| matches!(p, Projection::Perspective(_))) {
+        return 1000.0;
+    }
     let mut q = world.query_filtered::<&Window, With<PrimaryWindow>>();
     q.iter(world).next().map_or(4.0, |w| (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).max(0.25))
 }

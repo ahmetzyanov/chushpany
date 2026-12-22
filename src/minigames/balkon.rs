@@ -1,0 +1,602 @@
+//! «Балкон». Один с водяным пистолетом на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
+//! Правила считаются на асфальте (x, y — вглубь двора) плюс высота; объём — только картинка (`space`).
+use super::{Game, kit::*, playing};
+use crate::{audio::Sfx, common::*, flow::MatchState};
+use bevy::prelude::*;
+
+#[path = "balkon_view.rs"]
+mod view;
+
+const G: Game = Game::Balkon;
+/// Дом стрелка: двор до него в длину и пополам в ширину.
+const DEEP: f32 = 440.;
+const HALF: f32 = 140.;
+/// Глаз стрелка: над перилами балкона.
+const EYE: Vec3 = Vec3::new(0., DEEP - 17.5, 67.5);
+/// Где он стоит.
+const NEST: Vec3 = Vec3::new(0., DEEP - 7.2, 54.5);
+/// Подъезд: от и до по x. Рядом с ним — стена.
+const DOOR: (f32, f32) = (-23., 25.);
+/// Куда убраны отыгравшие.
+const AWAY: f32 = 1000.;
+const SPEED: f32 = 47.;
+/// Мокрый бежит медленнее.
+const WET: f32 = 0.79;
+const JET: f32 = 1240.;
+/// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
+fn reload(runners: usize) -> f32 {
+    0.45 + 1.05 / runners.max(1) as f32
+}
+/// Первое попадание сбивает с ног на столько.
+const FALL: f32 = 0.75;
+const BODY: Vec2 = Vec2::new(5.5, 17.5);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Prop {
+    Container,
+    Blocks,
+    Kiosk,
+    Garage,
+    Bus,
+    Crates,
+    Bins,
+    Car,
+    Tires,
+    Carpet,
+    Cabinet,
+}
+
+impl Prop {
+    /// Ширина, толщина, высота.
+    const fn size(self) -> Vec3 {
+        let (w, d, h) = match self {
+            Prop::Container => (62., 23., 23.5),
+            Prop::Blocks => (46., 9., 11.5),
+            Prop::Kiosk => (56., 28., 29.),
+            Prop::Garage => (64., 34., 27.),
+            Prop::Bus => (68., 25., 25.),
+            Prop::Crates => (48., 9., 19.5),
+            Prop::Bins => (49., 13., 17.5),
+            Prop::Car => (54., 21., 16.),
+            Prop::Tires => (49.6, 5., 12.2),
+            Prop::Carpet => (40., 1.6, 25.5),
+            Prop::Cabinet => (24., 11., 20.),
+        };
+        Vec3::new(w, d, h)
+    }
+
+    /// Из чего сложено на самом деле: от и до по x, y, z от середины низа. О них бьётся вода; картинка (`view::cover`)
+    /// стоит на тех же размерах, что проверяет тест `water_stops_at_what_is_drawn`.
+    #[rustfmt::skip]
+    const fn boxes(self) -> &'static [[f32; 6]] {
+        match self {
+            Prop::Container => &[[-31., 31., -11.5, 11.5, 0., 23.5]],
+            Prop::Blocks => &[[-23., 23., -4.5, 4.5, 0., 11.5]],
+            Prop::Cabinet => &[[-12., 12., -5.5, 5.5, 0., 20.]],
+            Prop::Bins => &[[-24.5, 24.5, -6.5, 6.5, 0., 17.5]],
+            // стены, крыша, козырьки двумя уступами
+            Prop::Kiosk => &[
+                [-28., 28., -14., 14., 0., 26.], [-29.5, 29.5, -15., 15., 26., 29.],
+                [-16.4, 28.4, -17.2, -14., 21.5, 25.], [-16.4, 28.4, -20.5, -17.2, 18., 21.5],
+                [-27.6, 17.2, 14., 17.2, 21.5, 25.], [-27.6, 17.2, 17.2, 20.5, 18., 21.5],
+            ],
+            // две стены и скаты уступами
+            Prop::Garage => &[
+                [-32.6, 1.4, -17., 17., 0., 21.], [2.4, 32.4, -17., 17., 0., 21.],
+                [-29.6, -1.6, -18.6, 18.6, 21., 23.4], [-24., -7.2, -18.6, 18.6, 23.4, 26.2], [-18.4, -12.8, -18.6, 18.6, 26.2, 28.6],
+                [4.9, 29.9, -18.6, 18.6, 21., 23.4], [9.9, 24.9, -18.6, 18.6, 23.4, 26.2], [14.9, 19.9, -18.6, 18.6, 26.2, 28.6],
+            ],
+            Prop::Bus => &[[-34., 34., -12.5, 12.5, 0., 23.6], [-33.2, 33.2, -11.3, 11.3, 23.6, 25.6]],
+            // кузов и кабина
+            Prop::Car => &[[-27., 27., -10.5, 10.5, 0., 9.8], [-10., 17., -9.9, 9.9, 9.8, 13.], [-6.3, 14.9, -8.8, 8.8, 13., 16.4]],
+            Prop::Crates => &[
+                [-23.9, -16., -5., 4., 0., 11.7], [-15.8, -7.4, -4.2, 4.2, 0., 6.1], [-15.8, -7.2, -3.1, 4.1, 6.1, 17.5],
+                [-6.9, 0., -4.5, 3.5, 0., 13.3], [1.8, 8.9, -4.5, 4.5, 0., 6.8], [0.6, 7.8, -2.9, 3.9, 6.8, 14.3],
+                [8.3, 19.7, -5., 4., 0., 16.4], [19.8, 23.9, -3.1, 3.1, 0., 9.2],
+            ],
+            // пять вкопанных шин: внизу впритык, кверху скругляются
+            Prop::Tires => &[
+                [-24.3, 24.3, -2.5, 2.5, 0., 8.4],
+                [-22.4, -11.2, -2., 2., 8.4, 10.6], [-14.0, -2.8, -2., 2., 8.4, 10.6], [-5.6, 5.6, -2., 2., 8.4, 10.6], [2.8, 14.0, -2., 2., 8.4, 10.6], [11.2, 22.4, -2., 2., 8.4, 10.6],
+                [-19.8, -13.8, -1.3, 1.3, 10.6, 12.], [-11.4, -5.4, -1.3, 1.3, 10.6, 12.], [-3.0, 3.0, -1.3, 1.3, 10.6, 12.], [5.4, 11.4, -1.3, 1.3, 10.6, 12.], [13.8, 19.8, -1.3, 1.3, 10.6, 12.],
+            ],
+            // ковёр, перекладина, столбы
+            Prop::Carpet => &[[-13.1, 13.9, -0.8, 0.8, 3.6, 22.9], [-19.3, 19.8, -0.8, 0.8, 21., 22.6], [-19.3, -16., -0.8, 0.8, 0., 25.2], [16., 19.8, -0.8, 0.8, 0., 25.2]],
+        }
+    }
+}
+
+/// Укрытия: что и где середина.
+const COVERS: [(Prop, Vec2); 15] = [
+    (Prop::Blocks, Vec2::new(-74., 65.)),
+    (Prop::Crates, Vec2::new(46., 70.)),
+    (Prop::Container, Vec2::new(-20., 128.)),
+    (Prop::Bins, Vec2::new(96., 134.)),
+    (Prop::Car, Vec2::new(-96., 186.)),
+    (Prop::Tires, Vec2::new(42., 180.)),
+    (Prop::Bus, Vec2::new(58., 240.)),
+    (Prop::Carpet, Vec2::new(-44., 236.)),
+    (Prop::Garage, Vec2::new(-102., 296.)),
+    (Prop::Blocks, Vec2::new(10., 295.)),
+    (Prop::Kiosk, Vec2::new(104., 310.)),
+    (Prop::Crates, Vec2::new(-40., 346.)),
+    (Prop::Cabinet, Vec2::new(48., 354.)),
+    (Prop::Tires, Vec2::new(-94., 380.)),
+    (Prop::Blocks, Vec2::new(86., 382.)),
+];
+
+#[derive(Clone, Default)]
+struct Runner {
+    wet: bool,
+    /// Ещё лежит после первого попадания.
+    fall: f32,
+    out: Option<f32>,
+    /// Добежал: когда и каким по счёту.
+    home: Option<(f32, usize)>,
+    /// Скорость за прошлый такт: в какую сторону смотрит и куда упреждать.
+    vel: Vec2,
+    // для ботов: куда бежит, сколько ещё сидит за укрытием
+    goal: Option<Vec2>,
+    wait: f32,
+}
+
+impl Runner {
+    fn done(&self) -> bool {
+        self.out.is_some() || self.home.is_some()
+    }
+    /// Добежал или промок насквозь и уже убран со двора.
+    fn gone(&self, now: f32) -> bool {
+        self.out.map(|t| t + 2.).or(self.home.map(|h| h.0 + 0.5)).is_some_and(|t| now > t)
+    }
+}
+
+/// Бот-стрелок: кого выцеливает, насколько мажет, когда передумает.
+#[derive(Clone, Default)]
+struct Sniper {
+    target: Option<usize>,
+    miss: Vec2,
+    react: f32,
+}
+
+#[derive(Resource, Clone)]
+struct Arena {
+    shooter: usize,
+    players: Vec<Runner>,
+    /// Прицел стрелка, −1..1 по осям: см. `aim_dir`.
+    aim: Vec2,
+    load: f32,
+    reload: f32,
+    homes: usize,
+    bot: Sniper,
+    end: End,
+}
+
+/// Летящая вода.
+#[derive(Component, Clone)]
+struct Jet {
+    dir: Vec3,
+    /// Насколько в прошлом стрелок видел бегунов, когда стрелял.
+    lag: u8,
+}
+
+pub fn plugin(app: &mut App) {
+    view::plugin(app);
+    app.add_systems(OnEnter(G), setup.before(view::setup))
+        .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
+        .add_systems(Update, (logic, view::display, stun_stars).chain().in_set(GameSet::Logic).run_if(playing(G)));
+}
+
+const YAW: f32 = 0.68;
+const PITCH: (f32, f32) = (-0.46, 0.49);
+
+/// Прицел → направление. Вправо на экране стрелка — это −x: он смотрит навстречу.
+fn aim_dir(aim: Vec2) -> Vec3 {
+    let (yaw, pitch) = (-aim.x * YAW, PITCH.0 + aim.y * PITCH.1);
+    Vec3::new(yaw.sin_x() * pitch.cos_x(), -yaw.cos_x() * pitch.cos_x(), pitch.sin_x())
+}
+
+fn aim_at(p: Vec3) -> Vec2 {
+    let v = p - EYE;
+    let (yaw, pitch) = (v.x.atan2_x(-v.y), v.z.atan2_x(v.truncate().length()));
+    Vec2::new(-yaw / YAW, (pitch - PITCH.0) / PITCH.1).clamp(Vec2::NEG_ONE, Vec2::ONE)
+}
+
+/// Во что упрётся луч длиной `far`: путь до асфальта или укрытия и попал ли в укрытие.
+fn ray(from: Vec3, dir: Vec3, far: f32) -> (f32, bool) {
+    strike(from, dir, far, &COVERS)
+}
+
+fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, bool) {
+    let mut best = (if dir.z < -1e-4 { (-from.z / dir.z).min(far) } else { far }, false);
+    for (p, at) in covers {
+        'boxes: for b in p.boxes() {
+            let (lo, hi) = (Vec3::new(at.x + b[0], at.y + b[2], b[4]), Vec3::new(at.x + b[1], at.y + b[3], b[5]));
+            let (mut near, mut out) = (0f32, best.0);
+            for k in 0..3 {
+                if dir[k].abs() < 1e-6 {
+                    if from[k] < lo[k] || from[k] > hi[k] {
+                        continue 'boxes;
+                    }
+                    continue;
+                }
+                let (m, n) = ((lo[k] - from[k]) / dir[k], (hi[k] - from[k]) / dir[k]);
+                near = near.max(m.min(n));
+                out = out.min(m.max(n));
+            }
+            if near > 0. && near < out {
+                best = (near, true);
+            }
+        }
+    }
+    best
+}
+
+/// Путь луча до чушпана с ногами в `p`. Чуть назад тоже считается: он мог шагнуть навстречу воде между тактами.
+fn touch(from: Vec3, dir: Vec3, p: Vec2) -> Option<f32> {
+    let flat = dir.truncate();
+    let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
+    let q = from + dir * t;
+    (t > -BODY.x && q.truncate().distance(p) < BODY.x && q.z > 0. && q.z < BODY.y).then_some(t.max(0.))
+}
+
+/// Видно ли бегуна с балкона.
+fn visible(p: Vec2) -> bool {
+    let v = p.extend(11.5) - EYE;
+    let far = v.length();
+    ray(EYE, v / far, far).0 > far - 4.
+}
+
+/// Из укрытия — наружу, по короткой стороне.
+fn push_out(mut p: Vec2) -> Vec2 {
+    for (c, at) in COVERS {
+        let half = c.size().truncate() * 0.5 + Vec2::new(4.2, 3.6);
+        let d = p - at;
+        let over = half - d.abs();
+        if over.x > 0. && over.y > 0. {
+            if over.x < over.y {
+                p.x = at.x + half.x * if d.x < 0. { -1. } else { 1. };
+            } else {
+                p.y = at.y + half.y * if d.y > 0. { 1. } else { -1. };
+            }
+        }
+    }
+    p
+}
+
+/// Чья очередь на балкон: сначала у кого меньше крышечек, в каждом раунде испытания следующий.
+/// При равенстве очередь сдвигается от испытания к испытанию, а не начинается всегда с хозяина подвала.
+fn whose_turn(caps: &[i32], trial: usize, sub: usize) -> usize {
+    let n = caps.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (caps[i], (i + n - trial % n) % n));
+    order[sub % n]
+}
+
+fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<MatchState>, mut rng: ResMut<GameRng>) {
+    let reload = reload(roster.len() - 1);
+    let caps: Vec<i32> = roster.players.iter().map(|p| p.caps).collect();
+    commands.insert_resource(Arena {
+        shooter: whose_turn(&caps, turn.matches_played + turn.round, turn.sub),
+        players: roster.ids().map(|_| Runner { wait: rng.range(0.1, 0.9), ..default() }).collect(),
+        aim: Vec2::ZERO,
+        load: reload * 0.75,
+        reload,
+        homes: 0,
+        bot: Sniper { react: 0.5, ..default() },
+        end: default(),
+    });
+}
+
+/// Куда бежать боту: к следующему укрытию, пересидеть и дальше, а с последних — в подъезд.
+fn think(arena: &mut Arena, i: usize, p: Vec2, now: f32, dt: f32, skill: f32, rng: &mut GameRng) -> Vec2 {
+    let me = &arena.players[i];
+    if me.goal.is_none_or(|g| g.distance(p) < 4.5) {
+        if me.goal.is_some_and(|g| g.y > DEEP) {
+            return Vec2::Y;
+        }
+        // стрелок перезаряжается или время на исходе — не сидим
+        let hurry = if arena.load > 0.45 { 2.6 } else { 1. } * if now > G.info().limit - 14. { 2.5 } else { 1. };
+        let me = &mut arena.players[i];
+        me.wait -= dt * hurry;
+        if me.wait > 0. {
+            return Vec2::ZERO;
+        }
+        me.wait = rng.range(0.3, 2.2) * (1.2 - 0.6 * skill);
+        let mut next: Option<(f32, Vec2)> = None;
+        for (c, at) in COVERS {
+            for side in [-1., 0., 1.] {
+                let s = c.size();
+                let spot = at + Vec2::new(side * (s.x * 0.5 - 7.), -s.y * 0.5 - 7.5);
+                let cost = (spot.x - p.x).abs() + spot.y * 0.5 + rng.range(-15., 15.);
+                let taken = arena.players.iter().any(|r| !r.done() && r.goal.is_some_and(|g| g.distance(spot) < 1.));
+                if spot.y > p.y + 20. && spot.y < p.y + 110. && !taken && next.is_none_or(|n| cost < n.0) {
+                    next = Some((cost, spot));
+                }
+            }
+        }
+        let door = Vec2::new(p.x.clamp(-12., 16.), DEEP + 10.);
+        arena.players[i].goal = Some(next.filter(|_| p.y < DEEP - 100.).map_or(door, |n| n.1));
+    }
+    let mut to = arena.players[i].goal.unwrap_or(p);
+    // укрытие на пути — в обход, с той стороны, где есть проход
+    for (c, at) in COVERS {
+        let s = c.size() * 0.5;
+        let (wide, near) = (s.x + 7.5, at.y - s.y - 4.5);
+        if p.y < at.y + s.y + 3. && to.y > near + 1. && (p.x - at.x).abs() < wide && near - p.y < 15. {
+            let way = |side: f32| {
+                let x = at.x + side * (wide + 2.5);
+                ((p.x - x).abs() + (to.x - x).abs() + if x.abs() > HALF + 4. { 1000. } else { 0. }, x)
+            };
+            let (l, r) = (way(-1.), way(1.));
+            let x = if l.0 < r.0 { l.1 } else { r.1 };
+            to = if p.y < near {
+                Vec2::new(x, if (p.x - x).abs() > 1.2 { p.y } else { near - 0.5 })
+            } else if to.y > at.y + s.y {
+                Vec2::new(x, p.y + 8.)
+            } else {
+                // сбоку от укрытия, а нужно на другую сторону: назад и низом
+                Vec2::new(p.x, near - 3.)
+            };
+            break;
+        }
+    }
+    (to - p).normalize_or_zero()
+}
+
+/// Бот на балконе: берёт на прицел видимого, кто ближе к дому, упреждает и мажет.
+fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32, rng: &mut GameRng) -> Intent {
+    arena.bot.react -= dt;
+    // по толпе бьёт собраннее, одинокого бегуна выцеливает не спеша
+    let ease = arena.reload / 0.75;
+    let find = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1).filter(|&p| visible(p));
+    let mut target = arena.bot.target.and_then(|i| Some((i, find(i)?)));
+    if target.is_none() && arena.bot.react < 0. {
+        let mut best = f32::MIN;
+        for &(i, p) in at {
+            // подмоченный — уже полдела
+            let worth = p.y + arena.players[i].wet as u8 as f32 * 60. + rng.range(-45., 45.);
+            if p.y > 10. && worth > best && visible(p) {
+                (best, target) = (worth, Some((i, p)));
+            }
+        }
+        arena.bot.react = 0.25;
+        arena.bot.miss = Vec2::new(rng.range(-10., 10.), rng.range(-6., 6.)) * (1.5 - skill) * ease;
+    }
+    arena.bot.target = target.map(|t| t.0);
+    let point = match target {
+        Some((i, p)) => {
+            let lead = p + arena.players[i].vel * (p.distance(EYE.truncate()) / JET);
+            Vec3::new(lead.x + arena.bot.miss.x, lead.y, 9.5 + arena.bot.miss.y)
+        }
+        // никого не видно — водит по двору
+        None => Vec3::new((now * 0.7).sin_x() * 80., DEEP - 240. - (now * 0.43).sin_x() * 120., 4.),
+    };
+    let want = aim_at(point);
+    let aim = arena.aim.lerp(want, 1. - (-5. * dt).exp_x());
+    arena.bot.miss *= 1. - dt * 0.9;
+    let action = target.is_some_and(|t| arena.players[t.0].fall < 0.15) && arena.load <= 0. && arena.bot.react < 0. && (aim - want).abs().element_sum() < 0.03;
+    if action {
+        arena.bot.react = rng.range(0.25, 0.8) * (1.6 - skill) * ease * ease;
+        arena.bot.miss = Vec2::new(rng.range(-15., 15.), rng.range(-7., 7.)) * (1.5 - skill) * ease;
+    }
+    Intent { aim, action, ..default() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bots(
+    time: Res<Time>,
+    clock: Res<RoundClock>,
+    roster: Res<Roster>,
+    skill: Res<BotSkill>,
+    mut arena: ResMut<Arena>,
+    mut intents: ResMut<Intents>,
+    mut rng: ResMut<GameRng>,
+    q: Query<(&Body, &Transform)>,
+) {
+    let (now, dt) = (clock.elapsed, time.delta_secs().min(0.1));
+    let mut at: Vec<(usize, Vec2)> = q.iter().filter(|(b, _)| !b.out).map(|(b, t)| (b.i, pos(t))).collect();
+    at.sort_by_key(|x| x.0);
+    let s = arena.shooter;
+    if roster.players[s].is_bot {
+        let it = snipe(&mut arena, &at, now, dt, skill.get(s), &mut rng);
+        intents.set(s, it);
+    }
+    for &(i, p) in at.iter().filter(|x| roster.players[x.0].is_bot) {
+        let mv = think(&mut arena, i, p, now, dt, skill.get(i), &mut rng);
+        // сосед под боком на виду у стрелка — подставить
+        let rival = at.iter().any(|&(j, q)| j != i && q.distance(p) < 13. && visible(q));
+        intents.set(i, Intent { mv, action: rival && rng.chance(0.03 * skill.get(i)), ..default() });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn logic(
+    mut commands: Commands,
+    time: Res<Time>,
+    clock: Res<RoundClock>,
+    roster: Res<Roster>,
+    effects: Res<Effects>,
+    intents: Res<Intents>,
+    art: Res<crate::art::Art>,
+    mut arena: ResMut<Arena>,
+    mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
+    mut jets: Query<(Entity, &Jet, &mut Transform), Without<Body>>,
+    mut sfx: MessageWriter<Sfx>,
+    mut out: MessageWriter<RoundOver>,
+) {
+    let arena = &mut *arena;
+    let dt = time.delta_secs().min(0.1);
+    let mut list = sorted(&mut q);
+    if arena.end.due(&clock) {
+        out.write(places(arena, &list.iter().map(|b| pos(&b.1).y).collect::<Vec<_>>()));
+    }
+    if arena.end.over() {
+        return;
+    }
+    let before: Vec<Vec2> = list.iter().map(|b| pos(&b.1)).collect();
+    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| {
+        if arena.players[i].wet { WET } else { 1. }
+    });
+    for ((b, t, c), from) in list.iter_mut().zip(before) {
+        let r = &mut arena.players[b.i];
+        if b.out {
+            // отыграл своё и пропал — чтобы не загораживал невидимкой дверь
+            if r.gone(clock.elapsed) && t.translation.x < AWAY {
+                t.translation.x += AWAY * 2.;
+            }
+            continue;
+        }
+        let p = push_out(pos(t));
+        t.translation = p.extend(0.);
+        r.vel = (p - from) / dt.max(0.001);
+        if r.fall > 0. {
+            r.fall -= dt;
+            if r.fall <= 0. {
+                c.anim = Anim::Idle;
+            }
+        }
+        if p.y >= DEEP - 7.01 && p.x > DOOR.0 && p.x < DOOR.1 {
+            b.out = true;
+            r.home = Some((clock.elapsed, arena.homes));
+            arena.homes += 1;
+            c.anim = Anim::Win;
+            sfx.write(Sfx::Cap);
+        }
+    }
+    if !pushes(&mut list, &intents).is_empty() {
+        sfx.write(Sfx::Hit);
+    }
+
+    let s = arena.shooter;
+    let it = intents.get(s);
+    // оглушён подлянкой — ствол замер, где был
+    if !effects.stunned(s) {
+        arena.aim = it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE);
+    }
+    for (e, jet, mut tf) in &mut jets {
+        let from = tf.translation;
+        let (mut t, _) = ray(from, jet.dir, JET * dt);
+        let stopped = t < JET * dt - 0.001;
+        let mut victim = None;
+        for k in 0..list.len() {
+            if let (false, Some(d)) = (list[k].0.out, touch(from, jet.dir, seen(&list, k, jet.lag)))
+                && d <= t
+            {
+                (t, victim) = (d, Some(k));
+            }
+        }
+        tf.translation += jet.dir * t;
+        if let Some(k) = victim {
+            let (b, _, c) = &mut list[k];
+            let r = &mut arena.players[b.i];
+            c.anim = Anim::Fail;
+            if r.fall > 0. {
+                // лежачего не бьют: вода расплескалась впустую
+                sfx.write(Sfx::Splat);
+            } else if r.wet {
+                r.out = Some(clock.elapsed);
+                b.out = true;
+                sfx.write(Sfx::Splash);
+            } else {
+                r.wet = true;
+                r.fall = FALL;
+                b.stun = b.stun.max(FALL);
+                sfx.write(Sfx::Splat);
+            }
+        }
+        if victim.is_some() || stopped {
+            view::splash(&mut commands, &art, tf.translation, victim.is_none() && tf.translation.z < 1.);
+            commands.entity(e).despawn();
+        } else if tf.translation.distance(EYE) > 1500. {
+            commands.entity(e).despawn();
+        }
+    }
+    arena.load -= dt;
+    if arena.load <= 0. && (it.action || it.action_held) {
+        arena.load = arena.reload;
+        let dir = aim_dir(arena.aim);
+        view::jet(&mut commands, &art, Jet { dir, lag: it.lag }, s);
+        if roster.me() == Some(s) {
+            sfx.write(Sfx::Whoosh);
+        }
+    }
+    let running = (0..arena.players.len()).any(|i| i != s && !arena.players[i].done());
+    if !running || clock.time_up() {
+        if arena.homes == 0 {
+            list[s].2.anim = Anim::Win;
+        }
+        arena.end.mark(&clock);
+    }
+}
+
+/// Добежавшие по порядку, за ними стрелок, за ним остальные: сначала сухие и подмоченные, потом мокрые насквозь,
+/// кто дальше пробежал — выше.
+fn places(arena: &Arena, deep: &[f32]) -> RoundOver {
+    let score = |(i, r): (usize, &Runner)| match r.home {
+        Some((_, k)) => 3000. - k as f32,
+        None if i == arena.shooter => 2000.,
+        None if r.out.is_none() => 1000. + deep[i],
+        None => deep[i],
+    };
+    RoundOver::from_scores(&arena.players.iter().enumerate().map(score).collect::<Vec<_>>())
+}
+
+pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
+    r.res::<Arena>();
+    r.comp::<Jet>();
+    view::sim_types(r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aim_hits_what_it_points_at() {
+        // навёл на грудь — вода доходит, а за контейнером того же не достать
+        for p in [Vec2::new(110., 20.), Vec2::new(-10., 200.), Vec2::new(0., 330.)] {
+            let dir = aim_dir(aim_at(p.extend(9.)));
+            let t = touch(EYE, dir, p).unwrap_or_else(|| panic!("мимо {p}"));
+            assert!(visible(p) && t <= ray(EYE, dir, 2000.).0, "{p}");
+            assert!(touch(EYE + dir * (t + 3.), dir, p).is_some(), "шагнул навстречу между тактами");
+        }
+        assert!(!visible(Vec2::new(-20., 110.)));
+        assert!(COVERS.iter().all(|(_, at)| push_out(*at) != *at));
+        // подъезд свободен
+        assert_eq!(push_out(Vec2::new(0., DEEP - 7.)), Vec2::new(0., DEEP - 7.));
+    }
+
+    /// Нарисовано — значит, вода упрётся; нет — пролетит. Лучи с балкона по каждому укрытию и вокруг него.
+    #[test]
+    fn water_stops_at_what_is_drawn() {
+        for (p, at) in COVERS {
+            let drawn = view::Drawn::new(p, at);
+            let s = p.size();
+            let (mut ghost, mut hole, mut all) = (0, 0, 0);
+            let mut map = vec![]; for (i, j) in (0..60).flat_map(|i| (0..40).map(move |j| (i, j))) {
+                let to = Vec3::new(at.x + (i as f32 / 59. - 0.5) * (s.x + 8.), at.y - s.y * 0.5, j as f32 / 39. * (s.z + 4.));
+                let dir = (to - EYE).normalize();
+                let solid = strike(EYE, dir, 2000., &[(p, at)]).1;
+                let seen = drawn.hit(EYE, dir);
+                map.push(if solid && !seen { 35u8 } else if seen { 111 } else { 46 }); all += (solid || seen) as usize;
+                ghost += (solid && !seen) as usize;
+                hole += (seen && !solid) as usize;
+            }
+            assert!(ghost + hole <= all * 7 / 100, "{p:?}: {ghost} и {hole} из {all}");
+            // и бегун упирается в то же, что видит: у земли размеры совпадают
+            let (lo, hi) = drawn.foot();
+            assert!((hi - lo - s.truncate()).abs().max_element() < 1.6 && ((hi + lo) * 0.5 - at).abs().max_element() < 1., "{p:?}: {lo} {hi}");
+        }
+    }
+
+    #[test]
+    fn turns_and_places() {
+        // за раунды испытания на балконе побывают разные; первым — у кого меньше крышечек
+        assert_eq!([0, 1, 2, 3].map(|sub| whose_turn(&[5, 1, 5], 0, sub)), [1, 0, 2, 1]);
+        assert_eq!([0, 1, 2].map(|trial| whose_turn(&[0, 0, 0], trial, 0)), [0, 1, 2]);
+        let r = |home: Option<usize>, out: Option<f32>| Runner { home: home.map(|k| (1., k)), out, ..default() };
+        let players = vec![r(None, None), r(Some(1), None), r(None, Some(9.)), r(Some(0), None), r(None, None)];
+        let a = Arena { shooter: 0, players, aim: Vec2::ZERO, load: 0., reload: 1., homes: 2, bot: default(), end: default() };
+        assert_eq!(places(&a, &[433., 433., 400., 433., 50.]).places, [2, 1, 4, 0, 3]);
+    }
+}

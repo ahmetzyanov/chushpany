@@ -256,6 +256,7 @@ fn to_intent(i: &NetInput) -> Intent {
         action_held: i.held & BTN_ACTION != 0,
         alt: i.pressed & BTN_ALT != 0,
         alt_held: i.held & BTN_ALT != 0,
+        aim: Vec2::new(i.mx as f32 * 8.0 + (i.held >> 2 & 7) as f32, i.my as f32 * 8.0 + (i.held >> 5) as f32) / 800.0,
         lag: 0,
     }
 }
@@ -263,6 +264,13 @@ fn to_intent(i: &NetInput) -> Intent {
 fn to_net(it: &Intent) -> NetInput {
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() as i8;
     let bits = |a: bool, b: bool| ((a as u8) * BTN_ACTION) | ((b as u8) * BTN_ALT);
+    // прицелу сотых мало (на том конце двора это полчушпана): ещё по три бита на ось в свободных битах
+    // `held` — серверу всё равно, что в них, поэтому протокол прежний
+    if it.aim != Vec2::ZERO {
+        let a = (it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE) * 800.0).round().as_ivec2();
+        let fine = (a.x.rem_euclid(8) << 2 | a.y.rem_euclid(8) << 5) as u8;
+        return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed: bits(it.action, it.alt), seq: 0, view: 0 };
+    }
     NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed: bits(it.action, it.alt), seq: 0, view: 0 }
 }
 
@@ -859,12 +867,19 @@ mod tests {
 
     #[test]
     fn input_quantize() {
-        let it = Intent { mv: Vec2::new(0.6, -0.8), action: true, action_held: true, alt: false, alt_held: true, lag: 0 };
+        let it = Intent { mv: Vec2::new(0.6, -0.8), action: true, action_held: true, alt: false, alt_held: true, ..default() };
         let back = to_intent(&to_net(&it));
         assert!((back.mv - Vec2::new(0.6, -0.8)).length() < 0.01, "{:?}", back.mv);
         assert!(back.action && back.action_held && !back.alt && back.alt_held);
         // одинаковые байты — одинаковое намерение у всех
-        assert_eq!(to_intent(&to_net(&back)).mv, back.mv);
+        assert_eq!(to_intent(&to_net(&Intent { aim: Vec2::ZERO, ..back })).mv, back.mv);
+        // прицел: мельче пикселя экрана 1280, кнопки не портит
+        for aim in [Vec2::new(0.3337, -0.7123), Vec2::new(-1.0, 1.0), Vec2::new(-0.0013, 0.0)] {
+            let n = to_net(&Intent { aim, action_held: true, ..default() });
+            let back = to_intent(&n);
+            assert!((back.aim - aim).abs().max_element() < 0.0007 && back.action_held && !back.alt_held, "{aim} → {}", back.aim);
+            assert_eq!(to_net(&back), n);
+        }
     }
 
     /// Ровная сеть → кадр играется почти сразу по приходу; 5 с рывков по 80 мс → запас вырос,

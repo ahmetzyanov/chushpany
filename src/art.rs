@@ -466,7 +466,11 @@ impl ArtLoader {
     }
 
     /// Готовая картинка: в ассеты; у листов для контура — ещё и прозрачность.
-    fn put(&mut self, images: &mut Assets<Image>, h: &Handle<Image>, img: Image) {
+    fn put(&mut self, images: &mut Assets<Image>, h: &Handle<Image>, mut img: Image) {
+        // под углом (игры в объёме) без этого рисунок мылится или рябит
+        if img.texture_descriptor.mip_level_count > 1 {
+            img.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor { anisotropy_clamp: 8, ..bevy::image::ImageSamplerDescriptor::linear() });
+        }
         if let Some(slot) = self.alpha.get_mut(&h.id()) {
             *slot = Some(alpha_half(&img));
         }
@@ -725,7 +729,7 @@ fn white_mips(mut w: usize, mut h: usize, mut a: Vec<u8>) -> (Vec<u8>, u32) {
 }
 
 /// Цепочка мип-уровней (среднее 2×2 с учётом прозрачности): атласы рисуются в 2–3 раза мельче и без них рябят.
-fn add_mips(img: &mut Image) {
+pub fn add_mips(img: &mut Image) {
     let (mut w, mut h) = (img.width() as usize, img.height() as usize);
     let Some(mut data) = img.data.take() else { return };
     let mut at = 0;

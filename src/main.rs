@@ -13,6 +13,7 @@ mod art_data;
 mod audio;
 mod common;
 mod debug;
+mod figure;
 mod flow;
 mod lobby;
 mod minigames;
@@ -20,6 +21,7 @@ mod net;
 mod palette;
 mod scenery;
 mod settings;
+mod space;
 mod synth;
 mod ui;
 #[cfg(target_arch = "wasm32")]
@@ -192,6 +194,7 @@ fn main() {
         common::CommonPlugin,
         audio::SfxPlugin { enabled: !mute && !autoplay && !headless },
         settings::SettingsPlugin { persist: !autoplay },
+        space::SpacePlugin,
         flow::FlowPlugin,
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,

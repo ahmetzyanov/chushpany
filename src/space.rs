@@ -1,0 +1,330 @@
+//! Объём без bevy_pbr: та же `Camera2d`, но с перспективой. Предметы — коробки и «фанерки», оклеенные
+//! готовыми рисунками с листов; чушпаны — лепные фигуры (`figure`).
+//!
+//! Вещи в руках — `lathe` (точёное) и `slab` (плоское), с контуром тушью; пример — пистолет «Балкона».
+//!
+//! Мир: x — вправо, y — вглубь двора, z — вверх. Поэтому `Transform` чушпана — то же место на асфальте,
+//! что и в играх с видом сверху: ходьба из `kit`, сглаживание и предсказание работают как есть.
+//!
+//! Новой игре: `enter` и `leave` на входе и выходе, предметы — `Shape` на каждый лист, раз в кадр ставить
+//! камеру и поворачивать стоячие спрайты `face`. Лежачие спрайты (нормаль вверх) рисуются раньше стоячих.
+use std::f32::consts::FRAC_PI_2;
+
+use bevy::{
+    asset::{RenderAssetUsages, embedded_asset, embedded_path},
+    camera::visibility::NoFrustumCulling,
+    core_pipeline::core_2d::Transparent2d,
+    math::FloatOrd,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+    reflect::TypePath,
+    render::{
+        Render, RenderApp, RenderSystems,
+        render_phase::ViewSortedRenderPhases,
+        render_resource::AsBindGroup,
+        view::ExtractedView,
+    },
+    shader::ShaderRef,
+    sprite_render::{AlphaMode2d, ExtractedSprites, Material2d, Material2dPlugin},
+};
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct Sheet3d {
+    #[texture(0)]
+    #[sampler(1)]
+    pub image: Handle<Image>,
+    /// Во что окрашено лепное целиком (мокрый чушпан синеет).
+    #[uniform(2)]
+    pub tint: LinearRgba,
+}
+
+impl Material2d for Sheet3d {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space.wesl")).with_source("embedded"))
+    }
+    /// Пишет глубину: чушпан за гаражом закрыт гаражом.
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Mask(0.5)
+    }
+}
+
+pub struct SpacePlugin;
+
+impl Plugin for SpacePlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "space.wesl");
+        app.add_plugins(Material2dPlugin::<Sheet3d>::default());
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
+        }
+    }
+}
+
+/// Bevy рисует спрайты по мировому z, как в плоской игре. В перспективе — от дальних к ближним,
+/// а лежачие (тени, лужи, круги) сначала, снизу вверх.
+fn sort_by_distance(views: Query<&ExtractedView>, sprites: Res<ExtractedSprites>, mut phases: ResMut<ViewSortedRenderPhases<Transparent2d>>) {
+    for view in &views {
+        if view.clip_from_view.w_axis.w == 1.0 {
+            continue;
+        }
+        let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
+        let see = view.world_from_view.affine().inverse();
+        for item in phase.items.values_mut() {
+            let Some(s) = sprites.sprites.get(item.extracted_index) else { continue };
+            let at = s.transform.translation();
+            let flat = s.transform.affine().matrix3.z_axis.normalize_or_zero().z.abs() > 0.9;
+            item.sort_key = FloatOrd(if flat { at.z - 1.0e5 } else { see.transform_point3(at).z });
+        }
+    }
+}
+
+/// Плоская камера, какой была до игры в объёме.
+#[derive(Resource)]
+pub struct Flat(Projection);
+
+/// Камера в объём.
+pub fn enter(commands: &mut Commands, cams: &mut Query<(Entity, &mut Projection), With<Camera2d>>) {
+    for (e, mut p) in cams {
+        if matches!(*p, Projection::Perspective(_)) {
+            continue;
+        }
+        let deep = Projection::Perspective(PerspectiveProjection { fov: 0.9, near: 1.5, far: 6000.0, ..default() });
+        commands.insert_resource(Flat(std::mem::replace(&mut *p, deep)));
+        // у коробок края — не картинка с мягкой каймой, без сглаживания они лесенкой
+        commands.entity(e).insert(Msaa::Sample4);
+    }
+}
+
+/// Камера обратно, как у всех остальных экранов.
+pub fn leave(mut commands: Commands, flat: Option<Res<Flat>>, mut cams: Query<(Entity, &mut Projection, &mut Transform), With<Camera2d>>, mut windows: Query<&mut Window>) {
+    let Some(flat) = flat else { return };
+    for (e, mut p, mut t) in &mut cams {
+        *p = flat.0.clone();
+        *t = Transform::default();
+        commands.entity(e).insert(Msaa::Off);
+    }
+    // окно могли растянуть, пока камера была в объёме: пусть `flow::pixel_perfect` пересчитает масштаб
+    for mut w in &mut windows {
+        w.set_changed();
+    }
+    commands.remove_resource::<Flat>();
+}
+
+pub fn set_fov(p: &mut Projection, fov: f32) {
+    if let Projection::Perspective(p) = p {
+        p.fov = fov;
+    }
+}
+
+/// Поворот стоячего спрайта лицом к камере; `lean` 0 — ровно вверх, 1 — в плоскости экрана.
+pub fn face(cam: &Transform, lean: f32) -> Quat {
+    let right = cam.right().as_vec3();
+    let right = Vec3::new(right.x, right.y, 0.0).normalize_or(Vec3::X);
+    let up = Vec3::Z.lerp(cam.up().as_vec3(), lean).normalize_or(Vec3::Z);
+    Quat::from_mat3(&Mat3::from_cols(right, up, right.cross(up).normalize_or(Vec3::NEG_Y))).normalize()
+}
+
+/// Предметы с одного листа, одной сеткой.
+pub struct Shape {
+    size: Vec2,
+    pos: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    color: Vec<[f32; 4]>,
+    /// Ноль — свет уже в цвете.
+    normal: Vec<[f32; 3]>,
+    index: Vec<u32>,
+}
+
+/// Прямоугольник листа в точках: левый верх, правый низ.
+pub type Cut = [f32; 4];
+
+impl Shape {
+    /// `size` — размер листа в точках.
+    pub fn new(size: Vec2) -> Self {
+        Shape { size, pos: vec![], uv: vec![], color: vec![], normal: vec![], index: vec![] }
+    }
+
+    /// Углы: левый верх, правый верх, правый низ, левый низ. `shade` — яркость на глаз.
+    pub fn quad(&mut self, v: [Vec3; 4], r: Cut, shade: Vec3) {
+        let c = shade.powf(2.2).extend(1.0).to_array();
+        let (a, b) = (Vec2::new(r[0], r[1]) / self.size, Vec2::new(r[2], r[3]) / self.size);
+        self.pos.extend(v.map(|p| p.to_array()));
+        self.uv.extend([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]]);
+        self.color.extend([c; 4]);
+        self.four();
+    }
+
+    pub fn tri(&mut self, v: [Vec3; 3], uv: [Vec2; 3], shade: f32) {
+        self.quad([v[0], v[1], v[2], v[0]], [0.; 4], Vec3::splat(shade));
+        let from = self.uv.len() - 4;
+        for (k, i) in [0, 1, 2, 0].into_iter().enumerate() {
+            self.uv[from + k] = (uv[i] / self.size).to_array();
+        }
+    }
+
+    /// Последние четыре вершины — грань.
+    fn four(&mut self) {
+        self.normal.extend([[0.; 3]; 4]);
+        let at = self.pos.len() as u32 - 4;
+        self.index.extend([0, 2, 1, 0, 3, 2].map(|i| at + i));
+    }
+
+    /// Коробка: перед и зад — рисунок, бока — полоса с его края, сверху `top`.
+    /// `at` — середина низа, `size` — ширина, толщина, высота; лицом к −y, `yaw` — поворот против часовой.
+    pub fn block(&mut self, at: Vec3, size: Vec3, yaw: f32, front: Cut, top: Option<Cut>, shade: f32) {
+        let turn = Vec2::from_angle(yaw);
+        let v = |x: f32, y: f32, z: f32| at + turn.rotate(Vec2::new(x * size.x, y * size.y) * 0.5).extend(z * size.z);
+        let side = [front[0], front[1], front[0] + (front[2] - front[0]) * (size.y / size.x).min(1.0), front[3]];
+        let k = |k: f32| Vec3::splat(shade * k);
+        self.quad([v(-1., -1., 1.), v(1., -1., 1.), v(1., -1., 0.), v(-1., -1., 0.)], front, k(1.0));
+        self.quad([v(1., 1., 1.), v(-1., 1., 1.), v(-1., 1., 0.), v(1., 1., 0.)], front, k(0.94));
+        self.quad([v(1., -1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(1., -1., 0.)], side, k(0.62));
+        self.quad([v(-1., 1., 1.), v(-1., -1., 1.), v(-1., -1., 0.), v(-1., 1., 0.)], side, k(0.5));
+        if let Some(top) = top {
+            self.quad([v(-1., 1., 1.), v(1., 1., 1.), v(1., -1., 1.), v(-1., -1., 1.)], top, k(1.12));
+        }
+    }
+
+    /// «Фанерка»: силуэт, повторённый по толщине; середина темнее, как срез.
+    pub fn board(&mut self, at: Vec3, size: Vec3, yaw: f32, cut: Cut, shade: f32) {
+        let turn = Vec2::from_angle(yaw);
+        let n = ((size.y / 0.45).round() as usize).max(2);
+        for i in 0..=n {
+            let y = (0.5 - i as f32 / n as f32) * size.y;
+            let v = |x: f32, z: f32| at + turn.rotate(Vec2::new(x * size.x * 0.5, y)).extend(z * size.z);
+            let k = if i == 0 || i == n { Vec3::ONE } else { Vec3::new(0.72, 0.68, 0.64) };
+            self.quad([v(-1., 1.), v(1., 1.), v(1., 0.), v(-1., 0.)], cut, k * shade);
+        }
+    }
+
+    /// Грань вещи: `out` — куда смотрит наружу, `uv` — точки листа. Свет в три ступени, как в рисунке;
+    /// `ink` — контур тушью.
+    fn facet(&mut self, mut v: [Vec3; 4], mut uv: [Vec2; 4], out: Vec3, ink: bool) {
+        let mut n = (v[2] - v[0]).cross(v[1] - v[3]).normalize_or_zero();
+        if n.dot(out) < 0.0 {
+            v.reverse();
+            uv.reverse();
+            n = -n;
+        }
+        let light = n.dot(Vec3::new(-0.42, 0.8, 0.43));
+        let k = if light > 0.35 { 1.0 } else if light > -0.25 { 0.8 } else { 0.56 };
+        let c = if ink { Vec3::new(0.08, 0.066, 0.06).powf(2.2).extend(0.7) } else { Vec3::splat(k).powf(2.2).extend(1.0) };
+        self.pos.extend(v.map(|p| p.to_array()));
+        self.uv.extend(uv.map(|p| (p / self.size).to_array()));
+        self.color.extend([c.to_array(); 4]);
+        self.four();
+    }
+
+    /// Точёная деталь вокруг оси на высоте `axis`: `profile` — (вдоль, радиус) от зада к носу. Вещь смотрит в −z,
+    /// верх — y. Краска — рисунок сбоку: `paint` переводит (вдоль, вверх) в точку листа. `ink` — толщина контура.
+    pub fn lathe(&mut self, axis: f32, profile: &[Vec2], ink: f32, paint: impl Fn(Vec2) -> Vec2) {
+        const N: usize = 20;
+        let last = profile.len() - 1;
+        for hull in [0.0, ink] {
+            let at = |i: usize, k: usize| {
+                let side = if i == 0 { -1.0 } else if i == last { 1.0 } else { 0.0 };
+                let (s, r) = (profile[i].x + side * hull, profile[i].y + hull);
+                let (sin, cos) = (k as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+                (Vec3::new(cos * r, axis + sin * r, -s), paint(Vec2::new(profile[i].x, axis + sin * profile[i].y)))
+            };
+            for k in 0..N {
+                let mut face = |c: [(Vec3, Vec2); 4], along: f32| {
+                    let mid = (c[0].0 + c[1].0 + c[2].0 + c[3].0) * 0.25;
+                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::new(mid.x, mid.y - axis, along), hull > 0.0);
+                };
+                for i in 0..last {
+                    // уступ смотрит вдоль оси: наружу там, где радиус убывает
+                    let slope = (profile[i].y - profile[i + 1].y) / (profile[i + 1].x - profile[i].x).max(0.01);
+                    face([at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)], -slope * profile[i].y.max(profile[i + 1].y));
+                }
+                for (i, along) in [(0, 1.0e3), (last, -1.0e3)] {
+                    let hub = (Vec3::new(0.0, axis, at(i, 0).0.z), paint(Vec2::new(profile[i].x, axis)));
+                    face([hub, at(i, k), at(i, k + 1), hub], along);
+                }
+            }
+        }
+    }
+
+    /// Плоская деталь: выпуклый профиль (вдоль, вверх), выдавленный на `half` в обе стороны, со снятой фаской.
+    pub fn slab(&mut self, poly: &[Vec2], half: f32, ink: f32, paint: impl Fn(Vec2) -> Vec2) {
+        let mid = poly.iter().sum::<Vec2>() / poly.len() as f32;
+        for hull in [0.0, ink] {
+            let at = |p: Vec2, x: f32, inset: f32| {
+                let q = p + (p - mid).normalize_or_zero() * (hull * 1.3 - inset);
+                (Vec3::new(x, q.y, -q.x), paint(p - (p - mid).normalize_or_zero() * inset))
+            };
+            let bevel = half * 0.35;
+            let rings = [(-half - hull, bevel), (-half + bevel - hull, 0.0), (half - bevel + hull, 0.0), (half + hull, bevel)];
+            for (i, &a) in poly.iter().enumerate() {
+                let b = poly[(i + 1) % poly.len()];
+                let away = (a + b) * 0.5 - mid;
+                for w in rings.windows(2) {
+                    let c = [at(a, w[0].0, w[0].1), at(b, w[0].0, w[0].1), at(b, w[1].0, w[1].1), at(a, w[1].0, w[1].1)];
+                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::new((w[0].0 + w[1].0) * 0.5, away.y, -away.x), hull > 0.0);
+                }
+                for (x, inset) in [rings[0], rings[3]] {
+                    let c = [at(mid, x, 0.0), at(a, x, inset), at(b, x, inset), at(mid, x, 0.0)];
+                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::X * x, hull > 0.0);
+                }
+            }
+        }
+    }
+
+    /// Небо со всех сторон.
+    pub fn sky(&mut self) {
+        let from = self.color.len();
+        for turn in [Quat::IDENTITY, Quat::from_rotation_x(FRAC_PI_2), Quat::from_rotation_x(-FRAC_PI_2), Quat::from_rotation_y(FRAC_PI_2), Quat::from_rotation_y(-FRAC_PI_2)] {
+            let v = [(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)].map(|(x, y)| turn * Vec3::new(x, y, 1.0) * 3000.0);
+            self.quad(v, [0.0; 4], Vec3::ONE);
+        }
+        self.color[from..].iter_mut().for_each(|c| c[3] = 0.0);
+    }
+
+    /// Лепная поверхность сеткой: ряды по `row` вершин (место, нормаль, точка листа), наружу — против часовой.
+    /// `ink` — толщина контура тушью.
+    pub fn grid(&mut self, row: usize, v: &[(Vec3, Vec3, Vec2)], ink: f32) {
+        for hull in [0.0, ink] {
+            let from = self.pos.len() as u32;
+            for &(p, n, uv) in v {
+                self.pos.push((p + n * hull).to_array());
+                self.normal.push(n.to_array());
+                self.uv.push(uv.to_array());
+                self.color.push(if hull > 0.0 { [0.0039, 0.0026, 0.0021, 0.7] } else { [1.0; 4] });
+            }
+            let row = row as u32;
+            for j in 0..v.len() as u32 / row - 1 {
+                for i in 0..row - 1 {
+                    let a = from + j * row + i;
+                    self.index.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn triangles(&self) -> Vec<([Vec3; 3], [Vec2; 3])> {
+        self.index.chunks(3).map(|t| ([0, 1, 2].map(|k| self.pos[t[k] as usize].into()), [0, 1, 2].map(|k| self.uv[t[k] as usize].into()))).collect()
+    }
+
+    /// Лист дорос до своего размера `leaf` уже после лепки: точки — в доли.
+    pub fn fit(&mut self, leaf: Vec2) {
+        self.uv.iter_mut().for_each(|p| *p = (Vec2::from(*p) / leaf).to_array());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pos.is_empty()
+    }
+
+    pub fn mesh(self) -> Mesh {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.pos)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normal)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.color)
+            .with_inserted_indices(Indices::U32(self.index))
+    }
+
+    pub fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, image: Handle<Image>, scope: impl Bundle) {
+        commands.spawn((Mesh2d(meshes.add(self.mesh())), MeshMaterial2d(sheets.add(Sheet3d { image, tint: LinearRgba::WHITE })), NoFrustumCulling, scope));
+    }
+}

@@ -363,7 +363,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
         sh.shown.clear();
     }
     let resting = super::ws::clock_ms() as f64 <= sh.rest;
-    let held = |i: Option<Intent>| i.map(|i| (i.mv, i.action_held, i.alt_held));
+    let held = |i: Option<Intent>| i.map(|i| (i.mv, i.aim, i.action_held, i.alt_held));
     let same = held(sh.view.next) == held(next);
     let stale = ticked || sent > 0 || moved || !same || sh.view.cover.is_empty();
     let fade = (-12.0 * dt).exp();

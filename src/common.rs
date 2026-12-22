@@ -104,6 +104,8 @@ pub struct Intent {
     /// Второе действие (Shift / K): нажато в этом кадре.
     pub alt: bool,
     pub alt_held: bool,
+    /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
+    pub aim: Vec2,
     /// Чужих игрок видел столько тактов назад (по сети; без сети и у ботов 0). См. `Trail`.
     pub lag: u8,
 }
@@ -236,7 +238,7 @@ impl PlayerEffects {
             self.stun = if self.stun <= dt + 1e-6 { 0.0 } else { self.stun - dt };
             *it = Intent::default();
         } else {
-            if self.bucket > 0.0 { it.mv = -it.mv; }
+            if self.bucket > 0.0 { (it.mv, it.aim) = (-it.mv, -it.aim); }
             if self.speed > 0.0 { it.mv *= self.speed; }
             if self.slow > 0.0 { it.mv *= 0.7; }
             if self.swap > 0.0 {
@@ -402,7 +404,7 @@ pub struct Critter {
     pub t: f32,
     pub last_anim: Anim,
     /// Жест поверх ходьбы. Двигается рисунок, точка опоры и коллизии остаются на месте.
-    shove: Option<(Vec2, f32)>,
+    pub shove: Option<(Vec2, f32)>,
     pub character: usize,
     pub hat: usize,
 }
@@ -811,11 +813,16 @@ impl Plugin for CommonPlugin {
             .add_message::<RoundOver>()
             .configure_sets(Update, (GameSet::Input, GameSet::Bots, GameSet::Effects, GameSet::Logic, GameSet::Visual).chain())
             .init_schedule(EachFrame)
-            .add_systems(Update, (animate_critters, critter_fx, ysort).in_set(GameSet::Visual))
-            .add_systems(EachFrame, (update_particles, you_arrow))
+            .add_systems(Update, (animate_critters, critter_fx.run_if(flat), ysort).in_set(GameSet::Visual))
+            .add_systems(EachFrame, (update_particles, you_arrow.run_if(flat)))
             .add_systems(OnEnter(crate::flow::AppState::Results), clear_particles)
             .add_systems(Update, apply_effects.in_set(GameSet::Effects));
     }
+}
+
+/// Обычный плоский экран. В объёме (`space`) пыль и стрелка «это ты» легли бы на асфальт — там свои.
+fn flat(cams: Query<&Projection, With<Camera2d>>) -> bool {
+    !cams.iter().any(|p| matches!(p, Projection::Perspective(_)))
 }
 
 /// Контур своего чушпана или вещи у него в лапах: дочерний спрайт поверх всего (виден и за баком,

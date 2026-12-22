@@ -188,7 +188,7 @@ pub struct MenuInput {
 /// Клавиатура и геймпад раз в кадр экрана. Нажатия копятся, пока их не заберёт такт игры:
 /// по сети такт может случиться и реже, и чаще кадра (см. `net`).
 #[allow(clippy::too_many_arguments)]
-fn read_input(
+pub(crate) fn read_input(
     cfg: Res<Config>,
     settings: Res<Settings>,
     mut rng: ResMut<FxRng>,
@@ -304,7 +304,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
         alt_held: k(Bind::Alt),
-        lag: 0,
+        ..default()
     }
 }
 
@@ -489,7 +489,7 @@ fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" => "roof",
-        "paintball" | "dvoyniki" => "zelenka",
+        "paintball" | "dvoyniki" | "balkon" => "zelenka",
         k => k,
     }
 }
