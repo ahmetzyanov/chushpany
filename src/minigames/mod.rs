@@ -23,6 +23,7 @@ pub mod kucha;
 pub mod luzha;
 pub mod melki;
 pub mod musorovoz;
+pub mod nozhichki;
 pub mod palych;
 pub mod petarda;
 pub mod pochta;
@@ -67,8 +68,9 @@ pub enum Game {
     Zhiguli,
     Duel,
     Zelenka,
-    Dvoyniki,
     Futbol,
+    Dvoyniki,
+    Nozhichki,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +110,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 26] = [
+    pub const ALL: [Game; 27] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -133,8 +135,9 @@ impl Game {
         Game::Zhiguli,
         Game::Duel,
         Game::Zelenka,
-        Game::Dvoyniki,
         Game::Futbol,
+        Game::Dvoyniki,
+        Game::Nozhichki,
     ];
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
@@ -381,6 +384,15 @@ impl Game {
                 fail: "отмывает зелёнку до утра",
                 limit: 45.0,
             },
+            Game::Nozhichki => GameInfo {
+                key: "nozhichki",
+                title: "Ножички",
+                mode: Mode::Ffa,
+                rules: "Обведи кусок земли и вернись. Хвост береги",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "метнуть нож"), (Ctl::Alt, "рывок")],
+                fail: "сидит на бордюре без земли",
+                limit: 45.0,
+            },
             Game::Futbol => GameInfo {
                 key: "futbol",
                 title: "Футбол",
@@ -444,6 +456,7 @@ impl Plugin for MiniGamesPlugin {
         zelenka::plugin(app);
         dvoyniki::plugin(app);
         futbol::plugin(app);
+        nozhichki::plugin(app);
     }
 }
 
@@ -505,4 +518,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     zelenka::sim_types(r);
     dvoyniki::sim_types(r);
     futbol::sim_types(r);
+    nozhichki::sim_types(r);
 }

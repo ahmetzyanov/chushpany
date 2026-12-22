@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ножички · Чушпаны!</title>
+<style>
+@font-face{font-family:Russo;src:url(design/fonts/RussoOne.ttf)}
+@font-face{font-family:Golos;src:url(design/fonts/GolosText.ttf);font-weight:100 900}
+:root{--ink:#091714;--paper:#fff0ce;--rust:#ff7a45;--gold:#ffbf49;--muted:#adc3b9;--line:#bedcb533;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 24% 320px,#3a2a1c,transparent 64%),#091714;color:var(--paper);font:530 16px/1.46 Golos,sans-serif}
+body:before{content:"";position:fixed;inset:0;z-index:5;pointer-events:none;background:url(design/art/noise.svg);mix-blend-mode:overlay;opacity:.24}
+h1,h2,h3,p,figure,dl,dd{margin:0}
+h1,h2,h3,.display{font:400 1em/1.08 Russo,sans-serif;text-transform:uppercase}
+button,a{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button{border:0;background:none;padding:0;display:flex;align-items:center}
+a{text-decoration:none}
+button:focus-visible,a:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+button:hover,a:hover{color:var(--gold)}
+svg{width:1.3em;height:1.3em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+.wrap{width:min(91%,1340px);margin:auto}
+.flex,nav{display:flex;align-items:center;justify-content:space-between}
+header{background:#071210ba;border-bottom:1px solid var(--line)}
+nav{height:62px;gap:36px;font-size:15px;font-weight:680}
+nav img{width:142px;transform:rotate(-3deg);display:block}
+nav a:first-child{margin-right:auto}
+.intro{padding:24px 0 26px;gap:30px}
+h1{font-size:clamp(46px,5.6vw,80px);line-height:1;letter-spacing:-.03em;transform:rotate(-2deg);color:var(--rust);text-shadow:-2px 4px #8c3417,-4px 8px #061711}
+.intro p{margin-top:16px;font-size:clamp(17px,1.5vw,21px);font-weight:620}
+.facts{display:flex;gap:24px;font-size:17px;font-weight:700}
+.facts span{display:flex;align-items:center;gap:9px;white-space:nowrap}
+.facts svg{color:var(--rust);width:24px;height:24px}
+.board{display:grid;grid-template-columns:minmax(0,1fr) clamp(290px,25vw,340px);gap:clamp(26px,3vw,48px);align-items:stretch}
+.frame{position:relative;background:#06100f;box-shadow:0 0 0 3px #d2c3a1,0 0 0 6px #091512,0 14px 30px #030b0966}
+canvas{display:block;width:100%;aspect-ratio:16/9;touch-action:pan-y}
+canvas.live{touch-action:none}
+.pads{display:none;justify-content:flex-end;gap:16px;margin-top:18px}
+.pads button{width:62px;height:62px;border-radius:50%;justify-content:center;background:#06100fb8;border:2px solid var(--paper);touch-action:none}
+@media(pointer:coarse){.pads{display:flex}}
+figcaption{margin-top:20px;gap:18px;font-weight:650;font-size:15px}
+.switch{display:flex;align-items:center;gap:4px;padding:4px;background:#05110fba;border:1px solid var(--line);border-radius:9px}
+.switch svg{margin:0 6px 0 9px;color:var(--muted)}
+.switch button{min-height:36px;min-width:40px;justify-content:center;color:var(--muted);border-radius:5px}
+.switch [aria-pressed=true]{color:var(--ink);background:var(--paper)}
+.keys{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted)}
+.keys span{display:flex;gap:7px;align-items:center}
+kbd{color:var(--paper);font:700 13px/1.2 Golos;letter-spacing:.05em;padding:4px 7px;border:1px solid #91a69b88;border-bottom-width:3px;border-radius:4px}
+aside{display:flex;flex-direction:column;gap:14px}
+.steps{display:grid;flex:1}
+.step{display:grid;grid-template-columns:54px 1fr;gap:4px 14px;text-align:left;padding:14px 0;align-content:center}
+.step+.step{border-top:1px solid var(--line)}
+.step svg{grid-row:1/3;width:54px;height:54px;padding:9px;border:1.5px solid #73978b88;border-radius:50%;color:#91aaa0;transform:rotate(-6deg)}
+.step[aria-pressed=true] svg,.step:hover svg{background:var(--rust);border-color:var(--rust);color:var(--ink)}
+.step[aria-pressed=true] .display{color:var(--rust)}
+.step .display{font-size:clamp(18px,1.5vw,22px);align-self:end}
+.step small{font-size:15px;line-height:1.38;color:#c3d2c9}
+.actions{display:flex;gap:12px}
+#play{flex:1;justify-content:center;min-height:54px;gap:11px;font-size:19px;background:var(--rust);color:var(--ink);transform:rotate(-1deg);box-shadow:-2px 4px #8c3417,-4px 8px #051210}
+#play:hover{background:#ff9a6e}
+#play svg{width:19px;fill:currentColor;stroke:none}
+#reset{width:54px;border:1px solid #98afa3;border-radius:7px;justify-content:center}
+h2{font-size:clamp(28px,3vw,44px);letter-spacing:-.02em}
+h3{font-size:20px;color:var(--rust);margin-bottom:9px}
+.rules{margin-top:60px;border-top:1px solid var(--line);padding:46px 0 60px;display:grid;grid-template-columns:270px 1fr;gap:6%;align-items:center}
+.card{background:var(--paper);color:var(--ink);padding:9px 9px 14px;transform:rotate(-2.5deg);box-shadow:0 12px 26px #0008;text-align:center}
+.card img{width:100%;aspect-ratio:1;object-fit:cover;object-position:50% 46%;display:block}
+.card .display{font-size:25px;margin-top:12px;display:block}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:30px 7%;margin-top:28px}
+.notes p{color:#d1dfd7}
+#balance{padding:50px 0 66px;color:var(--ink);background:#f4e4bd url(design/art/noise.svg);background-blend-mode:soft-light;clip-path:polygon(0 7px,24% 0,56% 8px,68% 4px,100% 9px,100% 100%,0 100%)}
+.columns{display:grid;grid-template-columns:1fr 1.6fr;gap:8%}
+#balance p{margin-top:16px}
+dl div{display:grid;grid-template-columns:26% 1fr;gap:3%;padding:12px 0;border-bottom:1px solid #24352a40}
+dl div:first-child{padding-top:0}
+dt{font-weight:790}
+@media(pointer:coarse){.keys{display:none}}
+@media(max-width:959px){
+ .board,.columns,.rules{grid-template-columns:1fr;gap:24px}
+ .actions{order:-1}.card{width:240px;margin:auto}
+}
+@media(max-width:700px){
+ nav a:not(:first-child){display:none}.intro{flex-direction:column;align-items:flex-start;gap:14px}
+ .notes,dl div{grid-template-columns:1fr;gap:6px}.notes{gap:22px}figcaption{flex-direction:column;align-items:flex-start}
+}
+</style>
+<header><nav class="wrap">
+<a href="#map"><img src="design/art/wordmark.svg" alt="Чушпаны!"></a>
+<a href="#map">Играть</a><a href="#rules">Правила</a><a href="#balance">Баланс</a>
+</nav></header>
+<main>
+<section id="map" class="wrap">
+<div class="flex intro">
+<div><h1>Ножички</h1><p>Обведи кусок земли и вернись. Хвост береги</p></div>
+<div class="facts">
+<span><b style="font-size:1.6em;color:var(--rust)">⚔</b>каждый за себя</span>
+<span><svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 6 0 0114 0v2M16 3q7 4 0 8M18 14q5 1 4 7"/></svg>2–10</span>
+<span><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8.5"/><path d="M10 1h4M12 1v3M12 8v5l3 2"/></svg>45 с</span>
+</div></div>
+<div class="board">
+<figure>
+<div class="frame"><canvas width="1600" height="900" aria-label="Круг земли, поделённый между чушпанами. Твой отмечен жёлтой стрелкой."></canvas></div>
+<div class="pads"><button id="padDash" aria-label="Рывок"><svg viewBox="0 0 24 24"><path d="M4 5l7 7-7 7M12 5l7 7-7 7"/></svg></button><button id="padKnife" aria-label="Метнуть нож"><svg viewBox="0 0 24 24"><path d="M9 2h6v10H9zM9 12v6l3 4 3-4v-6"/></svg></button></div>
+<figcaption class="flex">
+<div class="keys"><span><kbd>WASD</kbd>бегать</span><span><kbd>Пробел</kbd>метнуть нож</span><span><kbd>Shift</kbd>рывок</span></div>
+<div class="switch" role="group" aria-label="Сколько чушпанов"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 6 0 0116 0v2"/></svg>
+<button data-n="2">2</button><button data-n="5">5</button><button data-n="8">8</button><button data-n="10">10</button></div>
+</figcaption>
+</figure>
+<aside>
+<div class="steps" role="group" aria-label="Показать приём">
+<button class="step"><svg viewBox="0 0 24 24"><path d="M12 21a9 9 0 119-9"/><path d="M12 12h9M12 12v9M21 12q0 9-9 9" stroke-dasharray="2 3"/></svg><span class="display">Отрежь</span><small>Выбеги к соседу и вернись домой. Всё, что обвёл, твоё.</small></button>
+<button class="step"><svg viewBox="0 0 24 24"><path d="M3 18q5-9 9-5t9-7M8 6l8 12M16 6L8 18"/></svg><span class="display">Береги хвост</span><small>Наступили на черту — вылетаешь, а вся земля уходит обидчику.</small></button>
+<button class="step"><svg viewBox="0 0 24 24"><path d="M9 2h6v10H9zM9 12v6l3 4 3-4v-6"/></svg><span class="display">Метни нож</span><small>Нож режет чужую черту издалека. Промазал — беги подбирать.</small></button>
+</div>
+<div class="actions">
+<button id="play" class="display"><svg viewBox="0 0 20 20"><path d="M3 1L19 10 3 19Z"/></svg><span>Сыграть</span></button>
+<button id="reset" hidden title="Сначала" aria-label="Начать заново"><svg viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 3 8"/></svg></button>
+</div>
+</aside></div>
+</section>
+<section class="wrap rules" id="rules">
+<div class="card"><img src="../assets/art/posters/nozhichki.webp" alt="Афиша: Шнырь тянет черту через чужой сектор"><span class="display">Ножички ⚔</span></div>
+<div><h2>Что в них от настоящих</h2>
+<div class="notes">
+<article><h3>Вся земля чья-то</h3><p>Круг с самого начала поделён поровну, ничьих клеток нет. Чтобы получить больше, надо отнять. Отсидеться можно, но тебя тем временем обрежут.</p></article>
+<article><h3>Меньший кусок — твой</h3><p>Черта делит чужую землю надвое, меньшая часть уходит тебе. Край круга тоже считается стенкой, поэтому можно отхватить ломоть у самого бордюра.</p></article>
+<article><h3>Нет земли — нет игры</h3><p>Остался клочок меньше ладони — садишься на бордюр и болеешь за остальных. Последняя земля достаётся тому, кто её срезал.</p></article>
+<article><h3>Счёт видно сразу</h3><p>Полоса сверху — тот же круг, вытянутый в линию. Чья доля шире, тот и впереди. Цифры и таблица не нужны.</p></article>
+</div></div>
+</section>
+<section id="balance"><div class="wrap columns">
+<div><h2>Баланс</h2>
+<p>Это стартовые числа для плейтеста. Ты играешь за Шныря, остальные — боты.</p>
+<p><b>Перерезали черту — вылет, вся земля уходит обидчику.</b> По 20 раундов на ботах: ввосьмером 17 из 20 раундов доходят до звонка, в живых обычно остаются двое, половина вылетов случается к десятой секунде. Кто вылетел, видит весь круг сверху.</p>
+<p><b>Проверить на людях:</b> не скучно ли досматривать раунд тому, кто вылетел рано, и не решает ли нож слишком много (у ботов на нём примерно пятая часть срезов).</p>
+<p>В игре это <code>src/minigames/nozhichki.rs</code>: <code>cargo run -- --game nozhichki --rounds 1 --bots 7</code>.</p></div>
+<dl>
+<div><dt>Поле</dt><dd>Камера 320 × 180 идёт за своим чушпаном. Восьмерым — круг 960 × 547, по площади 7 экранов. Вдвоём он 600 × 342, вдесятером 1074 × 612. Клетка 4 единицы, углы при отрисовке сглажены.</dd></div>
+<div><dt>Обзор</dt><dd>Раунд открывается общим видом круга, потом камера подлетает к своему. В углу мини-карта с чужими чертами. Кто крадётся к хвосту из-за кадра, того морда загорается у края экрана.</dd></div>
+<div><dt>Бег и рывок</dt><dd>100 единиц/с, как в «Зелёнке». Рывок 0,18 с на скорости 250, перезарядка 1 с.</dd></div>
+<div><dt>Черта</dt><dd>Своя безопасна, на неё можно наступать. Чужую режет касание ближе 5 единиц. Первые 3 с черта пунктирная, резать её нельзя: первая вылазка безопасна.</dd></div>
+<div><dt>Нож</dt><dd>Летит 0,5 с, достаёт на 100 единиц и сам доводится на чужую черту перед мордой. Место падения видно заранее. Подобрать можно лапами, иначе вернётся через 3 с. В чушпанов не втыкается, только в землю.</dd></div>
+<div><dt>Цена хвоста</dt><dd>Вылет, вся земля — обидчику. Если землю обрезали до 60 клеток и меньше, тоже вылет.</dd></div>
+<div><dt>Места</dt><dd>Сначала уцелевшие по площади, за ними выбывшие: кто вылетел позже, тот выше.</dd></div>
+<div><dt>Беда</dt><dd>☠ сидит на бордюре без земли.</dd></div>
+<div><dt>Сеть</dt><dd>Земля и черты — две целочисленные сетки 300 × 180. Захват — обычная заливка, одинаковая у всех. Одновременные касания разбираем по номеру слота.</dd></div>
+</dl></div></section>
+</main>
+<script id="core">
+// Правила без отрисовки: тот же код гоняет docs-проверка в node, он же образец для nozhichki.rs.
+const TAU=Math.PI*2,GW=300,GH=180,CELL=4,CX=600,CY=360;
+const SPEED=100,DASH_V=250,DASH_T=.18,DASH_CD=1,FOOT=5,LIMIT=45,MIN_LAND=60,TRUCE=3;
+const KNIFE_R=100,KNIFE_FLY=.5,KNIFE_BACK=3,KNIFE_CUT=7;
+const hyp=Math.hypot,cellOf=(x,y)=>Math.floor(y/CELL)*GW+Math.floor(x/CELL);
+const cx=c=>(c%GW+.5)*CELL,cy=c=>(Math.floor(c/GW)+.5)*CELL;
+const inside=(g,x,y,k=1)=>((x-CX)/g.rx)**2+((y-CY)/g.ry)**2<k*k;
+// Площадь растёт с числом чушпанов: вдвоём не ищем друг друга, вдесятером не толкаемся.
+const fieldOf=n=>Math.max(300,Math.min(540,480*Math.sqrt(n/8)));
+const N8=[1,-1,GW,-GW,GW+1,GW-1,-GW+1,-GW-1],N4=[1,-1,GW,-GW];
+function rngOf(s){return()=>{s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function newGame(n,seed,rx=fieldOf(n)){
+  const g={n,rx,ry:rx*.57,t:0,rnd:rngOf(seed),land:new Int8Array(GW*GH).fill(-1),tail:new Int8Array(GW*GH),P:[],ev:[],total:0,over:false,ver:0,edges:[]};
+  for(let c=0;c<GW*GH;c++)if(inside(g,cx(c),cy(c))){
+    // Равные углы в координатах эллипса дают равные площади.
+    let a=Math.atan2((cy(c)-CY)/g.ry,(cx(c)-CX)/g.rx)-Math.PI/2+Math.PI/n;
+    g.land[c]=Math.floor(((a%TAU+TAU)%TAU)/TAU*n)%n;g.total++;
+  }
+  for(let i=0;i<n;i++){
+    const a=Math.PI/2+i*TAU/n;
+    g.P.push({i,x:CX+g.rx*.62*Math.cos(a),y:CY+g.ry*.62*Math.sin(a),fx:-Math.cos(a),fy:-Math.sin(a),run:false,
+      dash:0,cd:.5,tail:[],line:[],out:false,outAt:0,area:0,knife:null,bot:null,kills:0});
+  }
+  count(g);return g;
+}
+function count(g){
+  for(const p of g.P)p.area=0;
+  g.edges=g.P.map(()=>[]);
+  for(let c=0;c<g.land.length;c++){
+    const o=g.land[c];if(o<0)continue;g.P[o].area++;
+    if(g.land[c+1]!==o||g.land[c-1]!==o||g.land[c+GW]!==o||g.land[c-GW]!==o)g.edges[o].push(c);
+  }
+  g.ver++;
+}
+function wipeTail(g,p){for(const c of p.tail)if(g.tail[c]===p.i+1)g.tail[c]=0;p.tail=[];p.line=[]}
+function knockOut(g,v,by,why){
+  if(v.out)return;
+  const got=[];
+  for(let c=0;c<g.land.length;c++)if(g.land[c]===v.i){g.land[c]=by.i;got.push(c)}
+  g.ev.push({k:'out',i:v.i,by:by.i,why,line:v.line.slice(),x:v.x,y:v.y},{k:'take',i:by.i,cells:got});
+  wipeTail(g,v);v.out=true;v.outAt=g.t;v.knife=null;if(why!=='land')by.kills++;count(g);
+}
+// Черту перерезали: вылет, вся земля обидчику.
+function snip(g,v,by,why){if(!v.out&&v.tail.length)knockOut(g,v,by,why)}
+// Черта и своя земля — стенки. Из кусков, которых касается черта, самый большой остаётся соседям.
+function closeLoop(g,p){
+  const {land}=g,me=p.i,seen=new Int16Array(GW*GH),sizes=[0],wall=c=>land[c]<0||land[c]===me||g.tail[c]===me+1;
+  for(const c0 of p.tail)for(const d of N8){
+    const s=c0+d;if(wall(s)||seen[s])continue;
+    const id=sizes.length,q=[s];seen[s]=id;
+    for(let h=0;h<q.length;h++)for(const e of N4){const c=q[h]+e;if(!wall(c)&&!seen[c]){seen[c]=id;q.push(c)}}
+    sizes.push(q.length);
+  }
+  const tail=p.tail.slice();wipeTail(g,p);
+  if(sizes.length<3)return;
+  const big=sizes.indexOf(Math.max(...sizes)),got=[];
+  for(let c=0;c<seen.length;c++)if(seen[c]&&seen[c]!==big){land[c]=me;got.push(c)}
+  for(const c of tail){land[c]=me;got.push(c)}
+  g.ev.push({k:'take',i:me,cells:got});count(g);
+  for(const v of g.P)if(!v.out&&v!==p&&v.area<MIN_LAND)knockOut(g,v,p,'land');
+}
+function touch(g,p,x,y){
+  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+    const c=cellOf(x,y)+dy*GW+dx,o=g.tail[c];
+    if(g.t>=TRUCE&&o&&o!==p.i+1&&hyp(cx(c)-x,cy(c)-y)<FOOT)snip(g,g.P[o-1],p,'foot');
+  }
+  const c=cellOf(x,y);
+  if(g.land[c]===p.i){if(p.tail.length)closeLoop(g,p)}
+  else if(g.land[c]>=0&&g.tail[c]!==p.i+1){g.tail[c]=p.i+1;p.tail.push(c)}
+}
+function aim(g,p){
+  let best=KNIFE_R,to=null;
+  if(g.t<TRUCE-KNIFE_FLY)return to;
+  for(const q of g.P)if(q!==p&&!q.out)for(const c of q.tail){
+    const dx=cx(c)-p.x,dy=cy(c)-p.y,d=hyp(dx,dy);
+    if(d<best&&(dx*p.fx+dy*p.fy)>d*.45){best=d;to={x:cx(c),y:cy(c),hit:q.i}}
+  }
+  return to;
+}
+function throwKnife(g,p){
+  if(p.knife)return;
+  let to=aim(g,p);
+  if(!to){let r=55;while(r>0&&!inside(g,p.x+p.fx*r,p.y+p.fy*r,.97))r-=2;to={x:p.x+p.fx*r,y:p.y+p.fy*r}}
+  p.knife={x0:p.x,y0:p.y,x:to.x,y:to.y,t0:g.t,stuck:false};g.ev.push({k:'throw',i:p.i});
+}
+function step(g,dt,input){
+  if(g.over)return;
+  g.t+=dt;
+  for(const p of g.P){
+    if(p.out)continue;
+    const it=input(p)||{};let mx=it.x||0,my=it.y||0;const l=hyp(mx,my);
+    if(l>1){mx/=l;my/=l}
+    if(l>.2){p.fx=mx/hyp(mx,my);p.fy=my/hyp(mx,my)}
+    p.cd=Math.max(0,p.cd-dt);
+    if(it.dash&&!p.cd&&p.dash<=0){p.dash=DASH_T;p.cd=DASH_CD;g.ev.push({k:'dash',i:p.i})}
+    let vx=mx*SPEED,vy=my*SPEED;
+    if(p.dash>0){p.dash-=dt;vx=p.fx*DASH_V;vy=p.fy*DASH_V}
+    p.run=hyp(vx,vy)>6;
+    const steps=Math.max(1,Math.ceil(hyp(vx,vy)*dt));
+    for(let s=0;s<steps&&!p.out;s++){
+      let x=p.x+vx*dt/steps,y=p.y+vy*dt/steps;
+      const k=Math.sqrt(((x-CX)/g.rx)**2+((y-CY)/g.ry)**2)/.985;
+      if(k>1){x=CX+(x-CX)/k;y=CY+(y-CY)/k}
+      p.x=x;p.y=y;touch(g,p,x,y);
+    }
+    if(p.tail.length){const e=p.line[p.line.length-1];if(!e||hyp(e[0]-p.x,e[1]-p.y)>3)p.line.push([p.x,p.y])}
+    if(it.knife&&!p.out)throwKnife(g,p);
+  }
+  for(const p of g.P){
+    const k=p.knife;if(!k)continue;
+    if(!k.stuck&&g.t-k.t0>=KNIFE_FLY){
+      k.stuck=true;g.ev.push({k:'stick',x:k.x,y:k.y});
+      for(const q of g.P)if(q!==p&&!q.out&&q.tail.some(c=>hyp(cx(c)-k.x,cy(c)-k.y)<KNIFE_CUT))snip(g,q,p,'knife');
+    }else if(k.stuck&&(hyp(p.x-k.x,p.y-k.y)<11||g.t-k.t0>KNIFE_FLY+KNIFE_BACK))p.knife=null;
+  }
+  if(g.P.filter(p=>!p.out).length<2||g.t>=LIMIT)g.over=true;
+}
+const places=g=>g.P.slice().sort((a,b)=>a.out-b.out||(a.out?b.outAt-a.outAt:b.area-a.area)||a.i-b.i).map(p=>p.i);
+
+// Боты
+function homeOf(g,p){
+  if(g.land[cellOf(p.x,p.y)]===p.i)return {d:0,to:[p.x,p.y]};
+  let d=1e9,to=null;
+  for(const c of g.edges[p.i]){const e=hyp(cx(c)-p.x,cy(c)-p.y);if(e<d){d=e;to=[cx(c),cy(c)]}}
+  return {d,to};
+}
+function planCut(g,p,skill){
+  const edge=g.edges[p.i].filter(c=>N4.some(d=>g.land[c+d]>=0&&g.land[c+d]!==p.i));
+  if(!edge.length)return null;
+  let best=-1e9,plan=null;
+  for(let k=0;k<16;k++){
+    const c=edge[Math.floor(g.rnd()*edge.length)],x=cx(c),y=cy(c);
+    let nx=0,ny=0; // наружу от своей земли
+    for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const e=c+dy*GW+dx;if(e>=0&&e<g.land.length&&g.land[e]>=0&&g.land[e]!==p.i){nx+=dx;ny+=dy}}
+    const l=hyp(nx,ny)||1;nx/=l;ny/=l;
+    const deep=35+g.rnd()*75,wide=(50+g.rnd()*90)*(g.rnd()<.5?-1:1);
+    const a=[x+nx*deep,y+ny*deep],b=[a[0]-ny*wide,a[1]+nx*wide];
+    if(!inside(g,...a,.96)||!inside(g,...b,.96))continue;
+    let near=1e9;
+    for(const q of g.P)if(q!==p&&!q.out)near=Math.min(near,hyp(q.x-a[0],q.y-a[1]),hyp(q.x-b[0],q.y-b[1]));
+    const s=Math.min(near,170)*(.5+skill)+Math.abs(wide)*deep/70-hyp(x-p.x,y-p.y)*.6;
+    if(s>best){best=s;plan=[[x,y],a,b]}
+  }
+  return plan;
+}
+function botThink(g,p,b){
+  const out=p.tail.length>0,home=homeOf(g,p);
+  if(!home.to)return;
+  b.knife=b.dash=false;
+  // Нож: хозяин черты не успеет домой, пока нож летит.
+  const shot=!p.knife&&!out&&aim(g,p);
+  if(shot&&homeOf(g,g.P[shot.hit]).d>SPEED*KNIFE_FLY&&g.rnd()<.1+.4*b.skill)b.knife=true;
+  // Чужая черта рядом: успеваю раньше хозяина — режу.
+  let prey=null,pd=190;
+  for(const q of g.P)if(q!==p&&!q.out&&q.tail.length>3){
+    const qh=homeOf(g,q).d;
+    for(let k=0;k<q.tail.length;k+=3){
+      const c=q.tail[k],d=hyp(cx(c)-p.x,cy(c)-p.y);
+      if(d<pd&&d<qh+30*b.skill){pd=d;prey=[cx(c),cy(c)]}
+    }
+  }
+  if(out){
+    let danger=1e9;
+    for(const q of g.P)if(q!==p&&!q.out)for(let k=0;k<p.tail.length;k+=3)danger=Math.min(danger,hyp(cx(p.tail[k])-q.x,cy(p.tail[k])-q.y));
+    if(prey&&pd<home.d*.6){b.to=prey;return}
+    const late=g.t<TRUCE&&TRUCE-g.t<home.d/SPEED+.3;
+    if(!b.plan||late||g.t>=TRUCE&&danger<home.d*(.6+.7*b.skill)+16){b.plan=null;b.to=home.to;b.dash=danger<60&&home.d>30&&g.rnd()<b.skill}
+    return;
+  }
+  if(prey){
+    b.plan=null;b.to=prey;
+    b.dash=pd<55&&g.rnd()<.4*b.skill;return;
+  }
+  if(!b.plan&&g.t>b.wait){b.plan=planCut(g,p,b.skill);b.wait=g.t+.2+g.rnd()*.9}
+  if(!b.plan)b.to=null;
+}
+function botInput(g,p){
+  const b=p.bot;let knife=false,dash=false;
+  if(g.t>=b.think){b.think=g.t+.1+(1-b.skill)*.12;botThink(g,p,b);knife=b.knife;dash=b.dash}
+  if(b.plan){
+    b.to=b.plan[0];
+    if(hyp(b.to[0]-p.x,b.to[1]-p.y)<5){b.plan.shift();if(!b.plan.length){b.plan=null;b.to=homeOf(g,p).to}}
+  }
+  if(!b.to)return {};
+  const dx=b.to[0]-p.x,dy=b.to[1]-p.y,d=hyp(dx,dy);
+  return d<2?{}:{x:dx/d,y:dy/d,knife,dash};
+}
+const makeBot=g=>({skill:.35+g.rnd()*.6,think:g.rnd()*.2,wait:.3+g.rnd()*1.2,plan:null,to:null});
+</script>
+<script>
+const $=s=>document.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d'),K=canvas.width/320;
+const load=p=>{const i=new Image();i.src=p;return i};
+const ground=load('../assets/art/maps/nozhichki.webp'),knifeImg=load('../assets/art/nozhichki-knife.webp');
+const asphalt=load('../assets/art/zelenka-asphalt.webp'),atlas=load('../assets/art/zelenka-props.webp');
+const cast=['enot','lisa','golub','zhaba','blokha','krysa','vorona','mysh','opossum','krot'].map(k=>load('../assets/art/cast/'+k+'.webp'));
+// Центр морды в кадре 0, доли ячейки.
+const faces=[[.56,.36],[.56,.4],[.6,.29],[.57,.4],[.57,.36],[.57,.4],[.45,.32],[.55,.5],[.6,.38],[.5,.4]];
+const COLORS=[[255,196,64],[92,190,232],[240,88,70],[112,196,92],[246,160,190],[164,120,236],[236,232,222],[238,134,40],[72,104,226],[214,70,164]];
+const css=(i,a=1)=>`rgba(${COLORS[i]},${a})`,INK='#0b1512',GOLD='#ffbf49',PAPER='#fff0ce';
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+let g,state='scene',scene=0,count_=8,shown=[],flashes=[],bits=[],cam={x:0,y:0,w:320},intro=0,seed=Date.now()|0,sceneEnd=0,clock=0,shake=0;
+
+// --- земля: круг разбит на куски 80×80 единиц, перерисовываются только изменившиеся и видимые
+const TS=16,CH=20,CW=GW/CH,PX=TS*CH,W5=[];
+for(let s=0;s<TS;s++){const f=(s+.5)/TS,w=[-2,-1,0,1,2].map(k=>Math.exp(-((k+.5-f)**2)/2.6)),z=w.reduce((a,b)=>a+b);W5.push(w.map(k=>k/z))}
+const rgba=(r,gr,b,a)=>(a<<24|b<<16|gr<<8|r)>>>0;
+const sheet=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+// Спокойная середина нарисованной площадки, зеркально сложенная в бесшовную плитку 320×320 единиц.
+const soil=sheet(PX*4,PX*4),scratch=sheet(PX,PX),sctx=scratch.getContext('2d');
+function makeSoil(){
+  const c=soil.getContext('2d'),h=PX*2;
+  for(let i=0;i<4;i++){c.save();c.translate(i%2?PX*4:0,i>1?PX*4:0);c.scale(i%2?-1:1,i>1?-1:1);c.drawImage(ground,420,130,h,h,0,0,h,h);c.restore()}
+}
+let chunks=[],stale=new Uint8Array(CW*GH/CH),drawn=null,seenVer=-1;
+const mini=sheet(GW,GH),mctx=mini.getContext('2d'),mimg=mctx.createImageData(GW,GH),mpx=new Uint32Array(mimg.data.buffer);
+function trackLand(){
+  if(seenVer===g.ver&&drawn)return;seenVer=g.ver;
+  for(let c=0;c<g.land.length;c++)if(!drawn||drawn[c]!==g.land[c]){
+    const x=c%GW,y=Math.floor(c/GW),o=g.land[c];mpx[c]=o<0?0:rgba(...COLORS[o],255);
+    for(const dy of [-2,2])for(const dx of [-2,2]){const i=Math.floor((x+dx)/CH),j=Math.floor((y+dy)/CH);if(i>=0&&j>=0&&i<CW&&j<GH/CH)stale[j*CW+i]=1}
+  }
+  drawn=g.land.slice();mctx.putImageData(mimg,0,0);
+}
+const w12=new Float32Array(12);
+function paintChunk(k){
+  stale[k]=0;
+  const x0=k%CW*CH,y0=Math.floor(k/CW)*CH,im=sctx.createImageData(PX,PX),px=new Uint32Array(im.data.buffer);let any=false;
+  for(let y=0;y<CH;y++)for(let x=0;x<CH;x++){
+    const X=x+x0,Y=y+y0;if(X<2||Y<2||X>GW-3||Y>GH-3)continue;
+    const c=Y*GW+X,o=g.land[c];let same=true;
+    for(let j=-2;j<3&&same;j++)for(let i=-2;i<3;i++)if(g.land[c+j*GW+i]!==o){same=false;break}
+    if(same&&o<0)continue;any=true;
+    const flat=o<0?0:rgba(...COLORS[o],255);
+    for(let sy=0;sy<TS;sy++){
+      const row=(y*TS+sy)*PX+x*TS;
+      if(same){px.fill(flat,row,row+TS);continue}
+      for(let sx=0;sx<TS;sx++){
+        w12.fill(0);
+        for(let j=0;j<5;j++)for(let i=0;i<5;i++)w12[g.land[c+(j-2)*GW+i-2]+1]+=W5[sy][j]*W5[sx][i];
+        let a=0,b=0,who=0;for(let i=0;i<=g.n;i++){if(w12[i]>a){b=a;a=w12[i];who=i}else if(w12[i]>b)b=w12[i]}
+        const m=a-b;
+        px[row+sx]=who===0?0:m<.16?rgba(24,14,10,255):m<.28?rgba(...COLORS[who-1].map(k=>Math.min(255,k+45)),255):rgba(...COLORS[who-1],255);
+      }
+    }
+  }
+  if(!any){chunks[k]=null;return}
+  sctx.putImageData(im,0,0);
+  const cv=chunks[k]||sheet(PX,PX),q=cv.getContext('2d');chunks[k]=cv;
+  const u=k%CW%4*PX,v=Math.floor(k/CW)%4*PX;
+  q.globalCompositeOperation='copy';q.drawImage(scratch,0,0);
+  // Фактура земли проступает сквозь краску, но не вылезает за круг.
+  q.globalCompositeOperation='source-atop';q.globalAlpha=.13;q.drawImage(soil,u,v,PX,PX,0,0,PX,PX);
+  q.globalCompositeOperation='overlay';q.globalAlpha=.4;q.drawImage(soil,u,v,PX,PX,0,0,PX,PX);
+  q.globalCompositeOperation='destination-in';q.globalAlpha=1;q.drawImage(scratch,0,0);
+}
+// Двор вокруг круга: гаражи, машины и лавки из «Зелёнки», по ним понятно, с какой ты стороны.
+const PROPS=[[10,72,367,222],[405,54,342,238],[781,26,356,266],[1160,6,368,294],[18,359,347,182],[386,349,378,196],[789,350,352,198],[1157,354,375,191],[8,606,357,169],[389,604,373,168],[780,619,360,151],[1153,636,381,119],[9,856,368,145],[391,838,368,167],[775,881,368,105],[1157,862,377,136]];
+let props=[];
+function placeProps(){
+  props=[];const n=Math.round(g.rx/25);
+  for(let k=0;k<n;k++){
+    const a=(k+.5)/n*TAU,id=(k*5+3)%16,c=PROPS[id],w=96,h=w*c[3]/c[2],side=Math.abs(Math.cos(a))>.86;
+    props.push({c,w,h,side,x:CX+(g.rx+(side?34:46))*Math.cos(a),y:CY+(g.ry+44)*Math.sin(a)});
+  }
+}
+function yard(v){
+  const tw=400,th=300;
+  for(let y=Math.floor(v.y/th)*th;y<v.y+v.h;y+=th)for(let x=Math.floor(v.x/tw)*tw;x<v.x+v.w;x+=tw)ctx.drawImage(asphalt,x,y,tw+.3,th+.3);
+  for(const p of props){
+    if(p.x<v.x-70||p.x>v.x+v.w+70||p.y<v.y-70||p.y>v.y+v.h+70)continue;
+    ctx.save();ctx.translate(p.x,p.y);if(p.side)ctx.rotate(Math.PI/2);
+    ctx.fillStyle='#0007';ctx.fillRect(-p.w/2+3,-p.h/2+5,p.w-4,p.h-2);
+    ctx.drawImage(atlas,...p.c,-p.w/2,-p.h/2,p.w,p.h);ctx.restore();
+  }
+  const rim=(r,w,c)=>{ctx.lineWidth=w;ctx.strokeStyle=c;ctx.beginPath();ctx.ellipse(CX,CY,g.rx+r,g.ry+r,0,0,TAU);ctx.stroke()};
+  rim(5,14,'#0008');rim(5,9,'#8f8a78');rim(5,7,'#b9b29a');
+  ctx.setLineDash([1,17]);rim(5,7,'#4b4a42');ctx.setLineDash([]);
+  trackLand();
+  for(let j=Math.max(0,Math.floor(v.y/80));j<Math.min(GH/CH,(v.y+v.h)/80);j++)for(let i=Math.max(0,Math.floor(v.x/80));i<Math.min(CW,(v.x+v.w)/80);i++){
+    const k=j*CW+i;if(stale[k])paintChunk(k);if(chunks[k])ctx.drawImage(chunks[k],i*80,j*80,80.12,80.12);
+  }
+  rim(0,2.4,'#1a0f0a');
+}
+function flashOf(cells){
+  let x0=GW,y0=GH,x1=0,y1=0;
+  for(const k of cells){const x=k%GW,y=Math.floor(k/GW);x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y)}
+  const c=sheet(x1-x0+1,y1-y0+1),q=c.getContext('2d');q.fillStyle='#fff';
+  for(const k of cells)q.fillRect(k%GW-x0,Math.floor(k/GW)-y0,1,1);
+  flashes.push({c,x:x0*CELL,y:y0*CELL,t:clock});
+}
+function dirt(x,y,n,col){for(let i=0;i<n;i++){const a=Math.random()*TAU,v=15+Math.random()*45;bits.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v*.6-35,t:clock,col:Math.random()<.5?'#4a3020':col,r:.6+Math.random()*1.3})}}
+function events(){
+  for(const e of g.ev.splice(0)){
+    if(e.k==='take'){flashOf(e.cells);if(e.i===0)shake=.6}
+    if(e.k==='stick')dirt(e.x,e.y,8,'#7a5236');
+    if(e.k==='out'){
+      e.line.forEach((q,k)=>k%3||dirt(q[0],q[1],2,css(e.i)));
+      const p=g.P[e.i];if(p.script)p.script=[];
+      const a=Math.atan2((e.y-CY)/g.ry,(e.x-CX)/g.rx||.01);
+      p.fly={x0:e.x,y0:e.y,x:CX+(g.rx+6)*Math.cos(a),y:CY+(g.ry+6)*Math.sin(a)+4,t:clock};
+      shake=1;
+    }
+  }
+}
+// --- рисование, единицы мира 320×180
+function label(s,x,y,size,color=PAPER,al='center'){
+  ctx.font=size+'px Russo';ctx.textAlign=al;ctx.textBaseline='middle';ctx.lineJoin='round';
+  ctx.strokeStyle=INK;ctx.lineWidth=size*.3;ctx.strokeText(s,x,y);ctx.fillStyle=color;ctx.fillText(s,x,y);
+}
+function trail(p){
+  if(!p.line.length)return;
+  const path=new Path2D(),l=p.line;path.moveTo(...l[0]);
+  for(let i=1;i<l.length-1;i++)path.quadraticCurveTo(...l[i],(l[i][0]+l[i+1][0])/2,(l[i][1]+l[i+1][1])/2);
+  path.lineTo(p.x,p.y);
+  ctx.lineCap=ctx.lineJoin='round';
+  ctx.strokeStyle='#150c08';ctx.lineWidth=4.6;ctx.stroke(path);
+  let hot=false;
+  if(p.i===0)hot=g.P.some(q=>q.i&&!q.out&&l.some(k=>hyp(k[0]-q.x,k[1]-q.y)<70));
+  ctx.strokeStyle=hot&&clock*7%1<.5?'#ff3b22':css(p.i);ctx.lineWidth=2.4;ctx.stroke(path);
+  ctx.strokeStyle='#ffffffb0';ctx.lineWidth=.7;ctx.stroke(path);
+  if(g.t<TRUCE&&state!=='scene'){ctx.setLineDash([2,4]);ctx.strokeStyle='#fff';ctx.lineWidth=2.4;ctx.stroke(path);ctx.setLineDash([])}
+}
+function sprite(i,frame,x,y,h,left){
+  ctx.save();ctx.translate(x,y);if(left)ctx.scale(-1,1);
+  ctx.drawImage(cast[i],frame%4*240,Math.floor(frame/4)*240,240,240,-h/2,-h*.95,h,h);ctx.restore();
+}
+function shade(x,y,r){ctx.fillStyle='#0b0705a0';ctx.beginPath();ctx.ellipse(x,y,r,r*.32,0,0,TAU);ctx.fill()}
+function actor(p){
+  const H=29;
+  if(p.fly){
+    const f=p.fly,k=Math.min(1,(clock-f.t)/.7),x=f.x0+(f.x-f.x0)*k,y=f.y0+(f.y-f.y0)*k;
+    if(k<1){ctx.save();ctx.translate(x,y-Math.sin(k*Math.PI)*40-8);ctx.rotate(k*TAU*(f.x>f.x0?1:-1));sprite(p.i,2,0,8,H,false);ctx.restore()}
+    else{shade(x,y,8);sprite(p.i,3,x,y,H*.86,f.x>CX)}
+    return;
+  }
+  shade(p.x,p.y,7);
+  const won=g.over&&places(g)[0]===p.i,frame=won?10:p.run?4+(Math.floor(clock*13)+p.i)%6:0;
+  if(p.i===0){ctx.save();ctx.shadowColor='#fff3c8';ctx.shadowBlur=9;sprite(0,frame,p.x,p.y,H,p.fx<-.05);ctx.restore()}
+  sprite(p.i,frame,p.x,p.y,H,p.fx<-.05);
+  if(p.i===0){
+    const y=p.y-28+Math.sin(clock*5);
+    ctx.fillStyle=GOLD;ctx.strokeStyle=INK;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(p.x-5,y-5);ctx.lineTo(p.x+5,y-5);ctx.lineTo(p.x,y);ctx.closePath();ctx.stroke();ctx.fill();
+  }
+}
+function knifeAt(x,y,rot,s=20){
+  ctx.save();ctx.translate(x,y);ctx.rotate(rot);const w=s*knifeImg.width/knifeImg.height;
+  ctx.drawImage(knifeImg,-w/2,-s/2,w,s);ctx.restore();
+}
+function mark(x,y,r,col){
+  ctx.strokeStyle=INK;ctx.lineWidth=2.4;ctx.beginPath();ctx.ellipse(x,y,r,r*.6,0,0,TAU);ctx.stroke();
+  ctx.strokeStyle=col;ctx.lineWidth=1.2;ctx.stroke();
+}
+function knives(front){
+  for(const p of g.P){
+    const k=p.knife;if(!k)continue;
+    const f=Math.min(1,(g.t-k.t0)/KNIFE_FLY);
+    if(!front){if(f<1){mark(k.x,k.y,5+5*(1-f),css(p.i));shade(k.x0+(k.x-k.x0)*f,k.y0+(k.y-k.y0)*f,3)}continue}
+    if(f<1)knifeAt(k.x0+(k.x-k.x0)*f,k.y0+(k.y-k.y0)*f-10-Math.sin(f*Math.PI)*16,f*TAU*2);
+    else knifeAt(k.x,k.y-5,Math.sin(Math.min(1,(g.t-k.t0-KNIFE_FLY)*2)*22)*.18*Math.max(0,1-(g.t-k.t0-KNIFE_FLY)*2));
+  }
+}
+function hud(){
+  // Доли земли одной полосой: тот же круг, вытянутый в линию.
+  const x0=70,w=214,y=9,h=8;let x=x0;
+  ctx.fillStyle=INK;ctx.beginPath();ctx.roundRect(x0-2,y-2,w+4,h+4,3);ctx.fill();
+  const alive=g.P.filter(p=>!p.out);
+  for(const p of alive){
+    shown[p.i]+=(p.area/g.total-shown[p.i])*.15;
+  }
+  const sum=alive.reduce((a,p)=>a+shown[p.i],0),top=Math.max(...alive.map(p=>p.area));
+  const mid=[];
+  for(const p of alive){const k=shown[p.i]/sum*w;ctx.fillStyle=css(p.i);ctx.fillRect(x,y,k,h);ctx.fillStyle='#fff5';ctx.fillRect(x,y,k,2);ctx.fillStyle=INK;ctx.fillRect(x+k-.5,y,1,h);mid.push([p,x+k/2,k]);x+=k}
+  for(const [p,m,k] of mid.sort((a,b)=>a[2]-b[2])){
+    const s=p.area===top?19:15;
+    badge(p,m,y+h/2,s,p.i?INK:'#fff',p.i?1.6:2.6);
+  }
+  if(state!=='scene'){const left=Math.max(0,Math.ceil(LIMIT-g.t));label('0:'+String(left).padStart(2,'0'),8,y+h/2+1,14,left<=5?'#ff6b4a':PAPER,'left')}
+  // Нож в кармане: на месте или летит обратно.
+  const me=g.P[0];if(!me.out&&state!=='scene'){ctx.fillStyle='#07100dc0';ctx.beginPath();ctx.arc(305,13,10,0,TAU);ctx.fill();ctx.globalAlpha=me.knife?.25:1;knifeAt(305,13,.5,17);ctx.globalAlpha=1}
+}
+// Весь круг в углу: свой чушпан белой точкой, черта каждого его цветом.
+function minimap(){
+  const w=66,s=w/(g.rx*2),h=g.ry*2*s,x=320-w-6,y=180-h-6,X=q=>x+(q-CX+g.rx)*s,Y=q=>y+(q-CY+g.ry)*s;
+  ctx.fillStyle='#07100dd0';ctx.beginPath();ctx.ellipse(x+w/2,y+h/2,w/2+2.5,h/2+2.5,0,0,TAU);ctx.fill();
+  ctx.drawImage(mini,(CX-g.rx)/CELL,(CY-g.ry)/CELL,g.rx*2/CELL,g.ry*2/CELL,x,y,w,h);
+  for(const p of g.P)if(!p.out&&p.line.length){
+    ctx.beginPath();p.line.forEach((q,k)=>k%3||ctx.lineTo(X(q[0]),Y(q[1])));ctx.lineTo(X(p.x),Y(p.y));
+    ctx.strokeStyle=INK;ctx.lineWidth=2;ctx.stroke();ctx.strokeStyle=p.i?css(p.i):'#fff';ctx.lineWidth=1;ctx.stroke();
+  }
+  for(const p of g.P.slice().reverse())if(!p.out){
+    ctx.beginPath();ctx.arc(X(p.x),Y(p.y),p.i?1.7:2.6,0,TAU);ctx.fillStyle=p.i?css(p.i):'#fff';ctx.strokeStyle=INK;ctx.lineWidth=1;ctx.stroke();ctx.fill();
+  }
+}
+// Кто подбирается к твоему хвосту из-за кадра: морда у края экрана с его стороны.
+function threats(v){
+  const me=g.P[0];if(me.out||!me.line.length)return;
+  for(const q of g.P){
+    if(!q.i||q.out||(q.x>v.x&&q.x<v.x+v.w&&q.y>v.y&&q.y<v.y+v.h))continue;
+    if(!me.line.some((k,i)=>i%3===0&&hyp(k[0]-q.x,k[1]-q.y)<130))continue;
+    const x=Math.max(14,Math.min(306,(q.x-v.x)/v.w*320)),y=Math.max(32,Math.min(166,(q.y-v.y)/v.h*180));
+    badge(q,x,y,17+Math.sin(clock*14),'#ff3b22',2.6);
+  }
+}
+function badge(p,x,y,s,ring,lw){
+  const [u,v]=faces[p.i],c=112;
+  ctx.save();ctx.beginPath();ctx.arc(x,y,s/2,0,TAU);ctx.fillStyle=css(p.i);ctx.fill();ctx.lineWidth=lw;ctx.strokeStyle=ring;ctx.stroke();ctx.clip();
+  ctx.drawImage(cast[p.i],u*240-c/2,v*240-c/2,c,c,x-s/2,y-s/2,s,s);ctx.restore();
+}
+// Раунд начинается и кончается общим видом круга, между ними камера идёт за своим.
+const INTRO=2.2,wide=()=>Math.max((g.rx+30)*2,(g.ry+48)*2*16/9);
+function moveCam(snap){
+  const me=g.P[0],q=me.out?g.P[places(g)[0]]:me;let w=320,x=q.x,y=q.y-8;
+  if(state==='scene'){x=CX;y=CY-13;w=370}
+  else{
+    let f=state==='end'||g.over?1:0;
+    if(state==='live'&&intro>0){const k=Math.max(0,Math.min(1,(INTRO-intro-.9)/1.2));f=1-k*k*(3-2*k)}
+    if(f){w+=(wide()-w)*f;x+=(CX-x)*f;y+=(CY-26-y)*f}
+    if(!f||f===1){const mx=Math.max(0,g.rx+46-w/2),my=Math.max(0,g.ry+46-w*9/32);x=Math.max(CX-mx,Math.min(CX+mx,x));y=Math.max(CY-my,Math.min(CY+my,y))}
+  }
+  const e=snap||intro>0?1:g.over?.06:.16;
+  cam.x+=(x-cam.x)*e;cam.y+=(y-cam.y)*e;cam.w+=(w-cam.w)*e;
+}
+function draw(){
+  shake*=.86;
+  const k=canvas.width/cam.w,v={w:cam.w,h:cam.w*9/16};v.x=cam.x-v.w/2;v.y=cam.y-v.h/2;
+  ctx.setTransform(k,0,0,k,-v.x*k+shake*(Math.random()-.5)*8,-v.y*k+shake*(Math.random()-.5)*8);
+  yard(v);
+  flashes=flashes.filter(f=>clock-f.t<.55);
+  for(const f of flashes){ctx.globalAlpha=.55*(1-(clock-f.t)/.55);ctx.drawImage(f.c,f.x,f.y,f.c.width*CELL,f.c.height*CELL)}ctx.globalAlpha=1;
+  for(const p of g.P)if(!p.out)trail(p);
+  const me=g.P[0];
+  if(state==='live'&&!me.out&&!me.knife){const a=aim(g,me);if(a)mark(a.x,a.y,6+Math.sin(clock*12),'#fff')}
+  knives(false);
+  const zoom=Math.sqrt(cam.w/320); // издалека чушпаны чуть крупнее, чтобы их было видно
+  for(const p of g.P.slice().sort((a,b)=>(a.fly?a.fly.y:a.y)-(b.fly?b.fly.y:b.y)||b.i-a.i)){
+    const x=p.fly?p.fly.x:p.x,y=p.fly?p.fly.y:p.y;
+    ctx.save();ctx.translate(x,y);ctx.scale(zoom,zoom);ctx.translate(-x,-y);actor(p);ctx.restore();
+  }
+  knives(true);
+  bits=bits.filter(b=>clock-b.t<.6);
+  for(const b of bits){const t=clock-b.t;ctx.fillStyle=b.col;ctx.globalAlpha=1-t/.6;ctx.fillRect(b.x+b.vx*t,b.y+b.vy*t+90*t*t,b.r*1.6,b.r*1.6)}ctx.globalAlpha=1;
+  ctx.setTransform(K,0,0,K,0,0);
+  hud();
+  if(state==='live'&&!g.over&&intro<=0){threats(v);minimap()}
+  if(state==='pause')podium(false);
+  if(state==='end')podium(true);
+}
+function podium(end){
+  if(!end){ctx.fillStyle='#07100dc0';ctx.fillRect(0,62,320,72);ctx.fillStyle=PAPER;ctx.fillRect(150,84,7,26);ctx.fillRect(163,84,7,26);return}
+  ctx.fillStyle='#07100de8';ctx.fillRect(0,112,320,68);
+  const order=places(g),n=order.length,w=Math.min(34,290/n);
+  order.forEach((i,k)=>{
+    const p=g.P[i],x=160+(k-(n-1)/2)*w,h=k?28:38;
+    if(!p.out){const s=p.area/g.total;ctx.fillStyle=css(i);ctx.fillRect(x-w*.38,174-s*24,w*.76,s*24+3)}
+    sprite(i,k===0?10:p.out?3:0,x,p.out?174:174-p.area/g.total*24,h,false);
+    label(String(k+1),x,120,k?8:12,i===0?GOLD:PAPER);
+  });
+}
+// --- сцены-подсказки: те же правила, чушпаны ходят по точкам
+const LOOP=[[104,141],[62,130],[46,100],[108,86],[138,120],[160,146]];
+const SCENES=[
+  {0:[...LOOP]},
+  {0:[...LOOP],1:[.35,[58,78],[84,140],[70,112]]},
+  {1:[[104,112],[128,138],[118,160],[80,150]],0:[.25,[172,143],[166,143],.12,'knife']}
+];
+const SPOTS=[{},{1:[52,66]},{1:[84,104],0:[186,143]}];
+const at=([x,y])=>[x+440,y+259];
+function startScene(k){
+  scene=k;state='scene';reset_(4,7);
+  for(const i in SPOTS[k]){[g.P[i].x,g.P[i].y]=at(SPOTS[k][i])}
+  g.t=TRUCE;g.P.forEach(p=>{p.script=(SCENES[k][p.i]||[]).map(q=>Array.isArray(q)?at(q):q);p.hold=0});
+  sceneEnd=0;moveCam(true);sync();
+}
+function scripted(p){
+  const s=p.script;if(!s.length)return {};
+  if(typeof s[0]==='number'){p.hold+=1/60;if(p.hold>=s[0]){s.shift();p.hold=0}return {}}
+  if(s[0]==='knife'){s.shift();return {knife:true}}
+  const dx=s[0][0]-p.x,dy=s[0][1]-p.y,d=hyp(dx,dy);
+  if(d<2){s.shift();return {}}
+  return {x:dx/d,y:dy/d};
+}
+// --- управление и цикл
+const keys=new Set();let stick=null,tapKnife=false,tapDash=false;
+function human(){
+  const k=(a,b)=>+(keys.has(a)||keys.has(b));
+  const it={x:k('KeyD','ArrowRight')-k('KeyA','ArrowLeft'),y:k('KeyS','ArrowDown')-k('KeyW','ArrowUp'),knife:tapKnife,dash:tapDash};
+  if(stick){it.x=stick[0];it.y=stick[1]}
+  tapKnife=tapDash=false;return it;
+}
+function reset_(n,s){g=newGame(n,s,...(state==='scene'?[150]:[]));shown=g.P.map(()=>1/n);flashes=[];bits=[];chunks=[];stale.fill(1);drawn=null;placeProps();tapKnife=tapDash=false;shake=0}
+function start(){state='live';seed=seed+7919|0;reset_(count_,seed);g.P.forEach(p=>{if(p.i)p.bot=makeBot(g)});intro=INTRO;moveCam(true);sync()}
+function tick(){
+  clock+=1/60;
+  if(state==='scene'){
+    step(g,1/60,scripted);g.over=false;
+    if(!sceneEnd&&g.P.every(p=>!p.script.length))sceneEnd=clock+1.7;
+    if(sceneEnd&&clock>sceneEnd)startScene(scene);
+  }else if(state==='live'&&intro>0)intro-=1/60;
+  else if(state==='live'){
+    if(g.over){if(!sceneEnd)sceneEnd=clock+1.4;if(clock>sceneEnd){state='end';sync()}}
+    else{sceneEnd=0;step(g,1/60,p=>p.i?botInput(g,p):human())}
+  }
+  events();moveCam();
+}
+let last=0,acc=0;
+function frame(now){
+  acc+=Math.min(.1,(now-last)/1000);last=now;
+  if(state==='pause')acc=0;
+  while(acc>=1/60){tick();acc-=1/60}
+  draw();requestAnimationFrame(frame);
+}
+function sync(){
+  canvas.classList.toggle('live',state==='live');
+  document.querySelectorAll('.step').forEach((b,i)=>b.setAttribute('aria-pressed',state==='scene'&&i===scene));
+  document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.n===count_));
+  $('#play span').textContent={scene:'Сыграть',live:'Пауза',pause:'Дальше',end:'Ещё раз'}[state];
+  $('#play path').setAttribute('d',state==='live'?'M3 2H8V18H3ZM12 2H17V18H12Z':'M3 1L19 10 3 19Z');
+  $('#reset').hidden=state!=='live'&&state!=='pause';
+}
+const pause=()=>{state=state==='live'?'pause':'live';keys.clear();stick=null;sync()};
+$('#play').onclick=e=>{state==='live'||state==='pause'?pause():start();e.currentTarget.blur()};
+$('#reset').onclick=e=>{start();e.currentTarget.blur()};
+document.querySelectorAll('.step').forEach((b,i)=>b.onclick=()=>startScene(i));
+document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{count_=+b.dataset.n;b.blur();start()});
+addEventListener('keydown',e=>{
+  if(e.code==='Escape'&&(state==='live'||state==='pause'))pause();
+  if(state!=='live')return;
+  if(/^(Arrow(Up|Down|Left|Right)|Key[WASD]|Space)$/.test(e.code)){e.preventDefault();keys.add(e.code)}
+  if(!e.repeat&&e.code==='Space')tapKnife=true;
+  if(!e.repeat&&/^Shift/.test(e.code||e.key))tapDash=true;
+});
+addEventListener('keyup',e=>keys.delete(e.code));
+addEventListener('blur',()=>{if(state==='live')pause()});
+$('#padKnife').onpointerdown=()=>{tapKnife=true};$('#padDash').onpointerdown=()=>{tapDash=true};
+let from;
+canvas.onpointerdown=e=>{if(state==='live'){from=e;canvas.setPointerCapture(e.pointerId)}};
+canvas.onpointermove=e=>{
+  if(!canvas.hasPointerCapture(e.pointerId))return;
+  const dx=e.clientX-from.clientX,dy=e.clientY-from.clientY,d=hyp(dx,dy);stick=d<6?null:[dx/d,dy/d];
+};
+canvas.onlostpointercapture=()=>{stick=null};
+const buttons=document.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
+Promise.all([ground,asphalt,atlas,knifeImg,...cast].map(i=>i.decode()).concat(document.fonts.load('20px Russo'))).then(()=>{
+  makeSoil();
+  buttons.forEach(b=>b.disabled=false);startScene(0);
+  if(still){for(let i=0;i<110;i++)tick();draw();const go=()=>{last=performance.now();requestAnimationFrame(frame)};
+    document.querySelectorAll('button').forEach(b=>b.addEventListener('click',go,{once:true}))}
+  else requestAnimationFrame(t=>{last=t;frame(t)});
+});
+</script>
+<!-- Иллюстрации · встроенный ImageGen через codex exec
+../assets/art/maps/nozhichki.webp (в игре берётся середина, образцы: maps/melki, maps/kroty)
+Use case: stylized-concept. Asset type: 16:9 wide landscape full-bleed background plate for a 2D top-down party game.
+Scene: strictly vertical overhead view straight DOWN onto a patch of bare, well trodden, packed courtyard earth in a Soviet apartment block yard in the evening. The central 88 percent of width and height is EMPTY flat, even, matte, medium-dark warm brown packed soil with fine painterly grain, tiny pebbles and subtle hairline cracks, low contrast and uniform brightness everywhere, so coloured areas can be tinted over it. Only along the extreme outer 6 percent of the four edges: tufts of dark teal grass, dandelions, a strip of cracked concrete curb, autumn leaves, a school satchel dropped in the upper left corner, a football in the lower right corner, a bicycle wheel edge in the lower left corner.
+Constraints: no circle, no drawn lines, no footprints, no characters, no knives, no puddles, no vignette, no cast shadows in the centre.
+Bold hand-inked screen-printed graphic novel look, thick dark ink outlines, dry brush hatching, distressed halftone grain, limited palette of petrol teal, rust, ochre, warm amber. No text, no letters, no numerals, no logos, no border, no UI.
+
+../assets/art/nozhichki-knife.webp (образец: props/traces)
+Use case: stylized-concept. Asset type: single game prop sprite, readable at very small size.
+Subject: one opened old Soviet folding pocket penknife, a schoolboy's toy from a yard game. Perfectly VERTICAL, blade pointing straight DOWN, handle at the top. Short wide pale steel blade with one bright highlight, chunky rust-red plastic handle with two brass rivets and a small ring at the top end. Chunky, cartoonish, simplified proportions: handle about as long as the blade. Centered, filling 85 percent of image height, clear transparent margin around.
+Constraints: exactly one object, no blood, no hand, no ground, no shadow, no glow, no background.
+Bold hand-inked screen-printed graphic novel look, thick dark ink outlines, dry brush hatching, distressed halftone grain, limited palette of petrol teal, rust, ochre, warm amber. No text, no letters, no numerals, no logos, no border, no UI.
+
+../assets/art/posters/nozhichki.webp (образцы: posters/melki, posters/zelenka)
+Use case: illustration-story. Asset type: vertical 2:3 poster for a cartoon party game mini-game based on the old yard game of dividing a circle of earth.
+Scene: view from slightly above on a big circle of packed earth in a courtyard, sliced like a pie into bold flat coloured sectors: golden yellow, sky blue, coral red, green. In the foreground the cheeky anthropomorphic raccoon in an ochre flat cap, navy tracksuit and red neckerchief runs along dragging a stick that carves a deep bright line in the ground behind him, stealing a big slice of the neighbour's sector, looking back over his shoulder with a grin. Behind, the anthropomorphic fox leaps with a foot about to stomp on the end of that line, eyes wide. A small closed-looking pocket penknife stands stuck upright in the earth at the very centre of the circle, far from the characters. Clumps of soil fly. Rust orange sunset sky with simple silhouettes of panel apartment blocks on top.
+Composition: both faces and the carved line inside the middle square crop, dynamic diagonal. Playful and mischievous, nobody is hurt, nobody holds a knife.
+Bold hand-inked screen-printed graphic novel look, thick dark ink outlines, dry brush hatching, distressed halftone grain, limited palette of petrol teal, rust, ochre, warm amber. No text, no letters, no numerals, no logos, no border, no UI. Full bleed.
+
+Второй проход, замена лисы (образец: cast/lisa)
+Image 1 is the edit target. Image 2 is the character sheet of the correct fox.
+Change ONLY the green zombie creature on the left: replace it with the fox from image 2 — healthy bright orange fur, white muzzle and chest, big fluffy white-tipped tail, the same outfit as in image 2 — in the same leaping pose, with one foot stomping on the end of the bright carved line, mischievous wide-eyed expression. No green skin, no scars, no claws, no fangs, no torn clothes.
+Keep the raccoon, the coloured sectors, the carved line, the knife stuck in the ground at the centre, the houses, sky, composition, inked screen-print style and 2:3 vertical format unchanged. No text, no letters.
+-->
+</html>
