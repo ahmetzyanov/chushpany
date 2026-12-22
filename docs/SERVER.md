@@ -41,6 +41,13 @@ location ~ "^/chushpany-[0-9a-f]+(_bg)?\.(js|wasm)$" {
     expires 1y;
     add_header Cache-Control "public, immutable";
 }
+
+# картинки: ?v= — сумма содержимого, с ней файл тоже можно не перепроверять; без неё — как раньше
+location ~ "^/art-[a-z0-9-]+\.webp$" {
+    set $art_cache "max-age=14400";
+    if ($arg_v ~ "^[0-9]+$") { set $art_cache "public, max-age=31536000, immutable"; }
+    add_header Cache-Control $art_cache;
+}
 ```
 
 Проверить: `curl -sI -H 'Accept-Encoding: br' https://<хост>/<имя>_bg.wasm` — в ответе `content-encoding: br`.

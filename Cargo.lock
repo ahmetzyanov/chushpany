@@ -2176,10 +2176,13 @@ name = "chushpany"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bevy_reflect",
  "getrandom 0.3.4",
  "js-sys",
+ "log",
  "rand 0.9.5",
  "tokio",
+ "tracing",
  "tungstenite",
  "wasm-bindgen",
  "wasm-bindgen-futures",

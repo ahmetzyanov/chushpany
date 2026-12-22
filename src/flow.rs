@@ -405,8 +405,8 @@ impl Plugin for FlowPlugin {
             .add_systems(First, crate::art::run_loader.run_if(resource_exists::<crate::art::ArtLoader>))
             // заставка ждёт атласы: без них первый экран моргнул бы пустыми спрайтами
             .add_systems(Startup, enter_boot.after(setup_art))
-            .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot)))
-            .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>| ld.idle()))
+            .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu))))
+            .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>, cfg: Res<Config>| boot_part(&ld, &cfg) >= 1.0))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
             .init_resource::<VoteUi>()
@@ -511,8 +511,16 @@ fn enter_boot(mut commands: Commands, art: Res<Art>) {
     });
 }
 
-fn boot_progress(ld: Res<crate::art::ArtLoader>, mut bars: Query<&mut Node, With<TimerBar>>) {
-    set_bar(&mut bars, ld.done as f32 / ld.total.max(1) as f32);
+/// Сколько загружено из нужного после заставки: меню хватает своих картинок, всему остальному (приглашение,
+/// запуск для проверок) — ещё и чушпанов с реквизитом.
+fn boot_part(ld: &crate::art::ArtLoader, cfg: &Config) -> f32 {
+    let menu = cfg.podium.is_none() && !cfg.net_create && cfg.net_join.is_none() && !cfg.autoplay && cfg.only_game.is_none() && crate::net::ws::invite_code().is_none();
+    if menu { ld.menu_part() } else { ld.part() }
+}
+
+/// Полоска: на заставке — до первого экрана, в меню — до подвала (`menu_update`).
+fn boot_progress(ld: Res<crate::art::ArtLoader>, cfg: Res<Config>, state: Res<State<AppState>>, mut bars: Query<&mut Node, With<TimerBar>>) {
+    set_bar(&mut bars, if *state.get() == AppState::Boot { boot_part(&ld, &cfg) } else { ld.part() });
 }
 
 fn boot(
@@ -826,6 +834,10 @@ const MENU_ICONS: [Icon; 5] = [Icon::Play, Icon::People, Icon::Book, Icon::Gear,
 #[derive(Component, Clone)]
 struct HelpOverlay;
 
+/// Полоска в меню: игрок уже выбрал, куда идёт, а картинки подвала ещё качаются.
+#[derive(Component, Clone)]
+struct MenuWait;
+
 #[allow(clippy::too_many_arguments)]
 fn menu_update(
     mut commands: Commands,
@@ -838,6 +850,9 @@ fn menu_update(
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sfx: MessageWriter<Sfx>,
+    ld: Res<crate::art::ArtLoader>,
+    bar: Query<Entity, With<MenuWait>>,
+    mut going: Local<Option<usize>>,
 ) {
     if sui.open {
         return;
@@ -859,9 +874,24 @@ fn menu_update(
         sel.0 = (sel.0 + 1) % n;
         sfx.write(Sfx::Click);
     }
+    // передумал, пока ждал, — остаётся в меню
+    if input.confirm || input.up || input.down || input.back {
+        *going = None;
+        bar.iter().for_each(|e| commands.entity(e).despawn());
+    }
     if input.confirm {
         sfx.write(Sfx::Go);
-        match sel.0 {
+        *going = Some(sel.0);
+        if sel.0 < 2 && !ld.idle() {
+            let at = Node { position_type: PositionType::Absolute, left: Val::Px(51.0), bottom: Val::Px(66.0), width: Val::Px(410.0), height: Val::Px(10.0), ..default() };
+            commands
+                .spawn((at, BackgroundColor(T_TEAL), MenuWait, DespawnOnExit(AppState::Menu)))
+                .with_child((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
+        }
+    }
+    // первые две строки ведут к чушпанам: без картинок их не видно
+    if let Some(row) = going.take_if(|row| *row >= 2 || ld.idle()) {
+        match row {
             0 => {
                 commands.insert_resource(crate::lobby::solo(&lobby, &settings));
                 next.set(AppState::Lobby);
@@ -1432,6 +1462,8 @@ fn preload_candidates(ld: &mut crate::art::ArtLoader, options: &[Game]) {
     ld.keep_maps(&keep);
     for g in options {
         ld.map(game_map(*g));
+        ld.hurry(&format!("maps/{}.webp", game_map(*g)));
+        ld.hurry(&format!("posters/{}.webp", g.info().key));
     }
 }
 
@@ -3911,6 +3943,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<StateTimer>();
     r.comp::<MenuToast>();
     r.comp::<HelpOverlay>();
+    r.comp::<MenuWait>();
     r.comp::<ShopBit>();
     r.comp::<ShopLogBox>();
     r.comp::<ShopLogEntry>();

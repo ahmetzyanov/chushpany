@@ -302,7 +302,8 @@ fn apply_frames(s: Res<Settings>, state: Res<State<AppState>>, mut windows: Quer
     };
     // окно не в фокусе (свёрнуто, под другими): 15 кадров, чтобы не жечь батарею. По сети это как
     // короткие зависания подряд: на кадр по 4 такта и 4 нажатия, игра идёт дальше
-    let low = UpdateMode::reactive_low_power(std::time::Duration::from_secs_f64(1.0 / 15.0));
+    // на заставке — полный ход: картинки ставятся в загрузку раз в кадр, а страница до первого клика не в фокусе
+    let low = if *state.get() == AppState::Boot { mode } else { UpdateMode::reactive_low_power(std::time::Duration::from_secs_f64(1.0 / 15.0)) };
     if (winit.focused_mode, winit.unfocused_mode) != (mode, low) {
         winit.focused_mode = mode;
         winit.unfocused_mode = low;

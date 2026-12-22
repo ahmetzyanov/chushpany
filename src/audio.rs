@@ -3,9 +3,11 @@
 //! Громкость: общая × музыка или × эффекты, в квадрате — так ползунок ощущается ровнее.
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bevy::audio::{AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, ChannelCount, Decodable, PlaybackSettings, Sample, SampleRate, Source, Volume};
+use bevy::platform::{cell::SyncCell, time::Instant};
 use bevy::prelude::*;
 
 use crate::flow::{AppState, Paused};
@@ -355,9 +357,43 @@ struct Music {
     level: f32,
 }
 
-/// Петли считаются при первом запросе (пара десятых секунды) и остаются в памяти.
+type LoopJob = std::pin::Pin<Box<dyn Future<Output = Vec<i16>> + Send>>;
+
+/// Петли считаются понемногу каждый кадр и остаются в памяти: сперва нужная, потом заранее остальные.
+/// Целиком петля — полсекунды и больше, в браузере это замерший экран.
 #[derive(Resource, Default)]
-struct MusicBank([Option<Handle<Pcm>>; 3]);
+struct MusicBank {
+    ready: [Option<Handle<Pcm>>; 3],
+    job: Option<(Track, SyncCell<LoopJob>)>,
+}
+
+/// Сколько времени кадра отдавать счёту петель.
+const SYNTH_BUDGET: Duration = Duration::from_millis(4);
+
+impl MusicBank {
+    fn work(&mut self, want: Track, sources: &mut Assets<Pcm>) {
+        if self.job.is_none() {
+            let next = [want, Track::Yard, Track::Basement, Track::Rush].into_iter().find(|t| self.ready[*t as usize].is_none());
+            self.job = next.map(|t| {
+                let job: LoopJob = match t {
+                    Track::Yard => Box::pin(yard()),
+                    Track::Basement => Box::pin(basement()),
+                    Track::Rush => Box::pin(rush()),
+                };
+                (t, SyncCell::new(job))
+            });
+        }
+        let Some((track, job)) = &mut self.job else { return };
+        let start = Instant::now();
+        while start.elapsed() < SYNTH_BUDGET {
+            if let Poll::Ready(data) = job.get().as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                self.ready[*track as usize] = Some(sources.add(Pcm { data: data.into(), channels: 2, looped: true }));
+                self.job = None;
+                return;
+            }
+        }
+    }
+}
 
 fn track_for(state: AppState) -> Track {
     match state {
@@ -381,28 +417,26 @@ fn music(
     mut duck: Local<f32>,
 ) {
     let want = settings.enabled.then(|| track_for(*state.get()));
-    if let Some(w) = want
-        && !q.iter().any(|(_, m, _)| m.track == w)
-    {
-        let h = bank.0[w as usize]
-            .get_or_insert_with(|| {
-                let data = match w {
-                    Track::Yard => yard(),
-                    Track::Basement => basement(),
-                    Track::Rush => rush(),
-                };
-                sources.add(Pcm { data: data.into(), channels: 2, looped: true })
-            })
-            .clone();
-        commands.spawn((AudioPlayer(h), PlaybackSettings::ONCE.with_volume(Volume::SILENT), Music { track: w, level: 0.0 }));
+    if let Some(w) = want {
+        // на заставке — только то, что заиграет в меню: счёт отбирает время у загрузки картинок
+        if *state.get() != AppState::Boot || bank.ready[w as usize].is_none() {
+            bank.work(w, &mut sources);
+        }
+        if let Some(h) = &bank.ready[w as usize]
+            && !q.iter().any(|(_, m, _)| m.track == w)
+        {
+            commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::ONCE.with_volume(Volume::SILENT), Music { track: w, level: 0.0 }));
+        }
     }
+    // нужная петля ещё считается — пусть пока доиграет прежняя
+    let waiting = want.is_some_and(|w| bank.ready[w as usize].is_none());
     let dt = time.delta_secs().min(0.1);
     // в паузе музыка тише, но не замолкает
     // тишина наступает за 0.1 с — обрыв слышно, но без щелчка
     *duck = if hush.0 { (*duck - dt / 0.1).max(0.0) } else { (*duck + dt / 0.3).min(1.0) };
     let gain = settings.gain(settings.music) * if paused.0 { 0.35 } else { 1.0 } * *duck;
     for (e, mut m, sink) in &mut q {
-        if Some(m.track) == want {
+        if Some(m.track) == want || waiting {
             m.level = (m.level + dt / 1.5).min(1.0);
         } else {
             m.level -= dt / 0.8;
@@ -441,6 +475,7 @@ impl Plugin for SfxPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::tasks::block_on;
 
     /// Все звуки и петли: без NaN, без перегруза; у петель шов не щёлкает.
     #[test]
@@ -452,7 +487,7 @@ mod tests {
             assert!(v.iter().all(|x| x.is_finite()), "{s:?}");
             assert!(p.data.iter().all(|&x| x.abs() < 32767), "{s:?} упирается в потолок");
         }
-        for (name, t) in [("yard", yard()), ("basement", basement()), ("rush", rush())] {
+        for (name, t) in [("yard", block_on(yard())), ("basement", block_on(basement())), ("rush", block_on(rush()))] {
             assert_eq!(t.len() % 2, 0);
             let peak = t.iter().map(|x| x.unsigned_abs()).max().unwrap();
             assert!(peak > 8000 && peak < 32767, "{name}: пик {peak}");

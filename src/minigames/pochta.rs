@@ -634,11 +634,11 @@ fn bots(
     mut intents: ResMut<Intents>,
     mut rng: ResMut<GameRng>,
     players: Query<(&Pl, &Transform)>,
-    drops: Query<(Entity, &DropSpot, &Transform)>,
+    drops: Query<(&DropSpot, &Transform)>,
 ) {
     let dt = time.delta_secs();
     let all: Vec<(usize, Vec2, f32, f32, f32)> = players.iter().map(|(pl, tf)| (pl.i, tf.translation.truncate(), pl.cd, pl.dash, pl.lock)).collect();
-    let ds: Vec<(Entity, Vec2, f32, f32)> = drops.iter().map(|(e, d, tf)| (e, tf.translation.truncate(), d.age, d.dur - d.age)).collect();
+    let ds: Vec<(Vec2, f32, f32)> = drops.iter().map(|(d, tf)| (tf.translation.truncate(), d.age, d.dur - d.age)).collect();
     for &(i, p, cd, dash, lock) in &all {
         if i >= roster.len() || !roster.players[i].is_bot {
             continue;
@@ -664,10 +664,11 @@ fn bots(
         let seen: Vec<(Vec2, f32)> = ds
             .iter()
             .filter(|d| {
-                let noticed = hash(d.0.index().index() as i32, i as i32 * 7919) < attention;
-                if noticed { d.2 >= react } else { d.3 < 0.1 }
+                // по месту капли, а не по номеру сущности: номера у игроков по сети разные, и боты расходились
+                let noticed = hash(d.0.x as i32 * 4096 + d.0.y as i32, i as i32 * 7919) < attention;
+                if noticed { d.1 >= react } else { d.2 < 0.1 }
             })
-            .map(|d| (d.1, d.3))
+            .map(|d| (d.0, d.2))
             .collect();
         b.think -= dt;
         let mut action = false;

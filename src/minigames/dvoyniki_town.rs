@@ -5,7 +5,6 @@
 //! Только целые числа и простые дроби: по сети двор и пути у всех совпадают до бита.
 use crate::common::GameRng;
 use bevy::prelude::*;
-use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Клетка двора и его размер в клетках: 704×416 — около пяти экранов.
 pub(super) const C: f32 = 16.;
@@ -397,25 +396,33 @@ impl Town {
         }
     }
 
-    /// Цена пути до ближайшей из `goals` из каждой клетки.
+    /// Цена пути до ближайшей из `goals` из каждой клетки. Шаг стоит не больше `SLANT`, поэтому вместо кучи —
+    /// кольцо корзин по цене: полей во дворе полсотни, и болванчики считают свои на ходу.
     pub(super) fn field(&self, goals: &[(i32, i32)]) -> Vec<u16> {
+        const RING: usize = SLANT as usize + 1;
         let mut d = vec![FAR; self.solid.len()];
-        let mut heap = BinaryHeap::new();
+        let mut ring: [Vec<(i32, i32)>; RING] = Default::default();
         for &(x, y) in goals {
             d[index(x, y)] = 0;
-            heap.push(Reverse((0u16, x, y)));
+            ring[0].push((x, y));
         }
-        while let Some(Reverse((cost, x, y))) = heap.pop() {
-            if cost > d[index(x, y)] {
-                continue;
-            }
-            for (nx, ny, step) in self.around(x, y) {
-                let next = cost + step;
-                if next < d[index(nx, ny)] {
-                    d[index(nx, ny)] = next;
-                    heap.push(Reverse((next, nx, ny)));
+        let (mut cost, mut left) = (0u16, goals.len());
+        while left > 0 {
+            while let Some((x, y)) = ring[cost as usize % RING].pop() {
+                left -= 1;
+                if cost > d[index(x, y)] {
+                    continue;
+                }
+                for (nx, ny, step) in self.around(x, y) {
+                    let next = cost + step;
+                    if next < d[index(nx, ny)] {
+                        d[index(nx, ny)] = next;
+                        ring[next as usize % RING].push((nx, ny));
+                        left += 1;
+                    }
                 }
             }
+            cost += 1;
         }
         d
     }
@@ -510,27 +517,34 @@ mod tests {
     #[test]
     fn town_is_reproducible_connected_and_full() {
         assert_ne!(town(1).props, town(2).props);
-        for seed in 0..200 {
-            let t = town(seed);
-            assert_eq!(t, town(seed));
-            assert!((4..=8).contains(&t.lots.len()), "{seed}: участков {}", t.lots.len());
-            assert!(t.props.len() >= 40, "{seed}: предметов {}", t.props.len());
-            assert!(t.spots.len() >= 40, "{seed}: мест {}", t.spots.len());
-            // назначение участков не повторяется, на каждом есть где остановиться
-            for (i, l) in t.lots.iter().enumerate() {
-                assert!(t.lots[..i].iter().all(|m| m.theme != l.theme), "{seed}: {:?}", l.theme);
-                assert!(t.spots.iter().filter(|s| s.lot == Some(i)).count() >= 2, "{seed}: пустой {l:?}");
+        // самый долгий тест: те же 200 дворов в четыре потока
+        std::thread::scope(|threads| {
+            for part in 0..4 {
+                threads.spawn(move || {
+                    for seed in (part..200).step_by(4) {
+                        let t = town(seed);
+                        assert_eq!(t, town(seed));
+                        assert!((4..=8).contains(&t.lots.len()), "{seed}: участков {}", t.lots.len());
+                        assert!(t.props.len() >= 40, "{seed}: предметов {}", t.props.len());
+                        assert!(t.spots.len() >= 40, "{seed}: мест {}", t.spots.len());
+                        // назначение участков не повторяется, на каждом есть где остановиться
+                        for (i, l) in t.lots.iter().enumerate() {
+                            assert!(t.lots[..i].iter().all(|m| m.theme != l.theme), "{seed}: {:?}", l.theme);
+                            assert!(t.spots.iter().filter(|s| s.lot == Some(i)).count() >= 2, "{seed}: пустой {l:?}");
+                        }
+                        // из любой свободной клетки дойти можно куда угодно, и свободного места достаточно
+                        let free: Vec<usize> = (0..t.solid.len()).filter(|&i| !t.solid[i]).collect();
+                        assert!(free.len() > t.solid.len() / 2);
+                        assert!(free.iter().all(|&i| t.home[i] != FAR));
+                        for s in &t.spots {
+                            assert!(free.iter().all(|&i| s.field[i] != FAR), "{seed}: не дойти до {:?}", s.cell);
+                        }
+                        // подъезды и калитки не заставлены
+                        assert!(DOORS.iter().all(|&x| t.free(x, GH - 1)) && GATES.iter().all(|&x| t.free(x, 0)), "{seed}");
+                    }
+                });
             }
-            // из любой свободной клетки дойти можно куда угодно, и свободного места достаточно
-            let free: Vec<usize> = (0..t.solid.len()).filter(|&i| !t.solid[i]).collect();
-            assert!(free.len() > t.solid.len() / 2);
-            assert!(free.iter().all(|&i| t.home[i] != FAR));
-            for s in &t.spots {
-                assert!(free.iter().all(|&i| s.field[i] != FAR), "{seed}: не дойти до {:?}", s.cell);
-            }
-            // подъезды и калитки не заставлены
-            assert!(DOORS.iter().all(|&x| t.free(x, GH - 1)) && GATES.iter().all(|&x| t.free(x, 0)), "{seed}");
-        }
+        });
     }
 
     #[test]

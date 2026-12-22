@@ -3,6 +3,11 @@
 // в релизе на Windows без чёрного окна консоли рядом с игрой
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// на сайте без журнала Bevy: `info!`, `warn!` и прочие берутся прямо отсюда
+#[cfg(target_arch = "wasm32")]
+#[macro_use]
+extern crate tracing;
+
 mod art;
 mod art_data;
 mod audio;
@@ -17,6 +22,8 @@ mod scenery;
 mod settings;
 mod synth;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+mod weblog;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
@@ -143,6 +150,8 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
 }
 
 fn main() {
+    #[cfg(target_arch = "wasm32")]
+    weblog::init();
     let (cfg, mute, speed, fullscreen, headless) = parse_args();
     let autoplay = cfg.autoplay;
     let mut app = App::new();
@@ -176,6 +185,7 @@ fn main() {
     } else {
         app.add_plugins(plugins);
     }
+    skip_unused_shaders(&mut app);
     app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
     .add_plugins((
@@ -209,6 +219,21 @@ fn main() {
         app.add_systems(PostStartup, offscreen_camera);
     }
     app.run();
+}
+
+/// Bevy на старте собирает и шейдеры, которыми мы не рисуем: отложенный свет 3D, тональную коррекцию (у 2D-камеры
+/// её нет) и спрайты `Text2d`. В браузере это четверть секунды заставки у нового игрока.
+fn skip_unused_shaders(app: &mut App) {
+    use bevy::core_pipeline::{deferred::copy_lighting_id::init_copy_deferred_lighting_id_pipeline as light, tonemapping::prepare_view_tonemapping_pipelines as tone};
+    use bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSystemsOnly;
+    use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+    use bevy::sprite_render::{ExtractedSprites, queue_sprites};
+    let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+    // не нашлось после обновления Bevy — игра работает, просто заставка дольше
+    let _ = render.remove_systems_in_set(RenderStartup, light, RemoveSystemsOnly);
+    let _ = render.remove_systems_in_set(Render, tone, RemoveSystemsOnly);
+    let _ = render.remove_systems_in_set(Render, queue_sprites, RemoveSystemsOnly);
+    render.add_systems(Render, queue_sprites.in_set(RenderSystems::Queue).run_if(|s: Res<ExtractedSprites>| !s.sprites.is_empty()));
 }
 
 #[allow(clippy::too_many_arguments)]

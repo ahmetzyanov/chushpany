@@ -3,7 +3,9 @@
 //!
 //! Звук нарочно тёплый: синусы, FM-электропиано, щипок Карплуса — Стронга, всё через фильтры
 //! и общую реверберацию. Квадрат остался только в мелодии мини-игр, и тот под фильтром.
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 pub const RATE: u32 = 32000;
 pub const SR: f32 = RATE as f32;
@@ -116,8 +118,12 @@ impl Osc {
 /// Огибающая: плавная атака `a`, спад с постоянной времени `d` (0 — без спада),
 /// после `dur` — отпускание за `r` секунд до нуля.
 pub fn env(t: f32, dur: f32, a: f32, d: f32, r: f32) -> f32 {
+    env_with(t, dur, a, if d > 0.0 { (-t / d).exp() } else { 1.0 }, r)
+}
+
+/// `env` с уже посчитанным спадом `dec`.
+fn env_with(t: f32, dur: f32, a: f32, dec: f32, r: f32) -> f32 {
     let att = if t < a { let x = t / a; x * x * (3.0 - 2.0 * x) } else { 1.0 };
-    let dec = if d > 0.0 { (-t / d).exp() } else { 1.0 };
     let rel = if t > dur { ((dur + r - t) / r).max(0.0).powi(2) } else { 1.0 };
     att * dec * rel
 }
@@ -145,19 +151,17 @@ pub fn soft_clip(x: f32) -> f32 {
 }
 
 /// Для измерения громкости: срезать низы ниже ~120 Гц, их ухо (и динамик ноутбука) слышит слабее.
-pub fn weigh(v: &[f32]) -> Vec<f32> {
+fn weigh(v: impl Iterator<Item = f32>) -> impl Iterator<Item = f32> {
     let (mut a, mut b) = (Lp::new(120.0), Lp::new(120.0));
-    v.iter()
-        .map(|&x| {
-            let h = x - a.step(x);
-            h - b.step(h)
-        })
-        .collect()
+    v.map(move |x| {
+        let h = x - a.step(x);
+        h - b.step(h)
+    })
 }
 
 /// Громкость «на слух»: наибольшее среднеквадратичное по окнам 50 мс, без глубоких низов.
 pub fn loudness(v: &[f32]) -> f32 {
-    let v = &weigh(v);
+    let v: Vec<f32> = weigh(v.iter().copied()).collect();
     let w = len(0.05).max(1);
     let mut best = 0.0f32;
     let mut i = 0;
@@ -170,57 +174,78 @@ pub fn loudness(v: &[f32]) -> f32 {
 }
 
 /// Ревербератор как Freeverb: шесть гребёнок с затуханием и два всепропускающих звена.
-/// `warm` — сколько отсчётов с конца прогнать заранее: у петли хвост конца звучит в её начале.
-pub fn reverb(x: &[f32], size: f32, damp: f32, spread: usize, warm: usize) -> Vec<f32> {
-    let k = SR / 44100.0;
-    let mut combs: Vec<(Vec<f32>, usize, f32)> =
-        [1116, 1188, 1277, 1356, 1422, 1557].iter().map(|&n| (vec![0.0; ((n + spread) as f32 * k) as usize], 0, 0.0)).collect();
-    let mut aps: Vec<(Vec<f32>, usize)> = [556, 341].iter().map(|&n| (vec![0.0; ((n + spread) as f32 * k) as usize], 0)).collect();
-    let fb = 0.7 + 0.28 * size;
-    let warm = warm.min(x.len());
-    let mut out = Vec::with_capacity(x.len());
-    for (i, &s) in x[x.len() - warm..].iter().chain(x).enumerate() {
+struct Reverb {
+    combs: Vec<(Vec<f32>, usize, f32)>,
+    aps: Vec<(Vec<f32>, usize)>,
+    fb: f32,
+    damp: f32,
+}
+
+impl Reverb {
+    fn new(size: f32, damp: f32, spread: usize) -> Reverb {
+        let k = SR / 44100.0;
+        Reverb {
+            combs: [1116, 1188, 1277, 1356, 1422, 1557].iter().map(|&n| (vec![0.0; ((n + spread) as f32 * k) as usize], 0, 0.0)).collect(),
+            aps: [556, 341].iter().map(|&n| (vec![0.0; ((n + spread) as f32 * k) as usize], 0)).collect(),
+            fb: 0.7 + 0.28 * size,
+            damp,
+        }
+    }
+
+    fn step(&mut self, s: f32) -> f32 {
         let input = s * 0.02;
         let mut y = 0.0;
-        for (buf, p, store) in &mut combs {
+        for (buf, p, store) in &mut self.combs {
             let o = buf[*p];
-            *store = o * (1.0 - damp) + *store * damp;
-            buf[*p] = input + *store * fb;
+            *store = o * (1.0 - self.damp) + *store * self.damp;
+            buf[*p] = input + *store * self.fb;
             *p = (*p + 1) % buf.len();
             y += o;
         }
-        for (buf, p) in &mut aps {
+        for (buf, p) in &mut self.aps {
             let b = buf[*p];
             buf[*p] = y + b * 0.5;
             *p = (*p + 1) % buf.len();
             y = b - y;
         }
-        if i >= warm {
-            out.push(y);
-        }
+        y
     }
-    out
 }
 
 /// Хвост комнаты для одиночного звука: сухой + `wet` реверберации.
 pub fn room(mut v: Vec<f32>, wet: f32, size: f32) -> Vec<f32> {
     v.resize(v.len() + len(0.25 + size), 0.0);
-    let w = reverb(&v, size, 0.5, 0, 0);
-    v.iter().zip(w).map(|(d, w)| d + w * wet).collect()
+    let mut rv = Reverb::new(size, 0.5, 0);
+    v.iter().map(|d| d + rv.step(*d) * wet).collect()
 }
 
 // ================================================================= инструменты
 
 /// FM-электропиано: тёплое «тело» и короткий звон язычка; чуть плывёт, как старая плёнка.
 pub fn epiano(f: f32, dur: f32, vel: f32) -> Vec<f32> {
+    epiano_with(&mut vec![], f, dur, vel)
+}
+
+/// `epiano`, где всё, что зависит только от времени (плывущая высота и четыре спада), берётся из `tab`:
+/// таблица общая для всех нот петли и растёт под самую длинную.
+fn epiano_with(tab: &mut Vec<[f32; 5]>, f: f32, dur: f32, vel: f32) -> Vec<f32> {
+    let n = len(dur + 0.4);
+    for i in tab.len()..n {
+        let t = i as f32 / SR;
+        tab.push([1.0 + 0.0015 * (TAU * 0.7 * t).sin(), (-t * 5.0).exp(), (-t * 25.0).exp(), (-t * 7.0).exp(), (-t / 1.8).exp()]);
+    }
     let mut p = 0.0f32;
-    voice(dur + 0.4, |t| {
-        p = (p + f * (1.0 + 0.0015 * (TAU * 0.7 * t).sin()) / SR).fract();
-        let idx = vel * (0.2 + 1.1 * (-t * 5.0).exp());
-        let body = (TAU * p + idx * (TAU * p).sin()).sin();
-        let tine = (TAU * p + 0.7 * (-t * 25.0).exp() * (TAU * (p * 14.0).fract()).sin()).sin() * (-t * 7.0).exp();
-        (body + 0.25 * vel * tine) * env(t, dur, 0.003, 1.8, 0.4) * vel * 0.5
-    })
+    tab[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, &[drift, e5, e25, e7, dec])| {
+            p = (p + f * drift / SR).fract();
+            let idx = vel * (0.2 + 1.1 * e5);
+            let body = (TAU * p + idx * (TAU * p).sin()).sin();
+            let tine = (TAU * p + 0.7 * e25 * (TAU * (p * 14.0).fract()).sin()).sin() * e7;
+            (body + 0.25 * vel * tine) * env_with(i as f32 / SR, dur, 0.003, dec, 0.4) * vel * 0.5
+        })
+        .collect()
 }
 
 /// Подложка: три расстроенные пилы под двойным фильтром, медленная атака.
@@ -347,6 +372,23 @@ pub fn hat(vel: f32, open: bool, rng: &mut Rng) -> Vec<f32> {
 
 // ================================================================= сведение
 
+/// Точка, где счёт петли можно прервать до следующего кадра: петля считается полсекунды, а браузер
+/// рисует и считает звук в одном потоке. Кто и сколько считает за кадр — `audio::music`.
+async fn pause() {
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut waited, true) {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Сколько отсчётов считать между паузами на сведении (миллисекунда-другая).
+const CHUNK: usize = 8192;
+
 type Chord = (i32, [i32; 4]);
 
 /// Петля длиной в целое число тактов: всё, что вылезает за конец, звучит в её начале.
@@ -358,6 +400,10 @@ pub struct Mix {
     duck: [Vec<f32>; 2],
     send: [Vec<f32>; 2],
     kicks: Vec<usize>,
+    /// Уже посчитанные голоса: в петле одни и те же ноты звучат десятки раз, а синус и экспонента в браузере дороги.
+    voices: HashMap<(&'static str, [u32; 3]), Arc<Vec<f32>>>,
+    /// Таблица электропиано (`epiano_with`).
+    tab: Vec<[f32; 5]>,
     pub rng: Rng,
 }
 
@@ -366,37 +412,68 @@ impl Mix {
         let beat = 60.0 / bpm;
         let n = len(beat * 4.0 * bars as f32);
         let z = || [vec![0.0; n], vec![0.0; n]];
-        Mix { beat, dry: z(), duck: z(), send: z(), kicks: vec![], rng: Rng::new(seed) }
+        Mix { beat, dry: z(), duck: z(), send: z(), kicks: vec![], voices: HashMap::new(), tab: vec![], rng: Rng::new(seed) }
     }
 
     /// Положить голос на долю `at`: громкость, панорама −1..1, доля в реверберацию, доля под «качание».
-    pub fn put(&mut self, at: f32, v: &[f32], gain: f32, pan: f32, send: f32, duck: f32) {
+    pub async fn put(&mut self, at: f32, v: &[f32], gain: f32, pan: f32, send: f32, duck: f32) {
         let n = self.dry[0].len();
         let start = len(at * self.beat);
         let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
         let lr = [a.cos() * gain, a.sin() * gain];
         for (c, g) in lr.into_iter().enumerate() {
-            for (i, s) in v.iter().enumerate() {
-                let j = (start + i) % n;
-                let x = s * g;
-                self.dry[c][j] += x * (1.0 - duck);
-                self.duck[c][j] += x * duck;
-                self.send[c][j] += x * send;
+            for (bus, k) in [(&mut self.dry[c], 1.0 - duck), (&mut self.duck[c], duck), (&mut self.send[c], send)] {
+                if k == 0.0 {
+                    continue;
+                }
+                // голос кусками до конца петли, дальше — с её начала
+                let (mut j, mut v) = (start % n, v);
+                while !v.is_empty() {
+                    let (now, rest) = v.split_at(v.len().min(n - j));
+                    for (o, s) in bus[j..].iter_mut().zip(now) {
+                        *o += s * g * k;
+                    }
+                    (j, v) = (0, rest);
+                }
             }
         }
+        pause().await;
+    }
+
+    /// Голос без случайности: одинаковые `args` считаются один раз.
+    fn voice(&mut self, name: &'static str, args: [f32; 3], make: fn([f32; 3]) -> Vec<f32>) -> Arc<Vec<f32>> {
+        self.voices.entry((name, args.map(f32::to_bits))).or_insert_with(|| Arc::new(make(args))).clone()
+    }
+
+    fn epiano(&mut self, f: f32, dur: f32, vel: f32) -> Arc<Vec<f32>> {
+        let key = ("epiano", [f, dur, vel].map(f32::to_bits));
+        let tab = &mut self.tab;
+        self.voices.entry(key).or_insert_with(|| Arc::new(epiano_with(tab, f, dur, vel))).clone()
+    }
+
+    fn pad(&mut self, f: f32, dur: f32, bright: f32) -> Arc<Vec<f32>> {
+        self.voice("pad", [f, dur, bright], |[f, d, b]| pad(f, d, b))
+    }
+
+    fn sub(&mut self, f: f32, dur: f32) -> Arc<Vec<f32>> {
+        self.voice("sub", [f, dur, 0.0], |[f, d, _]| sub(f, d))
+    }
+
+    fn pluck_bass(&mut self, f: f32, dur: f32) -> Arc<Vec<f32>> {
+        self.voice("bass", [f, dur, 0.0], |[f, d, _]| pluck_bass(f, d))
     }
 
     /// Голос с эхом: повторы через `delay` долей, тише и с другой стороны.
-    pub fn echo(&mut self, at: f32, v: &[f32], gain: f32, send: f32, delay: f32) {
+    pub async fn echo(&mut self, at: f32, v: &[f32], gain: f32, send: f32, delay: f32) {
         for (k, (g, pan)) in [(1.0, 0.0), (0.35, -0.6), (0.15, 0.6)].into_iter().enumerate() {
-            self.put(at + delay * k as f32, v, gain * g, pan, send, 0.0);
+            self.put(at + delay * k as f32, v, gain * g, pan, send, 0.0).await;
         }
     }
 
-    pub fn kick(&mut self, at: f32, vel: f32, gain: f32) {
+    pub async fn kick(&mut self, at: f32, vel: f32, gain: f32) {
         self.kicks.push(len(at * self.beat));
-        let k = kick(vel);
-        self.put(at, &k, gain, 0.0, 0.05, 0.0);
+        let k = self.voice("kick", [vel, 0.0, 0.0], |[v, ..]| kick(v));
+        self.put(at, &k, gain, 0.0, 0.05, 0.0).await;
     }
 
     /// Человеческая неточность: ±`amt` доли.
@@ -405,10 +482,13 @@ impl Mix {
     }
 
     /// Свести в стерео i16 (чередуя каналы), громкость по среднеквадратичному `rms`.
-    pub fn finish(self, rms: f32, room_size: f32, pump: f32, tone: f32) -> Vec<i16> {
-        let n = self.dry[0].len();
+    /// Всё на месте, в тех же дорожках: лишние копии раздувают память браузера, а обратно он её не отдаёт.
+    pub async fn finish(self, rms: f32, room_size: f32, pump: f32, tone: f32) -> Vec<i16> {
+        let Mix { mut dry, duck, send, kicks, voices, .. } = self;
+        drop(voices);
+        let n = dry[0].len();
         let mut lift = vec![1.0f32; n];
-        for &k in &self.kicks {
+        for &k in &kicks {
             for j in 0..len(0.3) {
                 let t = j as f32 / SR;
                 let g = 1.0 - pump * (t / 0.004).min(1.0) * (-t / 0.09).exp();
@@ -416,25 +496,39 @@ impl Mix {
                 lift[i] = lift[i].min(g);
             }
         }
-        let warm = len(3.0);
-        let wet = [reverb(&self.send[0], room_size, 0.45, 0, warm), reverb(&self.send[1], room_size, 0.45, 23, warm)];
-        let mut out = vec![0.0f32; n * 2];
-        for c in 0..2 {
+        // хвост конца петли звучит в её начале: ревербератор сперва прогревается последними секундами
+        let warm = len(3.0).min(n);
+        for (((dry, duck), mut wet), spread) in dry.iter_mut().zip(duck).zip(send).zip([0, 23]) {
+            let mut rv = Reverb::new(room_size, 0.45, spread);
+            for part in wet[n - warm..].chunks(CHUNK) {
+                part.iter().for_each(|&s| _ = rv.step(s));
+                pause().await;
+            }
+            for part in wet.chunks_mut(CHUNK) {
+                part.iter_mut().for_each(|s| *s = rv.step(*s));
+                pause().await;
+            }
             let mut lp = Lp::new(tone);
             // фильтр петли тоже прогреваем концом, чтобы шов был чистым
             for i in n - len(0.05)..n {
-                lp.step(self.dry[c][i] + self.duck[c][i] * lift[i] + wet[c][i]);
+                lp.step(dry[i] + duck[i] * lift[i] + wet[i]);
             }
             for i in 0..n {
-                out[i * 2 + c] = lp.step(self.dry[c][i] + self.duck[c][i] * lift[i] + wet[c][i]);
+                dry[i] = lp.step(dry[i] + duck[i] * lift[i] + wet[i]);
+                if i % CHUNK == 0 {
+                    pause().await;
+                }
             }
         }
-        let w = weigh(&out);
-        let now = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt().max(1e-6);
-        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        drop(lift);
+        let out = || (0..n).flat_map(|i| [dry[0][i], dry[1][i]]);
+        let now = (weigh(out()).map(|s| s * s).sum::<f32>() / (n * 2) as f32).sqrt().max(1e-6);
+        pause().await;
+        let peak = out().fold(0.0f32, |m, s| m.max(s.abs()));
         // громкость по цели, но пики не выше 0.9: ограничитель только подстраховывает
         let k = (rms / now).min(0.9 / peak);
-        out.iter().map(|s| (soft_clip(s * k) * 32767.0) as i16).collect()
+        pause().await;
+        out().map(|s| (soft_clip(s * k) * 32767.0) as i16).collect()
     }
 }
 
@@ -453,7 +547,7 @@ type Line = &'static [&'static [(f32, i32, f32)]];
 // ================================================================= «Двор»: меню, итоги, ларёк, рассвет
 
 /// Ночной двор, 72 удара: подложка, электропиано, бас, калимба во второй половине, тихий ветер.
-pub fn yard() -> Vec<i16> {
+pub async fn yard() -> Vec<i16> {
     const GMAJ9: Chord = (43, [59, 62, 66, 69]);
     const FSM9: Chord = (42, [57, 61, 64, 68]);
     const EM9: Chord = (40, [55, 59, 62, 66]);
@@ -475,8 +569,8 @@ pub fn yard() -> Vec<i16> {
     let b = m.beat;
     for (bar, (at, dur, (root, ch))) in chords(&prog, 4.0).into_iter().enumerate() {
         for (k, &n) in ch.iter().enumerate() {
-            let v = pad(hz(n as f32), dur * b, 0.15);
-            m.put(at, &v, 0.16, -0.5 + k as f32 / 3.0, 0.7, 0.0);
+            let v = m.pad(hz(n as f32), dur * b, 0.15);
+            m.put(at, &v, 0.16, -0.5 + k as f32 / 3.0, 0.7, 0.0).await;
         }
         // электропиано: ломаный аккорд, во второй половине гуще
         let hits: &[(f32, usize, f32)] = if bar < 8 {
@@ -486,50 +580,56 @@ pub fn yard() -> Vec<i16> {
         };
         for &(t, k, vel) in hits {
             let h = m.hum(0.02);
-            let v = epiano(hz(ch[k] as f32), (4.0 - t).min(2.0) * b, vel);
-            m.put(at + t + h, &v, 0.75, if k % 2 == 0 { -0.3 } else { 0.3 }, 0.45, 0.0);
+            let v = m.epiano(hz(ch[k] as f32), (4.0 - t).min(2.0) * b, vel);
+            m.put(at + t + h, &v, 0.75, if k % 2 == 0 { -0.3 } else { 0.3 }, 0.45, 0.0).await;
         }
         for (t, d, n) in [(0.0, 2.25, root), (2.5, 0.5, root), (3.0, 0.75, root + 7)] {
-            m.put(at + t, &sub(hz(n as f32), d * b), 0.22, 0.0, 0.05, 0.0);
+            let v = m.sub(hz(n as f32), d * b);
+            m.put(at + t, &v, 0.22, 0.0, 0.05, 0.0).await;
         }
         // с пятого такта тихие барабаны: бочка, обод, качающиеся восьмые
         if bar >= 4 {
             for t in [0.0, 2.5] {
-                m.kick(at + t, 0.55, 0.25);
+                m.kick(at + t, 0.55, 0.25).await;
             }
             for t in [1.0, 3.0] {
                 let v = snare(0.35, 1.0, &mut m.rng);
-                m.put(at + t + 0.02, &v, 0.5, 0.1, 0.2, 0.0);
+                m.put(at + t + 0.02, &v, 0.5, 0.1, 0.2, 0.0).await;
             }
             for i in 0..8 {
                 let swing = if i % 2 == 1 { 0.08 } else { 0.0 };
                 let v = hat(if i % 2 == 0 { 0.3 } else { 0.18 }, false, &mut m.rng);
-                m.put(at + i as f32 * 0.5 + swing, &v, 0.5, 0.3, 0.1, 0.0);
+                m.put(at + i as f32 * 0.5 + swing, &v, 0.5, 0.3, 0.1, 0.0).await;
             }
         }
         if bar >= 8 {
             for &(t, n, d) in MELODY[bar - 8] {
                 let v = bell(hz(n as f32), 5.0, 0.9, 0.35 + d * b * 0.25);
-                m.echo(at + t, &v, 0.5, 0.5, 0.75);
+                m.echo(at + t, &v, 0.5, 0.5, 0.75).await;
             }
         }
     }
     // ветер во дворе: шум в полосе, медленно гуляет
     let total = m.dry[0].len() as f32 / SR;
     let (mut lo, mut hi, mut rng) = (Lp::new(700.0), Lp::new(180.0), Rng::new(9));
-    let wind = voice(total, |t| {
-        let n = rng.next();
+    // `voice` на всю петлю — полсотни миллисекунд, поэтому тем же счётом, но кусками
+    let mut wind = Vec::with_capacity(len(total));
+    for i in 0..len(total) {
+        if i % CHUNK == 0 {
+            pause().await;
+        }
+        let (n, t) = (rng.next(), i as f32 / SR);
         let gust = 0.5 + 0.5 * (TAU * t / total * 3.0).sin() * (TAU * t / total * 5.0).sin();
-        (lo.step(n) - hi.step(n)) * (0.3 + 0.7 * gust)
-    });
-    m.put(0.0, &wind, 0.06, 0.0, 0.3, 0.0);
-    m.finish(LOOP_LEVEL, 0.8, 0.0, 7000.0)
+        wind.push((lo.step(n) - hi.step(n)) * (0.3 + 0.7 * gust));
+    }
+    m.put(0.0, &wind, 0.06, 0.0, 0.3, 0.0).await;
+    m.finish(LOOP_LEVEL, 0.8, 0.0, 7000.0).await
 }
 
 // ================================================================= «Подвал»: лобби и игра по сети
 
 /// Лоу-фай бит, 86 ударов: электропиано, бас, хруст пластинки, гитара во второй половине.
-pub fn basement() -> Vec<i16> {
+pub async fn basement() -> Vec<i16> {
     const DBMAJ9: Chord = (37, [60, 63, 65, 68]);
     const C7S9: Chord = (36, [58, 63, 64, 67]);
     const FM9: Chord = (41, [56, 60, 63, 67]);
@@ -567,20 +667,22 @@ pub fn basement() -> Vec<i16> {
         let hits: &[(f32, f32, f32)] = if dur > 2.0 { &[(0.0, 1.4, 0.6), (1.5 + sw, 0.4, 0.4), (2.5 + sw, 1.2, 0.5)] } else { &[(0.0, 1.4, 0.55), (1.5 + sw, 0.4, 0.35)] };
         for &(t, d, vel) in hits {
             for (k, &n) in ch.iter().enumerate() {
-                let v = epiano(hz(n as f32), d * b, vel * (0.9 + 0.1 * m.rng.next()));
+                let vel = vel * (0.9 + 0.1 * m.rng.next());
+                let v = epiano_with(&mut m.tab, hz(n as f32), d * b, vel);
                 let h = k as f32 * 0.012 + m.hum(0.01);
-                m.put(at + t + h, &v, 0.5, -0.3 + 0.2 * k as f32, 0.35, 0.3);
+                m.put(at + t + h, &v, 0.5, -0.3 + 0.2 * k as f32, 0.35, 0.3).await;
             }
         }
         let line: &[(f32, i32, f32)] =
             if dur > 2.0 { &[(0.0, 0, 1.25), (1.5 + sw, 12, 0.3), (2.5 + sw, 0, 0.8), (3.5 + sw, 7, 0.4)] } else { &[(0.0, 0, 1.4), (1.5 + sw, 7, 0.4)] };
         for &(t, iv, d) in line {
-            m.put(at + t, &sub(hz((root + iv) as f32), d * b), 0.25, 0.0, 0.0, 0.25);
+            let v = m.sub(hz((root + iv) as f32), d * b);
+            m.put(at + t, &v, 0.25, 0.0, 0.0, 0.25).await;
         }
         if bar >= 4 && dur > 2.0 {
             for (k, &n) in ch.iter().enumerate() {
-                let v = pad(hz(n as f32 + 12.0), dur * b, 0.05);
-                m.put(at, &v, 0.05, if k % 2 == 0 { -0.7 } else { 0.7 }, 0.8, 0.5);
+                let v = m.pad(hz(n as f32 + 12.0), dur * b, 0.05);
+                m.put(at, &v, 0.05, if k % 2 == 0 { -0.7 } else { 0.7 }, 0.8, 0.5).await;
             }
         }
     }
@@ -588,24 +690,24 @@ pub fn basement() -> Vec<i16> {
         let at = bar as f32 * 4.0;
         // бум-бэп: бочка, ленивый малый, восьмые с акцентами
         for (t, v) in [(0.0, 0.9), (1.5 + sw, 0.6), (2.5, 0.8)] {
-            m.kick(at + t, v, 0.35);
+            m.kick(at + t, v, 0.35).await;
         }
         for t in [1.0, 3.0] {
             let v = snare(0.6, 0.6, &mut m.rng);
-            m.put(at + t + 0.03, &v, 0.45, 0.05, 0.25, 0.0);
+            m.put(at + t + 0.03, &v, 0.45, 0.05, 0.25, 0.0).await;
         }
         for i in 0..8 {
             let t = i as f32 * 0.5 + if i % 2 == 1 { sw } else { 0.0 };
             let open = bar % 2 == 1 && i == 7;
             let vel = if i % 2 == 0 { 0.4 } else { 0.22 } + m.hum(0.05);
             let v = hat(vel, open, &mut m.rng);
-            m.put(at + t, &v, 0.45, 0.25, 0.08, 0.0);
+            m.put(at + t, &v, 0.45, 0.25, 0.08, 0.0).await;
         }
         if bar >= 8 {
             for &(t, n, d) in MELODY[bar - 8] {
                 let v = pluck(hz(n as f32), d * b, 0.35, &mut m.rng);
                 let h = m.hum(0.02);
-                m.echo(at + t + h, &v, 0.9, 0.4, 0.75);
+                m.echo(at + t + h, &v, 0.9, 0.4, 0.75).await;
             }
         }
     }
@@ -620,15 +722,15 @@ pub fn basement() -> Vec<i16> {
         pop *= 0.8;
         hiss_lp.step(rng.next()) * 0.08 + pop_lp.step(pop * rng.next())
     });
-    m.put(0.0, &vinyl, 0.1, 0.0, 0.0, 0.0);
-    m.finish(LOOP_LEVEL, 0.6, 0.35, 8000.0)
+    m.put(0.0, &vinyl, 0.1, 0.0, 0.0, 0.0).await;
+    m.finish(LOOP_LEVEL, 0.6, 0.35, 8000.0).await
 }
 
 // ================================================================= «Двор не спит»: мини-игры
 
 /// Бодрая петля для мини-игр, 124 удара, 32 такта: ровная бочка, упругий бас,
 /// арпеджио щипками, мелодия, середина в другой тональности и с напряжением.
-pub fn rush() -> Vec<i16> {
+pub async fn rush() -> Vec<i16> {
     const AM9: Chord = (45, [60, 64, 67, 71]);
     const FMAJ9: Chord = (41, [57, 60, 64, 67]);
     const CADD9: Chord = (48, [55, 60, 62, 64]);
@@ -654,8 +756,8 @@ pub fn rush() -> Vec<i16> {
         let intro = bar < 4;
         // подложка под «качанием» бочки
         for (k, &n) in ch.iter().enumerate() {
-            let v = pad(hz(n as f32), dur * b, 0.3);
-            m.put(at, &v, 0.12, -0.6 + 0.4 * k as f32, 0.5, 0.9);
+            let v = m.pad(hz(n as f32), dur * b, 0.3);
+            m.put(at, &v, 0.12, -0.6 + 0.4 * k as f32, 0.5, 0.9).await;
         }
         // бас восьмыми, на слабых — октава
         for i in 0..8 {
@@ -664,11 +766,11 @@ pub fn rush() -> Vec<i16> {
                 7 => 7,
                 _ => 0,
             };
-            let v = pluck_bass(hz((root + iv) as f32), 0.4 * b);
-            m.put(at + i as f32 * 0.5, &v, if i % 2 == 0 { 0.3 } else { 0.24 }, 0.0, 0.0, 0.6);
+            let v = m.pluck_bass(hz((root + iv) as f32), 0.4 * b);
+            m.put(at + i as f32 * 0.5, &v, if i % 2 == 0 { 0.3 } else { 0.24 }, 0.0, 0.0, 0.6).await;
         }
         for t in 0..4 {
-            m.kick(at + t as f32, if t % 2 == 0 { 1.0 } else { 0.85 }, 0.45);
+            m.kick(at + t as f32, if t % 2 == 0 { 1.0 } else { 0.85 }, 0.45).await;
         }
         for i in 0..16 {
             let t = i as f32 * 0.25;
@@ -678,18 +780,18 @@ pub fn rush() -> Vec<i16> {
             let open = !intro && i % 4 == 2;
             let vel = if open { 0.35 } else if i % 2 == 0 { 0.3 } else { 0.18 };
             let v = hat(vel, open, &mut m.rng);
-            m.put(at + t, &v, 0.5, 0.35, 0.05, 0.0);
+            m.put(at + t, &v, 0.5, 0.35, 0.05, 0.0).await;
         }
         if !intro {
             for t in [1.0, 3.0] {
                 let v = snare(0.8, 0.2, &mut m.rng);
-                m.put(at + t, &v, 0.42, -0.05, 0.3, 0.0);
+                m.put(at + t, &v, 0.42, -0.05, 0.3, 0.0).await;
             }
             // сбивка в конце каждой восьмёрки тактов
             if bar % 8 == 7 {
                 for i in 0..4 {
                     let v = snare(0.3 + 0.12 * i as f32, 0.3, &mut m.rng);
-                    m.put(at + 3.0 + i as f32 * 0.25, &v, 0.4, 0.1, 0.3, 0.0);
+                    m.put(at + 3.0 + i as f32 * 0.25, &v, 0.4, 0.1, 0.3, 0.0).await;
                 }
             }
             // арпеджио шестнадцатыми щипками, на октаву выше аккорда
@@ -698,23 +800,23 @@ pub fn rush() -> Vec<i16> {
                 let n = ch[order[i % 8]] + 12;
                 let v = pluck(hz(n as f32), 0.22 * b, 0.55, &mut m.rng);
                 let pan = if i % 2 == 0 { -0.4 } else { 0.4 };
-                m.put(at + i as f32 * 0.25, &v, if i % 4 == 0 { 0.4 } else { 0.3 }, pan, 0.25, 0.4);
+                m.put(at + i as f32 * 0.25, &v, if i % 4 == 0 { 0.4 } else { 0.3 }, pan, 0.25, 0.4).await;
             }
         }
         // мелодия во второй восьмёрке и в последней
         if (8..16).contains(&bar) || bar >= 24 {
             for &(t, n, d) in MELODY[bar % 8] {
                 let v = lead(hz((n + if bar >= 24 { 12 } else { 0 }) as f32), d * b * 0.9);
-                m.echo(at + t, &v, if bar >= 24 { 0.32 } else { 0.4 }, 0.35, 0.75);
+                m.echo(at + t, &v, if bar >= 24 { 0.32 } else { 0.4 }, 0.35, 0.75).await;
             }
         }
         // в середине вместо мелодии — колокольчики на сильные доли
         if (16..24).contains(&bar) {
             for (t, k) in [(0.0, 3), (1.5, 2), (3.0, 1)] {
                 let v = bell(hz((ch[k] + 24) as f32), 3.5, 0.8, 0.3);
-                m.put(at + t, &v, 0.18, if k % 2 == 0 { 0.5 } else { -0.5 }, 0.6, 0.0);
+                m.put(at + t, &v, 0.18, if k % 2 == 0 { 0.5 } else { -0.5 }, 0.6, 0.0).await;
             }
         }
     }
-    m.finish(LOOP_LEVEL, 0.5, 0.45, 9000.0)
+    m.finish(LOOP_LEVEL, 0.5, 0.45, 9000.0).await
 }

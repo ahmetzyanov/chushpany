@@ -7,16 +7,17 @@ build = "build.rs"
 [dependencies]
 # libm — синусы и корни одинаковые до бита на всех машинах и в браузере: по сети каждый считает игру сам
 # фичи поштучно, а не наборами "2d" и "ui": сцены, picking, анимации, гизмо и пост-обработка игре не нужны, а сайт качает их каждому
-bevy = { version = "0.20", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_log", "bevy_state",
-    "bevy_winit", "bevy_gilrs", "webgl2", "x11", "wayland", "bevy_sprite_render", "bevy_ui_render", "bevy_text", "default_font",
-    "bevy_audio", "png", "webp", "libm"] }
+bevy = { version = "0.20", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_state",
+    "bevy_winit", "bevy_gilrs", "webgl2", "x11", "wayland", "bevy_sprite_render", "bevy_ui_render", "bevy_text",
+    "bevy_audio", "libm"] }
 rand = "0.9"
 
 # Игра по сети на компьютере: WebSocket к серверу подвалов (wss — с вшитыми корневыми сертификатами)
 # и быстрая полоса (WebTransport) рядом с ним, как в браузере
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # debug — читаемые имена систем в ошибках; на сайте это лишние мегабайты
-bevy = { version = "0.20", default-features = false, features = ["debug"] }
+# webp — картинки распаковывает сама игра (на сайте — браузер), png — снимки экрана
+bevy = { version = "0.20", default-features = false, features = ["debug", "bevy_log", "webp", "png"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 wtransport = { version = "0.7", default-features = false, features = ["ring"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
@@ -24,11 +25,15 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 # Веб (WASM): время и задачи Bevy через браузер, случайность из crypto.getRandomValues
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.20", default-features = false, features = ["web"] }
+# без списка типов, который Bevy собирает сам, а игра не читает: из-за него браузер на каждом вызове игры
+# заново запускал весь стартовый код (так Bevy выключает его, пока не задана BEVY_REFLECT_AUTO_REGISTER_STATIC)
+bevy_reflect = { version = "0.20", default-features = false, features = ["auto_register_static"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
+# журнал в консоль браузера (src/weblog.rs) вместо LogPlugin; оба крейта и так внутри Bevy
+tracing = { version = "0.1", default-features = false }
+log = "0.4"
 # настройки в localStorage, сеть — браузерный WebSocket
-web-sys = { version = "0.3", features = ["Window", "Performance", "Storage", "Location", "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "Event",
-    "Response", "Blob", "ImageBitmap", "ImageBitmapOptions", "PremultiplyAlpha", "ColorSpaceConversion", "Document", "Element",
-    "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData"] }
+web-sys = { version = "0.3", features = ["Window", "Performance", "Storage", "Location", "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "Event"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
@@ -58,6 +63,10 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
+
+# библиотеки ещё плотнее: файл меньше, а кадр почти тот же. Сама игра — "s": с "z" загрузка больше занимает процессор
+[profile.web.package."*"]
+opt-level = "z"
 
 # Сервер подвалов — отдельный крейт без Bevy (server/), протокол общий: src/net/proto.rs
 [workspace]

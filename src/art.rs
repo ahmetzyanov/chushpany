@@ -1,6 +1,6 @@
 //! Графика. Рисованная (docs/design → assets/art, встроена в бинарник): чушпаны, реквизит, фоны, афиши,
 //! пиктограммы — грузится в фоне (`ArtLoader`). Пиксельные спрайты из текстовых сеток остались для мелочей мини-игр.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
 use bevy::image::{Image, ImageSampler};
@@ -72,7 +72,7 @@ pub struct Art {
     /// Пиктограммы `ui::Icon`, белые — красятся цветом узла.
     pub icons: Handle<Image>,
     pub icons_grid: Handle<TextureAtlasLayout>,
-    /// Афиши по `GameInfo.key` и «victory».
+    /// Афиши по `GameInfo.key`.
     pub posters: HashMap<&'static str, Handle<Image>>,
     pub garages: Handle<Image>,
     pub sedan: Handle<Image>,
@@ -94,7 +94,7 @@ pub struct Art {
 pub const K: [u8; 3] = [0x1e, 0x1a, 0x22];
 
 pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLayout>, ld: &mut ArtLoader) -> Art {
-    let wordmark = ld.load("wordmark.png", true);
+    let wordmark = ld.load("wordmark.webp", true);
     let grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(240), 4, 3, None, None));
     let cast: Vec<_> = CHARACTERS.iter().map(|c| ld.load(&format!("cast/{}.webp", c.key), true)).collect();
     let outline_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(OUTLINE_PADDED as u32), 4, 3, None, None));
@@ -107,17 +107,16 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let portrait_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(384), 3, 2, None, None));
     let goods = ld.load("goods.webp", true);
     let goods_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(360), 4, 5, None, None));
-    let badges = ld.load("badges.png", true);
+    let badges = ld.load("badges.webp", true);
     let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
-    let icons = ld.load("icons.png", true);
+    let icons = ld.load("icons.webp", true);
     let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 22, 1, None, None));
     let mut posters = HashMap::new();
     for g in crate::minigames::Game::ALL {
         let key = g.info().key;
         posters.insert(key, ld.load(&format!("posters/{key}.webp"), true));
     }
-    posters.insert("victory", ld.load("posters/victory.webp", true));
-    let brush = ld.load("brush.png", false);
+    let brush = ld.load("brush.webp", false);
     let soft_shadow = images.add(soft_ellipse(64, 24, false));
     let ring_hd = images.add(soft_ellipse(128, 44, true));
 
@@ -126,7 +125,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         &["kkkkkkkkkkk", "kwwwwwwwwwk", "kkkkkkkwwkk", ".....kwwkk.", "....kwwkk..", "...kwwkk...", "..kwwkk....", ".kwwkkkkkkk", "kwwwwwwwwwk", "kkkkkkkkkkk"],
         &[('k', [0x09, 0x14, 0x16]), ('w', [0xff, 0xea, 0xc0])],
     );
-    Art {
+    let art = Art {
         cast,
         outline_grid,
         grid,
@@ -142,18 +141,36 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         posters,
         garages: ld.load("garages.webp", true),
         sedan: ld.load("sedan.webp", true),
-        rope: ld.load("rope.png", true),
-        hill: ld.load("hill.png", true),
-        goal: ld.load("goal.png", true),
-        ticket: ld.load("ticket.png", true),
+        rope: ld.load("rope.webp", true),
+        hill: ld.load("hill.webp", true),
+        goal: ld.load("goal.webp", true),
+        ticket: ld.load("ticket.webp", true),
         wordmark,
         brush,
         panel: ld.load("panel.webp", true),
         soft_shadow,
         ring_hd,
         zzz,
+    };
+    // это видно только в мини-играх, а до них подвал и голосование: качаем первым, но меню не ждёт
+    for path in ["props/actors2.webp", "props/garden.webp", "props/rigging.webp", "garages.webp", "sedan.webp", "hill.webp"] {
+        ld.later(path);
     }
+    // до голосования, ларька и пьедестала ещё минута: меню их не ждёт (5 МБ из 13)
+    for g in crate::minigames::Game::ALL {
+        ld.later(&format!("posters/{}.webp", g.info().key));
+    }
+    for path in ["goods.webp", "maps/roof.webp"] {
+        ld.later(path);
+    }
+    for path in MENU_ART {
+        ld.first(path);
+    }
+    art
 }
+
+/// Всё, что рисует само меню (с «Как играть» и настройками).
+const MENU_ART: [&str; 5] = ["panel.webp", "icons.webp", "brush.webp", "wordmark.webp", "maps/cover.webp"];
 
 /// Овал с мягким краем (тень) или кольцо (метка игрока), белый — цвет задаёт спрайт.
 fn soft_ellipse(w: u32, h: u32, ring: bool) -> Image {
@@ -379,10 +396,14 @@ impl Art {
 pub struct ArtLoader {
     handles: AssetHandleProvider,
     queue: VecDeque<(Handle<Image>, &'static str, bool)>,
+    /// Эти картинки заставка не ждёт: грузятся после остальных (`later`).
+    late: HashSet<AssetId<Image>>,
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<(Handle<Image>, bevy::tasks::Task<Image>)>,
     #[cfg(target_arch = "wasm32")]
-    running: Vec<(Handle<Image>, web::Slot)>,
+    running: Vec<(Handle<Image>, &'static str)>,
+    /// Чего ещё ждёт меню: с ним оно открывается, а остальное докачивается, пока игрок в меню.
+    first: HashSet<AssetId<Image>>,
     /// Сколько поставлено и сколько готово — для полоски загрузки.
     pub total: usize,
     pub done: usize,
@@ -402,6 +423,8 @@ impl ArtLoader {
         ArtLoader {
             handles: images.get_handle_provider(),
             queue: VecDeque::new(),
+            late: HashSet::new(),
+            first: HashSet::new(),
             running: vec![],
             total: 0,
             done: 0,
@@ -448,16 +471,37 @@ impl ArtLoader {
             *slot = Some(alpha_half(&img));
         }
         let _ = images.insert(h, img);
-        self.done += 1;
+        self.first.remove(&h.id());
+        self.done += !self.late.contains(&h.id()) as usize;
     }
 
     /// Картинка из assets/art; `mips` — для того, что рисуется мельче оригинала (атласы, афиши).
     pub fn load(&mut self, path: &str, mips: bool) -> Handle<Image> {
         let path = files::FILES.iter().find(|(p, _)| *p == path).map(|(p, _)| *p).unwrap_or_else(|| panic!("нет файла assets/art/{path}"));
         let h = self.handles.reserve_handle().typed::<Image>();
-        self.queue.push_back((h.clone(), path, mips));
+        let at = self.queue.iter().position(|q| self.late.contains(&q.0.id())).unwrap_or(self.queue.len());
+        self.queue.insert(at, (h.clone(), path, mips));
         self.total += 1;
         h
+    }
+
+    /// Поставленную в очередь картинку грузить после остальных, не задерживая заставку.
+    fn later(&mut self, path: &str) {
+        if let Some(i) = self.queue.iter().position(|q| q.1 == path) {
+            let q = self.queue.remove(i).unwrap();
+            self.late.insert(q.0.id());
+            self.queue.push_back(q);
+            self.total -= 1;
+        }
+    }
+
+    /// Отложенная картинка понадобилась вот-вот: в начало очереди.
+    pub fn hurry(&mut self, path: &str) {
+        if let Some(i) = self.queue.iter().position(|q| q.1 == path) {
+            let q = self.queue.remove(i).unwrap();
+            self.total += self.late.remove(&q.0.id()) as usize;
+            self.queue.push_front(q);
+        }
     }
 
     /// Фон арены или экрана (maps/{key}.webp).
@@ -476,7 +520,28 @@ impl ArtLoader {
         self.maps.retain(|k, _| keys.contains(k));
     }
 
-    /// Всё поставленное уже готово.
+    /// Картинка нужна уже в меню: в начало очереди.
+    fn first(&mut self, path: &str) {
+        self.hurry(path);
+        self.first.insert(self.queue[0].0.id());
+    }
+
+    /// Доля готового из того, что нужно меню.
+    pub fn menu_part(&self) -> f32 {
+        1.0 - self.first.len() as f32 / MENU_ART.len() as f32
+    }
+
+    /// Следующая из очереди. Отложенные ждут, пока не готовы все нужные: иначе отбирают у них сеть.
+    fn next(&mut self) -> Option<(Handle<Image>, &'static str, bool)> {
+        let wait = self.done < self.total && self.late.contains(&self.queue.front()?.0.id());
+        if wait { None } else { self.queue.pop_front() }
+    }
+
+    pub fn part(&self) -> f32 {
+        self.done as f32 / self.total.max(1) as f32
+    }
+
+    /// Всё, кроме отложенного, уже готово.
     pub fn idle(&self) -> bool {
         self.done == self.total
     }
@@ -523,9 +588,10 @@ fn padded(alpha: &[u8]) -> Vec<u8> {
 /// Контур по силуэту в ячейках с запасом: белый, с мипами.
 fn outline_image(sil: &[u8]) -> Image {
     let (w, h) = (4 * OUTLINE_PADDED, 3 * OUTLINE_PADDED);
-    let rgba = outline_alpha(w, h, 4, 3, sil, OUTLINE_PX).into_iter().flat_map(|a| [255, 255, 255, a]).collect();
-    let mut img = rgba_image(w as u32, h as u32, rgba);
-    add_mips(&mut img);
+    let (data, levels) = white_mips(w, h, outline_alpha(w, h, 4, 3, sil, OUTLINE_PX));
+    let mut img = rgba_image(w as u32, h as u32, vec![0; w * h * 4]);
+    img.data = Some(data);
+    img.texture_descriptor.mip_level_count = levels;
     img.asset_usage = RenderAssetUsages::RENDER_WORLD;
     img.sampler = ImageSampler::linear();
     img
@@ -574,33 +640,88 @@ fn put_hat(sil: &mut [u8], hats: &[u8], character: usize, hat: usize) {
 
 /// Прозрачность контура толщиной `r` вокруг непрозрачного: расстояние до фигуры (два прохода
 /// с шагом 1 и √2) отдельно в каждой ячейке листа `cols`×`rows`, чтобы не залезть в соседний кадр.
-/// Внутри фигуры контур только подбивает полупрозрачный край.
+/// Внутри фигуры контур только подбивает полупрозрачный край. Дальше `r` от фигуры пусто, поэтому
+/// считается только прямоугольник вокруг неё: контур собирается посреди игры, в браузере это видно.
 fn outline_alpha(w: usize, h: usize, cols: usize, rows: usize, alpha: &[u8], r: f32) -> Vec<u8> {
     const D: f32 = std::f32::consts::SQRT_2;
-    let mut d: Vec<f32> = alpha.iter().map(|&a| if a >= 128 { 0.0 } else { f32::MAX }).collect();
+    /// Строка расстояний по соседней, уже готовой (сверху или снизу).
+    fn from_row(row: &mut [f32], near: &[f32]) {
+        let n = row.len();
+        row.iter_mut().zip(near).for_each(|(v, u)| *v = v.min(u + 1.0));
+        row[1..].iter_mut().zip(near).for_each(|(v, u)| *v = v.min(u + D));
+        row[..n - 1].iter_mut().zip(&near[1..]).for_each(|(v, u)| *v = v.min(u + D));
+    }
+    /// Расстояние по самой строке, в порядке обхода.
+    fn along<'a>(row: impl Iterator<Item = &'a mut f32>) {
+        let mut d = f32::MAX;
+        row.for_each(|v| {
+            d = v.min(d + 1.0);
+            *v = d;
+        });
+    }
+    let mut out = vec![0; w * h];
     let (cw, ch) = (w / cols, h / rows);
-    for cy in 0..rows {
-        for cx in 0..cols {
-            let (x0, y0, x1, y1) = (cx * cw, cy * ch, (cx + 1) * cw, (cy + 1) * ch);
-            let near = |d: &[f32], x: usize, y: usize, dx: isize, dy: isize, step: f32| -> f32 {
-                let (nx, ny) = (x as isize + dx, y as isize + dy);
-                if nx < x0 as isize || ny < y0 as isize || nx >= x1 as isize || ny >= y1 as isize { f32::MAX } else { d[ny as usize * w + nx as usize] + step }
-            };
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let v = [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, D), (1, -1, D)].iter().fold(d[y * w + x], |v, &(dx, dy, s)| v.min(near(&d, x, y, dx, dy, s)));
-                    d[y * w + x] = v;
-                }
+    let pad = r.ceil() as usize + 1;
+    for (cy, cx) in (0..rows).flat_map(|cy| (0..cols).map(move |cx| (cy, cx))) {
+        let cell = |y: usize| &alpha[(cy * ch + y) * w + cx * cw..][..cw];
+        let (mut x0, mut x1, mut y0, mut y1) = (cw, 0, ch, 0);
+        for y in 0..ch {
+            if let Some(a) = cell(y).iter().position(|&a| a >= 128) {
+                let b = cell(y).iter().rposition(|&a| a >= 128).unwrap();
+                (x0, x1, y0, y1) = (x0.min(a), x1.max(b + 1), y0.min(y), y + 1);
             }
-            for y in (y0..y1).rev() {
-                for x in (x0..x1).rev() {
-                    let v = [(1, 0, 1.0), (0, 1, 1.0), (1, 1, D), (-1, 1, D)].iter().fold(d[y * w + x], |v, &(dx, dy, s)| v.min(near(&d, x, y, dx, dy, s)));
-                    d[y * w + x] = v;
-                }
+        }
+        if x1 == 0 {
+            continue;
+        }
+        (x0, x1, y0, y1) = (x0.saturating_sub(pad), (x1 + pad).min(cw), y0.saturating_sub(pad), (y1 + pad).min(ch));
+        let n = x1 - x0;
+        let mut d: Vec<f32> = (y0..y1).flat_map(|y| &cell(y)[x0..x1]).map(|&a| if a >= 128 { 0.0 } else { f32::MAX }).collect();
+        for y in 0..y1 - y0 {
+            let (above, row) = d.split_at_mut(y * n);
+            if y > 0 {
+                from_row(&mut row[..n], &above[(y - 1) * n..]);
+            }
+            along(row[..n].iter_mut());
+        }
+        for y in (0..y1 - y0).rev() {
+            let (row, below) = d[y * n..].split_at_mut(n);
+            if !below.is_empty() {
+                from_row(row, &below[..n]);
+            }
+            along(row.iter_mut().rev());
+        }
+        for (y, d) in (y0..y1).zip(d.chunks_exact(n)) {
+            let to = &mut out[(cy * ch + y) * w + cx * cw + x0..][..n];
+            for ((o, &d), &a) in to.iter_mut().zip(d).zip(&cell(y)[x0..x1]) {
+                *o = if a >= 128 { 255 - a } else { ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8 };
             }
         }
     }
-    alpha.iter().zip(&d).map(|(&a, &d)| if a >= 128 { 255 - a } else { ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8 }).collect()
+    out
+}
+
+/// Белая картинка с прозрачностью `a` и всеми мипами — как `add_mips`, но цвет считать не надо.
+/// Возвращает байты всех уровней и их число.
+fn white_mips(mut w: usize, mut h: usize, mut a: Vec<u8>) -> (Vec<u8>, u32) {
+    let mut data = Vec::with_capacity(w * h * 16 / 3 + 16);
+    a.iter().for_each(|&a| data.extend_from_slice(&[255, 255, 255, a]));
+    let mut levels = 1;
+    while w > 1 && h > 1 && levels < 8 {
+        let (nw, nh) = (w / 2, h / 2);
+        let mut next = Vec::with_capacity(nw * nh);
+        for two in a.chunks_exact(2 * w).take(nh) {
+            let (top, low) = two.split_at(w);
+            for (t, l) in top.chunks_exact(2).zip(low.chunks_exact(2)) {
+                let sum = t[0] as u32 + t[1] as u32 + l[0] as u32 + l[1] as u32;
+                next.push((sum / 4) as u8);
+                data.extend_from_slice(&if sum > 0 { [255, 255, 255, (sum / 4) as u8] } else { [0; 4] });
+            }
+        }
+        (w, h, a) = (nw, nh, next);
+        levels += 1;
+    }
+    (data, levels)
 }
 
 /// Цепочка мип-уровней (среднее 2×2 с учётом прозрачности): атласы рисуются в 2–3 раза мельче и без них рябят.
@@ -644,7 +765,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
     {
         use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready};
         let pool = AsyncComputeTaskPool::get();
-        while let Some((h, path, mips)) = ld.queue.pop_front() {
+        while let Some((h, path, mips)) = ld.next() {
             ld.running.push((h, pool.spawn(async move { decode(path, mips) })));
         }
         let mut i = 0;
@@ -662,14 +783,23 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
     {
         const PARALLEL: usize = 8;
         while ld.running.len() < PARALLEL
-            && let Some((h, path, mips)) = ld.queue.pop_front()
+            && let Some((h, path, mips)) = ld.next()
         {
-            ld.running.push((h, web::start(path, mips)));
+            web::start(path, mips);
+            ld.running.push((h, path));
         }
-        while let Some(i) = ld.running.iter().position(|r| r.1.lock().unwrap().is_some()) {
-            let (h, slot) = ld.running.remove(i);
-            let (w, hh, levels, data) = slot.lock().unwrap().take().unwrap().unwrap_or_else(|e| panic!("{e}"));
-            let mut img = rgba_image(w, hh, vec![0; (w * hh * 4) as usize]);
+        // за кадр — понемногу: пиксели лежат в памяти игры, пока не уйдут видеокарте, а раздутую память браузер назад не берёт
+        const PER_FRAME: usize = 8_000_000;
+        let mut bytes = 0;
+        while bytes < PER_FRAME
+            && let Some((i, got)) = ld.running.iter().enumerate().find_map(|(i, r)| Some((i, web::take(r.1)?)))
+        {
+            let (h, _) = ld.running.remove(i);
+            let (w, hh, levels, data) = got.unwrap_or_else(|e| panic!("{e}"));
+            bytes += data.len();
+            // `rgba_image` сверяет длину с размером без мипов
+            let mut img = rgba_image(0, 0, vec![]);
+            img.texture_descriptor.size = Extent3d { width: w, height: hh, depth_or_array_layers: 1 };
             img.data = Some(data);
             img.texture_descriptor.mip_level_count = levels;
             img.asset_usage = RenderAssetUsages::RENDER_WORLD;
@@ -679,66 +809,43 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
     }
 }
 
-/// Картинки в браузере: файл `art-<путь через ->` из корня сайта, распаковка — `createImageBitmap`
-/// (вне потока игры), мипы — уменьшением на холсте (он хранит цвет домноженным на прозрачность,
-/// как и `add_mips`), пиксели — `getImageData`.
+/// Картинки в браузере: файл `art-<путь через ->` из корня сайта. Качает, распаковывает и считает мипы
+/// страница в фоновых потоках (`chushpanyPixels` в index.html): уменьшает на холсте, он хранит цвет
+/// домноженным на прозрачность, как и `add_mips`.
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use std::sync::{Arc, Mutex};
+    use std::{cell::RefCell, collections::HashMap};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
-    /// Сюда кладётся готовая картинка (ширина, высота, мип-уровней, RGBA всех уровней подряд) или почему не вышло.
-    pub type Slot = Arc<Mutex<Option<Result<(u32, u32, u32, Vec<u8>), String>>>>;
-
-    pub fn start(path: &'static str, mips: bool) -> Slot {
-        let slot: Slot = Arc::new(Mutex::new(None));
-        let out = slot.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let r = rgba(path, mips).await.map_err(|e| format!("assets/art/{path}: {e:?}"));
-            *out.lock().unwrap() = Some(r);
-        });
-        slot
+    thread_local! {
+        /// Готовое у страницы, но ещё не в памяти игры: [ширина, высота, мип-уровней, RGBA всех уровней подряд] или почему не вышло.
+        static DONE: RefCell<HashMap<&'static str, Result<js_sys::Array, String>>> = RefCell::default();
     }
 
-    async fn rgba(path: &str, mips: bool) -> Result<(u32, u32, u32, Vec<u8>), JsValue> {
+    pub fn start(path: &'static str, mips: bool) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = rgba(path, mips).await.map_err(|e| format!("assets/art/{path}: {e:?}"));
+            DONE.with_borrow_mut(|d| d.insert(path, r));
+        });
+    }
+
+    /// Забрать готовую картинку в память игры.
+    pub fn take(path: &str) -> Option<Result<(u32, u32, u32, Vec<u8>), String>> {
+        let got = DONE.with_borrow_mut(|d| d.remove(path))?;
+        Some(got.map(|a| {
+            let n = |i| a.get(i).as_f64().unwrap_or_default() as u32;
+            (n(0), n(1), n(2), js_sys::Uint8Array::new(&a.get(3)).to_vec())
+        }))
+    }
+
+    async fn rgba(path: &str, mips: bool) -> Result<js_sys::Array, JsValue> {
+        // ?v= — сумма содержимого (build.rs): изменённую картинку браузер не возьмёт из кэша, прежнюю не скачает заново
+        let v = super::files::FILES.iter().find(|(p, _)| *p == path).map_or("", |(_, v)| *v);
+        let url = format!("art-{}?v={v}", path.replace('/', "-"));
         let win = web_sys::window().ok_or("нет window")?;
-        // ?v= — новая выкладка не берёт из кэша старые картинки
-        let url = format!("art-{}?v={}", path.replace('/', "-"), option_env!("GITHUB_SHA").unwrap_or("dev"));
-        let resp: web_sys::Response = JsFuture::from(win.fetch_with_str(&url)).await?.dyn_into()?;
-        if !resp.ok() {
-            return Err(format!("{url}: HTTP {}", resp.status()).into());
-        }
-        let blob: web_sys::Blob = JsFuture::from(resp.blob()?).await?.dyn_into()?;
-        let opts = web_sys::ImageBitmapOptions::new();
-        opts.set_premultiply_alpha(web_sys::PremultiplyAlpha::None);
-        opts.set_color_space_conversion(web_sys::ColorSpaceConversion::None);
-        let bmp: web_sys::ImageBitmap = JsFuture::from(win.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &opts)?).await?.dyn_into()?;
-        let (w0, h0) = (bmp.width(), bmp.height());
-        let doc = win.document().ok_or("нет document")?;
-        let layer = |w: u32, h: u32| -> Result<(web_sys::HtmlCanvasElement, web_sys::CanvasRenderingContext2d), JsValue> {
-            let c: web_sys::HtmlCanvasElement = doc.create_element("canvas")?.dyn_into()?;
-            c.set_width(w);
-            c.set_height(h);
-            let ctx: web_sys::CanvasRenderingContext2d = c.get_context("2d")?.ok_or("нет 2d")?.dyn_into()?;
-            Ok((c, ctx))
-        };
-        let (mut prev, ctx) = layer(w0, h0)?;
-        ctx.draw_image_with_image_bitmap(&bmp, 0.0, 0.0)?;
-        bmp.close();
-        let mut data = ctx.get_image_data(0.0, 0.0, w0 as f64, h0 as f64)?.data().0;
-        // уровни — как в `add_mips`: пополам, пока обе стороны больше 1, не больше 8
-        let (mut w, mut h, mut levels) = (w0, h0, 1);
-        while mips && w > 1 && h > 1 && levels < 8 {
-            (w, h) = (w / 2, h / 2);
-            let (c, ctx) = layer(w, h)?;
-            ctx.set_image_smoothing_enabled(true);
-            ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&prev, 0.0, 0.0, w as f64, h as f64)?;
-            data.extend_from_slice(&ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0);
-            prev = c;
-            levels += 1;
-        }
-        Ok((w0, h0, levels, data))
+        let f: js_sys::Function = js_sys::Reflect::get(&win, &"chushpanyPixels".into())?.dyn_into()?;
+        JsFuture::from(f.call2(&JsValue::NULL, &url.into(), &mips.into())?.dyn_into::<js_sys::Promise>()?).await?.dyn_into()
     }
 }
 
@@ -760,6 +867,56 @@ mod art_tests {
         assert_eq!(img.texture_descriptor.mip_level_count, 2);
         let d = img.data.unwrap();
         assert_eq!(&d[32..40], &[200, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn page_preloads_menu_art() {
+        let mut images = Assets::default();
+        let mut ld = ArtLoader::new(&images);
+        ld.map("cover");
+        build_art(&mut images, &mut Assets::default(), &mut ld);
+        // фон подвала просит flow; логотип и обложку страница и так показывает на заставке
+        let mut game: Vec<String> = ld.queue.iter().filter(|q| !ld.late.contains(&q.0.id()) && !["wordmark.webp", "maps/cover.webp"].contains(&q.1)).map(|q| q.1.replace('/', "-")).collect();
+        game.push("maps-cellar.webp".into());
+        let html = include_str!("../index.html");
+        let list = html.split_once("const menuArt = [").unwrap().1.split_once(']').unwrap().0;
+        let mut page: Vec<_> = list.split('"').filter_map(|s| s.strip_prefix("art-")?.strip_suffix("?v=dev")).collect();
+        // первые три страница качает раньше остальных: с ними открывается меню
+        assert!(page[..3].iter().all(|p| MENU_ART.contains(p)), "{:?}", &page[..3]);
+        page.sort();
+        game.sort();
+        assert_eq!(page, game);
+    }
+
+    /// Отложенные картинки не начинают качаться, пока не готовы нужные, а срочная их обгоняет и ничего не ждёт.
+    #[test]
+    fn late_art_waits_for_menu_art() {
+        let mut images = Assets::default();
+        let mut ld = ArtLoader::new(&images);
+        let paths = ["brush.webp", "goods.webp", "hill.webp", "rope.webp"];
+        for p in paths {
+            ld.load(p, false);
+        }
+        ld.later("goods.webp");
+        ld.later("hill.webp");
+        let (a, b) = (ld.next().unwrap(), ld.next().unwrap());
+        assert_eq!((a.1, b.1), ("brush.webp", "rope.webp"));
+        assert!(ld.next().is_none() && !ld.idle());
+        ld.put(&mut images, &a.0, rgba_image(1, 1, vec![0; 4]));
+        assert!(ld.next().is_none());
+        ld.put(&mut images, &b.0, rgba_image(1, 1, vec![0; 4]));
+        assert!(ld.idle());
+        ld.hurry("hill.webp");
+        assert_eq!(ld.next().unwrap().1, "hill.webp");
+        assert!(ld.next().is_none(), "отложенная пропускает вперёд срочную");
+    }
+
+    #[test]
+    fn white_mips_match_general() {
+        let a: Vec<u8> = (0..28 * 21).map(|i| if i % 5 < 2 { 0 } else { (i * 37 % 256) as u8 }).collect();
+        let mut img = rgba_image(28, 21, a.iter().flat_map(|&a| [255, 255, 255, a]).collect());
+        add_mips(&mut img);
+        assert_eq!(white_mips(28, 21, a), (img.data.unwrap(), img.texture_descriptor.mip_level_count));
     }
 
     #[test]

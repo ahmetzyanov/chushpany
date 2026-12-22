@@ -174,10 +174,24 @@ struct Brain {
 }
 
 pub fn plugin(app: &mut App) {
+    // в мире-тени (net::shadow) рисовать нечем
+    if app.get_sub_app(bevy::render::RenderApp).is_some() {
+        app.add_systems(Update, warm.run_if(in_state(crate::flow::AppState::Menu).and_then(bevy::time::common_conditions::once_after_delay(std::time::Duration::from_millis(500)))));
+    }
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (puddle_step, logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
         .add_systems(Update, (render_water, floaters, wet_rings, stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+}
+
+/// Шейдеры суши и берега браузер собирает при первом показе, и у нового игрока карточка правил замирала
+/// на 0,2–0,4 с. Собираем в меню, где ничего не движется: треугольники нулевого размера с теми же атрибутами.
+/// На заставке нельзя: меню открывалось бы на столько же позже. Ушёл из меню раньше — соберутся, как прежде, на карточке.
+fn warm(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>) {
+    let dot = || Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]).with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2]));
+    for mesh in [dot().with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]), dot().with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3])] {
+        commands.spawn((Mesh2d(meshes.add(mesh)), MeshMaterial2d(materials.add(ColorMaterial::default())), bevy::camera::visibility::NoFrustumCulling, DespawnOnExit(crate::flow::AppState::Menu)));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

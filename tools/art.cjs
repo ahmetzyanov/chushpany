@@ -10,6 +10,8 @@ const root = path.join(__dirname, '..');
 const src = (...p) => path.join(root, 'docs/design', ...p);
 const out = (...p) => path.join(root, 'assets/art', ...p);
 const webp = { quality: 88, alphaQuality: 92, effort: 6 };
+// вектор — без потерь: те же пиксели, что в PNG, на треть легче
+const lossless = { lossless: true, quality: 100, effort: 6, exact: true };
 
 async function resize(from, to, w, h) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -18,7 +20,7 @@ async function resize(from, to, w, h) {
 
 async function svg(svgText, to, w, h) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
-  await sharp(Buffer.from(svgText), { density: 300 }).resize(w, h, { fit: 'fill' }).png().toFile(to);
+  await sharp(Buffer.from(svgText), { density: 300 }).resize(w, h, { fit: 'fill' }).webp(lossless).toFile(to);
 }
 
 // Игровые слои в координатах исходного листа 4×3. В wardrobe предметы остаются целыми.
@@ -99,21 +101,21 @@ function keyHooks() {
 
   // Векторный реквизит с привязками к координатам игровых объектов.
   for (const name of ['rope', 'hill', 'goal', 'ticket']) {
-    await sharp(path.join(__dirname, 'art', name + '.svg')).png().toFile(out(name + '.png'));
+    await sharp(path.join(__dirname, 'art', name + '.svg')).webp(lossless).toFile(out(name + '.webp'));
   }
 
   // Плакат окна: зерно и рваная кромка запекаются один раз.
   await sharp(src('art/panel.svg')).webp({ ...webp, quality: 90 }).toFile(out('panel.webp'));
 
   // знак игры
-  await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.png'), 1164, 333);
+  await svg(fs.readFileSync(src('art/wordmark.svg'), 'utf8'), out('wordmark.webp'), 1164, 333);
   // метки ларька: 20 по 32 → 20 по 96
-  await svg(fs.readFileSync(src('art/badges.svg'), 'utf8'), out('badges.png'), 384, 480);
+  await svg(fs.readFileSync(src('art/badges.svg'), 'utf8'), out('badges.webp'), 384, 480);
 
   // мазок кисти под активной строкой: маска из style.css
   const css = fs.readFileSync(src('style.css'), 'utf8');
   const mask = decodeURIComponent(css.match(/mask:url\("data:image\/svg\+xml,([^"]+)"\)/)[1]);
-  await svg(mask, out('brush.png'), 1000, 180);
+  await svg(mask, out('brush.webp'), 1000, 180);
 
   // пиктограммы из <defs> демо: белые 64 px в ряд, порядок = ui::Icon
   const html = fs.readFileSync(path.join(root, 'docs/DESIGN.html'), 'utf8');
@@ -123,6 +125,6 @@ function keyHooks() {
   const n = icons.length;
   const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${n * 24} 24"><defs>${defs}</defs>` +
     icons.map((id, i) => `<use href="#${id}" x="${i * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';
-  await svg(strip, out('icons.png'), n * 64, 64);
+  await svg(strip, out('icons.webp'), n * 64, 64);
   console.log('готово:', out());
 })();

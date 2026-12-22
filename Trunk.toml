@@ -1,12 +1,23 @@
 # Картинки игры в браузере качаются отдельными файлами, а не внутри .wasm (см. build.rs):
 # кладём assets/art плоско в корень сайта — cast/shnyr.webp → art-cast-shnyr.webp.
+# Обложку и логотип заставка и игра берут по одному адресу, иначе качались бы дважды: ?v=dev в index.html
+# меняем на сумму картинки (cksum), как её считает build.rs. Всё в одном хуке: разные Trunk запускает разом.
 [[hooks]]
 stage = "post_build"
 command = "sh"
-command_arguments = ["-c", "cd assets/art && for f in $(find . -type f -name '*.webp' -o -type f -name '*.png'); do f=${f#./}; cp \"$f\" \"$TRUNK_STAGING_DIR/art-$(echo \"$f\" | tr / -)\"; done"]
-
-# Обложку и логотип заставка и игра берут по одному адресу (?v= — как в src/art.rs), иначе качались бы дважды.
-[[hooks]]
-stage = "post_build"
-command = "sh"
-command_arguments = ["-c", "cd \"$TRUNK_STAGING_DIR\" && sed \"s/?v=dev/?v=${GITHUB_SHA:-dev}/g\" index.html > index.tmp && mv index.tmp index.html"]
+command_arguments = ["-c", """
+set -e
+cd assets/art
+for f in $(find . -type f -name '*.webp' -o -type f -name '*.png'); do
+  f=${f#./}
+  cp "$f" "$TRUNK_STAGING_DIR/art-$(echo "$f" | tr / -)"
+done
+cd "$TRUNK_STAGING_DIR"
+for f in $(grep -o 'art-[a-z0-9-]*[.]webp?v=dev' index.html | sort -u); do
+  f=${f%?v=dev}
+  v=$(cksum < "$f" | cut -d' ' -f1)
+  sed "s/$f?v=dev/$f?v=$v/g" index.html > index.tmp
+  mv index.tmp index.html
+done
+! grep -q '?v=dev' index.html
+"""]

@@ -6,13 +6,13 @@
   <title>Чушпаны</title>
   <!-- trunk: собрать крейт в WASM профилем web (Cargo.toml) и сжать wasm-opt -Oz -->
   <link data-trunk rel="icon" href="assets/icon.png" />
-  <link data-trunk rel="copy-file" href="assets/fonts/GolosText.ttf" />
-  <link data-trunk rel="copy-file" href="assets/fonts/RussoOne.ttf" />
+  <link data-trunk rel="copy-file" href="assets/fonts/GolosText.woff2" />
+  <link data-trunk rel="copy-file" href="assets/fonts/RussoOne.woff2" />
   <!-- Обложку, логотип и мазок публикует тот же хук Trunk, что и графику игры. -->
   <link data-trunk rel="rust" data-bin="chushpany" data-cargo-profile="web" data-wasm-opt="z" />
   <style>
-    @font-face { font-family: Golos; src: url("GolosText.ttf"); font-weight: 100 900; font-display: swap; }
-    @font-face { font-family: Russo; src: url("RussoOne.ttf"); font-display: swap; }
+    @font-face { font-family: Golos; src: url("GolosText.woff2"); font-weight: 100 900; font-display: swap; }
+    @font-face { font-family: Russo; src: url("RussoOne.woff2"); font-display: swap; }
     html, body { margin: 0; height: 100%; overflow: hidden; background: #091416; }
     canvas { display: block; outline: none; }
     #start {
@@ -33,7 +33,7 @@
       display: none; position: relative; isolation: isolate; cursor: pointer; border: 0; padding: .65em 1em;
       background: none; color: #091416; font: 1.55em Russo, sans-serif; text-transform: uppercase;
     }
-    button::before { content: ""; position: absolute; inset: 0 -4%; z-index: -1; background: #ffbf42; mask: url("art-brush.png?v=dev") center / 100% 100%; }
+    button::before { content: ""; position: absolute; inset: 0 -4%; z-index: -1; background: #ffbf42; mask: url("art-brush.webp?v=dev") center / 100% 100%; }
     button:hover::before, button:focus-visible::before { background: #ff6c2e; }
     button:focus-visible { outline: none; }
     button:focus-visible::after { content: " ›"; position: absolute; margin-left: .4em; }
@@ -64,28 +64,101 @@
     })();
     // Полоска загрузки: считаем байты wasm по мере скачивания. Но тогда браузер не хранит скомпилированную
     // игру и каждый раз собирает её заново, поэтому уже скачанный файл отдаём ему нетронутым.
+    // Пока браузер запускает скачанную игру, сеть простаивает: качаем картинки меню, игра заберёт их отсюда
+    // по тому же адресу. Список сверяет с игрой тест page_preloads_menu_art.
     (() => {
-      const orig = window.fetch;
+      // первые три нужны самому меню, остальные — подвалу
+      const menuArt = [
+        "art-brush.webp?v=dev", "art-icons.webp?v=dev", "art-panel.webp?v=dev",
+        "art-cast-golub.webp?v=dev", "art-cast-enot.webp?v=dev", "art-maps-cellar.webp?v=dev", "art-cast-vorona.webp?v=dev",
+        "art-cast-krysa.webp?v=dev", "art-cast-zhaba.webp?v=dev", "art-cast-opossum.webp?v=dev",
+        "art-cast-chayka.webp?v=dev", "art-cast-mysh.webp?v=dev", "art-cast-lisa.webp?v=dev", "art-cast-blokha.webp?v=dev",
+        "art-cast-mol.webp?v=dev", "art-cast-krot.webp?v=dev", "art-props-wardrobe.webp?v=dev", "art-props-street.webp?v=dev",
+        "art-props-field.webp?v=dev", "art-props-teams.webp?v=dev",
+        "art-props-signals.webp?v=dev", "art-props-traces.webp?v=dev", "art-props-fx.webp?v=dev",
+        "art-props-hats.webp?v=dev", "art-portraits0.webp?v=dev", "art-portraits1.webp?v=dev", "art-badges.webp?v=dev",
+        "art-rope.webp?v=dev",
+        "art-goal.webp?v=dev", "art-ticket.webp?v=dev",
+      ];
+      const orig = window.fetch, early = new Map();
+      const preload = () => {
+        const get = (u) => orig(u).then(async (r) => r.ok && new Response(await r.blob())).catch(() => null);
+        const first = menuArt.slice(0, 3).map(get);
+        menuArt.forEach((u, i) => early.set(u, first[i] || Promise.all(first).then(() => get(u))));
+      };
       window.fetch = async (...args) => {
-        const res = await orig(...args);
         const url = String(args[0] && args[0].url || args[0]);
+        const ready = early.get(url);
+        early.delete(url);
+        const res = await ready || await orig(...args);
         if (!url.endsWith(".wasm") || !res.body) return res;
         const KEY = "chushpany.wasm";
         // ponytail: файл могло вытеснить из кэша — тогда разок качаем с полной полоской
-        try { if (localStorage.getItem(KEY) === url) { window.loadProgress?.(1); return res; } } catch {}
+        try { if (localStorage.getItem(KEY) === url) { window.loadProgress?.(1); preload(); return res; } } catch {}
         // при сжатии content-length — сжатый размер, а считаем распакованные байты
         const len = !res.headers.get("content-encoding") && Number(res.headers.get("content-length"));
         // ponytail: размер wasm на глаз, поправить, если сборка сильно вырастет
-        const total = len || 25e6;
+        const total = len || 15e6;
         let got = 0;
         const body = res.body.pipeThrough(new TransformStream({
           transform(chunk, ctl) { got += chunk.length; window.loadProgress?.(Math.min(got / total, 1)); ctl.enqueue(chunk); },
           flush() {
             window.loadProgress?.(1);
+            preload();
             try { localStorage.setItem(KEY, url); } catch {}
           },
         }));
         return new Response(body, { headers: res.headers, status: res.status });
+      };
+    })();
+    // Картинка для игры: [ширина, высота, сколько уровней, RGBA всех уровней подряд]. Уровни — как в `add_mips` (src/art.rs):
+    // пополам, пока обе стороны больше 1, не больше 8. Чтение пикселей с холста держит поток, поэтому оно в фоновых;
+    // нет OffscreenCanvas (Safari до 16.4) или фоновых потоков — те же шаги на странице.
+    (() => {
+      const pixels = async (blob, mips, canvas) => {
+        const bmp = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+        let { width: w, height: h } = bmp, src = bmp;
+        const size = [w, h], parts = [];
+        for (;;) {
+          const c = canvas(w, h), x = c.getContext("2d");
+          x.drawImage(src, 0, 0, w, h);
+          parts.push(x.getImageData(0, 0, w, h).data);
+          src = c;
+          if (!mips || w <= 1 || h <= 1 || parts.length === 8) break;
+          w >>= 1;
+          h >>= 1;
+        }
+        bmp.close();
+        const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+        let at = 0;
+        for (const p of parts) { data.set(p, at); at += p.length; }
+        return [...size, parts.length, data];
+      };
+      const here = (b, m) => pixels(b, m, (width, height) => Object.assign(document.createElement("canvas"), { width, height }));
+      let pool = [], id = 0;
+      const wait = new Map();
+      // поток не поднялся или упал: дальше всё считает страница
+      const fail = () => { pool = []; wait.forEach(([, no]) => no()); wait.clear(); };
+      try {
+        const code = `const pixels = ${pixels};
+          onmessage = async ({ data: [id, b, m] }) => {
+            try { const r = await pixels(b, m, (w, h) => new OffscreenCanvas(w, h)); postMessage([id, r], [r[3].buffer]); }
+            catch { postMessage([id]); }
+          };`;
+        const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+        // трёх хватает: четвёртый уже не ускоряет
+        if (typeof OffscreenCanvas === "function") pool = Array.from({ length: Math.min(3, navigator.hardwareConcurrency || 1) }, () => new Worker(url));
+        for (const w of pool) {
+          w.onerror = fail;
+          w.onmessage = ({ data: [id, r] }) => { const [ok, no] = wait.get(id) || []; wait.delete(id); r ? ok?.(r) : no?.(); };
+        }
+      } catch { fail(); }
+      window.chushpanyPixels = async (url, mips) => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+        const b = await res.blob();
+        if (!pool.length) return here(b, mips);
+        return new Promise((ok, no) => { wait.set(++id, [ok, no]); pool[id % pool.length].postMessage([id, b, mips]); }).catch(() => here(b, mips));
       };
     })();
     // Быстрая полоса: WebTransport рядом с WebSocket (см. server/src/wt.rs). Кадры и ввод идут ещё и
@@ -145,7 +218,7 @@
 <body>
   <div id="start">
     <div class="note" id="note">
-      <h1><img src="art-wordmark.png?v=dev" width="1164" height="333" alt="Чушпаны"></h1>
+      <h1><img src="art-wordmark.webp?v=dev" width="1164" height="333" alt="Чушпаны"></h1>
       <div class="sub">Ночные игрища</div>
       <div class="bar"><i id="fill"></i></div>
       <div id="skull" role="img" aria-label="беда">☠</div>

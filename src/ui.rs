@@ -248,7 +248,7 @@ fn brush_node() -> Node {
     }
 }
 
-/// Значок из полосы icons.png (белые, красятся цветом). Порядок — как в tools/art.cjs.
+/// Значок из полосы icons.webp (белые, красятся цветом). Порядок — как в tools/art.cjs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Star,

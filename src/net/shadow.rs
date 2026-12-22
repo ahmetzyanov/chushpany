@@ -13,9 +13,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use bevy::ecs::component::Mutable;
+use bevy::ecs::component::{ComponentId, Mutable};
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
-use bevy::ecs::query::QueryFilter;
+use bevy::ecs::query::QueryBuilder;
 use bevy::prelude::*;
 
 use super::{DT_NS, Net, Phase, TickIn, predict::Predict};
@@ -61,7 +61,21 @@ impl Reg {
     }
     /// Компонент со ссылками на сущности: `fix` переводит их на сущности тени.
     pub fn comp_mapped<T: Component<Mutability = Mutable> + Clone>(&mut self, fix: fn(&mut T, &EntityHashMap<Entity>)) {
-        self.0.push(Box::new(CompKind::<T> { fix, main: None, mirrors: None, strays: None }));
+        self.0.push(Box::new(CompKind {
+            id: World::register_component::<T>,
+            put: Box::new(move |main, e, sh, s, map| {
+                let Some(mut c) = main.get::<T>(e).cloned() else { return };
+                fix(&mut c, map);
+                match sh.get_mut::<T>(s) {
+                    Some(mut x) => *x = c,
+                    None => {
+                        sh.entity_mut(s).insert(c);
+                    }
+                }
+            }),
+            main: None,
+            shadow: None,
+        }));
     }
     pub fn res<T: Resource + Component<Mutability = Mutable> + Clone>(&mut self) {
         self.0.push(Box::new(ResKind::<T>(|r| r.clone())));
@@ -72,45 +86,53 @@ impl Reg {
     }
 }
 
-struct CompKind<T: Component> {
-    fix: fn(&mut T, &EntityHashMap<Entity>),
-    main: Option<QueryState<(Entity, &'static T), Without<Particle>>>,
-    mirrors: Option<QueryState<(Entity, &'static Mirror), With<T>>>,
-    strays: Option<QueryState<Entity, (With<T>, Without<Mirror>)>>,
+/// Типов больше сотни, поэтому всё общее работает по номеру компонента, а под каждый тип собирается
+/// только `put`: иначе одна эта обвязка занимала на сайте два мегабайта.
+struct CompKind {
+    /// Номер компонента: в основном мире и в тени он разный.
+    id: fn(&mut World) -> ComponentId,
+    put: Put,
+    main: Option<(ComponentId, QueryState<Entity, Without<Particle>>)>,
+    shadow: Option<(ComponentId, QueryState<(Entity, &'static Mirror)>, QueryState<Entity, Without<Mirror>>)>,
 }
 
-fn state<'a, D: bevy::ecs::query::QueryData + 'static, F: QueryFilter + 'static>(q: &'a mut Option<QueryState<D, F>>, w: &mut World) -> &'a mut QueryState<D, F> {
-    q.get_or_insert_with(|| w.query_filtered::<D, F>())
+/// Скопировать компонент сущности основного мира её копии в тени.
+type Put = Box<dyn Fn(&World, Entity, &mut World, Entity, &EntityHashMap<Entity>)>;
+
+impl CompKind {
+    fn shadow(&mut self, sh: &mut World) -> &mut (ComponentId, QueryState<(Entity, &'static Mirror)>, QueryState<Entity, Without<Mirror>>) {
+        self.shadow.get_or_insert_with(|| {
+            let id = (self.id)(sh);
+            (id, QueryBuilder::new(sh).with_id(id).build(), QueryBuilder::new(sh).with_id(id).build())
+        })
+    }
 }
 
 fn mirror_of(e: Entity, sh: &mut World, map: &mut EntityHashMap<Entity>) -> Entity {
     *map.entry(e).or_insert_with(|| sh.spawn(Mirror(e)).id())
 }
 
-impl<T: Component<Mutability = Mutable> + Clone> Kind for CompKind<T> {
+impl Kind for CompKind {
     fn copy_in(&mut self, main: &mut World, sh: &mut World, map: &mut EntityHashMap<Entity>) {
-        let q = state(&mut self.main, main);
-        for (e, c) in q.iter(main) {
+        let (_, q) = self.main.get_or_insert_with(|| {
+            let id = (self.id)(main);
+            (id, QueryBuilder::new(main).with_id(id).build())
+        });
+        for e in q.iter(main) {
             let s = mirror_of(e, sh, map);
-            let mut c = c.clone();
-            (self.fix)(&mut c, map);
-            match sh.get_mut::<T>(s) {
-                Some(mut x) => *x = c,
-                None => {
-                    sh.entity_mut(s).insert(c);
-                }
-            }
+            (self.put)(main, e, sh, s, map);
         }
     }
     fn prune(&mut self, main: &World, sh: &mut World) {
-        let q = state(&mut self.mirrors, sh);
-        let gone: Vec<Entity> = q.iter(sh).filter(|(_, m)| !main.get_entity(m.0).is_ok_and(|e| e.contains::<T>())).map(|(s, _)| s).collect();
+        let Some(in_main) = self.main.as_ref().map(|m| m.0) else { return };
+        let (id, mirrors, _) = self.shadow(sh);
+        let gone: Vec<Entity> = mirrors.iter(sh).filter(|(_, m)| !main.get_entity(m.0).is_ok_and(|e| e.contains_id(in_main))).map(|(s, _)| s).collect();
         for s in gone {
-            sh.entity_mut(s).remove::<T>();
+            sh.entity_mut(s).remove_by_id(*id);
         }
     }
     fn strays(&mut self, sh: &mut World, out: &mut Vec<Entity>) {
-        out.extend(state(&mut self.strays, sh).iter(sh));
+        out.extend(self.shadow(sh).2.iter(sh));
     }
 }
 
@@ -150,7 +172,7 @@ struct Parents(Option<QueryState<(Entity, &'static ChildOf), Without<Particle>>>
 
 impl Kind for Parents {
     fn copy_in(&mut self, main: &mut World, sh: &mut World, map: &mut EntityHashMap<Entity>) {
-        let q = state(&mut self.0, main);
+        let q = self.0.get_or_insert_with(|| main.query_filtered());
         let pairs: Vec<(Entity, Entity)> = q.iter(main).map(|(e, c)| (e, c.parent())).collect();
         for (e, p) in pairs {
             let (s, sp) = (mirror_of(e, sh, map), mirror_of(p, sh, map));
@@ -635,6 +657,49 @@ fn swap<T: Component<Mutability = Mutable> + Clone>(main: &mut World, e: Entity,
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[derive(Component, Clone, PartialEq, Debug)]
+    struct Hp(i32);
+    #[derive(Component, Clone)]
+    struct Aim(Entity);
+
+    /// Копия в тени повторяет основной мир: новое появляется, изменённое меняется, снятое снимается,
+    /// ссылки ведут на копии, частицы не едут, а родившееся в самой тени находится отдельно.
+    #[test]
+    fn copies_follow_main() {
+        let (mut main, mut sh, mut map) = (World::new(), World::new(), EntityHashMap::default());
+        // в мирах разный порядок типов: номера компонентов не совпадают
+        sh.register_component::<Aim>();
+        let mut reg = Reg::default();
+        reg.comp::<Hp>();
+        reg.comp_mapped::<Aim>(|a, m| a.0 = m[&a.0]);
+        let mut sync = |main: &mut World, sh: &mut World| {
+            reg.0.iter_mut().for_each(|k| k.copy_in(main, sh, &mut map));
+            reg.0.iter_mut().for_each(|k| k.prune(main, sh));
+            let mut out = vec![];
+            reg.0.iter_mut().for_each(|k| k.strays(sh, &mut out));
+            (map.clone(), out)
+        };
+        let a = main.spawn(Hp(1)).id();
+        let b = main.spawn((Hp(2), Aim(a))).id();
+        let dust = main.spawn((Hp(3), Particle { vel: Vec2::ZERO, life: 1.0, gravity: 0.0 })).id();
+        let (m, out) = sync(&mut main, &mut sh);
+        assert!(out.is_empty() && !m.contains_key(&dust) && m.len() == 2);
+        assert_eq!((sh.get::<Hp>(m[&a]), sh.get::<Hp>(m[&b])), (Some(&Hp(1)), Some(&Hp(2))));
+        assert_eq!(sh.get::<Aim>(m[&b]).unwrap().0, m[&a]);
+
+        *main.get_mut::<Hp>(a).unwrap() = Hp(7);
+        main.entity_mut(b).remove::<Hp>();
+        let late = main.spawn(Hp(9)).id();
+        sh.get_mut::<Hp>(m[&a]).unwrap().0 = -5; // тень уехала вперёд — вернётся к настоящему
+        let born = sh.spawn(Hp(0)).id();
+        let (m, out) = sync(&mut main, &mut sh);
+        assert_eq!((sh.get::<Hp>(m[&a]), sh.get::<Hp>(m[&b]), sh.get::<Hp>(m[&late])), (Some(&Hp(7)), None, Some(&Hp(9))));
+        assert!(sh.get::<Aim>(m[&b]).is_some());
+        assert_eq!(out, [born]);
+    }
+
     /// Всё состояние игры, что объявлено в модулях логики, должно копироваться в тень:
     /// забытый тип даёт предсказание от устаревших данных, а по сети — дёрганье.
     #[test]
