@@ -16,11 +16,17 @@ const START_X: f32 = -140.0;
 const FINISH_X: f32 = 120.0;
 const DIST: f32 = 100.0;
 const HURDLES: [f32; 4] = [20.0, 40.0, 60.0, 80.0];
-const STEP_V: f32 = 0.9;
-const V_MAX: f32 = 11.0;
-const JUMP_V: f32 = 90.0;
-const GRAVITY: f32 = 420.0;
-const CLEAR: f32 = 3.0;
+/// Шаг даёт скорость, трение `DRAG·v` её съедает: при f шагов/с ровная скорость 2f м/с.
+const STEP_V: f32 = 1.6;
+const DRAG: f32 = 0.8;
+const V_MAX: f32 = 13.0;
+/// Прыжок ~0,62 с, вершина ~15 px: перелетает бордюр по-настоящему.
+const JUMP_V: f32 = 100.0;
+const GRAVITY: f32 = 320.0;
+/// Бордюр на экране: размер спрайта, высота верха над ногами (px) и полуширина зоны удара (м).
+const CURB: f32 = 11.0;
+const CLEAR: f32 = 4.0;
+const CURB_HALF: f32 = 2.0;
 const TRIP: f32 = 0.6;
 
 #[derive(Component, Clone)]
@@ -71,7 +77,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, hurdles.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (hurdles, pace).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
@@ -89,7 +95,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
         let y = (-84.0 + lane * (n - 1 - i) as f32).round();
         commands.spawn((Sprite::from_color(palette::INK.with_alpha(0.45), Vec2::new(FINISH_X - START_X + 20.0, 0.8)), Transform::from_xyz((START_X + FINISH_X) / 2.0, y - 2.0, 1.55), scope.clone()));
         for (k, &d) in HURDLES.iter().enumerate() {
-            commands.spawn((Hurdle { i, k }, art.prop(Sheet::Garden, 6, 13.4), Transform::from_xyz(x_of(d), y + 2.0, 10.0 + (n - i) as f32 * 0.1 - 0.05), scope.clone()));
+            commands.spawn((Hurdle { i, k }, art.prop(Sheet::Garden, 6, CURB), Transform::from_xyz(x_of(d), y + 2.0, 10.0 + (n - i) as f32 * 0.1 - 0.05), scope.clone()));
         }
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(START_X, y));
         commands
@@ -108,10 +114,8 @@ fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
-    roster: Res<Roster>,
     mut st: ResMut<St>,
     mut sfx: MessageWriter<Sfx>,
-    mut hud: ResMut<HudLine>,
     mut q: Query<(&mut Runner, &mut Transform, &mut Critter)>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -144,7 +148,10 @@ fn logic(
                 sfx.write(Sfx::Jump);
             }
         }
-        r.v = (r.v - (0.9 * r.v + 0.6) * dt).max(0.0);
+        // в полёте скорость не теряется
+        if r.h <= 0.0 && r.vy <= 0.0 {
+            r.v = (r.v - DRAG * r.v * dt).max(0.0);
+        }
         if r.h > 0.0 || r.vy > 0.0 {
             r.vy -= GRAVITY * dt;
             r.h = (r.h + r.vy * dt).max(0.0);
@@ -152,16 +159,18 @@ fn logic(
                 r.vy = 0.0;
             }
         }
-        let before = r.d;
         r.d += r.v * dt;
-        if r.next < HURDLES.len() && before < HURDLES[r.next] && r.d >= HURDLES[r.next] {
-            if r.h < CLEAR {
+        // честная зона: ноги над бордюром на всём его протяжении, а не в одной точке
+        if let Some(&hd) = HURDLES.get(r.next) {
+            if r.d >= hd - CURB_HALF && r.h < CLEAR {
                 r.v *= 0.25;
                 r.trip = TRIP;
                 st.knocked[r.i][r.next] = true;
                 sfx.write(Sfx::Thud);
+                r.next += 1;
+            } else if r.d > hd + CURB_HALF {
+                r.next += 1;
             }
-            r.next += 1;
         }
         if r.d >= DIST {
             r.finish = Some(clock.elapsed);
@@ -177,17 +186,6 @@ fn logic(
     if all_done || clock.time_up() {
         st.end.mark(&clock);
     }
-    let me = roster.me().and_then(|m| list.iter().find(|x| x.0.i == m));
-    hud.0 = match me {
-        Some((r, _, _)) => match r.finish {
-            Some(t) => format!("Финиш! {:.1} с", t),
-            None => format!("{:.0} м · {:.1} м/с", r.d, r.v),
-        },
-        None => {
-            let lead = list.iter().map(|x| x.0.d).fold(0.0, f32::max);
-            format!("Лидер: {lead:.0} м")
-        }
-    };
 }
 
 fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, q: Query<&Runner>, mut out: MessageWriter<RoundOver>) {
@@ -213,6 +211,27 @@ fn hurdles(st: Option<Res<St>>, mut q: Query<(&Hurdle, &mut Transform)>) {
     for (h, mut tf) in &mut q {
         let down = st.knocked.get(h.i).is_some_and(|k| k[h.k]);
         tf.rotation = if down { Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY };
+    }
+}
+
+/// Ноги перебирают в темпе скорости, на разгоне из-под них летит пыль.
+fn pace(mut commands: Commands, time: Res<Time>, mut acc: Local<f32>, mut q: Query<(&Runner, &Transform, &mut Critter)>) {
+    let dt = time.delta_secs();
+    *acc += dt;
+    let puff = *acc >= 0.05;
+    if puff {
+        *acc = 0.0;
+    }
+    for (r, tf, mut c) in &mut q {
+        if c.anim != Anim::Run {
+            continue;
+        }
+        // ponytail: общая анимация крутит кадры бега с постоянной частотой — подкручиваем её время здесь
+        c.t += dt * ((r.v / 8.0).clamp(0.35, 1.6) - 1.0);
+        if puff && r.h <= 0.0 && r.v > 8.0 {
+            let p = tf.translation;
+            spawn_particle(&mut commands, Vec2::new(p.x - 6.0, p.y + 1.0), Vec2::new(-r.v * 2.0, 5.0), palette::CURB, 0.3, 0.0, p.z - 0.5, 1.5);
+        }
     }
 }
 
