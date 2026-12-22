@@ -6,12 +6,17 @@ build = "build.rs"
 
 [dependencies]
 # libm — синусы и корни одинаковые до бита на всех машинах и в браузере: по сети каждый считает игру сам
-bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "audio", "default_font", "debug", "webp", "libm"] }
+# фичи поштучно, а не наборами "2d" и "ui": сцены, picking, анимации, гизмо и пост-обработка игре не нужны, а сайт качает их каждому
+bevy = { version = "0.20", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_log", "bevy_state",
+    "bevy_winit", "bevy_gilrs", "webgl2", "x11", "wayland", "bevy_sprite_render", "bevy_ui_render", "bevy_text", "default_font",
+    "bevy_audio", "png", "webp", "libm"] }
 rand = "0.9"
 
 # Игра по сети на компьютере: WebSocket к серверу подвалов (wss — с вшитыми корневыми сертификатами)
 # и быстрая полоса (WebTransport) рядом с ним, как в браузере
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# debug — читаемые имена систем в ошибках; на сайте это лишние мегабайты
+bevy = { version = "0.20", default-features = false, features = ["debug"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 wtransport = { version = "0.7", default-features = false, features = ["ring"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
@@ -45,10 +50,13 @@ lto = false
 incremental = true
 codegen-units = 16
 
-# Веб: меньше .wasm (trunk собирает с этим профилем, см. index.html)
+# Веб: меньше .wasm (trunk собирает с этим профилем, см. index.html). Полный LTO одним куском собирается
+# дольше, зато файл на пятую часть меньше, а его качает каждый игрок
 [profile.web]
 inherits = "release"
 opt-level = "s"
+lto = "fat"
+codegen-units = 1
 strip = "debuginfo"
 
 # Сервер подвалов — отдельный крейт без Bevy (server/), протокол общий: src/net/proto.rs

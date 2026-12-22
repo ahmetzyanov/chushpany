@@ -17,7 +17,7 @@
     canvas { display: block; outline: none; }
     #start {
       position: fixed; inset: 0; z-index: 1; display: grid; align-items: center;
-      background: linear-gradient(90deg, #061317c9, transparent 66%), #102529 url("art-maps-cover.webp") center / cover;
+      background: linear-gradient(90deg, #061317c9, transparent 66%), #102529 url("art-maps-cover.webp?v=dev") center / cover;
       color: #ffeac0; font: 650 clamp(14px, 2.4vmin, 20px) Golos, sans-serif; user-select: none;
     }
     .note { width: min(46vw, 86vh, 680px); margin-left: 6vw; text-align: center; transform: rotate(-3deg); }
@@ -33,7 +33,7 @@
       display: none; position: relative; isolation: isolate; cursor: pointer; border: 0; padding: .65em 1em;
       background: none; color: #091416; font: 1.55em Russo, sans-serif; text-transform: uppercase;
     }
-    button::before { content: ""; position: absolute; inset: 0 -4%; z-index: -1; background: #ffbf42; mask: url("art-brush.png") center / 100% 100%; }
+    button::before { content: ""; position: absolute; inset: 0 -4%; z-index: -1; background: #ffbf42; mask: url("art-brush.png?v=dev") center / 100% 100%; }
     button:hover::before, button:focus-visible::before { background: #ff6c2e; }
     button:focus-visible { outline: none; }
     button:focus-visible::after { content: " ›"; position: absolute; margin-left: .4em; }
@@ -44,7 +44,7 @@
     .fail #skull { display: block; }
     kbd { padding: 0 .3em; background: #ffeac0; border-radius: 4px; text-shadow: none; }
     @media (max-aspect-ratio: 1/1) {
-      #start { background-position: 72% center; align-items: end; padding-bottom: 12vh; background-image: linear-gradient(transparent 15%, #061317ed 80%), url("art-maps-cover.webp"); }
+      #start { background-position: 72% center; align-items: end; padding-bottom: 12vh; background-image: linear-gradient(transparent 15%, #061317ed 80%), url("art-maps-cover.webp?v=dev"); }
       .note { width: 86vw; margin: 0 auto; }
     }
     @media (max-height: 420px) { .note { font-size: 12px; } .sub { font-size: .85em; } }
@@ -62,21 +62,28 @@
       const wake = () => ctxs.forEach((c) => c.state !== "running" && c.resume());
       for (const ev of ["pointerdown", "keydown", "touchend"]) addEventListener(ev, wake, { capture: true });
     })();
-    // Полоска загрузки: считаем байты wasm по мере скачивания.
+    // Полоска загрузки: считаем байты wasm по мере скачивания. Но тогда браузер не хранит скомпилированную
+    // игру и каждый раз собирает её заново, поэтому уже скачанный файл отдаём ему нетронутым.
     (() => {
       const orig = window.fetch;
       window.fetch = async (...args) => {
         const res = await orig(...args);
         const url = String(args[0] && args[0].url || args[0]);
         if (!url.endsWith(".wasm") || !res.body) return res;
+        const KEY = "chushpany.wasm";
+        // ponytail: файл могло вытеснить из кэша — тогда разок качаем с полной полоской
+        try { if (localStorage.getItem(KEY) === url) { window.loadProgress?.(1); return res; } } catch {}
         // при сжатии content-length — сжатый размер, а считаем распакованные байты
         const len = !res.headers.get("content-encoding") && Number(res.headers.get("content-length"));
         // ponytail: размер wasm на глаз, поправить, если сборка сильно вырастет
-        const total = len || 34e6;
+        const total = len || 25e6;
         let got = 0;
         const body = res.body.pipeThrough(new TransformStream({
           transform(chunk, ctl) { got += chunk.length; window.loadProgress?.(Math.min(got / total, 1)); ctl.enqueue(chunk); },
-          flush() { window.loadProgress?.(1); },
+          flush() {
+            window.loadProgress?.(1);
+            try { localStorage.setItem(KEY, url); } catch {}
+          },
         }));
         return new Response(body, { headers: res.headers, status: res.status });
       };
@@ -138,7 +145,7 @@
 <body>
   <div id="start">
     <div class="note" id="note">
-      <h1><img src="art-wordmark.png" width="1164" height="333" alt="Чушпаны"></h1>
+      <h1><img src="art-wordmark.png?v=dev" width="1164" height="333" alt="Чушпаны"></h1>
       <div class="sub">Ночные игрища</div>
       <div class="bar"><i id="fill"></i></div>
       <div id="skull" role="img" aria-label="беда">☠</div>

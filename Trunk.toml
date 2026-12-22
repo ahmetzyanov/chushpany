@@ -4,3 +4,9 @@
 stage = "post_build"
 command = "sh"
 command_arguments = ["-c", "cd assets/art && for f in $(find . -type f -name '*.webp' -o -type f -name '*.png'); do f=${f#./}; cp \"$f\" \"$TRUNK_STAGING_DIR/art-$(echo \"$f\" | tr / -)\"; done"]
+
+# Обложку и логотип заставка и игра берут по одному адресу (?v= — как в src/art.rs), иначе качались бы дважды.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "cd \"$TRUNK_STAGING_DIR\" && sed \"s/?v=dev/?v=${GITHUB_SHA:-dev}/g\" index.html > index.tmp && mv index.tmp index.html"]

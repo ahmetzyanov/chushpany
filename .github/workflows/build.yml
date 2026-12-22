@@ -56,6 +56,20 @@ jobs:
           }
           assert(entries.has('js') && entries.has('wasm'), 'Missing Trunk entry point');
           JS
+      # игра.wasm.br рядом с игра.wasm: на 40 % меньше gzip, отдаёт nginx (brotli_static, docs/SERVER.md)
+      - name: Precompress with brotli
+        working-directory: dist
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), z = require('node:zlib'), c = z.constants;
+          for (const f of fs.readdirSync('.').filter(f => /\.(wasm|js)$/.test(f))) {
+            const data = fs.readFileSync(f);
+            const br = z.brotliCompressSync(data, {params: {
+              [c.BROTLI_PARAM_QUALITY]: 11, [c.BROTLI_PARAM_LGWIN]: 24, [c.BROTLI_PARAM_SIZE_HINT]: data.length}});
+            fs.writeFileSync(f + '.br', br);
+            console.log(f, data.length, '→', br.length);
+          }
+          JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: chushpany-web
