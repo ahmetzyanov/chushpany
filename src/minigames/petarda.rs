@@ -92,7 +92,7 @@ fn inside(p: Vec2) -> Vec2 {
 /// 0 в центре двора, 1 на бордюре.
 fn edge(p: Vec2) -> f32 {
     let d = (p - C) / R;
-    (d.x.abs().powi(3) + d.y.abs().powi(3)).cbrt()
+    (d.x.abs().powi(3) + d.y.abs().powi(3)).cbrt_x()
 }
 
 fn fuse_for(alive: usize) -> f32 {
@@ -110,7 +110,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
     scenery::backdrop(&mut commands, G.info().key, scope.clone());
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        let p = C + Vec2::new(a.cos() * 100.0, a.sin() * 40.0);
+        let p = C + Vec2::new(a.cos_x() * 100.0, a.sin_x() * 40.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
         add_stun_stars(&mut commands, &art, e);
@@ -169,12 +169,12 @@ fn logic(
     }
     if let Some(h) = st.holder {
         // передача касанием: ближайший живой, кроме того, кто только что передал
-        let ph = pos(&list[h].1);
+        let (ph, lag) = (pos(&list[h].1), list[h].0.lag);
         let blocked = st.giver.map(|g| g.0);
         let to = list
             .iter()
             .filter(|(b, _, _)| b.i != h && !b.out && Some(b.i) != blocked)
-            .map(|(b, tf, _)| (b.i, pos(tf).distance(ph)))
+            .map(|(b, tf, _)| (b.i, b.trail.seen(lag, pos(tf)).distance(ph)))
             .filter(|x| x.1 < TAG_R)
             .min_by(|a, c| a.1.total_cmp(&c.1));
         if let Some((t, _)) = to {
@@ -265,7 +265,7 @@ fn visuals(
     let cracker = holder.map(|h| h + Vec2::new(0.0, 26.0)).or_else(|| {
         flying.map(|to| {
             let k = 1.0 - st.next / FLY_T;
-            st.from.lerp(to + Vec2::new(0.0, 26.0), k) + Vec2::Y * 30.0 * (k * std::f32::consts::PI).sin()
+            st.from.lerp(to + Vec2::new(0.0, 26.0), k) + Vec2::Y * 30.0 * (k * std::f32::consts::PI).sin_x()
         })
     });
     let scale = if last { 1.0 + 0.3 * (1.0 - st.fuse) } else { 1.0 };
@@ -278,7 +278,7 @@ fn visuals(
                 let blink = last && (t * 10.0) as i32 % 2 == 0;
                 sprite.color = if blink { Color::srgb(1.0, 0.45, 0.4) } else { Color::WHITE };
                 // фитиль — дочерний спрайт, повёрнут на 0.6 рад вправо от вертикали
-                let dir = Vec2::new(0.6f32.sin(), 0.6f32.cos());
+                let dir = Vec2::new(0.6f32.sin_x(), 0.6f32.cos_x());
                 if holder.is_some() {
                     tip = Some(p + (Vec2::new(2.5, 4.0) + dir * WICK * left) * scale);
                 }
@@ -290,7 +290,7 @@ fn visuals(
             Fx::Holder => holder.inspect(|&p| {
                 tf.translation.x = p.x;
                 tf.translation.y = p.y;
-                sprite.color = palette::RED.with_alpha(0.55 + 0.45 * (t * 8.0).sin().abs());
+                sprite.color = palette::RED.with_alpha(0.55 + 0.45 * (t * 8.0).sin_x().abs());
             }),
             Fx::Giver => at(st.giver.map(|g| g.0)).filter(|_| (t * 12.0) as i32 % 2 == 0).inspect(|&p| {
                 tf.translation.x = p.x;
@@ -303,7 +303,7 @@ fn visuals(
                 tf.scale = Vec3::splat(k);
             }),
             Fx::Arrow => aim.filter(|_| flying.is_none()).inspect(|&p| {
-                tf.translation = (p + Vec2::new(0.0, 34.0 + 3.0 * (t * 8.0).sin())).extend(40.0);
+                tf.translation = (p + Vec2::new(0.0, 34.0 + 3.0 * (t * 8.0).sin_x())).extend(40.0);
             }),
         };
         *vis = if shown.is_some() { Visibility::Inherited } else { Visibility::Hidden };

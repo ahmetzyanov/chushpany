@@ -304,6 +304,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
         alt_held: k(Bind::Alt),
+        lag: 0,
     }
 }
 

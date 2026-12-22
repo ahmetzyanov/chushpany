@@ -185,7 +185,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 /// Верёвка: дуга от руки к руке, крутится вокруг оси; спереди — поверх зверьков, сзади — за ними.
 fn rope(clock: Res<RoundClock>, st: Option<Res<St>>, mut q: Query<(&RopeBit, &mut Transform, &mut Sprite)>) {
     let Some(st) = st else { return };
-    let (c, s) = (st.phase.cos(), st.phase.sin());
+    let (c, s) = (st.phase.cos_x(), st.phase.sin_x());
     let until = (PI - st.phase).rem_euclid(TAU) * St::period(clock.elapsed) / TAU;
     let jump = (0.04..=0.36).contains(&until);
     for (b, mut tf, mut sprite) in &mut q {
@@ -199,7 +199,7 @@ fn rope(clock: Res<RoundClock>, st: Option<Res<St>>, mut q: Query<(&RopeBit, &mu
         let seg = 2.0 * HANDS.x / SEGMENTS as f32;
         let slope = -2.0 * SWING * c * tip * x.signum() / (HANDS.x - 100.0);
         tf.translation = Vec3::new(x, y, if s > 0.0 { 15.0 } else { 5.0 });
-        tf.rotation = Quat::from_rotation_z(slope.atan());
+        tf.rotation = Quat::from_rotation_z(slope.atan2_x(1.0));
         tf.scale.x = seg * (1.0 + slope * slope).sqrt() + 0.5;
         tf.scale.y = if jump { 1.9 } else { 0.9 + 0.26 * s };
     }

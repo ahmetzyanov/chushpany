@@ -1,6 +1,7 @@
 //! Общие штуки для всех мини-игр: игроки, намерения (ввод), подлянки-эффекты,
 //! зверёк с анимациями и шапкой, частицы, сортировка по глубине, случайность.
 use bevy::ecs::schedule::ScheduleLabel;
+use bevy::math::ops;
 use bevy::prelude::*;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -103,7 +104,69 @@ pub struct Intent {
     /// Второе действие (Shift / K): нажато в этом кадре.
     pub alt: bool,
     pub alt_held: bool,
+    /// Чужих игрок видел столько тактов назад (по сети; без сети и у ботов 0). См. `Trail`.
+    pub lag: u8,
 }
+
+/// Где чушпан стоял в последних тактах. По сети чужие на экране чуть в прошлом, поэтому толчок и касание
+/// проверяем там, где соперника видел нажавший (`Intent::lag`), а не где тот уже успел убежать.
+/// Дальше `MAX_LAG` не отматываем: иначе игрока с огромным пингом не обогнать.
+#[derive(Clone, Debug, Default)]
+pub struct Trail(std::collections::VecDeque<Vec2>);
+
+impl Trail {
+    /// Четверть секунды: пинг 150 закрыт целиком, 250 — на две трети.
+    pub const MAX_LAG: u8 = 15;
+    /// Раз в такт, до движения: где стоит сейчас. Прыжок (новый раунд, возрождение) стирает прошлое.
+    pub fn record(&mut self, p: Vec2) {
+        if self.0.front().is_some_and(|q| q.distance(p) > 40.0) {
+            self.0.clear();
+        }
+        self.0.push_front(p);
+        self.0.truncate(Self::MAX_LAG as usize + 1);
+    }
+    /// Где его видел игрок с отставанием `lag`; `now` — где он сейчас.
+    pub fn seen(&self, lag: u8, now: Vec2) -> Vec2 {
+        if lag == 0 { now } else { self.0.get(lag.min(Self::MAX_LAG) as usize).or(self.0.back()).copied().unwrap_or(now) }
+    }
+}
+
+/// Синус и прочее — одинаковые до бита на любой машине и в браузере. Обычные `f32::sin` берут
+/// математику системы, у каждой своя, и по сети игра разойдётся. В логике — только эти.
+pub trait Exact {
+    fn sin_x(self) -> f32;
+    fn cos_x(self) -> f32;
+    fn exp_x(self) -> f32;
+    fn atan2_x(self, x: f32) -> f32;
+    fn hypot_x(self, y: f32) -> f32;
+    fn cbrt_x(self) -> f32;
+}
+
+impl Exact for f32 {
+    fn sin_x(self) -> f32 {
+        ops::sin(self)
+    }
+    fn cos_x(self) -> f32 {
+        ops::cos(self)
+    }
+    fn exp_x(self) -> f32 {
+        ops::exp(self)
+    }
+    fn atan2_x(self, x: f32) -> f32 {
+        ops::atan2(self, x)
+    }
+    fn hypot_x(self, y: f32) -> f32 {
+        ops::hypot(self, y)
+    }
+    fn cbrt_x(self) -> f32 {
+        ops::cbrt(self)
+    }
+}
+
+/// Снаряд игрока с этим номером: свой выстрел показываем сразу, не дожидаясь сервера (`net::shadow`).
+/// Вешать вместе со `Sprite`.
+#[derive(Component, Clone)]
+pub struct Shot(pub usize);
 
 #[derive(Resource, Default, Clone)]
 pub struct Intents(pub Vec<Intent>);
@@ -345,6 +408,10 @@ pub struct Critter {
 }
 
 impl Critter {
+    #[cfg(test)]
+    pub fn test(player: usize) -> Self {
+        Critter { player, anim: Anim::Idle, facing_left: false, carry_prop: false, t: 0.0, last_anim: Anim::Idle, shove: None, character: 0, hat: 0 }
+    }
     pub fn shove(&mut self, dir: Vec2) {
         self.shove = Some((dir, 0.0));
     }
@@ -970,6 +1037,7 @@ fn apply_effects(
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Critter>();
     r.comp::<YSort>();
+    r.comp::<Shot>();
     r.comp::<CritterBody>();
     r.comp::<ShoveArc>();
     r.comp::<Disguised>();
@@ -999,6 +1067,38 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 #[cfg(test)]
 mod shop_effect_tests {
     use super::*;
+
+    /// Отставание отматывает на столько же тактов, не дальше `MAX_LAG`; прыжок прошлое стирает.
+    #[test]
+    fn trail_rewinds() {
+        let mut t = Trail::default();
+        for x in 0..30 {
+            t.record(Vec2::X * x as f32);
+        }
+        let now = Vec2::X * 29.0;
+        assert_eq!([0, 5, 200].map(|l| t.seen(l, now).x), [29.0, 24.0, 14.0]);
+        t.record(Vec2::X * 200.0);
+        assert_eq!(t.seen(9, Vec2::X * 200.0).x, 200.0);
+    }
+
+    /// Системный `sin` в логике разводит игру у браузера и компьютера: в мини-играх — только `Exact`.
+    #[test]
+    fn minigames_use_exact_math() {
+        let mut bad = vec![];
+        for e in std::fs::read_dir("src/minigames").unwrap() {
+            let p = e.unwrap().path();
+            // `*_view.rs` — только картинка
+            if p.to_string_lossy().ends_with("_view.rs") {
+                continue;
+            }
+            for (k, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+                if [".sin()", ".cos()", ".sin_cos()", ".tan()", ".atan()", ".atan2(", ".exp()", ".powf(", ".hypot(", ".cbrt()", ".ln()"].iter().any(|f| l.contains(f)) {
+                    bad.push(format!("{}:{}", p.display(), k + 1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "нужны sin_x, exp_x … из common::Exact: {bad:?}");
+    }
 
     #[test]
     fn freeze_lasts_one_second() {

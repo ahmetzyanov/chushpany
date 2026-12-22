@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+pub use crate::proto::{bundle, split16};
 use wtransport::{Connection, Endpoint, Identity, ServerConfig};
 
 pub const TOKEN: usize = 16;
@@ -87,39 +88,6 @@ async fn session(c: Connection, tx: mpsc::Sender<([u8; TOKEN], Conn)>) {
             }
         }
     }
-}
-
-/// Датаграмма → сообщения. Обрезок в конце отбрасываем.
-pub fn split16(mut d: &[u8]) -> Vec<&[u8]> {
-    let mut out = vec![];
-    while d.len() >= 2 {
-        let len = u16::from_le_bytes([d[0], d[1]]) as usize;
-        if d.len() < 2 + len {
-            break;
-        }
-        out.push(&d[2..2 + len]);
-        d = &d[2 + len..];
-    }
-    out
-}
-
-/// Последние сообщения в одну датаграмму, старые первыми; самые старые не влезли — без них.
-pub fn bundle<'a>(newest_first: impl Iterator<Item = &'a [u8]>, max: usize) -> Vec<u8> {
-    let mut parts: Vec<&[u8]> = vec![];
-    let mut size = 0;
-    for m in newest_first {
-        if size + 2 + m.len() > max {
-            break;
-        }
-        size += 2 + m.len();
-        parts.push(m);
-    }
-    let mut v = Vec::with_capacity(size);
-    for m in parts.iter().rev() {
-        v.extend_from_slice(&(m.len() as u16).to_le_bytes());
-        v.extend_from_slice(m);
-    }
-    v
 }
 
 #[cfg(test)]

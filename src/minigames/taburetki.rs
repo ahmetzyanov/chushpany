@@ -113,7 +113,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
             p.spawn((art.prop(Sheet::Signals, 10, 15.0), Transform::default()));
             for k in 0..BELL_DOTS {
                 let a = k as f32 / BELL_DOTS as f32 * std::f32::consts::TAU;
-                p.spawn((BellDot(k), Sprite::from_color(palette::LAMP, Vec2::splat(2.0)), Transform::from_xyz(a.sin() * 11.0, a.cos() * 11.0, 0.1)));
+                p.spawn((BellDot(k), Sprite::from_color(palette::LAMP, Vec2::splat(2.0)), Transform::from_xyz(a.sin_x() * 11.0, a.cos_x() * 11.0, 0.1)));
             }
         });
     for i in 0..n {
@@ -334,7 +334,7 @@ fn bell(time: Res<Time>, st: Option<Res<St>>, mut bell: Query<(&mut Transform, &
     let on = st.phase == Phase::Grab && !st.end.over();
     *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
     let left = (st.len - st.t).max(0.0);
-    let swing = if left < 1.5 { (time.elapsed_secs() * 30.0).sin() * 0.3 } else { 0.0 };
+    let swing = if left < 1.5 { (time.elapsed_secs() * 30.0).sin_x() * 0.3 } else { 0.0 };
     tf.rotation = Quat::from_rotation_z(swing);
     let lit = (left / GRAB_T * BELL_DOTS as f32).ceil() as usize;
     for (d, mut v) in &mut dots {

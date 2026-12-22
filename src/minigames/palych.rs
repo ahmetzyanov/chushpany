@@ -269,7 +269,7 @@ fn palych_visual(
         Phase::Sweep | Phase::TurnBack => {
             art.set_prop(&mut bs, Sheet::Actors2, if st.phase == Phase::TurnBack { 1 } else { 0 });
             // метёт: качается в такт метле
-            btf.rotation = Quat::from_rotation_z((tt * 7.0).sin() * 0.05);
+            btf.rotation = Quat::from_rotation_z((tt * 7.0).sin_x() * 0.05);
             art.set_prop(&mut is, Sheet::Signals, 5);
         }
         Phase::Grumble { .. } => {
@@ -442,7 +442,7 @@ fn sweep_fx(
             tf.rotation = Quat::from_rotation_z(f.t * 20.0);
         } else {
             // метёт рядом, а потом сверху — совок
-            let a = ((f.t - 0.3) * 18.0).sin() * 0.6;
+            let a = ((f.t - 0.3) * 18.0).sin_x() * 0.6;
             tf.translation.x = target.x + 7.0;
             tf.translation.y = target.y + 10.0;
             tf.rotation = Quat::from_rotation_z(a + 0.3);

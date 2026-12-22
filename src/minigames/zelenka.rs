@@ -220,6 +220,7 @@ struct Runner {
     hint_until: f32,
     think_at: f32,
     memory: Option<(Vec2, f32)>,
+    trail: Trail,
 }
 
 impl Runner {
@@ -298,6 +299,7 @@ impl Arena {
             self.signal(now);
         }
         for (i, p) in self.players.iter_mut().enumerate() {
+            p.trail.record(p.pos);
             if now + EPS < p.frozen_until {
                 continue;
             }
@@ -317,7 +319,7 @@ impl Arena {
                 .iter()
                 .enumerate()
                 .filter(|(_, q)| q.zombie && q.frozen_until <= now + EPS)
-                .map(|(j, q)| (j, q.pos.distance_squared(p.pos)))
+                .map(|(j, q)| (j, q.pos.distance_squared(p.trail.seen(intents.get(j).lag, p.pos))))
                 .filter(|&(j, d)| d <= TAG_DISTANCE * TAG_DISTANCE && sees(&self.walls, self.players[j].pos, p.pos))
                 .min_by_key(|&(_, d)| d.to_bits());
             if let Some((j, _)) = hunter {

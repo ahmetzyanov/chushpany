@@ -32,6 +32,13 @@ pub struct Smooth {
     saved: Vec<(Entity, Vec3)>,
 }
 
+impl Smooth {
+    /// В последнем такте сущность прыгнула и по-настоящему (новый раунд, возрождение).
+    pub fn jumped(&self, e: Entity) -> bool {
+        matches!((self.prev.get(&e), self.cur.get(&e)), (Some(a), Some(b)) if a.truncate().distance(b.truncate()) > JUMP)
+    }
+}
+
 /// Сущности, которые в этом кадре рисует предсказание: их по тактам не сглаживаем.
 #[derive(Resource, Default)]
 pub struct Covered(pub EntityHashSet);

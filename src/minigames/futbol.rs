@@ -179,7 +179,7 @@ fn logic(
         p += ball.vel * dt;
         let net = goal_x(p.y) + 10.0;
         p.x = p.x.clamp(-net, net);
-        ball.vel *= (-4.0 * dt).exp();
+        ball.vel *= (-4.0 * dt).exp_x();
         if st.cheer <= 0.0 {
             // начинают пропустившие: мяч сейчас в их воротах
             *ball = kickoff(&mut rng, (p.x > 0.0) as u8);
@@ -239,7 +239,7 @@ fn logic(
 
     let before = p;
     p += ball.vel * dt;
-    ball.vel *= (-FRICTION * dt).exp();
+    ball.vel *= (-FRICTION * dt).exp_x();
     if ball.vel.length() > BLOCK_V {
         // только навстречу: отскочивший мяч второй раз о того же не бьётся
         let wall = (0..n)

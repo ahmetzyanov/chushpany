@@ -109,7 +109,7 @@ fn logic(
     }
     let n = st.team.len();
     for i in 0..n {
-        st.power[i] *= (-DECAY * dt).exp();
+        st.power[i] *= (-DECAY * dt).exp_x();
         if intents.get(i).action {
             st.power[i] += 1.0;
             st.presses[i] += 1;
@@ -123,7 +123,7 @@ fn logic(
     let late = (clock.elapsed / clock.limit).clamp(0.0, 1.0);
     let target = (force(1, &st) - force(0, &st)) * PULL * (1.0 + 5.0 * late);
     // канат тяжёлый: скорость догоняет силу не сразу
-    st.vel += (target - st.vel) * (1.0 - (-4.0 * dt).exp());
+    st.vel += (target - st.vel) * (1.0 - (-4.0 * dt).exp_x());
     st.rope += st.vel * dt;
     if st.rope.abs() >= WIN_AT {
         st.winner = Some(if st.rope > 0.0 { 1 } else { 0 });

@@ -39,6 +39,13 @@ const NIGHT_LOG: usize = 60 * 60 * TICK_HZ as usize;
 /// Сколько ждать снимок подвала перед стартом ночи; не пришёл — ночь без входа посреди.
 const BASE_WAIT: Duration = Duration::from_secs(3);
 const MAX_SNAPSHOT: usize = 64 * 1024;
+/// Нажатий нет столько тактов подряд — связь у игрока встала: отпускаем за него кнопки, чтобы чушпан
+/// не убежал сам в стену или под машину. Меньше нельзя: на пинге 250 один потерянный пакет — это ~0,3 с тишины.
+const RELEASE: u16 = TICK_HZ as u16 / 2;
+/// Отпечатки такта сверяем, когда их прислали все, или через столько тактов.
+const SUMS_WAIT: u32 = 3 * TICK_HZ;
+/// Столько раз за подвал лечим рассинхрон игрока перезаходом; дальше только предупреждаем.
+const HEALS: u8 = 2;
 
 // ================================================================= база
 
@@ -149,6 +156,10 @@ struct Member {
     queue: VecDeque<NetInput>,
     /// Сколько тактов подряд в очереди оставался запас.
     full: u16,
+    /// Сколько тактов подряд нажатий не было.
+    quiet: u16,
+    /// Разошёлся и уже отправлен входить заново: дальше его отпечатки не смотрим.
+    healing: bool,
     rtt: u16,
     /// Когда пришёл последний пинг: игра шлёт его раз в секунду, свёрнутая вкладка — нет.
     pinged: Instant,
@@ -175,6 +186,10 @@ impl Member {
                 m.input = NetInput { pressed: m.input.pressed | n.pressed, ..n };
             }
         };
+        self.quiet = if self.queue.is_empty() { self.quiet.saturating_add(1) } else { 0 };
+        if self.quiet > RELEASE {
+            self.input = NetInput { mx: 0, my: 0, held: 0, ..self.input };
+        }
         take(self);
         // запас держится секунду подряд или вырос после рывка — в этот такт берём ещё одно:
         // задержка ввода не копится
@@ -213,8 +228,9 @@ struct Lobby {
     leaves: Vec<u8>,
     history: VecDeque<Frame>,
     snap_asked: Option<Instant>,
-    sums: VecDeque<(u32, u64)>,
-    desynced: bool,
+    sums: VecDeque<Sums>,
+    /// Сколько раз лечили рассинхрон у игрока (по id).
+    heals: HashMap<String, u8>,
     /// Подвал на такт перед стартом ночи; пока он есть, `history` хранит всю ночь.
     base: Option<(u32, Vec<u8>)>,
     base_asked: Option<Instant>,
@@ -229,6 +245,19 @@ impl Lobby {
     fn in_play(&self) -> impl Iterator<Item = &Member> {
         self.members.iter().filter(|m| m.st != St::Waiting)
     }
+}
+
+/// Отпечатки одного такта: (слот, отпечаток) и решение, какой верный.
+struct Sums {
+    tick: u32,
+    got: Vec<(u8, u64)>,
+    right: Option<u64>,
+}
+
+/// Верный отпечаток — у большинства; поровну — у старшего по слоту (хозяина).
+fn verdict(got: &[(u8, u64)]) -> Option<u64> {
+    let votes = |h: u64| got.iter().filter(|g| g.1 == h).count();
+    got.iter().max_by_key(|g| (votes(g.1), std::cmp::Reverse(g.0))).map(|g| g.1)
 }
 
 /// Причина ухода для лога: закрыл сам или связь оборвалась.
@@ -505,7 +534,7 @@ impl Server {
         }
         let Some(c) = self.clients.get_mut(&id) else { return };
         c.user = Some(user.clone());
-        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), queue: VecDeque::new(), full: 0, rtt: 0, pinged: Instant::now(), st: St::Waiting };
+        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Waiting };
         let code = match join {
             None => {
                 let Some(open) = db_ok(self.db.open_lobbies(), "счёт подвалов") else {
@@ -543,7 +572,7 @@ impl Server {
                         history: VecDeque::new(),
                         snap_asked: None,
                         sums: VecDeque::new(),
-                        desynced: false,
+                        heals: HashMap::new(),
                         base: None,
                         base_asked: None,
                         gone: HashMap::new(),
@@ -557,7 +586,7 @@ impl Server {
                     return self.refuse(id, format!("Подвала с кодом {code} нет. Проверь цифры"));
                 };
                 if l.build != build {
-                    return self.refuse(id, format!("У хозяина подвала другая сборка игры ({}), у тебя {build}. Обновите страницу у обоих; браузер с компьютером вместе не играют", l.build));
+                    return self.refuse(id, format!("У хозяина подвала другая сборка игры ({}), у тебя {build}. Обновите игру у обоих", l.build));
                 }
                 if l.members.len() >= MAX_PLAYERS {
                     return self.refuse(id, format!("Подвал полон: {MAX_PLAYERS} из {MAX_PLAYERS}"));
@@ -704,23 +733,52 @@ impl Server {
                 if tick + 60 * TICK_HZ < l.tick {
                     return;
                 }
-                if let Some(&(_, h)) = l.sums.iter().find(|(t, _)| *t == tick) {
-                    if h != hash && !l.desynced {
-                        l.desynced = true;
-                        eprintln!("подвал {code}: РАССИНХРОН на такте {tick}");
-                        let live: Vec<u64> = l.members.iter().filter(|m| m.st == St::Live).map(|m| m.conn).collect();
-                        for c in live {
-                            self.send(c, &ToClient::Desync { tick });
-                        }
-                    }
-                } else {
-                    l.sums.push_back((tick, hash));
-                    if l.sums.len() > 32 {
+                if me.healing {
+                    return;
+                }
+                let k = l.sums.iter().position(|s| s.tick == tick).unwrap_or_else(|| {
+                    l.sums.push_back(Sums { tick, got: vec![], right: None });
+                    if l.sums.len() > 256 {
                         l.sums.pop_front();
                     }
-                }
+                    l.sums.len() - 1
+                });
+                // вернувшийся пересчитывает ночь и шлёт те же такты ещё раз: берём последний ответ
+                l.sums[k].got.retain(|g| g.0 != slot);
+                l.sums[k].got.push((slot, hash));
+                let all = l.members.iter().filter(|m| m.st == St::Live && !m.healing).count();
+                self.judge(code, k, all);
             }
             ToServer::Hello { .. } | ToServer::Ping { .. } => {}
+        }
+    }
+
+    /// Сверить отпечатки такта `k`, если пришло не меньше `need`: кто не как большинство — входит заново
+    /// и пересчитывает ночь с начала. Один сбой не портит партию остальным.
+    fn judge(&mut self, code: &str, k: usize, need: usize) {
+        let Some(l) = self.lobbies.get_mut(code) else { return };
+        let s = &mut l.sums[k];
+        if s.right.is_none() {
+            if s.got.len() < need.max(2) {
+                return;
+            }
+            s.right = verdict(&s.got);
+        }
+        let (tick, right) = (s.tick, s.right);
+        let wrong: Vec<u8> = s.got.iter().filter(|g| Some(g.1) != right).map(|g| g.0).collect();
+        // заново пустят только в подвал или в ночь, начало которой сохранили
+        let can = !l.in_game || l.base.is_some();
+        let mut out = vec![];
+        for m in l.members.iter_mut().filter(|m| wrong.contains(&m.slot) && m.st == St::Live && !m.healing) {
+            m.healing = true;
+            let n = l.heals.entry(m.user.clone()).or_default();
+            let heal = can && *n < HEALS;
+            *n = n.saturating_add(1);
+            eprintln!("подвал {code}: РАССИНХРОН на такте {tick} у {} (слот {}){}", m.name, m.slot, if heal { ", входит заново" } else { "" });
+            out.push((m.conn, ToClient::Desync { tick, heal }));
+        }
+        for (c, m) in out {
+            self.send(c, &m);
         }
     }
 
@@ -814,6 +872,15 @@ impl Server {
         }
         for code in reask {
             self.ask_snapshot(&code);
+        }
+        // кто-то отпечаток не прислал (свернул игру) — сверяем тех, кто есть
+        let late: Vec<(String, usize)> = self
+            .lobbies
+            .values()
+            .flat_map(|l| l.sums.iter().enumerate().filter(|(_, s)| s.right.is_none() && s.tick + SUMS_WAIT < l.tick).map(|(k, _)| (l.code.clone(), k)))
+            .collect();
+        for (code, k) in late {
+            self.judge(&code, k, 2);
         }
         let silent: Vec<u64> = self.clients.iter().filter(|(_, c)| c.seen.elapsed() > TIMEOUT).map(|(&id, _)| id).collect();
         for id in silent {
@@ -1033,7 +1100,7 @@ mod tests {
     /// пачка после рывка и лишний запас склеиваются; номер 0 отпускает всё сразу.
     #[test]
     fn input_queue_one_per_tick() {
-        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, rtt: 0, pinged: Instant::now(), st: St::Live };
+        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Live };
         let at = |seq, mx, pressed| NetInput { mx, pressed, seq, ..NetInput::default() };
         for i in [at(1, 1, 1), at(2, -1, 0), at(1, 1, 1), at(3, 0, 0)] {
             m.queue_input(i);
@@ -1058,6 +1125,26 @@ mod tests {
         m.queue_input(at(0, 0, 0));
         let i = m.next_input();
         assert_eq!((i.seq, i.mx, m.queue.len()), (seq, 0, 0));
+    }
+
+    /// Связь встала: полсекунды держим последнее нажатие, дальше отпускаем; ожила — снова слушаемся.
+    #[test]
+    fn silent_player_stops() {
+        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Live };
+        m.queue_input(NetInput { mx: 100, held: 1, seq: 1, ..NetInput::default() });
+        let mx: Vec<i8> = (0..RELEASE + 5).map(|_| m.next_input().mx).collect();
+        assert!(mx[..RELEASE as usize].iter().all(|x| *x == 100), "{mx:?}");
+        assert_eq!((mx[RELEASE as usize + 1], m.input.held, m.input.seq), (0, 0, 1));
+        m.queue_input(NetInput { mx: -100, seq: 2, ..NetInput::default() });
+        assert_eq!(m.next_input().mx, -100);
+    }
+
+    /// Прав тот, кого большинство; один на один — хозяин.
+    #[test]
+    fn desync_verdict() {
+        assert_eq!(verdict(&[(0, 7), (1, 9), (2, 9)]), Some(9));
+        assert_eq!(verdict(&[(3, 9), (1, 7)]), Some(7));
+        assert_eq!(verdict(&[]), None);
     }
 
     #[test]

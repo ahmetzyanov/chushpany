@@ -383,7 +383,7 @@ fn drops(
             burst(&mut commands, &mut rng, c + Vec2::new(0.0, 1.0), Color::srgb(0.97, 0.96, 0.93), 5, 35.0, 24.0);
             for (pe, mut pl, ptf) in &mut players {
                 let dp = ptf.translation.truncate() - c;
-                let r = (dp.x / SPOT_RX).hypot(dp.y / SPOT_RY);
+                let r = (dp.x / SPOT_RX).hypot_x(dp.y / SPOT_RY);
                 if r <= 1.0 {
                     let i = pl.i;
                     if let Some(h) = st.hits.get_mut(i) {
@@ -455,7 +455,7 @@ fn logic(
             let ctrl = if pl.lock > 0.0 { 0.25 } else { 1.0 };
             it.mv * SPEED * ctrl + pl.vel
         };
-        pl.vel *= (-FRICTION * dt).exp();
+        pl.vel *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
         let stun = effects.0.get(pl.i).map(|e| e.stun).unwrap_or(0.0);
@@ -678,7 +678,7 @@ fn bots(
                 let mut c = 0.0;
                 for &(t, left) in &seen {
                     let dp = q - t;
-                    let r = (dp.x / (SPOT_RX + 1.5)).hypot(dp.y / (SPOT_RY + 1.5));
+                    let r = (dp.x / (SPOT_RX + 1.5)).hypot_x(dp.y / (SPOT_RY + 1.5));
                     if r < 1.0 {
                         c += 3.0 + 2.0 / (left.max(0.0) + 0.2);
                     } else if r < 1.4 {
@@ -733,7 +733,7 @@ fn bots(
                     let land = pj + dir * (KNOCK / FRICTION * 0.8);
                     let good = seen.iter().any(|&(t, left)| {
                         let dp = land - t;
-                        left > 0.25 && left < 0.9 && (dp.x / SPOT_RX).hypot(dp.y / SPOT_RY) < 1.1
+                        left > 0.25 && left < 0.9 && (dp.x / SPOT_RX).hypot_x(dp.y / SPOT_RY) < 1.1
                     });
                     let wanted = if good { 0.3 + 0.6 * sk } else { 0.02 };
                     if rng.chance(wanted) {

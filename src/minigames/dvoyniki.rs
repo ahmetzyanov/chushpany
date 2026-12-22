@@ -164,6 +164,7 @@ struct Doll {
     walker: Walker,
     /// Замахнулся в этом такте — для показа.
     swing: bool,
+    trail: Trail,
 }
 
 /// То, что есть только у настоящих.
@@ -263,14 +264,14 @@ impl Yard {
         self.reals[i].out.is_none() && (now < self.reals[i].exposed || now + EPS >= FINAL)
     }
 
-    /// Кого достанет `i`: ближайший перед мордой, вплотную — любой.
-    fn target(&self, i: usize, now: f32) -> Option<usize> {
+    /// Кого достанет `i`: ближайший перед мордой, вплотную — любой. `lag` — насколько в прошлом он видит других.
+    fn target(&self, i: usize, now: f32, lag: u8) -> Option<usize> {
         let me = &self.dolls[i];
         self.dolls
             .iter()
             .enumerate()
             .filter(|&(j, d)| j != i && !d.gone && now >= d.down_until)
-            .map(|(j, d)| (j, d.pos - me.pos))
+            .map(|(j, d)| (j, d.trail.seen(lag, d.pos) - me.pos))
             .filter(|(_, d)| d.length_squared() < REACH * REACH && (d.length_squared() < CLOSE * CLOSE || d.dot(me.face) > 0.))
             .min_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()))
             .map(|(j, _)| j)
@@ -288,6 +289,7 @@ impl Yard {
         let town = self.town.clone();
         for (i, d) in self.dolls.iter_mut().enumerate() {
             d.swing = false;
+            d.trail.record(d.pos);
             let out = i < n && self.reals[i].out.is_some();
             if out {
                 // призрак летает сквозь стены
@@ -338,7 +340,7 @@ impl Yard {
         let n = self.reals.len();
         let hits: Vec<(usize, Option<usize>)> = (0..n)
             .filter(|&i| self.reals[i].out.is_none() && now >= self.reals[i].ready && intents.get(i).action)
-            .map(|i| (i, self.target(i, now)))
+            .map(|i| (i, self.target(i, now, intents.get(i).lag)))
             .collect();
         for &(i, target) in &hits {
             if target.is_none_or(|j| j >= n) {
@@ -937,7 +939,7 @@ mod view {
             set(&mut v, ghost && k != me && yard.reals[k].out.is_none());
         }
         for (mut t, mut v) in &mut aim {
-            let target = (!ghost && !over && now >= PEACE && now >= yard.reals[me].ready).then(|| yard.target(me, now)).flatten();
+            let target = (!ghost && !over && now >= PEACE && now >= yard.reals[me].ready).then(|| yard.target(me, now, 0)).flatten();
             set(&mut v, target.is_some());
             if let Some(j) = target {
                 t.translation = (yard.dolls[j].pos + Vec2::Y).extend(2.);

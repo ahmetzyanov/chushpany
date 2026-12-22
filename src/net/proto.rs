@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -24,6 +24,9 @@ pub struct NetInput {
     pub pressed: u8,
     /// Номер нажатия у игрока; в кадре — последнее, что сервер от него получил к такту.
     pub seq: u16,
+    /// Какой такт (младшие 8 бит) был на экране у игрока, когда он нажал: чужих он видел там.
+    /// По нему толчки и касания проверяются там, где соперника видел нажавший (`common::Trail`).
+    pub view: u8,
 }
 
 pub const BTN_ACTION: u8 = 1;
@@ -93,7 +96,9 @@ pub enum ToClient {
     Pong { t: u32 },
     /// Пинг каждого игрока, мс.
     Pings(Vec<(u8, u16)>),
-    Desync { tick: u32 },
+    /// Твоя игра разошлась с остальными. `heal` — войди заново: сервер отдаст ночь с начала, и она
+    /// пересчитается; иначе (уже пробовали, не помогло) — только предупреждение.
+    Desync { tick: u32, heal: bool },
     /// Быстрая полоса: WebTransport на UDP `port` того же хоста, кадры и ввод там ещё и датаграммами.
     /// `hash` — SHA-256 самоподписанного сертификата (пусто — обычный), `token` — чей это WebSocket.
     Fast { port: u16, hash: Vec<u8>, token: Vec<u8> },
@@ -196,11 +201,11 @@ impl<'a> R<'a> {
 }
 
 fn w_input(w: &mut W, i: &NetInput) {
-    w.i8(i.mx).i8(i.my).u8(i.held).u8(i.pressed).u16(i.seq);
+    w.i8(i.mx).i8(i.my).u8(i.held).u8(i.pressed).u16(i.seq).u8(i.view);
 }
 
 fn r_input(r: &mut R) -> Option<NetInput> {
-    Some(NetInput { mx: r.i8()?, my: r.i8()?, held: r.u8()?, pressed: r.u8()?, seq: r.u16()? })
+    Some(NetInput { mx: r.i8()?, my: r.i8()?, held: r.u8()?, pressed: r.u8()?, seq: r.u16()?, view: r.u8()? })
 }
 
 fn w_cmd(w: &mut W, c: &Cmd) {
@@ -368,8 +373,8 @@ impl ToClient {
                     w.u8(*s).u16(*p);
                 }
             }
-            ToClient::Desync { tick } => {
-                w.u8(8).u32(*tick);
+            ToClient::Desync { tick, heal } => {
+                w.u8(8).u32(*tick).bool(*heal);
             }
             ToClient::Fast { port, hash, token } => {
                 w.u8(9).u16(*port).bytes(hash).bytes(token);
@@ -395,12 +400,45 @@ impl ToClient {
                 }
                 ToClient::Pings(v)
             }
-            8 => ToClient::Desync { tick: r.u32()? },
+            8 => ToClient::Desync { tick: r.u32()?, heal: r.bool()? },
             9 => ToClient::Fast { port: r.u16()?, hash: r.bytes()?, token: r.bytes()? },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
     }
+}
+
+/// Датаграмма быстрой полосы → сообщения («длина u16 LE + сообщение» подряд). Обрезок в конце отбрасываем.
+pub fn split16(mut d: &[u8]) -> Vec<&[u8]> {
+    let mut out = vec![];
+    while d.len() >= 2 {
+        let len = u16::from_le_bytes([d[0], d[1]]) as usize;
+        if d.len() < 2 + len {
+            break;
+        }
+        out.push(&d[2..2 + len]);
+        d = &d[2 + len..];
+    }
+    out
+}
+
+/// Последние сообщения в одну датаграмму, старые первыми; самые старые не влезли — без них.
+pub fn bundle<'a>(newest_first: impl Iterator<Item = &'a [u8]>, max: usize) -> Vec<u8> {
+    let mut parts: Vec<&[u8]> = vec![];
+    let mut size = 0;
+    for m in newest_first {
+        if size + 2 + m.len() > max {
+            break;
+        }
+        size += 2 + m.len();
+        parts.push(m);
+    }
+    let mut v = Vec::with_capacity(size);
+    for m in parts.iter().rev() {
+        v.extend_from_slice(&(m.len() as u16).to_le_bytes());
+        v.extend_from_slice(m);
+    }
+    v
 }
 
 /// Имя игрока: без управляющих символов, до 12 букв, не пустое.
@@ -423,7 +461,7 @@ mod tests {
     fn round_trip() {
         let f = Frame {
             tick: 77,
-            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535 }), (5, NetInput::default())],
+            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535, view: 9 }), (5, NetInput::default())],
             cmds: vec![(0, Cmd::Ready), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
@@ -434,6 +472,7 @@ mod tests {
             ToClient::Pings(vec![(0, 31), (1, 250)]),
             ToClient::Snapshot { tick: 9, data: vec![1, 2, 3] },
             ToClient::Refused("нет".into()),
+            ToClient::Desync { tick: 7, heal: true },
             ToClient::Fast { port: 7714, hash: vec![7; 32], token: vec![1; 16] },
         ] {
             assert_eq!(ToClient::decode(&m.encode()), Some(m));
@@ -441,7 +480,7 @@ mod tests {
         for m in [
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: Some("1234".into()) },
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: None },
-            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7 }),
+            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7, view: 9 }),
             ToServer::Checksum { tick: 120, hash: 42 },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));

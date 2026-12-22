@@ -33,7 +33,7 @@ struct Swing {
 
 impl Swing {
     fn quality(&self, t: f32) -> f32 {
-        ((t - self.peak) * TAU / PERIOD).cos().max(0.0)
+        ((t - self.peak) * TAU / PERIOD).cos_x().max(0.0)
     }
 
     fn width(&self) -> f32 {
@@ -45,8 +45,8 @@ impl Swing {
     }
 
     fn grip(&self, i: usize, t: f32) -> Vec2 {
-        let angle = ((t - self.peak) * TAU / PERIOD).sin() * (self.width() * 0.005).min(0.65);
-        self.anchor(i) + Vec2::new(angle.sin(), -angle.cos()) * LENGTH
+        let angle = ((t - self.peak) * TAU / PERIOD).sin_x() * (self.width() * 0.005).min(0.65);
+        self.anchor(i) + Vec2::new(angle.sin_x(), -angle.cos_x()) * LENGTH
     }
 
     fn landing(&self, i: usize, quality: f32) -> Vec2 {

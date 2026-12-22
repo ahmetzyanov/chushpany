@@ -7,8 +7,9 @@
 //! поэтому игра у игроков не разойдётся, даже если предсказание ошиблось: ошибка видна на
 //! кадр-другой и исправляется настоящими тактами.
 //!
-//! Чего тень не показывает: сущности, родившиеся в предсказании (частицы, новый мусоровоз), и звуки —
-//! они приходят с настоящими тактами. Предсказание не идёт через смену экрана (конец раунда и т.п.).
+//! Свой выстрел (`Shot`), родившийся в предсказании, рисуем копией, а звуки своих нажатий играем сразу
+//! (настоящий такт их уже не повторит). Чего тень не показывает: прочие новые сущности (частицы,
+//! новый мусоровоз) и чужие звуки — они приходят с настоящими тактами. Предсказание не идёт через смену экрана (конец раунда и т.п.).
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -18,9 +19,17 @@ use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 
 use super::{DT_NS, Net, Phase, TickIn, predict::Predict};
-use crate::common::{Intent, Particle};
+use crate::audio::Sfx;
+use crate::common::{Intent, Particle, Roster, Shot};
 use crate::flow::{AppState, MenuInput};
 use crate::minigames::Game;
+
+/// Вперёд не дальше секунды: пинг 400 с потерями — это ~40 тактов.
+const MAX_AHEAD: usize = 60;
+/// Промах предсказания не больше этого (пикс игры) гасим плавно, больше — ставим сразу.
+const SLIDE: f32 = 160.0;
+/// Машина не успевает: столько мс без предсказания всего мира, потом пробуем снова.
+const REST_MS: f64 = 5_000.0;
 
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -198,7 +207,10 @@ struct Shadow {
     /// Где играем: при смене экрана или игры проверяем, тянет ли машина.
     scene: (AppState, Game),
     slow: u8,
+    /// Упало в этой игре: до её конца без предсказания.
     off: bool,
+    /// Машина не успевала: до какого времени (`ws::clock_ms`) отдыхаем.
+    rest: f64,
     /// Что показали на экране: такт и места чушпанов (номер игрока → место). Сверяем, когда такт придёт.
     shown: std::collections::VecDeque<(u32, Vec<(usize, Vec2)>)>,
     /// Что показывать до следующего прогона.
@@ -220,6 +232,8 @@ struct View {
     ahead: Vec<(Entity, Vec3, Vec3)>,
     /// Всё, что рисует тень (кроме чужих чушпанов).
     cover: EntityHashSet,
+    /// Свои выстрелы, которых в основном мире ещё нет: картинка, место на T и на T+1.
+    ghosts: Vec<(Sprite, Transform, Vec3)>,
     /// С каким зажатым посчитан T+1.
     next: Option<Intent>,
 }
@@ -244,6 +258,7 @@ pub struct Shown {
     vis: Vec<(Entity, Visibility)>,
     text: Vec<(Entity, Text)>,
     text2d: Vec<(Entity, Text2d)>,
+    ghosts: Vec<Entity>,
 }
 
 fn build(main: &World) -> Shadow {
@@ -259,7 +274,7 @@ fn build(main: &World) -> Shadow {
     for (_, s) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
         s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     }
-    Shadow { app, reg: registry(), map: default(), scene: (AppState::Boot, Game::None), slow: 0, off: false, shown: default(), view: default(), err: default() }
+    Shadow { app, reg: registry(), map: default(), scene: (AppState::Boot, Game::None), slow: 0, off: false, rest: 0.0, shown: default(), view: default(), err: default() }
 }
 
 /// До тактов: вернуть основному миру его настоящие места и картинки.
@@ -278,12 +293,17 @@ pub fn restore(world: &mut World) {
     back(world, s.vis);
     back(world, s.text);
     back(world, s.text2d);
+    for e in s.ghosts {
+        world.try_despawn(e).ok();
+    }
 }
 
 /// Нажатия своего игрока по тактам вперёд: какие ушли на сервер и ещё не вернулись.
-/// Неучтённые нажатия — по одному на такт: так их берёт сервер.
-fn own_ticks(p: &Predict) -> Vec<Intent> {
-    p.unacked().map(|(_, it, _)| *it).take(30).collect()
+/// Неучтённые нажатия — по одному на такт: так их берёт сервер. Последние `sent` ушли в этом кадре:
+/// с их номером, чтобы сыграть их звуки.
+fn own_ticks(p: &Predict, sent: usize) -> Vec<(Intent, Option<u16>)> {
+    let old = p.unacked().count().saturating_sub(sent);
+    p.unacked().enumerate().map(|(k, (seq, it, _))| (*it, (k >= old).then_some(*seq))).take(MAX_AHEAD).collect()
 }
 
 /// Кадр экрана для тени: было ли новое (такт, сколько нажатий ушло), что зажато сейчас (`None` —
@@ -305,7 +325,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
     if !matches!(scene.0, AppState::Lobby | AppState::MiniGame) {
         return false;
     }
-    let own = own_ticks(world.resource::<Predict>());
+    let own = own_ticks(world.resource::<Predict>(), sent as usize);
     if own.is_empty() {
         return false;
     }
@@ -320,6 +340,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
         sh.off = false;
         sh.shown.clear();
     }
+    let resting = super::ws::clock_ms() as f64 <= sh.rest;
     let held = |i: Option<Intent>| i.map(|i| (i.mv, i.action_held, i.alt_held));
     let same = held(sh.view.next) == held(next);
     let stale = ticked || sent > 0 || moved || !same || sh.view.cover.is_empty();
@@ -329,11 +350,13 @@ pub fn predict(world: &mut World, now: Now) -> bool {
         e.length() > 0.01
     });
     // где старый прогон рисовал бы сейчас: каждое ушедшее нажатие сдвигает его такт T на один.
-    // Сменилась стрелка — не промах: новое показываем сразу, иначе на развороте пару кадров едет по старой
-    let was: Vec<(Entity, Vec2)> = if stale && same && next.is_some() && !moved { sh.view.ahead.iter().filter_map(|&(e, ..)| place(&sh.view, world, e, t + sent as f32).map(|p| (e, p))).collect() } else { vec![] };
+    // Сменилась стрелка — свой чушпан не промахнулся: новое показываем сразу, иначе на развороте пару кадров едет по старой
+    let me = super::predict::mine(world).map(|m| m.0);
+    let was: Vec<(Entity, Vec2)> = if stale && next.is_some() && !moved { sh.view.ahead.iter().filter(|a| same || Some(a.0) != me).filter_map(|&(e, ..)| place(&sh.view, world, e, t + sent as f32).map(|p| (e, p))).collect() } else { vec![] };
     // ошибка в тени не должна ронять игру: на компьютере ловим и выключаем предсказание
     // (в браузере паника не ловится — там полагаемся на прогоны всех игр по сети)
-    if stale && !sh.off {
+    if stale && !sh.off && !resting {
+        let known = std::mem::take(&mut sh.view.cover);
         check(world, &mut sh);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(world, &mut sh, &own, next)));
         if r.is_err() {
@@ -343,13 +366,25 @@ pub fn predict(world: &mut World, now: Now) -> bool {
         }
         for (e, p) in was {
             let Some(q) = place(&sh.view, world, e, t) else { continue };
+            let far = if world.resource::<super::smooth::Smooth>().jumped(e) { super::smooth::JUMP } else { SLIDE };
             let err = sh.err.entry(e).or_default();
-            *err = if (*err + p - q).length() < super::smooth::JUMP { *err + p - q } else { Vec2::ZERO };
+            *err = if (*err + p - q).length() < far { *err + p - q } else { Vec2::ZERO };
+        }
+        // чужой выстрел: вылетает из руки и быстро догоняет предсказанное место, а не возникает посреди двора
+        let i = world.resource::<Roster>().me();
+        let mut q = world.query::<(Entity, &Shot, &Transform)>();
+        let new: Vec<(Entity, Vec2)> = q.iter(world).filter(|(e, s, _)| Some(s.0) != i && !known.contains(e)).map(|(e, _, t)| (e, t.translation.truncate())).collect();
+        for (e, p) in new {
+            if let Some(q) = place(&sh.view, world, e, t) {
+                sh.err.insert(e, p - q);
+            }
         }
     }
-    let shown = !sh.off;
+    let shown = !sh.off && !resting;
     if shown {
         show(world, &sh.view, &sh.err, t, k);
+    } else {
+        sh.view = View::default();
     }
     world.insert_non_send(sh);
     shown
@@ -358,6 +393,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
 /// Один такт тени: свой — `mine`, чужих не угадываем — стоят, где их оставил последний такт
 /// (на экране они по настоящим тактам).
 fn step(w: &mut World, last: &[(u8, Intent)], slot: u8, t: u32, mine: Intent) {
+    let mine = Intent { lag: super::lag(t, mine.lag), ..mine };
     let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else { Intent { mv: Vec2::ZERO, action: false, alt: false, ..*i } })).collect();
     *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
     let mut time = Time::<()>::default();
@@ -373,7 +409,7 @@ fn changing(w: &World) -> bool {
     !matches!(*w.resource::<NextState<AppState>>(), NextState::Unchanged) || !matches!(*w.resource::<NextState<Game>>(), NextState::Unchanged)
 }
 
-fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) {
+fn run(main: &mut World, sh: &mut Shadow, own: &[(Intent, Option<u16>)], next: Option<Intent>) {
     let started = bevy::platform::time::Instant::now();
     let Shadow { app, reg, map, view, .. } = sh;
     let w = app.world_mut();
@@ -408,9 +444,19 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) 
     }
     let mut t = tick;
     let mut ended = false;
-    for mine in own {
+    for (mine, fresh) in own {
         t += 1;
+        w.resource_mut::<Messages<Sfx>>().clear();
         step(w, &last, slot, t, *mine);
+        // только что нажал — звук сразу; таймеры, победы и прочее ждут настоящего такта
+        if let (Some(seq), true) = (fresh, mine.action || mine.alt || mine.action_held || mine.alt_held) {
+            let own = |s: &Sfx| matches!(s, Sfx::Jump | Sfx::Whoosh | Sfx::Hit | Sfx::Click | Sfx::Slip | Sfx::Splat);
+            let s: Vec<Sfx> = w.resource_mut::<Messages<Sfx>>().drain().filter(own).collect();
+            if !s.is_empty() {
+                main.write_message_batch(s.iter().copied());
+                main.resource_mut::<Predict>().early.push((*seq, s));
+            }
+        }
         if changing(w) {
             ended = true;
             break;
@@ -425,6 +471,15 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) 
     // 3. что показать с такта T
     let mut at = EntityHashMap::default();
     *view = capture(main, w, &mut at);
+    // снаряд в предсказании уже попал — на старом месте его не показываем
+    let mut q = main.query_filtered::<Entity, With<Shot>>();
+    for e in q.iter(main).filter(|e| map.get(e).is_some_and(|s| w.get_entity(*s).is_err())) {
+        view.vis.push((e, Visibility::Hidden));
+        view.cover.insert(e);
+    }
+    let me = main.resource::<Roster>().me();
+    let mut q = w.query_filtered::<(Entity, &Shot, &Sprite, &Transform), Without<Mirror>>();
+    let born: Vec<(Entity, Sprite, Transform)> = q.iter(w).filter(|(_, s, ..)| Some(s.0) == me).map(|(e, _, s, t)| (e, s.clone(), *t)).collect();
     // 4. и ещё такт с тем, что зажато сейчас: к нему картинка едет до следующего нажатия
     let mut ran = t - tick;
     if let (Some(it), false) = (next, ended) {
@@ -439,13 +494,14 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) 
             }
         }
     }
+    view.ghosts = born.into_iter().map(|(e, s, tf)| (s, tf, w.get::<Transform>(e).map_or(tf.translation, |t| t.translation))).collect();
     view.next = next;
     ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     // сообщения из предсказания в следующий кадр не тянем
     for _ in 0..2 {
         let _ = w.try_run_schedule(First);
     }
-    // медленная машина: три тяжёлых прогона подряд — в этой игре без предсказания всего мира
+    // медленная машина: три тяжёлых прогона подряд — отдыхаем без предсказания всего мира
     let ms = started.elapsed().as_secs_f32() * 1000.0;
     let entities = sh.app.world().entities().len();
     let mut st = main.get_resource_or_insert_with(Stats::default);
@@ -455,8 +511,9 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[Intent], next: Option<Intent>) 
     st.entities = entities;
     sh.slow = if ms > 8.0 { sh.slow + 1 } else { 0 };
     if sh.slow >= 3 {
-        warn!("Предсказание: {ms:.1} мс за прогон, в {:?} выключаю", sh.scene);
-        sh.off = true;
+        warn!("Предсказание: {ms:.1} мс за прогон в {:?}, отдыхаю", sh.scene);
+        sh.slow = 0;
+        sh.rest = super::ws::clock_ms() as f64 + REST_MS;
     }
 }
 
@@ -558,6 +615,11 @@ fn show(main: &mut World, v: &View, err: &EntityHashMap<Vec2>, t: f32, k: f32) {
     }
     for (e, s) in &v.text2d {
         swap(main, *e, Some(s), &mut shown.text2d, |a, b| a.0 == b.0);
+    }
+    for (s, tf, b) in &v.ghosts {
+        let p = tf.translation.lerp(*b, t);
+        let tf = Transform { translation: super::smooth::snap(p.truncate(), k).extend(p.z), ..*tf };
+        shown.ghosts.push(main.spawn((s.clone(), tf)).id());
     }
     main.insert_resource(shown);
     main.resource_mut::<super::smooth::Covered>().0.extend(v.cover.iter().copied());

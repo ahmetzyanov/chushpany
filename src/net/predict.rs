@@ -33,16 +33,19 @@ pub struct Predict {
     before: Option<Vec2>,
     /// Что подменили на кадр: вернуть до тактов.
     saved: Vec<(Entity, Transform)>,
+    /// Звуки, которые нажатие уже сыграло в предсказании: (номер нажатия, звуки).
+    pub early: Vec<(u16, Vec<crate::audio::Sfx>)>,
     /// Для лога: сумма промахов (пикс) и сколько раз сверяли.
     pub miss: (f32, u32),
 }
 
 impl Predict {
     /// Новое нажатие уходит на сервер: его номер.
-    pub fn push(&mut self, it: Intent, dt: f32) -> u16 {
+    /// `view` — какой такт на экране; до такта лежит в `Intent::lag`, отставание посчитает `super::lag`.
+    pub fn push(&mut self, it: Intent, dt: f32, view: u8) -> u16 {
         // 0 — «отпустил всё» от свёрнутой вкладки (сервер берёт его всегда), им не нумеруем
         self.seq = self.seq.wrapping_add(1).max(1);
-        self.sent.push_back((self.seq, it, dt));
+        self.sent.push_back((self.seq, Intent { lag: view, ..it }, dt));
         if self.sent.len() > 256 {
             self.sent.pop_front();
         }
@@ -59,6 +62,19 @@ impl Predict {
         while self.sent.front().is_some_and(|s| seq.wrapping_sub(s.0) < 0x8000) {
             self.sent.pop_front();
         }
+    }
+
+    /// Нажатие `seq` сыграно по-настоящему: какие его звуки уже слышали.
+    pub fn heard(&mut self, seq: u16) -> Vec<crate::audio::Sfx> {
+        let mut out = vec![];
+        self.early.retain_mut(|(s, v)| {
+            let done = seq.wrapping_sub(*s) < 0x8000;
+            if *s == seq {
+                out.append(v);
+            }
+            !done
+        });
+        out
     }
 
     /// После такта: где свой чушпан и с каким нажатием он ходил.
@@ -113,7 +129,7 @@ impl Predict {
     }
 
     fn reset(&mut self, who: Option<Entity>) {
-        *self = Predict { seq: self.seq, sent: std::mem::take(&mut self.sent), who, miss: self.miss, ..default() };
+        *self = Predict { seq: self.seq, sent: std::mem::take(&mut self.sent), early: std::mem::take(&mut self.early), who, miss: self.miss, ..default() };
     }
 }
 
@@ -214,11 +230,11 @@ mod tests {
         assert!((p.gain.x - 60.0).abs() < 1.0, "{:?}", p.gain);
         assert_eq!(p.gain.y, 0.0);
         for _ in 0..6 {
-            p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0);
+            p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0, 0);
         }
         assert!((p.ahead(Vec2::ZERO, Vec2::ZERO).x - 6.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO, Vec2::ZERO));
         // седьмое ушло, сервер подтвердил по третье: в пути четыре
-        let s = p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0);
+        let s = p.push(Intent { mv: Vec2::X, ..default() }, 1.0 / 60.0, 0);
         p.ack(s.wrapping_sub(4));
         assert!((p.ahead(Vec2::ZERO, Vec2::ZERO).x - 4.0).abs() < 0.1, "{:?}", p.ahead(Vec2::ZERO, Vec2::ZERO));
         // упёрлись в стену на x = 20
@@ -230,9 +246,9 @@ mod tests {
         assert!(p.ahead(Vec2::new(20.0, 0.0), Vec2::ZERO).x <= 20.0);
         // номера по кругу
         let mut q = Predict { seq: u16::MAX - 1, ..default() };
-        let a = q.push(Intent { mv: Vec2::X, ..default() }, 0.1);
-        let b = q.push(Intent { mv: Vec2::X, ..default() }, 0.1);
-        let _c = q.push(Intent { mv: Vec2::X, ..default() }, 0.1);
+        let a = q.push(Intent { mv: Vec2::X, ..default() }, 0.1, 0);
+        let b = q.push(Intent { mv: Vec2::X, ..default() }, 0.1, 0);
+        let _c = q.push(Intent { mv: Vec2::X, ..default() }, 0.1, 0);
         // 0 пропускаем: им свёрнутая вкладка шлёт «отпустил всё»
         assert_eq!((a, b), (u16::MAX, 1));
         q.ack(b);

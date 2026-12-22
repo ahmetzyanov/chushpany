@@ -58,7 +58,7 @@ impl Lane {
     /// Поворот спрайта машины: на картинке кабина смотрит влево, ставим её по ходу.
     fn face(&self) -> f32 {
         let d = -self.d();
-        d.y.atan2(d.x)
+        d.y.atan2_x(d.x)
     }
     /// Координата вдоль движения (растёт по ходу машины).
     fn s(&self, p: Vec2) -> f32 {
@@ -304,7 +304,7 @@ fn setup(
     // зверьки по кругу в центре
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU + 0.3;
-        let mut p = Vec2::new(a.cos() * 60.0, a.sin() * 34.0 - 8.0);
+        let mut p = Vec2::new(a.cos_x() * 60.0, a.sin_x() * 34.0 - 8.0);
         // не внутри укрытия
         for s in &spots {
             if (p - *s).abs().cmplt(Vec2::new(18.0, 12.0)).all() {
@@ -529,7 +529,7 @@ fn spawn_warn(commands: &mut Commands, art: &Art, lane: Lane, dur: f32, wave: u3
     let len = if lane.horiz { W } else { H };
     let center = lane.point(0.0, lane.c);
     let size = if lane.horiz { Vec2::new(len, LANE_HALF * 2.0) } else { Vec2::new(LANE_HALF * 2.0, len) };
-    let ang = lane.d().y.atan2(lane.d().x);
+    let ang = lane.d().y.atan2_x(lane.d().x);
     commands
         .spawn((
             Warn { lane, t: 0.0, dur, wave },

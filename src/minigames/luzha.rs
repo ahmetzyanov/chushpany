@@ -87,13 +87,13 @@ struct Puddle {
 impl Puddle {
     /// Неровный край: множитель радиуса для угла.
     fn wobble(&self, a: f32, t: f32) -> f32 {
-        1.0 + 0.07 * (3.0 * a + self.phases[0]).sin() + 0.05 * (5.0 * a + self.phases[1]).sin() + 0.025 * (9.0 * a + self.phases[2] + t * 0.9).sin()
+        1.0 + 0.07 * (3.0 * a + self.phases[0]).sin_x() + 0.05 * (5.0 * a + self.phases[1]).sin_x() + 0.025 * (9.0 * a + self.phases[2] + t * 0.9).sin_x()
     }
     /// Насколько точка за краем (в пикселях по y): > 0 — вода.
     fn edge(&self, p: Vec2, c: Vec2, r: f32) -> f32 {
         let d = p - c;
         let q = Vec2::new(d.x / ASPECT, d.y);
-        let a = q.y.atan2(q.x);
+        let a = q.y.atan2_x(q.x);
         q.length() - r * self.wobble(a, self.t)
     }
     /// Таблица неровности края на текущий момент (для быстрой перерисовки).
@@ -103,7 +103,7 @@ impl Puddle {
     fn edge_lut(p: Vec2, c: Vec2, r: f32, lut: &[f32]) -> f32 {
         let d = p - c;
         let q = Vec2::new(d.x / ASPECT, d.y);
-        let a = q.y.atan2(q.x);
+        let a = q.y.atan2_x(q.x);
         let k = (((a + std::f32::consts::PI) / std::f32::consts::TAU) * LUT_N as f32) as usize % LUT_N;
         q.length() - r * lut[k]
     }
@@ -115,7 +115,7 @@ impl Puddle {
         let (c, r) = self.safe_zone(now);
         let d = p - c;
         let q = Vec2::new(d.x / ASPECT, d.y);
-        let a = q.y.atan2(q.x);
+        let a = q.y.atan2_x(q.x);
         q.length() / (r * self.wobble(a, self.t)).max(1.0)
     }
     fn warning(&self, now: f32) -> bool {
@@ -140,6 +140,7 @@ struct Pl {
     push_cd: f32,
     face: Vec2,
     out: bool,
+    trail: Trail,
 }
 
 #[derive(Component, Clone)]
@@ -245,10 +246,10 @@ fn setup(
     // зверьки по кругу
     for i in 0..n {
         let a = std::f32::consts::TAU * i as f32 / n as f32 + 0.4;
-        let p = center + Vec2::new(a.cos() * START_R * 0.5 * ASPECT, a.sin() * START_R * 0.5);
+        let p = center + Vec2::new(a.cos_x() * START_R * 0.5 * ASPECT, a.sin_x() * START_R * 0.5);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         let face = (center - p).normalize_or(Vec2::X);
-        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false }, scope.clone()));
+        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }, scope.clone()));
         add_stun_stars(&mut commands, &art, e);
     }
     commands.insert_resource(pud);
@@ -262,7 +263,7 @@ fn plan_step(p: &mut Puddle, rng: &mut GameRng) {
     let slack = (p.radius - r).max(0.0) * 0.6;
     let a = rng.range(0.0, std::f32::consts::TAU);
     let k = rng.range(0.0, 1.0);
-    let mut c = p.center + Vec2::new(a.cos() * slack * ASPECT, a.sin() * slack) * k;
+    let mut c = p.center + Vec2::new(a.cos_x() * slack * ASPECT, a.sin_x() * slack) * k;
     // не вылезать за экран
     let mx = 150.0 - r * ASPECT * 1.15;
     c.x = c.x.clamp(-mx.max(0.0), mx.max(0.0));
@@ -330,6 +331,7 @@ fn logic(
     let mut list: Vec<_> = q.iter_mut().collect();
     // движение
     for (_, pl, tf, c, _) in list.iter_mut() {
+        pl.trail.record(tf.translation.truncate());
         if pl.out {
             continue;
         }
@@ -365,7 +367,7 @@ fn logic(
             let ctrl = if pl.lock > 0.0 { 0.25 } else { 1.0 };
             it.mv * SPEED * ctrl + pl.vel
         };
-        pl.vel *= (-FRICTION * dt).exp();
+        pl.vel *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
         c.anim = if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
@@ -380,10 +382,10 @@ fn logic(
         if pl.out || pl.stun > 0.0 || pl.push_cd > 0.0 || !intents.get(pl.i).action {
             continue;
         }
-        let (pa, face) = (list[a].2.translation.truncate(), pl.face);
+        let (pa, face, lag) = (list[a].2.translation.truncate(), pl.face, intents.get(pl.i).lag);
         let hit = (0..n)
             .filter(|&b| b != a && !list[b].1.out)
-            .map(|b| (b, list[b].2.translation.truncate() - pa))
+            .map(|b| (b, list[b].1.trail.seen(lag, list[b].2.translation.truncate()) - pa))
             .filter(|(_, d)| d.length() < PUSH_R && (d.length() < BODY_R * 2.0 || d.dot(face) > 0.0))
             .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
         list[a].1.push_cd = PUSH_CD;
@@ -527,7 +529,7 @@ fn bots(
         if b.offset_t <= 0.0 {
             b.offset_t = rng.range(1.5, 3.5);
             let a = rng.range(0.0, std::f32::consts::TAU);
-            b.offset = Vec2::new(a.cos(), a.sin()) * rng.range(0.15, 0.4 + (1.0 - sk) * 0.3);
+            b.offset = Vec2::new(a.cos_x(), a.sin_x()) * rng.range(0.15, 0.4 + (1.0 - sk) * 0.3);
         }
         // цель: внутри безопасной зоны
         let target = sc + Vec2::new(b.offset.x * sr * ASPECT, b.offset.y * sr);
@@ -560,7 +562,7 @@ fn bots(
         } else if rng.chance((1.0 - sk) * 0.18 * dt) {
             b.goof = rng.range(0.3, 0.8);
             let a = rng.range(0.0, std::f32::consts::TAU);
-            b.goof_dir = Vec2::new(a.cos(), a.sin());
+            b.goof_dir = Vec2::new(a.cos_x(), a.sin_x());
         }
         // угроза: кто-то летит рывком в меня
         let mut threat: Option<Vec2> = None;
@@ -620,8 +622,8 @@ fn bots(
                 let rate = (0.5 + 1.2 * sk) * score.min(1.2);
                 // неточность прицела
                 let err = (1.0 - sk) * 0.5;
-                let a = dir.y.atan2(dir.x) + rng.range(-err, err);
-                let aim = Vec2::new(a.cos(), a.sin());
+                let a = dir.y.atan2_x(dir.x) + rng.range(-err, err);
+                let aim = Vec2::new(a.cos_x(), a.sin_x());
                 if dist < PUSH_R - 2.0 {
                     // рядом: развернуться и толкнуть
                     if me_cd.3 <= 0.0 && rng.chance(rate * 0.25) {
@@ -644,7 +646,7 @@ fn bots(
             mv = b.last_mv.lerp(mv, (dt * 10.0).min(1.0));
         }
         b.last_mv = mv;
-        intents.set(i, Intent { mv, action, action_held: action, alt, alt_held: alt });
+        intents.set(i, Intent { mv, action, action_held: action, alt, alt_held: alt, ..default() });
     }
 }
 
@@ -705,7 +707,7 @@ fn render_water(
     let rim = |c: Vec2, r: f32, k: usize, d: f32| {
         let a = -std::f32::consts::PI + k as f32 / RIM as f32 * std::f32::consts::TAU;
         let rr = (r * lut[k * LUT_N / RIM] + d).max(0.0);
-        c + Vec2::new(a.cos() * rr * ASPECT, a.sin() * rr)
+        c + Vec2::new(a.cos_x() * rr * ASPECT, a.sin_x() * rr)
     };
     let uv = |p: Vec2| [(p.x + 160.0) / 320.0, (90.0 - p.y) / 180.0];
 
@@ -775,8 +777,8 @@ fn floaters(time: Res<Time>, pud: Res<Puddle>, mut q: Query<(&mut Floater, &mut 
             f.vel = away * f.vel.length().max(2.0);
         }
         tf.translation.x += f.vel.x * dt;
-        tf.translation.y += f.vel.y * dt + (t * 1.5 + f.phase).sin() * 0.02;
-        tf.rotation = Quat::from_rotation_z((t * 0.8 + f.phase).sin() * 0.25);
+        tf.translation.y += f.vel.y * dt + (t * 1.5 + f.phase).sin_x() * 0.02;
+        tf.rotation = Quat::from_rotation_z((t * 0.8 + f.phase).sin_x() * 0.25);
         *vis = if pud.water(tf.translation.truncate()) > 1.0 { Visibility::Inherited } else { Visibility::Hidden };
     }
 }

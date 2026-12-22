@@ -107,7 +107,7 @@ impl Car {
         } else {
             -8. * skill * (curvature(self.d + 18.) * 35.).clamp(-1., 1.)
         };
-        let error = (self.d * 0.052 + i as f32).sin() * (1. - skill) * 13.;
+        let error = (self.d * 0.052 + i as f32).sin_x() * (1. - skill) * 13.;
         let (pos, _) = pose(self.d, self.lane);
         let (goal, _) = pose(self.d + 23., (target + error).clamp(-10., 10.));
         let angle = Vec2::from_angle(self.heading).angle_to(goal - pos);

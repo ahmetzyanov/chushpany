@@ -56,6 +56,9 @@ pub(super) struct Body {
     /// Оглушён толчком: не ходит, не толкается.
     pub stun: f32,
     pub push_cd: f32,
+    /// Где стоял в последних тактах и насколько в прошлом видит чужих сам: толчки честны при пинге.
+    pub trail: Trail,
+    pub lag: u8,
 }
 
 impl Body {
@@ -85,11 +88,19 @@ impl Body {
 
 pub(super) type Bodies<'a> = Vec<(Mut<'a, Body>, Mut<'a, Transform>, Mut<'a, Critter>)>;
 
-/// Все тела по номеру игрока.
+/// Все тела по номеру игрока. Звать раз в такт, в начале логики: заодно запоминает, кто где стоял.
 pub(super) fn sorted<'a, F: bevy::ecs::query::QueryFilter>(q: &'a mut Query<(&mut Body, &mut Transform, &mut Critter), F>) -> Bodies<'a> {
     let mut v: Bodies = q.iter_mut().collect();
     v.sort_by_key(|b| b.0.i);
+    for (b, tf, _) in &mut v {
+        b.trail.record(pos(tf));
+    }
     v
+}
+
+/// Где тело `j` видел игрок, у которого чужие отстают на `lag` тактов.
+pub(super) fn seen(list: &Bodies, j: usize, lag: u8) -> Vec2 {
+    list[j].0.trail.seen(lag, pos(&list[j].1))
 }
 
 pub(super) fn pos(t: &Transform) -> Vec2 {
@@ -102,6 +113,7 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
     for (b, tf, c) in list.iter_mut() {
         b.cd = (b.cd - dt).max(0.0);
         b.push_cd = (b.push_cd - dt).max(0.0);
+        b.lag = intents.get(b.i).lag;
         if b.out {
             continue;
         }
@@ -119,7 +131,7 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         } else {
             it.mv * speed * speed_of(b.i, pos(tf)) + b.knock
         };
-        b.knock *= (-FRICTION * dt).exp();
+        b.knock *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
         if c.anim != Anim::Fail {
@@ -150,14 +162,14 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
             continue;
         }
         let pa = pos(&list[a].1);
-        let dir = list[a].0.dash_dir;
+        let (dir, lag) = (list[a].0.dash_dir, list[a].0.lag);
         let target = (0..n)
             .filter(|&b| b != a && !list[b].0.out)
-            .map(|b| (b, pos(&list[b].1).distance(pa)))
+            .map(|b| (b, seen(list, b, lag).distance(pa)))
             .filter(|x| x.1 < HIT_DIST)
             .min_by(|x, y| x.1.total_cmp(&y.1));
         if let Some((b, _)) = target {
-            let pb = pos(&list[b].1);
+            let pb = seen(list, b, lag);
             let push = (dir * 0.75 + (pb - pa).normalize_or(dir) * 0.25).normalize_or(dir);
             list[b].0.knock = push * KNOCK;
             list[b].0.dash = 0.0;
@@ -178,10 +190,10 @@ pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)
         if b.out || b.stun > 0.0 || b.push_cd > 0.0 || !intents.get(b.i).action {
             continue;
         }
-        let (pa, face) = (pos(&list[a].1), b.face);
+        let (pa, face, lag) = (pos(&list[a].1), b.face, intents.get(b.i).lag);
         let target = (0..list.len())
             .filter(|&v| v != a && !list[v].0.out)
-            .map(|v| (v, pos(&list[v].1) - pa))
+            .map(|v| (v, seen(list, v, lag) - pa))
             .filter(|(_, d)| d.length() < PUSH_R && (d.length() < BODY_R * 2.0 || d.dot(face) > 0.0))
             .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
         let who = b.i;
@@ -265,6 +277,33 @@ pub(super) fn split_into(n: usize, k: usize, rng: &mut GameRng) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Соперник убегает: кто видит его с отставанием, попадает туда, где видел; без отставания — мимо.
+    #[test]
+    fn push_lands_where_seen() {
+        let run = |lag: u8| {
+            let mut w = World::new();
+            for i in 0..2 {
+                let c = Critter::test(i);
+                w.spawn((Body { push_cd: 0.0, ..Body::new(i) }, Transform::from_xyz(i as f32 * 12.0, 0.0, 0.0), c));
+            }
+            let mut intents = Intents::default();
+            intents.set(0, Intent { action: true, lag, ..default() });
+            let mut hits = vec![];
+            let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
+            for t in 0..12 {
+                let mut q = s.get_mut(&mut w).unwrap();
+                let mut list = sorted(&mut q);
+                if t == 11 {
+                    hits = pushes(&mut list, &intents);
+                }
+                list[1].1.translation.x += 1.1;
+            }
+            hits
+        };
+        assert_eq!(run(0), []);
+        assert_eq!(run(10), [(0, 1)]);
+    }
 
     #[test]
     fn survival_places() {

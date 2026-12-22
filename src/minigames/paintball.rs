@@ -350,6 +350,7 @@ fn logic(
                 },
                 Sprite::from_color(TEAM_COLORS[arena.team[b.i] as usize], Vec2::new(5., 2.6)),
                 Transform::from_translation(p.extend(SHOT_Z)).with_rotation(Quat::from_rotation_z(dir.to_angle())),
+                Shot(b.i),
                 DespawnOnExit(G),
             ));
             if roster.me() == Some(b.i) {

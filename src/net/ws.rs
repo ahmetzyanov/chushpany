@@ -17,7 +17,7 @@ pub enum WsEvent {
 /// Часы для пинга, мс (идут по кругу — сравнивать через `wrapping_sub`).
 pub fn clock_ms() -> u32 {
     #[cfg(target_arch = "wasm32")]
-    return js_sys::Date::now() as u64 as u32;
+    return web_sys::window().and_then(|w| w.performance()).map_or_else(js_sys::Date::now, |p| p.now()) as u64 as u32;
     #[cfg(not(target_arch = "wasm32"))]
     {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -61,7 +61,8 @@ pub fn copy(text: &str) {
     let _ = text;
 }
 
-/// Адрес сервера по умолчанию. В браузере — тот же хост, что отдал страницу.
+/// Адрес сервера по умолчанию. В браузере — тот же хост, что отдал страницу. На компьютере — вшитый
+/// при сборке (`CHUSHPANY_WS`, его ставит CI); своя сборка ходит к своему серверу.
 pub fn default_url() -> String {
     #[cfg(target_arch = "wasm32")]
     if let Some(loc) = web_sys::window().map(|w| w.location()) {
@@ -72,7 +73,7 @@ pub fn default_url() -> String {
         }
         return format!("ws://{}:{}", loc.hostname().unwrap_or_else(|_| "127.0.0.1".into()), super::proto::DEFAULT_PORT);
     }
-    format!("ws://127.0.0.1:{}", super::proto::DEFAULT_PORT)
+    option_env!("CHUSHPANY_WS").filter(|s| !s.is_empty()).map_or_else(|| format!("ws://127.0.0.1:{}", super::proto::DEFAULT_PORT), String::from)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,38 +84,106 @@ pub use web::Socket;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::WsEvent;
+    use super::super::proto::{bundle, split16};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::io::ErrorKind;
     use std::net::{TcpStream, ToSocketAddrs};
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::time::{Duration, Instant};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tungstenite::Message;
 
     pub struct Socket {
         tx: Sender<Vec<u8>>,
         rx: Receiver<WsEvent>,
+        inbox: Sender<WsEvent>,
+        url: String,
+        /// Быстрая полоса: сюда нажатия. Канал закрыли — поток полосы кончается.
+        lane: RefCell<Option<UnboundedSender<Vec<u8>>>>,
     }
 
     impl Socket {
         pub fn connect(url: &str, keepalive: Vec<u8>) -> Socket {
             let (tx, out) = mpsc::channel();
             let (inbox, rx) = mpsc::channel();
-            let url = url.to_string();
+            let (url, to) = (url.to_string(), inbox.clone());
+            let sock = Socket { tx, rx, inbox, url: url.clone(), lane: RefCell::default() };
             std::thread::spawn(move || {
-                if let Err(e) = run(&url, out, &inbox, &keepalive) {
-                    let _ = inbox.send(WsEvent::Closed(e));
+                if let Err(e) = run(&url, out, &to, &keepalive) {
+                    let _ = to.send(WsEvent::Closed(e));
                 }
             });
-            Socket { tx, rx }
+            sock
         }
         pub fn send(&self, b: Vec<u8>) {
             let _ = self.tx.send(b);
         }
-        // ponytail: быстрая полоса (WebTransport) только в браузере; компьютеру хватает WebSocket
-        pub fn fast(&self, _port: u16, _hash: &[u8], _token: &[u8]) {}
-        pub fn send_gram(&self, _b: Vec<u8>) {}
+        /// Сервер позвал на быструю полосу. Не поднимется (UDP режут) — живём на WebSocket.
+        pub fn fast(&self, port: u16, hash: &[u8], token: &[u8]) {
+            let uri = self.url.parse::<tungstenite::http::Uri>().ok();
+            let own = option_env!("WT_HOST").filter(|h| !h.is_empty() && self.url == super::default_url());
+            let Some(host) = own.or(uri.as_ref().and_then(|u| u.host())) else { return };
+            if self.lane.borrow().is_some() {
+                return;
+            }
+            let (tx, out) = unbounded_channel();
+            *self.lane.borrow_mut() = Some(tx);
+            let (url, hash, token, inbox) = (format!("https://{host}:{port}/"), hash.to_vec(), token.to_vec(), self.inbox.clone());
+            std::thread::spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+                match rt.block_on(lane(&url, &hash, &token, out, inbox)) {
+                    Ok(()) => {}
+                    Err(e) => bevy::log::info!("быстрая полоса не вышла: {e}"),
+                }
+            });
+        }
+        pub fn send_gram(&self, b: Vec<u8>) {
+            if let Some(l) = &*self.lane.borrow() {
+                let _ = l.send(b);
+            }
+        }
         pub fn poll(&self) -> Option<WsEvent> {
             self.rx.try_recv().ok()
         }
+    }
+
+    /// Быстрая полоса, как `chushpanyFast` в index.html: ключ потоком, дальше датаграммы по четыре последних.
+    async fn lane(url: &str, hash: &[u8], token: &[u8], mut out: UnboundedReceiver<Vec<u8>>, inbox: Sender<WsEvent>) -> Result<(), String> {
+        use wtransport::{ClientConfig, Endpoint, tls::Sha256Digest};
+        let cfg = ClientConfig::builder().with_bind_default();
+        let cfg = match <[u8; 32]>::try_from(hash) {
+            Ok(h) => cfg.with_server_certificate_hashes([Sha256Digest::new(h)]),
+            Err(_) => cfg.with_native_certs(),
+        };
+        let ep = Endpoint::client(cfg.keep_alive_interval(Some(Duration::from_secs(2))).build()).map_err(|e| e.to_string())?;
+        let c = tokio::time::timeout(Duration::from_secs(5), ep.connect(url)).await.map_err(|_| "UDP молчит")?.map_err(|e| e.to_string())?;
+        let mut s = c.open_uni().await.map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
+        s.write_all(token).await.map_err(|e| e.to_string())?;
+        // сервер дочитывает ключ и сам закрывает поток: ответа не ждём
+        let _ = s.finish().await;
+        bevy::log::info!("быстрая полоса поднялась");
+        let read = async {
+            while let Ok(d) = c.receive_datagram().await {
+                for m in split16(&d) {
+                    if inbox.send(WsEvent::Msg(m.to_vec(), super::clock_ms())).is_err() {
+                        return;
+                    }
+                }
+            }
+        };
+        let write = async {
+            let mut last: VecDeque<Vec<u8>> = VecDeque::new();
+            while let Some(b) = out.recv().await {
+                last.push_front(b);
+                last.truncate(4);
+                let _ = c.send_datagram(bundle(last.iter().map(|m| &m[..]), 1200));
+            }
+        };
+        // что кончится первым — сервер закрыл или игрок вышел
+        let (mut read, mut write) = (std::pin::pin!(read), std::pin::pin!(write));
+        std::future::poll_fn(|cx| if read.as_mut().poll(cx).is_ready() || write.as_mut().poll(cx).is_ready() { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }).await;
+        Ok(())
     }
 
     fn quiet(e: &tungstenite::Error) -> bool {
@@ -123,19 +192,18 @@ mod native {
 
     fn run(url: &str, out: Receiver<Vec<u8>>, inbox: &Sender<WsEvent>, keepalive: &[u8]) -> Result<(), String> {
         let uri: tungstenite::http::Uri = url.parse().map_err(|_| format!("Непонятный адрес сервера: {url}"))?;
-        if uri.scheme_str() == Some("wss") {
-            return Err("Версия для компьютера ходит без шифрования: укажи ws://адрес:7714".into());
-        }
         let host = uri.host().ok_or("В адресе сервера нет хоста")?;
-        let port = uri.port_u16().unwrap_or(80);
+        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
         let addr = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| format!("Не нашёл сервер {host}"))?;
         let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("Сервер {host}:{port} не отвечает ({e})"))?;
         // мелкие сообщения сразу, без склейки: иначе +40 мс к пингу
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let (mut ws, _) = tungstenite::client(url, stream).map_err(|e| format!("Сервер не принял соединение ({e})"))?;
+        // тот же сокет под шифрованием: меняем ему тайм-аут чтения
+        let raw = stream.try_clone().map_err(|e| e.to_string())?;
+        let (mut ws, _) = tungstenite::client_tls(url, stream).map_err(|e| format!("Сервер не принял соединение ({e})"))?;
         // дальше читаем короткими заходами, чтобы между ними отправлять своё
-        let _ = ws.get_mut().set_read_timeout(Some(Duration::from_millis(2)));
+        let _ = raw.set_read_timeout(Some(Duration::from_millis(2)));
         if inbox.send(WsEvent::Open).is_err() {
             return Ok(());
         }

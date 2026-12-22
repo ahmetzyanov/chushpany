@@ -221,7 +221,7 @@ fn logic(
             }
             Ball::Free => {
                 p += ball.vel * dt;
-                ball.vel *= (-3.0 * dt).exp();
+                ball.vel *= (-3.0 * dt).exp_x();
                 if p.x < MIN.x || p.x > MAX.x {
                     ball.vel.x = -ball.vel.x * 0.5;
                 }
@@ -306,7 +306,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 fn ball_look(balls: Query<(&BallC, &Children)>, mut q: Query<&mut Transform, With<BallSprite>>) {
     for (b, children) in &balls {
         let h = match b.st {
-            Ball::Fly { t, .. } => 5.0 + (t / FLY_T * std::f32::consts::PI).sin() * 6.0,
+            Ball::Fly { t, .. } => 5.0 + (t / FLY_T * std::f32::consts::PI).sin_x() * 6.0,
             Ball::Held(_) => 8.0,
             Ball::Free => 2.0,
         };

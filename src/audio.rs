@@ -298,7 +298,9 @@ fn play(
     mut last: Local<Vec<(Sfx, f64)>>,
     time: Res<Time<Real>>,
     net: Res<crate::net::Net>,
+    mut heard: ResMut<Heard>,
 ) {
+    let mut heard = std::mem::take(&mut heard.0);
     let Some(bank) = bank else { return };
     // вход посреди ночи: прогоняем её за секунды — без звуков
     if net.catching_up() {
@@ -307,6 +309,11 @@ fn play(
     }
     let now = time.elapsed_secs_f64();
     for s in reader.read() {
+        // своё уже прозвучало в момент нажатия
+        if let Some(k) = heard.iter().position(|h| h == s) {
+            heard.swap_remove(k);
+            continue;
+        }
         if !settings.enabled {
             continue;
         }
@@ -410,6 +417,10 @@ fn music(
     }
 }
 
+/// Звуки пришедших тактов, которые предсказание уже проиграло: второй раз не надо.
+#[derive(Resource, Default)]
+pub struct Heard(pub Vec<Sfx>);
+
 pub struct SfxPlugin {
     pub enabled: bool,
 }
@@ -421,6 +432,7 @@ impl Plugin for SfxPlugin {
             .insert_resource(AudioSettings { enabled: self.enabled, master: 0.8, music: 0.6, sfx: 0.8 })
             .init_resource::<MusicBank>()
             .init_resource::<Hush>()
+            .init_resource::<Heard>()
             .add_systems(Startup, setup)
             .add_systems(PostUpdate, (play, music));
     }

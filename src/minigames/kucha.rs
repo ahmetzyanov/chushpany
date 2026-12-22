@@ -69,7 +69,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     commands.spawn((rim, Transform::from_translation(CENTER.extend(3.05)), scope.clone()));
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU + 0.3;
-        let p = CENTER + Vec2::new(a.cos() * 120.0, a.sin() * 30.0);
+        let p = CENTER + Vec2::new(a.cos_x() * 120.0, a.sin_x() * 30.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.clamp(MIN, MAX).round());
         commands.entity(e).insert((Body::new(i), scope.clone())).with_children(|p| {
             p.spawn((Sprite::from_color(crate::palette::INK, Vec2::new(24.0, 4.0)), Transform::from_xyz(0.0, 26.0, 20.0)));

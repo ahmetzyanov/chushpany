@@ -514,7 +514,7 @@ fn logic(
                     kick += rng.range(-1.1, 1.1);
                 } else {
                     p.st = PS::Jump { t: nt, from };
-                    p.pos = from.lerp(to, nt) + Vec2::new(0.0, 16.0 * (nt * std::f32::consts::PI).sin());
+                    p.pos = from.lerp(to, nt) + Vec2::new(0.0, 16.0 * (nt * std::f32::consts::PI).sin_x());
                 }
             }
             PS::Stack => {
@@ -542,7 +542,7 @@ fn logic(
                     p.pos = to;
                 } else {
                     p.st = PS::Hop { t: nt, from, to };
-                    p.pos = from.lerp(to, nt) + Vec2::new(0.0, 12.0 * (nt * std::f32::consts::PI).sin());
+                    p.pos = from.lerp(to, nt) + Vec2::new(0.0, 12.0 * (nt * std::f32::consts::PI).sin_x());
                 }
             }
             PS::Stuck { t: tt } => {
