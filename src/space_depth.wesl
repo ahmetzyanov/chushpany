@@ -1,0 +1,17 @@
+// Глубина двора заранее (`space::under`): дорогой шейдер (`space.wesl`) потом работает только для того, что видно.
+// Берём лишь то, что закрывает точку экрана целиком; края вырезок, контур и небо дорисует он сам.
+import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var sheet_sampler: sampler;
+
+@fragment
+fn fragment(in: VertexOutput) {
+    let a = textureSampleBias(sheet, sheet_sampler, in.uv, 0.3).a;
+    let whole = a > 0.7 && (a - 0.5) / max(fwidth(a), 0.002) > 0.5;
+    let mark = in.color.a;
+    let plain = mark > 0.93 && mark < 0.94;
+    if mark < 0.9 || !(plain || whole) {
+        discard;
+    }
+}

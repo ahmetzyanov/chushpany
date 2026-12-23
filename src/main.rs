@@ -22,6 +22,7 @@ mod net;
 mod palette;
 mod scenery;
 mod settings;
+mod sharp;
 mod space;
 mod synth;
 mod ui;
@@ -199,6 +200,7 @@ fn main() {
         audio::SfxPlugin { enabled: !mute && !autoplay && !headless },
         settings::SettingsPlugin { persist: !autoplay },
         space::SpacePlugin,
+        sharp::SharpPlugin,
         flow::FlowPlugin,
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,

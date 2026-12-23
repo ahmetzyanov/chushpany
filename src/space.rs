@@ -22,33 +22,43 @@ use bevy::{
     render::{
         Render, RenderApp, RenderSystems,
         render_phase::{PhaseItem, ViewSortedRenderPhases},
-        render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+        render_resource::{AsBindGroup, ColorWrites, DepthBiasState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
         view::ExtractedView,
     },
     shader::ShaderRef,
     sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, RenderMesh2dInstances},
 };
 
-/// Чем освещён двор. Лишние фонари — с нулевым радиусом.
+/// Чем освещён двор.
 #[derive(ShaderType, Clone, Copy)]
 pub struct Light {
-    /// Фонарь: место на земле и радиус пятна.
-    pub lamps: [Vec4; 24],
+    /// Фонари пачками по четыре: место на земле и единица, делённая на радиус пятна.
+    x: [Vec4; 6],
+    y: [Vec4; 6],
+    r: [Vec4; 6],
     /// Фары: откуда (x, y) и куда светят; нулевое направление — нет.
     pub beam: Vec4,
     /// Дымка: где начинается, где густая.
     pub fog: Vec4,
 }
 
+impl Light {
+    /// `lamps` — место и радиус пятна, не больше 24; `fog` — где дымка начинается и где густая.
+    pub fn new(lamps: impl IntoIterator<Item = Vec3>, fog: Vec2) -> Self {
+        // фонаря нет — радиус почти нулевой
+        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: Vec4::ZERO, fog: fog.extend(0.).extend(0.) };
+        for (i, p) in lamps.into_iter().enumerate() {
+            (l.x[i / 4][i % 4], l.y[i / 4][i % 4], l.r[i / 4][i % 4]) = (p.x, p.y, 1. / p.z);
+        }
+        l
+    }
+}
+
 impl Default for Light {
     /// Фонари «Балкона»: у забора, подъездов, ларька и за стартом.
     fn default() -> Self {
-        let mut lamps = [Vec4::ZERO; 24];
         let yard = [(-133., 106., 74.), (133., 206., 74.), (-133., 336., 74.), (133., 36., 74.), (-120., 408., 50.), (0., 408., 66.), (120., 408., 50.), (100., 286., 52.), (0., -60., 60.)];
-        for (l, (x, y, r)) in lamps.iter_mut().zip(yard) {
-            *l = Vec4::new(x, y, r, 0.);
-        }
-        Light { lamps, beam: Vec4::ZERO, fog: Vec4::new(430., 1300., 0., 0.) }
+        Light::new(yard.map(Vec3::from), Vec2::new(430., 1300.))
     }
 }
 
@@ -89,12 +99,47 @@ impl Material2d for Sheet3d {
     }
 }
 
+/// Глубина двора, положенная до самого двора: см. `under`.
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct Depth3d {
+    #[texture(0)]
+    #[sampler(1)]
+    image: Handle<Image>,
+}
+
+impl Material2d for Depth3d {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space_depth.wesl")).with_source("embedded"))
+    }
+    /// Сплошное Bevy рисует раньше вырезок (`Sheet3d`), в том же проходе.
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Opaque
+    }
+    fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
+            t.write_mask = ColorWrites::empty();
+        }
+        // на волос дальше настоящего места: сам двор ложится поверх и не рябит, даже если видеокарта округлит иначе
+        if let Some(z) = &mut d.depth_stencil {
+            z.bias = DepthBiasState { constant: -8, slope_scale: -1., clamp: 0. };
+        }
+        Ok(())
+    }
+}
+
+/// Под сеткой двора — её глубина: закрытое домами, заборами и деревьями видеокарта отбросит, не раскрашивая.
+/// Окупается там, где предметы стоят в несколько рядов; землю и мелочь так не рисуем.
+pub fn under(commands: &mut Commands, depths: &mut Assets<Depth3d>, mesh: Handle<Mesh>, image: Handle<Image>, scope: impl Bundle) {
+    commands.spawn((Mesh2d(mesh), MeshMaterial2d(depths.add(Depth3d { image })), scope));
+}
+
 pub struct SpacePlugin;
 
 impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
-        app.add_plugins(Material2dPlugin::<Sheet3d>::default());
+        embedded_asset!(app, "space_depth.wesl");
+        app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
         }

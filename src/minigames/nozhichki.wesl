@@ -35,12 +35,16 @@ fn fragment(@location(2) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     let last = vec2<i32>(size) - 1;
     let here = textureLoad(cells, clamp(vec2<i32>(uv * size), vec2<i32>(0), last), 0);
-    var own: array<f32, 11>;
-    var cut: array<f32, 11>;
     var flash = here.b;
-    var sum = 1.0;
+    var best = 0.0;
+    var second = 0.0;
+    var who = 1u;
+    var line = 0.0;
+    var tail = 1u;
     if here.a > 0.5 {
         // рядом граница, черта или вспышка
+        var own: array<f32, 11>;
+        var cut: array<f32, 11>;
         let at = uv * size - 0.5;
         let base = floor(at);
         let part = at - base;
@@ -51,7 +55,7 @@ fn fragment(@location(2) uv: vec2<f32>) -> @location(0) vec4<f32> {
             wy[k] = bell(f32(k - 2) - part.y);
         }
         flash = 0.0;
-        sum = 0.0;
+        var sum = 0.0;
         for (var y = 0; y < 6; y++) {
             for (var x = 0; x < 6; x++) {
                 let d = textureLoad(cells, clamp(vec2<i32>(base) + vec2<i32>(x - 2, y - 2), vec2<i32>(0), last), 0);
@@ -62,29 +66,26 @@ fn fragment(@location(2) uv: vec2<f32>) -> @location(0) vec4<f32> {
                 flash += d.b * w;
             }
         }
+        flash /= sum;
+        for (var i = 1u; i < 11u; i++) {
+            if own[i] > best {
+                second = best;
+                best = own[i];
+                who = i;
+            } else {
+                second = max(second, own[i]);
+            }
+            if cut[i] > line {
+                line = cut[i];
+                tail = i;
+            }
+        }
+        line /= sum;
     } else {
-        own[min(u32(here.r * 255.0 + 0.5), 10u)] = 1.0;
+        // середина куска: хозяин один, считать нечего
+        who = clamp(u32(here.r * 255.0 + 0.5), 1u, 10u);
+        best = min(here.r * 255.0, 1.0);
     }
-    flash /= sum;
-    var best = 0.0;
-    var second = 0.0;
-    var who = 1u;
-    var line = 0.0;
-    var tail = 1u;
-    for (var i = 1u; i < 11u; i++) {
-        if own[i] > best {
-            second = best;
-            best = own[i];
-            who = i;
-        } else {
-            second = max(second, own[i]);
-        }
-        if cut[i] > line {
-            line = cut[i];
-            tail = i;
-        }
-    }
-    line /= sum;
     let light = dot(ground, vec3<f32>(0.3, 0.5, 0.2));
     var color = land.colors[who].rgb * (0.3 + 3.0 * light);
     color = mix(color, ground * 1.6, 0.18);

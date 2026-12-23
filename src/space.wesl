@@ -9,7 +9,10 @@ import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, view_bindings::
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> tint: vec4<f32>;
 
 struct Light {
-    lamps: array<vec4<f32>, 24>,
+    // фонари пачками по четыре: где стоят и единица, делённая на радиус
+    x: array<vec4<f32>, 6>,
+    y: array<vec4<f32>, 6>,
+    r: array<vec4<f32>, 6>,
     beam: vec4<f32>,
     fog: vec4<f32>,
 }
@@ -81,20 +84,18 @@ fn paint(uv: vec2<f32>) -> vec4<f32> {
     return mix(near, far, blur);
 }
 
+fn four(p: vec3<f32>, h: f32, i: i32) -> vec4<f32> {
+    let x = light.x[i] - p.x;
+    let y = light.y[i] - p.y;
+    return 1.0 - sqrt(x * x + y * y + h * h) * light.r[i];
+}
+
 // Тёплые круги под фонарями, подъездами и у ларька: три ступени, край волной, как вырезано ножницами.
 fn pools(p: vec3<f32>) -> f32 {
-    var w = 0.0;
-    for (var i = 0; i < 24; i++) {
-        let l = light.lamps[i].xyz;
-        if l.z == 0.0 {
-            break;
-        }
-        w = max(w, 1.0 - length(vec3<f32>(p.xy - l.xy, max(p.z - 40.0, 0.0))) / l.z);
-    }
-    // дальше круга волна не достаёт
-    if w < -0.09 {
-        return 0.0;
-    }
+    let h = max(p.z - 40.0, 0.0);
+    // без цикла: в WebGL он превращается в `while (true)` с флагами, и видеокарта считает его в разы дольше
+    let a = max(max(four(p, h, 0), four(p, h, 1)), max(max(four(p, h, 2), four(p, h, 3)), max(four(p, h, 4), four(p, h, 5))));
+    var w = max(max(max(a.x, a.y), max(a.z, a.w)), 0.0);
     // сдвиг по высоте разный для x и y: на любой стене и на земле пятна круглые, а не полосы
     w += (noise((p.xy + p.z * vec2<f32>(1.0, -0.7)) * 0.13) - 0.5) * 0.2;
     return smoothstep(0.02, 0.1, w) * 0.34 + smoothstep(0.32, 0.38, w) * 0.33 + smoothstep(0.62, 0.68, w) * 0.33;
@@ -151,33 +152,41 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     return c;
 }
 
+// Дымка — только на соседних кварталах.
+fn misty(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    let fog = smoothstep(light.fog.x, light.fog.y, length(away)) * 0.8;
+    let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.2;
+    return mix(c, haze, fog);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    var t = paint(in.uv);
-    let edge = fwidth(t.a);
     let p = in.world_position.xyz;
     let away = p - view.world_position;
     let mark = in.color.a;
     if mark < 0.5 {
         return vec4<f32>(linear(sky(normalize(away)) * 0.72), 1.0);
     }
-    let ink = mark < 0.9;
+    // контур одного цвета, и видна только изнанка: рисунок с листа ему не нужен
+    if mark < 0.9 {
+        if front {
+            discard;
+        }
+        return vec4<f32>(misty(in.color.rgb, away), tint.a);
+    }
+    var t = paint(in.uv);
+    let edge = fwidth(t.a);
     let car = mark > 0.96 && mark < 0.97;
     if mark > 0.93 && mark < 0.94 {
         t = vec4<f32>(1.0);
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
-    var cover = clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0);
-    if ink {
-        cover = 1.0;
-    }
-    if (ink && front) || cover < 0.1 {
+    let cover = clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0);
+    if cover < 0.1 {
         discard;
     }
     var c = in.color.rgb;
-    if ink {
-        // контур уже нужного цвета
-    } else if car {
+    if car {
         c = coat(t, c, in.world_normal, p, normalize(away));
     } else if mark < 0.93 {
         // крона: три тона пятнами
@@ -205,8 +214,5 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else {
         c = night(t, c, p, mark);
     }
-    // дымка — только на соседних кварталах
-    let fog = smoothstep(light.fog.x, light.fog.y, length(away)) * 0.8;
-    let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.2;
-    return vec4<f32>(mix(c, haze, fog), cover * tint.a);
+    return vec4<f32>(misty(c, away), cover * tint.a);
 }

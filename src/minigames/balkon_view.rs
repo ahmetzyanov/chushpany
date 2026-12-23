@@ -8,7 +8,7 @@ use crate::{
     net::LocalInput,
     palette,
     settings::SettingsUi,
-    space::{self, Cut, Shape, Sheet3d, mark},
+    space::{self, Cut, Depth3d, Shape, Sheet3d, mark},
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -134,10 +134,12 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Шейдер двора собираем в меню, а не на первой карточке правил (см. `luzha::warm`).
-fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>, mut sheets: ResMut<Assets<Sheet3d>>) {
+fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>, mut sheets: ResMut<Assets<Sheet3d>>, mut depths: ResMut<Assets<Depth3d>>) {
     let mut dot = Shape::new(Vec2::ONE);
     dot.quad([Vec3::ZERO; 4], [0.; 4], Vec3::ONE);
-    dot.spawn(&mut commands, &mut meshes, &mut sheets, art.soft_shadow.clone(), DespawnOnExit(AppState::Menu));
+    let (dot, image, scope) = (meshes.add(dot.mesh()), art.soft_shadow.clone(), DespawnOnExit(AppState::Menu));
+    space::under(&mut commands, &mut depths, dot.clone(), image.clone(), (NoFrustumCulling, scope.clone()));
+    commands.spawn((Mesh2d(dot), MeshMaterial2d(sheets.add(Sheet3d::new(image))), NoFrustumCulling, scope));
 }
 
 /// Лепные чушпаны (`--clay`) вместо рисованных. Рисованные — временно: пока лепка не догнала рисунок.
@@ -638,7 +640,7 @@ pub(super) fn setup(
     mut sheets: ResMut<Assets<Sheet3d>>,
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
-    (mut hud, cfg, leaves): (ResMut<crate::flow::HudLine>, Res<crate::flow::Config>, Option<Res<Leaves>>),
+    (mut hud, cfg, leaves, mut depths): (ResMut<crate::flow::HudLine>, Res<crate::flow::Config>, Option<Res<Leaves>>, ResMut<Assets<Depth3d>>),
 ) {
     let Some(arena) = arena else { return };
     hud.0.clear();
@@ -651,7 +653,9 @@ pub(super) fn setup(
     let scope = DespawnOnExit(G);
     let leaves = leaves.map_or_else(|| Leaves(ld.load("balkon.webp", true), ld.load("balkon-asphalt.webp", true)), |l| l.clone());
     commands.insert_resource(leaves.clone());
-    yard().spawn(&mut commands, &mut meshes, &mut sheets, leaves.0, scope.clone());
+    let yard = meshes.add(yard().mesh());
+    space::under(&mut commands, &mut depths, yard.clone(), leaves.0.clone(), (NoFrustumCulling, scope.clone()));
+    commands.spawn((Mesh2d(yard), MeshMaterial2d(sheets.add(Sheet3d::new(leaves.0))), NoFrustumCulling, scope.clone()));
     // асфальт плиткой, через одну отражён; за ним небо
     let mut ground = Shape::new(Vec2::ONE);
     let tile = Vec2::new(280., 210.);

@@ -13,7 +13,7 @@ use crate::{
         on_screen,
     },
     motor::{Gearbox, Mix, Motors, Tone},
-    space::{self, Light, Shape, Sheet3d, mark},
+    space::{self, Depth3d, Light, Shape, Sheet3d, mark},
     ui::{self, HUD_TEXT, Icon, T_GOLD, T_INK, T_ORANGE, T_RED},
 };
 use bevy::{audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, Volume}, asset::RenderAssetUsages, camera::visibility::NoFrustumCulling, mesh::Mesh2d, ui::UiTransform};
@@ -223,11 +223,7 @@ fn lamps() -> impl Iterator<Item = (f32, f32)> {
 }
 
 fn light() -> Light {
-    let mut l = Light { lamps: [Vec4::ZERO; 24], beam: Vec4::ZERO, fog: Vec4::new(900., 3000., 0., 0.) };
-    for (to, (d, side)) in l.lamps.iter_mut().zip(lamps()) {
-        *to = spot(d, side * (WALL - 4.2)).0.extend(122.).extend(0.);
-    }
-    l
+    Light::new(lamps().map(|(d, side)| spot(d, side * (WALL - 4.2)).0.extend(122.)), Vec2::new(900., 3000.))
 }
 
 /// Далеко ли от осевой, метров.
@@ -644,7 +640,7 @@ pub(super) fn setup(
     mut sheets: ResMut<Assets<Sheet3d>>,
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
-    (settings, mut motors): (Res<AudioSettings>, ResMut<Assets<Motors>>),
+    (settings, mut motors, mut depths): (Res<AudioSettings>, ResMut<Assets<Motors>>, ResMut<Assets<Depth3d>>),
 ) {
     let Some(race) = race else { return };
     space::enter(&mut commands, &mut cams);
@@ -663,9 +659,11 @@ pub(super) fn setup(
     let mut ground = Shape::new(Vec2::ONE);
     road(&mut ground);
     ground.sky();
-    let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(props) });
+    let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(props.clone()) });
     for shape in yard {
-        commands.spawn((Lit, Mesh2d(meshes.add(shape.mesh())), MeshMaterial2d(sheet.clone()), scope.clone()));
+        let mesh = meshes.add(shape.mesh());
+        space::under(&mut commands, &mut depths, mesh.clone(), props.clone(), scope.clone());
+        commands.spawn((Lit, Mesh2d(mesh), MeshMaterial2d(sheet.clone()), scope.clone()));
     }
     let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(asphalt) });
     commands.spawn((Lit, Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
