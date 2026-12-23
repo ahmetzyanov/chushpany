@@ -101,12 +101,10 @@ pub struct GameInfo {
     pub key: &'static str,
     pub title: &'static str,
     pub mode: Mode,
-    /// Правило — одна фраза-цель (до ~55 знаков). Клавиши, беда, раунды показываются отдельно, значками.
+    /// Правило — одна фраза-цель (до ~55 знаков). Клавиши и раунды показываются отдельно, значками.
     pub rules: &'static str,
     /// Управление для подсказок: (кнопка, что делает коротко). Клавиши берутся из настроек.
     pub controls: &'static [(Ctl, &'static str)],
-    /// Что происходит с последним.
-    pub fail: &'static str,
     /// Лимит времени раунда, секунды.
     pub limit: f32,
 }
@@ -169,14 +167,13 @@ impl Game {
 
     pub fn info(self) -> GameInfo {
         match self {
-            Game::None => GameInfo { key: "none", title: "", mode: Mode::Ffa, rules: "", controls: &[], fail: "", limit: 1.0 },
+            Game::None => GameInfo { key: "none", title: "", mode: Mode::Ffa, rules: "", controls: &[], limit: 1.0 },
             Game::Musorovoz => GameInfo {
                 key: "musorovoz",
                 title: "Мусоровоз",
                 mode: Mode::Ffa,
                 rules: "Полоса мигает — прячься в тень за укрытием",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
-                fail: "уезжает в кузове и машет лапкой",
                 limit: 35.0,
             },
             Game::Divan => GameInfo {
@@ -185,7 +182,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Жми в такт и первым затащи свой диван наверх",
                 controls: &[(Ctl::Action, "жать в такт")],
-                fail: "едет вниз на диване по ступенькам",
                 limit: 35.0,
             },
             Game::Palych => GameInfo {
@@ -194,7 +190,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Беги к подъезду. Заворчал — замри",
                 controls: &[(Ctl::Move, "бегать, заворчал — замри")],
-                fail: "его заметают в совок",
                 limit: 35.0,
             },
             Game::Luzha => GameInfo {
@@ -203,7 +198,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Толкай соседей в воду. Последний сухой побеждает",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
-                fail: "ходит мокрым и грязным до конца матча",
                 limit: 35.0,
             },
             Game::Fortochka => GameInfo {
@@ -212,7 +206,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Стройте пирамиду до колбасы",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "залезть"), (Ctl::Alt, "спрыгнуть")],
-                fail: "застревает в форточке задом наружу",
                 limit: 35.0,
             },
             Game::Shashlyk => GameInfo {
@@ -221,7 +214,6 @@ impl Game {
                 mode: Mode::Teams,
                 rules: "Один дразнит собаку, второй тащит сосиски в миску",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "взять / бросить / стащить"), (Ctl::Alt, "дразнить собаку")],
-                fail: "собака утаскивает его за хвост",
                 limit: 35.0,
             },
             Game::Pochta => GameInfo {
@@ -230,7 +222,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Уходи из-под теней, толкай туда соседей",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "толкнуть")],
-                fail: "весь в белых пятнах",
                 limit: 30.0,
             },
             Game::Tarzanka => GameInfo {
@@ -239,7 +230,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Отпускай на зелёном, прыгай дальше всех",
                 controls: &[(Ctl::Action, "отпустить")],
-                fail: "висит на арматуре до следующей игры",
                 limit: 35.0,
             },
             // вторая волна: механики взяты из настоящих дворовых игр и известных мини-игр
@@ -249,7 +239,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Музыка стихла — садись. Кому не хватило — выбыл",
                 controls: &[(Ctl::Move, "бегать, сесть — подбежать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть, согнать")],
-                fail: "несёт табуретки обратно бабе Зине на пятый этаж",
                 limit: 75.0,
             },
             Game::Petarda => GameInfo {
@@ -258,7 +247,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Коснись соседа — петарда у него. Не держи, когда шарахнет",
                 controls: &[(Ctl::Move, "бегать, передать — коснуться"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
-                fail: "ходит в саже до утра",
                 limit: 85.0,
             },
             Game::Kucha => GameInfo {
@@ -267,7 +255,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Проведи больше всех времени на макушке",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "рывок, столкнуть")],
-                fail: "закапывают в песок по уши",
                 limit: 25.0,
             },
             Game::Kanat => GameInfo {
@@ -276,7 +263,6 @@ impl Game {
                 mode: Mode::Teams,
                 rules: "Жми чаще всех — тяни соперников в лужу",
                 controls: &[(Ctl::Action, "тянуть: жми часто")],
-                fail: "его вылавливают из лужи сачком",
                 limit: 30.0,
             },
             Game::Skakalka => GameInfo {
@@ -285,7 +271,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Прыгай, когда верёвка у ног",
                 controls: &[(Ctl::Action, "прыгнуть")],
-                fail: "крутит скакалку до утра",
                 limit: 35.0,
             },
             Game::Domofon => GameInfo {
@@ -294,7 +279,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Запомни стрелки и набери так же",
                 controls: &[(Ctl::Move, "набрать стрелку")],
-                fail: "ночует под дверью: код так и не вспомнил",
                 limit: 35.0,
             },
             Game::Shelkovitsa => GameInfo {
@@ -303,7 +287,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Лови ягоды головой, жуков обходи",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "толкнуть")],
-                fail: "отстирывает фиолетовые пятна",
                 limit: 30.0,
             },
             Game::Vyshibaly => GameInfo {
@@ -312,7 +295,6 @@ impl Game {
                 mode: Mode::Teams,
                 rules: "Попади мячом во врага",
                 controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Alt, "рывок"), (Ctl::Action, "бросить, толкнуть")],
-                fail: "сторожит мяч у гаражей до утра",
                 limit: 35.0,
             },
             Game::Melki => GameInfo {
@@ -321,7 +303,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Не врезайся в линии, отрезай дорогу соседям",
                 controls: &[(Ctl::Move, "повернуть")],
-                fail: "отмывает асфальт от мела",
                 limit: 35.0,
             },
             Game::Kroty => GameInfo {
@@ -330,7 +311,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Стукай кротов, ёжика не трогай",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "стукнуть")],
-                fail: "вскапывает бабе Зине грядки",
                 limit: 30.0,
             },
             Game::Stometrovka => GameInfo {
@@ -339,7 +319,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Чередуй шаги, перепрыгивай бордюры",
                 controls: &[(Ctl::Left, "левой"), (Ctl::Right, "правой"), (Ctl::Action, "прыжок")],
-                fail: "бежит за хлебом для всех",
                 limit: 35.0,
             },
             Game::Paintball => GameInfo {
@@ -348,7 +327,6 @@ impl Game {
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "огонь по ближайшему")],
-                fail: "отмывает краску с гаражей",
                 limit: 45.0,
             },
             Game::Raid => GameInfo {
@@ -357,7 +335,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Перепрыгни провалы и первым доберись живым до флага",
                 controls: &[(Ctl::Left, "влево"), (Ctl::Right, "вправо"), (Ctl::Up, "прыжок"), (Ctl::Action, "прыжок"), (Ctl::Alt, "стрелять")],
-                fail: "остаётся чинить крыши",
                 limit: 35.0,
             },
             Game::Zhiguli => GameInfo {
@@ -366,7 +343,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Проедь все круги вокруг двора и приди первым",
                 controls: &[(Ctl::Up, "газ"), (Ctl::Left, "влево"), (Ctl::Down, "тормоз / назад"), (Ctl::Right, "вправо"), (Ctl::Action, "ручник")],
-                fail: "толкает Жигули до гаража",
                 // на раунд из настроек, то есть на два круга
                 limit: 75.0,
             },
@@ -376,7 +352,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Слейся с толпой. Найди и стукни настоящих",
                 controls: &[(Ctl::Move, "ходить"), (Ctl::Action, "стукнуть"), (Ctl::Alt, "бежать: держи")],
-                fail: "маска слетела, все видели",
                 limit: 60.0,
             },
             Game::Zelenka => GameInfo {
@@ -385,7 +360,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Убегай от зелёных. Позеленел — лови остальных!",
                 controls: &[(Ctl::Move, "бегать, заражать касанием")],
-                fail: "отмывает зелёнку до утра",
                 limit: 45.0,
             },
             Game::Nozhichki => GameInfo {
@@ -394,7 +368,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Обведи кусок земли и вернись. Хвост береги",
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "метнуть нож"), (Ctl::Alt, "рывок")],
-                fail: "сидит на бордюре без земли",
                 limit: 45.0,
             },
             Game::Balkon => GameInfo {
@@ -403,7 +376,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Добеги до подъезда сухим. Стрелок — не пусти никого",
                 controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Action, "толкнуть, стрелять"), (Ctl::Alt, "прицел")],
-                fail: "сохнет на верёвке до утра",
                 limit: 45.0,
             },
             Game::Futbol => GameInfo {
@@ -412,7 +384,6 @@ impl Game {
                 mode: Mode::Teams,
                 rules: "Забей больше голов, чем соперники",
                 controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Alt, "рывок"), (Ctl::Action, "пнуть, толкнуть")],
-                fail: "лезет за мячом на крышу гаража",
                 limit: 35.0,
             },
             Game::Duel => GameInfo {
@@ -421,7 +392,6 @@ impl Game {
                 mode: Mode::Ffa,
                 rules: "Окно зажглось — стреляй. Кошка в окне — обман",
                 controls: &[(Ctl::Action, "стрелять")],
-                fail: "мокрый с головы до хвоста",
                 limit: 35.0,
             },
         }

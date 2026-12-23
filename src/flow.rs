@@ -624,7 +624,7 @@ fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
 /// Строка таблицы игроков на плакате: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
 /// Своя строка выделена бирюзовым.
 /// `n` — сколько строк в списке: при 9–10 игроках строки ниже, чтобы влезть на экран.
-fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, tags: &[(&str, Color)], right: impl FnOnce(&mut ChildSpawnerCommands)) {
+fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, right: impl FnOnce(&mut ChildSpawnerCommands)) {
     let ic = if n > 8 { 24.0 } else { 32.0 };
     let bg = if pl.you { Color::srgb(0.12, 0.29, 0.31) } else { Color::NONE };
     p.spawn((
@@ -638,9 +638,6 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo
         p.spawn(text(pl.name.clone(), SMALL, CHALK));
         if pl.you {
             stamp(p, "ты", CHALK);
-        }
-        for (t, c) in tags {
-            stamp(p, *t, *c);
         }
         p.spawn(grow());
         right(p);
@@ -1736,7 +1733,6 @@ fn enter_intro(
                 // правило — одна фраза; клавиши — клавишами; беда — значком
                 p.spawn(text_center(info.rules, 16.0, CHALK));
                 controls_list(p, &info, &settings);
-                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| ico_text(p, Icon::Skull, info.fail, SMALL, T_RED));
                 // журнал ларька: кто, что, кому — значками; своё золотом, что в тебя — красным
                 if !mstate.log.is_empty() {
                     let me = roster.me();
@@ -2417,12 +2413,6 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
     }
     let info = sum.game.unwrap_or(Game::None).info();
-    let loser_line = if sum.losers.is_empty() {
-        "Все справились одинаково, беды не случилось.".to_string()
-    } else {
-        let names: Vec<String> = sum.losers.iter().map(|&l| roster.players[l].name.clone()).collect();
-        format!("Беда! {} {}", names.join(" и "), info.fail)
-    };
     let series = mstate.sub_places.len() > 1;
     commands
         .spawn((
@@ -2445,12 +2435,10 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                 }
                 for &i in &order {
                     let pl = &roster.players[i];
-                    let loser = sum.losers.contains(&i);
-                    let tags: &[(&str, Color)] = if loser { &[("беда", T_RED)] } else { &[] };
                     let (g, caps) = (sum.gained[i], pl.caps);
                     let by_round: Vec<String> = mstate.sub_places.iter().map(|pl| (pl[i] + 1).to_string()).collect();
                     let pts = mstate.points.get(i).copied().unwrap_or(0);
-                    player_row(p, &art, roster.len(), pl, sum.places[i] as usize, tags, |p| {
+                    player_row(p, &art, roster.len(), pl, sum.places[i] as usize, |p| {
                         if series {
                             p.spawn(text(by_round.join(" · "), SMALL, PANEL_DIM));
                             p.spawn((text(pts.to_string(), SMALL, CHALK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
@@ -2462,13 +2450,9 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                         }
                     });
                 }
-                p.spawn(Node { justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
-                    if sum.losers.is_empty() {
-                        p.spawn(text_center(loser_line, SMALL, PANEL_DIM));
-                    } else {
-                        ico_text(p, Icon::Skull, loser_line, SMALL, T_RED);
-                    }
-                });
+                if sum.losers.is_empty() {
+                    p.spawn(text_center("Все справились одинаково, беды не случилось.", SMALL, PANEL_DIM));
+                }
                 primary_button(p, if mstate.is_final() { "К пьедесталу" } else { "Дальше" }, ());
                 timer_bar(p, 240.0);
                 ready_strip(p, &art, &roster);
