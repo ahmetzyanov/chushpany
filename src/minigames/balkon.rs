@@ -5,7 +5,7 @@ use crate::{audio::Sfx, common::*, flow::MatchState};
 use bevy::prelude::*;
 
 #[path = "balkon_view.rs"]
-mod view;
+pub(super) mod view;
 
 const G: Game = Game::Balkon;
 /// Дом стрелка: двор до него в длину и пополам в ширину.
@@ -28,7 +28,7 @@ fn reload(runners: usize) -> f32 {
 const BODY: Vec2 = Vec2::new(5.5, 17.5);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Prop {
+pub(super) enum Prop {
     Container,
     Blocks,
     Kiosk,
@@ -44,7 +44,7 @@ enum Prop {
 
 impl Prop {
     /// Ширина, толщина, высота.
-    const fn size(self) -> Vec3 {
+    pub(super) const fn size(self) -> Vec3 {
         let (w, d, h) = match self {
             Prop::Container => (62., 23., 23.5),
             Prop::Blocks => (46., 9., 11.5),

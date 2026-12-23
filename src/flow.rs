@@ -153,6 +153,10 @@ impl MatchState {
     pub fn is_final(&self) -> bool {
         self.round + 1 == self.total
     }
+    /// Раундов в этом испытании. «Жигули» едут один заезд: число раундов там задаёт круги.
+    pub fn rounds(&self) -> usize {
+        if self.current() == Game::Zhiguli { 1 } else { self.repeats }
+    }
     /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу).
     pub fn next_screen(&self) -> AppState {
         if self.schedule.len() > self.round { AppState::Intro } else { AppState::Vote }
@@ -666,8 +670,8 @@ fn trial_stamps(p: &mut ChildSpawnerCommands, mstate: &MatchState, pips: bool) {
     } else {
         stamp(p, format!("{} / {}", mstate.round + 1, mstate.total), PANEL_DIM);
     }
-    if pips && mstate.repeats > 1 {
-        for k in 0..mstate.repeats {
+    if pips && mstate.rounds() > 1 {
+        for k in 0..mstate.rounds() {
             let on = k <= mstate.sub;
             p.spawn((
                 Node { width: Val::Px(10.0), height: Val::Px(10.0), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() },
@@ -1704,6 +1708,10 @@ fn enter_intro(
     ready.reset(roster.len());
     let g = mstate.current();
     let mut info = g.info();
+    if g == Game::Zhiguli {
+        // один заезд вместо серии: времени — на все её раунды
+        info.limit *= mstate.repeats.max(1) as f32;
+    }
     info.limit = cfg.limit.unwrap_or(info.limit);
     let n = roster.len();
     game.set(g);
@@ -2110,8 +2118,8 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
         ..default()
     };
     let mut sub = String::new();
-    if mstate.repeats > 1 {
-        sub.push_str(&format!("раунд {}/{} · ", mstate.sub + 1, mstate.repeats));
+    if mstate.rounds() > 1 {
+        sub.push_str(&format!("раунд {}/{} · ", mstate.sub + 1, mstate.rounds()));
     }
     sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.total));
     // слева сверху: название и где мы
@@ -2233,10 +2241,10 @@ fn round_over(
     }
     mstate.sub_places.push(r.places.clone());
     if !crate::net::shadow::active() {
-        info!("Раунд {} ({:?}) раунд серии {}/{} за {:.0} из {:.0} с места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.repeats, clock.elapsed, clock.limit, r.places);
+        info!("Раунд {} ({:?}) раунд серии {}/{} за {:.0} из {:.0} с места {:?}", mstate.round + 1, mstate.current(), mstate.sub + 1, mstate.rounds(), clock.elapsed, clock.limit, r.places);
     }
     game.set(Game::None);
-    if mstate.sub + 1 < mstate.repeats {
+    if mstate.sub + 1 < mstate.rounds() {
         // следующий раунд серии: та же мини-игра заново
         mstate.sub += 1;
         sfx.write(Sfx::Whoosh);
@@ -3695,6 +3703,13 @@ mod tests {
         w.write_message(RoundOver::from_order(&[0, 1], 2));
         w.run_system_once(round_over).unwrap();
         assert_eq!(w.resource::<Roster>().players[0].caps, 8);
+    }
+
+    /// «Жигули» — один заезд, сколько бы раундов ни стояло в настройках; остальные игры — серия.
+    #[test]
+    fn zhiguli_is_one_race() {
+        let state = |g| MatchState { schedule: vec![g], total: 1, repeats: 5, ..default() };
+        assert_eq!([Game::Zhiguli, Game::Kucha].map(|g| state(g).rounds()), [1, 5]);
     }
 
     fn shop_world() -> World {

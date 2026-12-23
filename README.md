@@ -69,7 +69,7 @@
 | ⚔️ Табуретки | ⚔️ Петарда | ⚔️ Куча песка | ◐ Канат |
 | ⚔️ Скакалка | ⚔️ Домофон | ⚔️ Шелковица | ◐ Вышибалы |
 | ⚔️ Мелки | ⚔️ Кроты | ⚔️ Стометровка | ⚔️ Дуэль |
-| ⚔️ Пейнтбол | ⚔️ По крышам | ⚔️ Жигули | ⚔️ [Зелёнка](docs/ZELENKA.html) |
+| ⚔️ Пейнтбол | ⚔️ По крышам | ⚔️ [Жигули](docs/ZHIGULI.html) | ⚔️ [Зелёнка](docs/ZELENKA.html) |
 | ◐ Футбол | ⚔️ Двойники | ⚔️ [Ножички](docs/NOZHICHKI.html) | ⚔️ [Балкон](docs/BALKON.html) |
 
 ⚔️ все против всех · ◐ командами · 🤝 вместе, но с подлянкой
@@ -159,7 +159,7 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 | `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками |
 | `src/figure.rs`, `src/figure_cast.rs` | объёмные чушпаны и шапки: лепка, краска, позы (флаг `--clay`) |
 | `src/net/` | игра по сети и протокол |
-| `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs` |
+| `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs`, машина «Жигулей» — `node tools/zhiguli.cjs` |
 | `server/` | сервер подвалов |
 
 Документы: [MINIGAMES.md](docs/MINIGAMES.md) — как написать новую мини-игру,

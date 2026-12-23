@@ -17,6 +17,7 @@ mod figure;
 mod flow;
 mod lobby;
 mod minigames;
+mod motor;
 mod net;
 mod palette;
 mod scenery;

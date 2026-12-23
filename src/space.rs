@@ -18,24 +18,56 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     reflect::TypePath,
+    mesh::MeshVertexBufferLayoutRef,
     render::{
         Render, RenderApp, RenderSystems,
         render_phase::{PhaseItem, ViewSortedRenderPhases},
-        render_resource::AsBindGroup,
+        render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
         view::ExtractedView,
     },
     shader::ShaderRef,
-    sprite_render::{AlphaMode2d, Material2d, Material2dPlugin, RenderMesh2dInstances},
+    sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, RenderMesh2dInstances},
 };
+
+/// Чем освещён двор. Лишние фонари — с нулевым радиусом.
+#[derive(ShaderType, Clone, Copy)]
+pub struct Light {
+    /// Фонарь: место на земле и радиус пятна.
+    pub lamps: [Vec4; 24],
+    /// Фары: откуда (x, y) и куда светят; нулевое направление — нет.
+    pub beam: Vec4,
+    /// Дымка: где начинается, где густая.
+    pub fog: Vec4,
+}
+
+impl Default for Light {
+    /// Фонари «Балкона»: у забора, подъездов, ларька и за стартом.
+    fn default() -> Self {
+        let mut lamps = [Vec4::ZERO; 24];
+        let yard = [(-133., 106., 74.), (133., 206., 74.), (-133., 336., 74.), (133., 36., 74.), (-120., 408., 50.), (0., 408., 66.), (120., 408., 50.), (100., 286., 52.), (0., -60., 60.)];
+        for (l, (x, y, r)) in lamps.iter_mut().zip(yard) {
+            *l = Vec4::new(x, y, r, 0.);
+        }
+        Light { lamps, beam: Vec4::ZERO, fog: Vec4::new(430., 1300., 0., 0.) }
+    }
+}
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct Sheet3d {
     #[texture(0)]
     #[sampler(1)]
     pub image: Handle<Image>,
-    /// Во что окрашено лепное целиком (мокрый чушпан синеет).
+    /// Во что окрашено лепное целиком (мокрый чушпан синеет, машина цвета игрока); прозрачность — четвертями.
     #[uniform(2)]
     pub tint: LinearRgba,
+    #[uniform(3)]
+    pub light: Light,
+}
+
+impl Sheet3d {
+    pub fn new(image: Handle<Image>) -> Self {
+        Sheet3d { image, tint: LinearRgba::WHITE, light: Light::default() }
+    }
 }
 
 impl Material2d for Sheet3d {
@@ -45,6 +77,15 @@ impl Material2d for Sheet3d {
     /// Пишет глубину: чушпан за гаражом закрыт гаражом.
     fn alpha_mode(&self) -> AlphaMode2d {
         AlphaMode2d::Mask(0.5)
+    }
+    /// Прозрачность — долей точек сглаживания: глубина пишется как обычно, поэтому сортировать прозрачное не нужно,
+    /// и сквозь борт машины не видно её нутра. Заодно края вырезок без лесенки.
+    fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1;
+        for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
+            t.write_mask = ColorWrites::COLOR;
+        }
+        Ok(())
     }
 }
 
@@ -145,8 +186,12 @@ const INK: [f32; 4] = [0.0039, 0.0026, 0.0021, 0.7];
 /// Что это за поверхность — прозрачность вершины; 1 — вещь во дворе. Те же числа в `space.wesl`.
 pub mod mark {
     pub const CROWN: f32 = 0.92;
+    /// Крашеное без рисунка: цвет — у вершины.
+    pub const PLAIN: f32 = 0.935;
     /// Дом — задник: чем выше этаж, тем темнее.
     pub const HOUSE: f32 = 0.95;
+    /// Машина: прозрачность листа говорит, где краска (`tools/zhiguli.html`).
+    pub const CAR: f32 = 0.965;
     /// Вещь в руках: ночь её не гасит.
     pub const HELD: f32 = 0.98;
 }
@@ -209,6 +254,55 @@ impl Shape {
         self.pos.len()
     }
 
+    /// Всё, что начиная с `from`, повернуть вокруг начала координат и поставить в `at`.
+    pub fn turn(&mut self, from: usize, at: Vec3, yaw: f32) {
+        let turn = Quat::from_rotation_z(yaw);
+        self.pos[from..].iter_mut().for_each(|p| *p = (at + turn * Vec3::from(*p)).to_array());
+        self.normal[from..].iter_mut().for_each(|n| *n = (turn * Vec3::from(*n)).to_array());
+    }
+
+    /// Грань цвета `rgb` без рисунка, с двух сторон видна одинаково.
+    pub fn plain(&mut self, v: [Vec3; 4], rgb: Vec3) {
+        self.quad(v, [0.; 4], rgb);
+        let from = self.len() - 4;
+        self.mark(from, mark::PLAIN);
+    }
+
+    /// Грань с нормалью: у каждого угла своя точка листа, `out` — куда она смотрит.
+    pub fn skin(&mut self, mut v: [Vec3; 4], mut uv: [Vec2; 4], out: Vec3, color: Vec3, mark: f32) {
+        let mut n = (v[2] - v[0]).cross(v[1] - v[3]).normalize_or_zero();
+        if n.dot(out) < 0. {
+            v.reverse();
+            uv.reverse();
+            n = -n;
+        }
+        self.pos.extend(v.map(|p| p.to_array()));
+        self.uv.extend(uv.map(|p| (p / self.size).to_array()));
+        self.color.extend([color.extend(mark).to_array(); 4]);
+        self.four();
+        let from = self.len() - 4;
+        self.normal[from..].fill(n.to_array());
+    }
+
+    /// Контур тушью вокруг граней `skin`, начиная с `from`: общие углы сдвигаются вместе, силуэт без разрывов.
+    pub fn outline(&mut self, from: usize, wide: f32) {
+        let to = self.len();
+        let key = |p: &[f32; 3]| p.map(|x| (x * 50.).round() as i32);
+        let mut out = std::collections::HashMap::<[i32; 3], Vec3>::new();
+        for i in from..to {
+            *out.entry(key(&self.pos[i])).or_default() += Vec3::from(self.normal[i]);
+        }
+        for i in (from..to).step_by(4) {
+            for k in i..i + 4 {
+                let p = Vec3::from(self.pos[k]) + out[&key(&self.pos[k])].normalize_or_zero() * wide;
+                self.pos.push(p.to_array());
+                self.uv.push([0.; 2]);
+                self.color.push(INK);
+            }
+            self.four();
+        }
+    }
+
     /// Контур тушью вокруг граней, начиная с вершины `from`: раздутая оболочка, видна только её изнанка.
     pub fn hull(&mut self, from: usize) {
         const WIDE: f32 = 0.42;
@@ -231,17 +325,16 @@ impl Shape {
         self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| c[3] = mark);
     }
 
-    /// Крона: рваный шар; `leaf` — кусок листвы, свет считает шейдер.
-    pub fn puff(&mut self, at: Vec3, r: Vec3, seed: f32, leaf: Cut, color: Vec3) {
-        const N: usize = 25;
-        const M: usize = 12;
+    /// Крона: рваный шар из `m` поясов (чётное); `leaf` — кусок листвы, свет считает шейдер.
+    pub fn puff(&mut self, at: Vec3, r: Vec3, seed: f32, leaf: Cut, color: Vec3, m: usize) {
+        let sides = m * 2 + 1;
         // туда и обратно: у листвы нет шва
         let wave = |k: usize| (k as f32 / 2. % 2. - 1.).abs();
         let mut v = vec![];
-        for j in 0..=M {
-            for i in 0..N {
-                let around = i % (N - 1);
-                let (a, b) = (around as f32 / (N - 1) as f32 * 2. * PI, j as f32 / M as f32 * PI);
+        for j in 0..=m {
+            for i in 0..sides {
+                let around = i % (sides - 1);
+                let (a, b) = (around as f32 / (sides - 1) as f32 * 2. * PI, j as f32 / m as f32 * PI);
                 let n = Vec3::new(b.sin() * a.cos(), b.sin() * a.sin(), -b.cos());
                 let w = ((around * 7 + j * 13) as f32 * 1.7 + seed).sin() * 0.5 + ((i % 2) ^ (j % 2)) as f32 * 0.5;
                 let uv = Vec2::new(leaf[0] + (leaf[2] - leaf[0]) * wave(i), leaf[1] + (leaf[3] - leaf[1]) * wave(j));
@@ -249,7 +342,7 @@ impl Shape {
             }
         }
         let from = self.len();
-        self.grid(N, &v, 0.6);
+        self.grid(sides, &v, 0.6);
         self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| *c = color.powf(2.2).extend(mark::CROWN).to_array());
     }
 
@@ -393,6 +486,6 @@ impl Shape {
     }
 
     pub fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, image: Handle<Image>, scope: impl Bundle) {
-        commands.spawn((Mesh2d(meshes.add(self.mesh())), MeshMaterial2d(sheets.add(Sheet3d { image, tint: LinearRgba::WHITE })), NoFrustumCulling, scope));
+        commands.spawn((Mesh2d(meshes.add(self.mesh())), MeshMaterial2d(sheets.add(Sheet3d::new(image))), NoFrustumCulling, scope));
     }
 }

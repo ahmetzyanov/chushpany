@@ -364,10 +364,11 @@ impl Game {
                 key: "zhiguli",
                 title: "Жигули",
                 mode: Mode::Ffa,
-                rules: "Пройди три круга первым, объезжая конусы",
-                controls: &[(Ctl::Up, "газ"), (Ctl::Left, "влево"), (Ctl::Down, "тормоз / назад"), (Ctl::Right, "вправо")],
+                rules: "Проедь все круги вокруг двора и приди первым",
+                controls: &[(Ctl::Up, "газ"), (Ctl::Left, "влево"), (Ctl::Down, "тормоз / назад"), (Ctl::Right, "вправо"), (Ctl::Action, "ручник")],
                 fail: "толкает Жигули до гаража",
-                limit: 35.0,
+                // на раунд из настроек, то есть на два круга
+                limit: 75.0,
             },
             Game::Dvoyniki => GameInfo {
                 key: "dvoyniki",

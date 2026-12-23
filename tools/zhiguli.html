@@ -1,0 +1,93 @@
+<!doctype html><meta charset="utf-8"><title>Рисунки «Жигулей»</title>
+<style>@font-face{font-family:Golos;src:url(/fonts/GolosText.ttf)}@font-face{font-family:Russo;src:url(/fonts/RussoOne.ttf)}body{background:#667;color:#fff;font:16px Golos}canvas{max-width:100%;display:block;margin:12px 0}</style>
+<p id="out">рисую…</p>
+<script>
+const {cos,sin,PI,max,min}=Math,mix=(a,b,t)=>a+(b-a)*t;
+const PX=320,FX=1376,TY=512,VIEW_UV={side:(x,h,z)=>[(x+2.1)*PX,(1.5-h)*PX],nose:(x,h,z)=>[FX+(z+.85)*PX,(1.5-h)*PX],tail:(x,h,z)=>[FX+(.85-z)*PX,TY+(1.5-h)*PX],top:(x,h,z)=>[(x+2.1)*PX,TY+(z+.85)*PX],plain:()=>[1340,1100]};
+const NOSE=2,TAIL=-2.03,ARCH=[[1.21,.315],[-1.21,.315]],ARCH_R=.385,INK='#101b19';
+const TOPLINE=[[NOSE,.8],[1.95,.845],[.8,.94],[-1.42,.94],[-1.98,.905],[TAIL,.86]]; // верх крыла сбоку
+const wide=h=>h<.5?mix(.765,.8,(h-.22)/.28):h<.66?mix(.8,.815,(h-.5)/.16):mix(.815,.785,(h-.66)/.28); // полуширина кузова на высоте h
+const CAB={base:.955,rail:1.37,roof:1.425,zb:.735,zr:.59,zt:.5,fb:.8,fr:.22,ft:.1,rb:-1.42,rr:-.96,rt:-.84};
+function paintCar(g,trim){
+  const at=(m,x,h)=>m==='top'?VIEW_UV.top(x,0,h):m==='side'?VIEW_UV.side(x,h):VIEW_UV[m](0,h,x);
+  const path=(m,p,open)=>{g.beginPath();p.forEach(([a,b],i)=>g[i?'lineTo':'moveTo'](...at(m,a,b)));if(!open)g.closePath()};
+  const poly=(m,p,f,w=0,c=INK)=>{path(m,p);if(f){g.fillStyle=f;g.fill()}if(w){g.strokeStyle=c;g.lineWidth=w;g.lineJoin='round';g.stroke()}};
+  const line=(m,p,w=4,c=INK)=>{path(m,p,true);g.strokeStyle=c;g.lineWidth=w;g.lineCap=g.lineJoin='round';g.stroke()};
+  const rect=(m,a,b,w,h,f,s=3,c=INK)=>poly(m,[[a,b],[a+w,b],[a+w,b+h],[a,b+h]],f,s,c);
+  const disc=(m,a,b,r,f,s=0,c=INK)=>{g.beginPath();g.arc(...at(m,a,b),r*PX,0,7);if(f){g.fillStyle=f;g.fill()}if(s){g.strokeStyle=c;g.lineWidth=s;g.stroke()}};
+  const punch=()=>{g.globalCompositeOperation='destination-out';for(const[x,h]of ARCH)disc('side',x,h,ARCH_R,'#000');g.globalCompositeOperation='source-over'};
+  if(!trim){
+    g.fillStyle='#fff';g.fillRect(0,0,2048,1344);
+    const w=g.createLinearGradient(0,(1.5-.95)*PX,0,(1.5-.2)*PX);[[0,'#fff'],[.36,'#f1ece4'],[.4,'#dcd3c8'],[.75,'#c6bab0'],[1,'#8f8279']].forEach(q=>w.addColorStop(...q));
+    g.fillStyle=w;g.fillRect(0,(1.5-.95)*PX,1360,.75*PX);g.fillRect(FX,(1.5-.95)*PX,600,.75*PX);g.save();g.translate(0,TY);g.fillRect(FX,(1.5-.95)*PX,600,.75*PX);g.restore();
+    for(let i=0;i<150;i++){g.fillStyle=i%2?'#6b3b2524':'#ffffff66';g.fillRect((i*137.5)%2048,(i*89.3)%1040,3+i%6,1+i%3)} // потёртости
+    // складки металла — тоже краска, только темнее: в слое контуров такие тонкие линии рвались
+    for(const s of[-1,1]){line('top',[[1.93,s*.62],[.84,s*.68]],6,'#7a6a60');line('top',[[1.93,s*.34],[.84,s*.42]],6,'#b9aca2');line('top',[[CAB.ft-.05,s*.44],[CAB.rt+.05,s*.44]],5,'#b9aca2')}
+    line('top',[[-1.52,-.64],[-1.52,.64],[-1.97,.62],[-1.97,-.62],[-1.52,-.64]],8,'#3a2f2a');line('top',[[.86,-.68],[.86,.68]],8,'#3a2f2a');
+    punch();return}
+  // сбоку: молдинг, двери, ручки, стёкла
+  const m='side';line(m,[[NOSE,.66],[TAIL,.66]],11);line(m,[[NOSE,.66],[TAIL,.66]],5,'#d9d2b8');
+  line(m,[[.68,.94],[.68,.56],[.8,.3]]);line(m,[[-.34,.94],[-.34,.26]]);line(m,[[-1.13,.94],[-1.08,.8],[-.86,.6],[-.8,.26]]);line(m,[[1.9,.27],[TAIL,.27]],5);
+  for(const x of[-.24,-.96]){rect(m,x,.79,.15,.032,'#e9e3cf',3)}
+  rect(m,1.72,.72,.09,.04,'#ff9a35',3);rect(m,TAIL,.7,.05,.13,'#c3261c',3);
+  const glass=(n,p)=>{poly(n,p,'#17383f',13,'#0a1312');g.save();path(n,p);g.clip()};
+  glass(m,[[.63,.985],[.17,1.335],[-.3,1.335],[-.3,.985]]);for(const x of[.3,.2])line(m,[[x-.16,.98],[x+.1,1.34]],x>.25?13:5,'#4f8586');line(m,[[.4,.98],[.4,1.34]],5,'#0a1312');g.restore();
+  glass(m,[[-.38,.985],[-.38,1.335],[-.9,1.335],[-1.13,.985]]);for(const x of[-.6,-.7])line(m,[[x-.16,.98],[x+.1,1.34]],x>-.65?13:5,'#4f8586');g.restore();
+  for(const h of[1.05,1.08,1.11])line(m,[[-1.2,h],[-1.12+(h-1.05)*-.6,h]],4);
+  for(const[x,h]of ARCH){disc(m,x,h,ARCH_R+.022,null,9,'#d9d2b8');disc(m,x,h,ARCH_R+.006,null,7)}
+  // спереди: решётка, четыре фары, лобовое
+  const n='nose';rect(n,-.75,.555,1.5,.235,'#111a19',5);rect(n,-.75,.555,1.5,.235,null,3,'#d9d2b8');for(let i=0;i<8;i++)line(n,[[-.31,.58+i*.026],[.31,.58+i*.026]],3,'#99a094');
+  for(const z of[-.63,-.42,.42,.63]){disc(n,z,.672,.096,'#d9d2b8',4);disc(n,z,.672,.078,'#fff2bd',3);disc(n,z-.02,.7,.024,'#fff')}
+  rect(n,-.05,.655,.1,.055,'#c3261c',3,'#d9d2b8');for(const z of[-.7,.54])rect(n,z,.505,.16,.035,'#ff9a35',3);
+  const pane=(q,d,b,t)=>{const zb=mix(CAB.zb,CAB.zr,b)-d,zt=mix(CAB.zb,CAB.zr,t)-d,h=k=>mix(CAB.base,CAB.rail,k);glass(q,[[-zb,h(b)],[zb,h(b)],[zt,h(t)],[-zt,h(t)]])};
+  pane(n,.055,.07,.92);for(const z of[-.38,.38]){poly(n,[[z-.17,.9],[z-.15,1.16],[z+.15,1.16],[z+.17,.9]],'#0e262b');rect(n,z-.08,1.18,.16,.09,'#0e262b',0)}for(const[z,w]of[[.1,18],[.2,7]])line(n,[[z-.2,.95],[z+.14,1.4]],w,'#4f8586');g.restore();
+  for(const z of[-.42,.12])line(n,[[z,.975],[z+.34,1.04]],6,'#0a1312');
+  // сзади: фонари, номер, замок, стекло
+  const b='tail';line(b,[[-.8,.6],[-.62,.555],[.62,.555],[.8,.6]],4);
+  for(const s of[-1,1])for(const[a,w,f]of[[.65,.12,'#ff9a35'],[.49,.16,'#c3261c'],[.4,.09,'#f3ead2']])rect(b,s>0?a:-a-w,.62,w,.17,f,4);
+  for(const s of[-1,1])rect(b,s>0?.4:-.77,.62,.37,.17,null,3,'#d9d2b8');disc(b,0,.815,.018,'#d9d2b8',3);
+  const plate=(q,h)=>{rect(q,-.27,h,.54,.125,'#f6f1df',4);g.fillStyle=INK;g.font='700 33px Golos,sans-serif';g.textAlign='center';g.textBaseline='middle';const p=at(q,0,h+.06);g.fillText('Ж 006 УЛ',...p)};plate(b,.64);
+  pane(b,.06,.1,.9);for(const z of[-.36,.36]){poly(b,[[z-.2,.9],[z-.18,1.12],[z+.18,1.12],[z+.2,.9]],'#0e262b')}for(let i=0;i<5;i++)line(b,[[-.62,1.03+i*.06],[.62,1.03+i*.06]],2,'#2c5a5e');for(const[z,w]of[[.12,18],[.22,7]])line(b,[[z-.2,.95],[z+.14,1.4]],w,'#4f8586');g.restore();
+  // сверху: капот, крышка багажника, крыша
+  const t='top';
+  for(const z of[-.42,.18])for(let i=0;i<5;i++)line(t,[[.82,z+i*.06],[.9,z+i*.06]],4);
+  punch();
+  // номер для бампера и колесо
+  g.save();g.translate(0,1088);g.fillStyle='#f6f1df';g.fillRect(300,0,173,40);g.strokeStyle=INK;g.lineWidth=4;g.strokeRect(302,2,169,36);g.fillStyle=INK;g.font='700 32px Golos,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('Ж 006 УЛ',386,21);
+  g.translate(120,110);for(const[r,f]of[[104,'#141c1b'],[88,'#252f2d'],[68,'#e4dec9'],[60,'#8b8f83'],[28,'#e9e3cf'],[12,'#5a5f58']]){g.beginPath();g.arc(0,0,r,0,7);g.fillStyle=f;g.fill()}
+  for(let i=0;i<8;i++){g.rotate(PI/4);g.fillStyle='#1b2422';g.beginPath();g.ellipse(44,0,9,7,0,0,7);g.fill()}g.restore();
+  g.fillStyle='#fff';g.fillRect(1320,1080,40,40);
+}
+const canvas=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;document.body.append(c);return c.getContext('2d',{willReadFrequently:true})};
+// Одна картинка вместо двух слоёв: прозрачность говорит шейдеру, что красить. 1 — краска (цвет игрока), 0.25 — стекло,
+// хром и тушь как есть, 0 — вырез под колесо.
+function pack(a,b,w,h){
+  const p=a.getImageData(0,0,w,h).data,q=b.getImageData(0,0,w,h).data,o=new Uint8Array(w*h*4);
+  for(let i=0;i<o.length;i+=4){const t=q[i+3]/255,solid=max(p[i+3],q[i+3])/255;for(let k=0;k<3;k++)o[i+k]=p[i+3]?p[i+k]*(1-t)+q[i+k]*t:q[i+k];o[i+3]=255*solid*(1-.75*t)}
+  return o;
+}
+function dial(g){
+  const c=256,A=k=>PI*.75+PI*1.5*k,ring=(r,f,w,s)=>{g.beginPath();g.arc(c,c,r,0,7);if(f){g.fillStyle=f;g.fill()}if(w){g.lineWidth=w;g.strokeStyle=s;g.stroke()}};
+  ring(246,'#101b19');ring(238,'#d9cfae');ring(238,null,5,'#101b19');ring(222,'#6f6a57');ring(214,'#13231f',7,'#0b1312');
+  const lit=g.createRadialGradient(c,c+20,20,c,c,214);lit.addColorStop(0,'#2f5a49');lit.addColorStop(.55,'#1d3a31');lit.addColorStop(1,'#11211d');ring(208,lit);
+  // красная зона мазком
+  g.beginPath();g.arc(c,c,186,A(100/120),A(1));g.lineWidth=22;g.strokeStyle='#c0432f';g.stroke();
+  g.fillStyle=g.strokeStyle='#ffeac0';g.lineCap='butt';g.textAlign='center';g.textBaseline='middle';
+  for(let i=0;i<=24;i++){const a=A(i/24),big=i%4===0,b=big?164:i%2?184:176;g.beginPath();g.moveTo(c+cos(a)*b,c+sin(a)*b);g.lineTo(c+cos(a)*199,c+sin(a)*199);g.lineWidth=big?9:4;g.stroke();
+    if(big){g.font='400 34px Russo';g.fillText(i*5,c+cos(a)*132,c+sin(a)*132)}}
+  // блик стекла: два косых мазка
+  g.save();g.beginPath();g.arc(c,c,206,0,7);g.clip();g.fillStyle='#ffffff14';for(const[x,w]of[[70,58],[150,20]]){g.beginPath();g.moveTo(x,0);g.lineTo(x+w,0);g.lineTo(x+w-190,512);g.lineTo(x-190,512);g.fill()}g.restore();
+}
+function needle(g){ // смотрит вправо, ось — в середине
+  g.lineJoin='round';g.beginPath();g.moveTo(196,244);g.lineTo(420,252);g.lineTo(420,260);g.lineTo(196,268);g.closePath();g.fillStyle='#ff6c2e';g.strokeStyle='#101b19';g.lineWidth=8;g.stroke();g.fill();
+  g.beginPath();g.arc(256,256,28,0,7);g.fillStyle='#d9cfae';g.stroke();g.fill();g.beginPath();g.arc(256,256,10,0,7);g.fillStyle='#101b19';g.fill();
+}
+(async()=>{
+  await document.fonts.load('24px Russo');await document.fonts.load('700 24px Golos');
+  const W=2048,H=1344,a=canvas(W,H),b=canvas(W,H);paintCar(a,false);paintCar(b,true);
+  const d=canvas(512,512),n=canvas(512,512);dial(d);needle(n);
+  const send=(name,w,h,data)=>fetch(`/save?name=${name}&w=${w}&h=${h}`,{method:'POST',body:data}).then(r=>r.text());
+  const raw=g=>g.getImageData(0,0,512,512).data;
+  out.textContent=(await Promise.all([send('zhiguli-car',W,H,pack(a,b,W,H)),send('zhiguli-dial',512,512,raw(d)),send('zhiguli-needle',512,512,raw(n))])).join(', ');
+})();
+</script>

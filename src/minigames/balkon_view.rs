@@ -20,7 +20,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 /// Вырезки листа `balkon.webp`.
 #[path = "balkon_art.rs"]
-mod leaf;
+pub(in crate::minigames) mod leaf;
 
 /// Куда падают тени, на единицу высоты.
 const SUN: Vec2 = Vec2::new(0.72, -0.55);
@@ -160,16 +160,16 @@ fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
 // ---------------------------------------------------------------- двор
 
 /// Вырезка задом наперёд.
-fn flip(c: Cut) -> Cut {
+pub(in crate::minigames) fn flip(c: Cut) -> Cut {
     [c[2], c[1], c[0], c[3]]
 }
 /// Полоса вырезки: доли от левого верха.
-fn part(c: Cut, x: (f32, f32), y: (f32, f32)) -> Cut {
+pub(in crate::minigames) fn part(c: Cut, x: (f32, f32), y: (f32, f32)) -> Cut {
     let (w, h) = (c[2] - c[0], c[3] - c[1]);
     [c[0] + w * x.0, c[1] + h * y.0, c[0] + w * x.1, c[1] + h * y.1]
 }
 /// Перед и зад, бока.
-fn around(front: Cut, side: Cut) -> [Cut; 4] {
+pub(in crate::minigames) fn around(front: Cut, side: Cut) -> [Cut; 4] {
     [front, front, side, side]
 }
 /// Зерно узора: 0..1, у одного места всегда одно и то же.
@@ -183,7 +183,7 @@ const STOREY: (f32, f32, f32) = (48.75, 33.05, 15.5);
 const PANEL: f32 = 40.;
 
 /// Панелька, `wide` панелей по фасаду. `at` — середина низа.
-fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
+pub(in crate::minigames) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
     let from = s.len();
     let seed = at.x * 0.37 + at.y * 0.11;
     let turn = Vec2::from_angle(yaw);
@@ -223,17 +223,17 @@ fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors:
 }
 
 /// Дерево: ствол и крона из рваных шаров.
-fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32) {
+pub(in crate::minigames) fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, belts: usize) {
     let color = [Vec3::new(0.62, 0.50, 0.25), Vec3::new(0.50, 0.55, 0.29), Vec3::new(0.70, 0.44, 0.20)][(seed.abs() * 3.) as usize % 3];
     for (x, y, z, r) in [(0., 0., 0.62, 0.30), (-0.22, 0.06, 0.50, 0.22), (0.23, -0.05, 0.52, 0.23), (0.05, 0.12, 0.84, 0.20), (-0.02, -0.2, 0.46, 0.2)] {
         let to = at + Vec2::from_angle(seed).rotate(Vec2::new(x, y)) * h;
-        s.puff(to.extend(z * h), Vec3::new(1., 1., 0.86) * r * h, seed + z * 9., leaf::CROWN, color * (0.8 + z * 0.35));
+        s.puff(to.extend(z * h), Vec3::new(1., 1., 0.86) * r * h, seed + z * 9., leaf::CROWN, color * (0.8 + z * 0.35), belts);
     }
-    s.puff(at.extend(h * 0.15), Vec3::new(0.035, 0.035, 0.22) * h, seed, leaf::CROWN, Vec3::new(0.34, 0.26, 0.2));
+    s.puff(at.extend(h * 0.15), Vec3::new(0.035, 0.035, 0.22) * h, seed, leaf::CROWN, Vec3::new(0.34, 0.26, 0.2), belts);
 }
 
 /// Укрытие: габариты — как в правилах (`Prop::size`), форма — своя.
-fn cover(s: &mut Shape, p: Prop, at: Vec2) {
+pub(in crate::minigames) fn cover(s: &mut Shape, p: Prop, at: Vec2) {
     let size = p.size();
     let from = s.len();
     let v = |x: f32, y: f32, z: f32| (at + Vec2::new(x, y)).extend(z);
@@ -384,7 +384,7 @@ impl Drawn {
 }
 
 /// Живая изгородь: спереди и сзади рисунок с рваным верхом, между ними листва, которую видно с балкона.
-fn hedge(s: &mut Shape, at: Vec3, size: Vec3, yaw: f32) {
+pub(in crate::minigames) fn hedge(s: &mut Shape, at: Vec3, size: Vec3, yaw: f32) {
     let core = part(leaf::HEDGE, (0.06, 0.94), (0.3, 0.62));
     s.block(at, size * Vec3::new(0.97, 0.9, 0.82), yaw, [core; 4], Some(core), 1.05);
     for y in [-0.5, 0.5] {
@@ -470,7 +470,7 @@ fn yard() -> Shape {
         }
         // между забором и домом: деревья, кусты, будки
         for (i, y) in [-150., -60., 44., 140., 236., 330., 408.].into_iter().enumerate() {
-            tree(s, Vec2::new(side * (182. + (i * 37 % 23) as f32), y + side * 14.), 74. + (i * 29 % 24) as f32, i as f32 * 1.3 + side);
+            tree(s, Vec2::new(side * (182. + (i * 37 % 23) as f32), y + side * 14.), 74. + (i * 29 % 24) as f32, i as f32 * 1.3 + side, 12);
         }
         for y in [0., 96., 290., 372.] {
             hedge(s, Vec3::new(side * 168., y, 0.), Vec3::new(52., 6., 21.), FRAC_PI_2);
@@ -492,7 +492,7 @@ fn yard() -> Shape {
     }
     s.board(Vec3::new(0., -104., 0.), Vec3::new(40., 5., 23.), 0., leaf::BENCH, 1.1);
     for x in [-128., 128.] {
-        tree(s, Vec2::new(x, -150.), 84., x);
+        tree(s, Vec2::new(x, -150.), 84., x, 12);
     }
     lawns(s);
     // мел, люки и заплаты на асфальте
@@ -515,31 +515,33 @@ fn yard() -> Shape {
     yard
 }
 
+/// Земля плиткой `tile` одного рисунка.
+pub(in crate::minigames) fn lay(s: &mut Shape, x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32) {
+    let n = Vec2::new((x.1 - x.0) / tile.x, (y.1 - y.0) / tile.y).ceil();
+    for (i, j) in (0..n.x as i32).flat_map(|i| (0..n.y as i32).map(move |j| (i, j))) {
+        let (a, b) = (x.0 + i as f32 * tile.x, y.0 + j as f32 * tile.y);
+        let (c, d) = ((a + tile.x).min(x.1), (b + tile.y).min(y.1));
+        // соседние плитки отражены, поэтому швов нет
+        let (mut l, mut r) = (cut[0], cut[0] + (cut[2] - cut[0]) * (c - a) / tile.x);
+        let (mut t, mut w) = (cut[1], cut[1] + (cut[3] - cut[1]) * (d - b) / tile.y);
+        if i % 2 == 1 {
+            (l, r) = (cut[2] - (l - cut[0]), cut[2] - (r - cut[0]));
+        }
+        if j % 2 == 1 {
+            (t, w) = (cut[3] - (t - cut[1]), cut[3] - (w - cut[1]));
+        }
+        s.quad([Vec3::new(a, d, z), Vec3::new(c, d, z), Vec3::new(c, b, z), Vec3::new(a, b, z)], [l, w, r, t], Vec3::splat(shade));
+    }
+}
+
 /// Земля вокруг асфальта: газоны, плитка у подъезда, бордюры.
 fn lawns(s: &mut Shape) {
-    let mut lay = |x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32| {
-        let n = Vec2::new((x.1 - x.0) / tile.x, (y.1 - y.0) / tile.y).ceil();
-        for (i, j) in (0..n.x as i32).flat_map(|i| (0..n.y as i32).map(move |j| (i, j))) {
-            let (a, b) = (x.0 + i as f32 * tile.x, y.0 + j as f32 * tile.y);
-            let (c, d) = ((a + tile.x).min(x.1), (b + tile.y).min(y.1));
-            // соседние плитки отражены, поэтому швов нет
-            let (mut l, mut r) = (cut[0], cut[0] + (cut[2] - cut[0]) * (c - a) / tile.x);
-            let (mut t, mut w) = (cut[1], cut[1] + (cut[3] - cut[1]) * (d - b) / tile.y);
-            if i % 2 == 1 {
-                (l, r) = (cut[2] - (l - cut[0]), cut[2] - (r - cut[0]));
-            }
-            if j % 2 == 1 {
-                (t, w) = (cut[3] - (t - cut[1]), cut[3] - (w - cut[1]));
-            }
-            s.quad([Vec3::new(a, d, z), Vec3::new(c, d, z), Vec3::new(c, b, z), Vec3::new(a, b, z)], [l, w, r, t], Vec3::splat(shade));
-        }
-    };
     let (grass, slabs) = (Vec2::splat(90.), Vec2::new(48., 32.));
-    lay((-1100., -HALF - 10.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
-    lay((HALF + 10., 1100.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
-    lay((-HALF - 10., HALF + 10.), (-1000., -60.), 0.1, leaf::GRASS, grass, 1.);
-    lay((-HALF - 10., HALF + 10.), (DEEP - 24., DEEP + 4.), 0.12, leaf::SLABS, slabs, 1.);
-    lay((-HALF - 10., HALF + 10.), (-60., -46.), 0.12, leaf::SLABS, slabs, 0.95);
+    lay(s, (-1100., -HALF - 10.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
+    lay(s, (HALF + 10., 1100.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
+    lay(s, (-HALF - 10., HALF + 10.), (-1000., -60.), 0.1, leaf::GRASS, grass, 1.);
+    lay(s, (-HALF - 10., HALF + 10.), (DEEP - 24., DEEP + 4.), 0.12, leaf::SLABS, slabs, 1.);
+    lay(s, (-HALF - 10., HALF + 10.), (-60., -46.), 0.12, leaf::SLABS, slabs, 0.95);
     for y in [DEEP - 24.6, -45.4, -60.6] {
         for i in 0..20 {
             s.block(Vec3::new(-142.5 + i as f32 * 15., y, 0.), Vec3::new(14.7, 1.3, 1.), 0., [leaf::KERB; 4], Some(leaf::KERB), 1.);
@@ -607,7 +609,7 @@ fn light() -> Image {
 }
 
 /// Кружок `n`×`n`: прозрачность по расстоянию от середины (1 — у края) и по осям.
-fn stamp(images: &mut Assets<Image>, w: usize, h: usize, rgb: u8, f: impl Fn(Vec2) -> f32) -> Handle<Image> {
+pub(in crate::minigames) fn stamp(images: &mut Assets<Image>, w: usize, h: usize, rgb: u8, f: impl Fn(Vec2) -> f32) -> Handle<Image> {
     let half = Vec2::new(w as f32, h as f32) * 0.5;
     let data = (0..w * h)
         .flat_map(|k| {
@@ -620,7 +622,7 @@ fn stamp(images: &mut Assets<Image>, w: usize, h: usize, rgb: u8, f: impl Fn(Vec
     images.add(img)
 }
 
-fn sprite(image: &Handle<Image>, size: Vec2, color: Color) -> Sprite {
+pub(in crate::minigames) fn sprite(image: &Handle<Image>, size: Vec2, color: Color) -> Sprite {
     Sprite { image: image.clone(), custom_size: Some(size), color, ..default() }
 }
 
@@ -922,7 +924,7 @@ fn sculpt(mut commands: Commands, roster: Res<Roster>, mut troupe: ResMut<Troupe
     }
     troupe.made += 1;
     let f = figure::build(roster.players[i].character, roster.players[i].hat);
-    let skin = sheets.add(Sheet3d { image: images.add(f.paint), tint: LinearRgba::WHITE });
+    let skin = sheets.add(Sheet3d::new(images.add(f.paint)));
     for (j, pivot, mesh) in f.parts {
         commands.spawn((Limb(i, j, pivot), Mesh2d(meshes.add(mesh)), MeshMaterial2d(skin.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, DespawnOnExit(G)));
     }

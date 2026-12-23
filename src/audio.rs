@@ -47,7 +47,7 @@ pub struct AudioSettings {
 }
 
 impl AudioSettings {
-    fn gain(&self, channel: f32) -> f32 {
+    pub fn gain(&self, channel: f32) -> f32 {
         let x = self.master * channel;
         x * x
     }
@@ -462,6 +462,7 @@ pub struct SfxPlugin {
 impl Plugin for SfxPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<Pcm>()
+            .add_audio_source::<crate::motor::Motors>()
             .add_message::<Sfx>()
             .insert_resource(AudioSettings { enabled: self.enabled, master: 0.8, music: 0.6, sfx: 0.8 })
             .init_resource::<MusicBank>()
@@ -470,6 +471,25 @@ impl Plugin for SfxPlugin {
             .add_systems(Startup, setup)
             .add_systems(PostUpdate, (play, music));
     }
+}
+
+/// Послушать: `CHUSHPANY_AUDIO_DUMP=папка cargo test sounds_are_sane`.
+#[cfg(test)]
+pub fn dump(path: &str, data: &[i16], ch: u16) {
+    let n = (data.len() * 2) as u32;
+    let mut v = Vec::with_capacity(44 + n as usize);
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(36 + n).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    for x in [16u32.to_le_bytes().as_slice(), &1u16.to_le_bytes(), &ch.to_le_bytes(), &RATE.to_le_bytes(), &(RATE * 2 * ch as u32).to_le_bytes(), &(2 * ch).to_le_bytes(), &16u16.to_le_bytes()] {
+        v.extend_from_slice(x);
+    }
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&n.to_le_bytes());
+    for s in data {
+        v.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, v).unwrap();
 }
 
 #[cfg(test)]
@@ -505,23 +525,5 @@ mod tests {
                 dump(&format!("{dir}/sfx_{s:?}.wav"), &to_pcm(&v, level).data, 1);
             }
         }
-    }
-
-    /// Послушать: `CHUSHPANY_AUDIO_DUMP=папка cargo test sounds_are_sane`.
-    fn dump(path: &str, data: &[i16], ch: u16) {
-        let n = (data.len() * 2) as u32;
-        let mut v = Vec::with_capacity(44 + n as usize);
-        v.extend_from_slice(b"RIFF");
-        v.extend_from_slice(&(36 + n).to_le_bytes());
-        v.extend_from_slice(b"WAVEfmt ");
-        for x in [16u32.to_le_bytes().as_slice(), &1u16.to_le_bytes(), &ch.to_le_bytes(), &RATE.to_le_bytes(), &(RATE * 2 * ch as u32).to_le_bytes(), &(2 * ch).to_le_bytes(), &16u16.to_le_bytes()] {
-            v.extend_from_slice(x);
-        }
-        v.extend_from_slice(b"data");
-        v.extend_from_slice(&n.to_le_bytes());
-        for s in data {
-            v.extend_from_slice(&s.to_le_bytes());
-        }
-        std::fs::write(path, v).unwrap();
     }
 }
