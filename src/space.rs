@@ -8,7 +8,7 @@
 //!
 //! Новой игре: `enter` и `leave` на входе и выходе, предметы — `Shape` на каждый лист, раз в кадр ставить
 //! камеру и поворачивать стоячие спрайты `face`. Лежачие спрайты (нормаль вверх) рисуются раньше стоячих.
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, embedded_path},
@@ -20,12 +20,12 @@ use bevy::{
     reflect::TypePath,
     render::{
         Render, RenderApp, RenderSystems,
-        render_phase::ViewSortedRenderPhases,
+        render_phase::{PhaseItem, ViewSortedRenderPhases},
         render_resource::AsBindGroup,
         view::ExtractedView,
     },
     shader::ShaderRef,
-    sprite_render::{AlphaMode2d, ExtractedSprites, Material2d, Material2dPlugin},
+    sprite_render::{AlphaMode2d, Material2d, Material2dPlugin, RenderMesh2dInstances},
 };
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -62,7 +62,7 @@ impl Plugin for SpacePlugin {
 
 /// Bevy рисует спрайты по мировому z, как в плоской игре. В перспективе — от дальних к ближним,
 /// а лежачие (тени, лужи, круги) сначала, снизу вверх.
-fn sort_by_distance(views: Query<&ExtractedView>, sprites: Res<ExtractedSprites>, mut phases: ResMut<ViewSortedRenderPhases<Transparent2d>>) {
+fn sort_by_distance(views: Query<&ExtractedView>, meshes: Res<RenderMesh2dInstances>, mut phases: ResMut<ViewSortedRenderPhases<Transparent2d>>) {
     for view in &views {
         if view.clip_from_view.w_axis.w == 1.0 {
             continue;
@@ -70,9 +70,11 @@ fn sort_by_distance(views: Query<&ExtractedView>, sprites: Res<ExtractedSprites>
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
         let see = view.world_from_view.affine().inverse();
         for item in phase.items.values_mut() {
-            let Some(s) = sprites.sprites.get(item.extracted_index) else { continue };
-            let at = s.transform.translation();
-            let flat = s.transform.affine().matrix3.z_axis.normalize_or_zero().z.abs() > 0.9;
+            // спрайты в Bevy 0.20 — обычные сетки, место каждого лежит здесь
+            let Some(m) = meshes.get(&item.main_entity()) else { continue };
+            let tf = &m.transforms.world_from_local;
+            let at = tf.translation;
+            let flat = tf.matrix3.z_axis.normalize_or_zero().z.abs() > 0.9;
             item.sort_key = FloatOrd(if flat { at.z - 1.0e5 } else { see.transform_point3(at).z });
         }
     }
@@ -138,6 +140,17 @@ pub struct Shape {
 /// Прямоугольник листа в точках: левый верх, правый низ.
 pub type Cut = [f32; 4];
 
+/// Тушь: цвет и метка контура.
+const INK: [f32; 4] = [0.0039, 0.0026, 0.0021, 0.7];
+/// Что это за поверхность — прозрачность вершины; 1 — вещь во дворе. Те же числа в `space.wesl`.
+pub mod mark {
+    pub const CROWN: f32 = 0.92;
+    /// Дом — задник: чем выше этаж, тем темнее.
+    pub const HOUSE: f32 = 0.95;
+    /// Вещь в руках: ночь её не гасит.
+    pub const HELD: f32 = 0.98;
+}
+
 impl Shape {
     /// `size` — размер листа в точках.
     pub fn new(size: Vec2) -> Self {
@@ -169,20 +182,75 @@ impl Shape {
         self.index.extend([0, 2, 1, 0, 3, 2].map(|i| at + i));
     }
 
-    /// Коробка: перед и зад — рисунок, бока — полоса с его края, сверху `top`.
+    /// Коробка: `faces` — перед, зад, правый и левый бок, сверху `top`.
     /// `at` — середина низа, `size` — ширина, толщина, высота; лицом к −y, `yaw` — поворот против часовой.
-    pub fn block(&mut self, at: Vec3, size: Vec3, yaw: f32, front: Cut, top: Option<Cut>, shade: f32) {
+    pub fn block(&mut self, at: Vec3, size: Vec3, yaw: f32, faces: [Cut; 4], top: Option<Cut>, shade: f32) {
         let turn = Vec2::from_angle(yaw);
         let v = |x: f32, y: f32, z: f32| at + turn.rotate(Vec2::new(x * size.x, y * size.y) * 0.5).extend(z * size.z);
-        let side = [front[0], front[1], front[0] + (front[2] - front[0]) * (size.y / size.x).min(1.0), front[3]];
         let k = |k: f32| Vec3::splat(shade * k);
+        let [front, back, right, left] = faces;
         self.quad([v(-1., -1., 1.), v(1., -1., 1.), v(1., -1., 0.), v(-1., -1., 0.)], front, k(1.0));
-        self.quad([v(1., 1., 1.), v(-1., 1., 1.), v(-1., 1., 0.), v(1., 1., 0.)], front, k(0.94));
-        self.quad([v(1., -1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(1., -1., 0.)], side, k(0.62));
-        self.quad([v(-1., 1., 1.), v(-1., -1., 1.), v(-1., -1., 0.), v(-1., 1., 0.)], side, k(0.5));
+        self.quad([v(1., 1., 1.), v(-1., 1., 1.), v(-1., 1., 0.), v(1., 1., 0.)], back, k(0.94));
+        self.quad([v(1., -1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(1., -1., 0.)], right, k(0.76));
+        self.quad([v(-1., 1., 1.), v(-1., -1., 1.), v(-1., -1., 0.), v(-1., 1., 0.)], left, k(0.66));
         if let Some(top) = top {
             self.quad([v(-1., 1., 1.), v(1., 1., 1.), v(1., -1., 1.), v(-1., -1., 1.)], top, k(1.12));
         }
+    }
+
+    /// Коробка с контуром тушью.
+    pub fn solid(&mut self, at: Vec3, size: Vec3, yaw: f32, faces: [Cut; 4], top: Option<Cut>, shade: f32) {
+        let from = self.len();
+        self.block(at, size, yaw, faces, top, shade);
+        self.hull(from);
+    }
+
+    pub fn len(&self) -> usize {
+        self.pos.len()
+    }
+
+    /// Контур тушью вокруг граней, начиная с вершины `from`: раздутая оболочка, видна только её изнанка.
+    pub fn hull(&mut self, from: usize) {
+        const WIDE: f32 = 0.42;
+        let v: Vec<Vec3> = self.pos[from..].iter().map(|p| Vec3::from(*p)).collect();
+        let (lo, hi) = v.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+        let mid = (lo + hi) * 0.5;
+        for q in v.chunks(4) {
+            let mut q: [Vec3; 4] = q.try_into().unwrap();
+            if (q[2] - q[0]).cross(q[1] - q[3]).dot((q[0] + q[1] + q[2] + q[3]) * 0.25 - mid) < 0. {
+                q.reverse();
+            }
+            self.quad(q.map(|p| p + ((p - mid) / (hi - lo).max(Vec3::splat(0.1)) * 6.).clamp(Vec3::NEG_ONE, Vec3::ONE) * WIDE), [0.; 4], Vec3::ONE);
+            let at = self.color.len() - 4;
+            self.color[at..].fill(INK);
+        }
+    }
+
+    /// Метка для шейдера у всего, что начиная с `from`, кроме контура.
+    pub fn mark(&mut self, from: usize, mark: f32) {
+        self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| c[3] = mark);
+    }
+
+    /// Крона: рваный шар; `leaf` — кусок листвы, свет считает шейдер.
+    pub fn puff(&mut self, at: Vec3, r: Vec3, seed: f32, leaf: Cut, color: Vec3) {
+        const N: usize = 25;
+        const M: usize = 12;
+        // туда и обратно: у листвы нет шва
+        let wave = |k: usize| (k as f32 / 2. % 2. - 1.).abs();
+        let mut v = vec![];
+        for j in 0..=M {
+            for i in 0..N {
+                let around = i % (N - 1);
+                let (a, b) = (around as f32 / (N - 1) as f32 * 2. * PI, j as f32 / M as f32 * PI);
+                let n = Vec3::new(b.sin() * a.cos(), b.sin() * a.sin(), -b.cos());
+                let w = ((around * 7 + j * 13) as f32 * 1.7 + seed).sin() * 0.5 + ((i % 2) ^ (j % 2)) as f32 * 0.5;
+                let uv = Vec2::new(leaf[0] + (leaf[2] - leaf[0]) * wave(i), leaf[1] + (leaf[3] - leaf[1]) * wave(j));
+                v.push((at + n * r * (1. + (w - 0.2) * 0.17 * b.sin()), (n / r).normalize(), uv / self.size));
+            }
+        }
+        let from = self.len();
+        self.grid(N, &v, 0.6);
+        self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| *c = color.powf(2.2).extend(mark::CROWN).to_array());
     }
 
     /// «Фанерка»: силуэт, повторённый по толщине; середина темнее, как срез.
@@ -208,7 +276,7 @@ impl Shape {
         }
         let light = n.dot(Vec3::new(-0.42, 0.8, 0.43));
         let k = if light > 0.35 { 1.0 } else if light > -0.25 { 0.8 } else { 0.56 };
-        let c = if ink { Vec3::new(0.08, 0.066, 0.06).powf(2.2).extend(0.7) } else { Vec3::splat(k).powf(2.2).extend(1.0) };
+        let c = if ink { INK.into() } else { Vec3::splat(k).powf(2.2).extend(mark::HELD) };
         self.pos.extend(v.map(|p| p.to_array()));
         self.uv.extend(uv.map(|p| (p / self.size).to_array()));
         self.color.extend([c.to_array(); 4]);
@@ -289,7 +357,7 @@ impl Shape {
                 self.pos.push((p + n * hull).to_array());
                 self.normal.push(n.to_array());
                 self.uv.push(uv.to_array());
-                self.color.push(if hull > 0.0 { [0.0039, 0.0026, 0.0021, 0.7] } else { [1.0; 4] });
+                self.color.push(if hull > 0.0 { INK } else { [1.0; 4] });
             }
             let row = row as u32;
             for j in 0..v.len() as u32 / row - 1 {

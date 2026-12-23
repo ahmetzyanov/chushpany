@@ -20,15 +20,11 @@ const DOOR: (f32, f32) = (-23., 25.);
 /// Куда убраны отыгравшие.
 const AWAY: f32 = 1000.;
 const SPEED: f32 = 47.;
-/// Мокрый бежит медленнее.
-const WET: f32 = 0.79;
-const JET: f32 = 1240.;
+const JET: f32 = 1860.;
 /// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
 fn reload(runners: usize) -> f32 {
     0.45 + 1.05 / runners.max(1) as f32
 }
-/// Первое попадание сбивает с ног на столько.
-const FALL: f32 = 0.75;
 const BODY: Vec2 = Vec2::new(5.5, 17.5);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -82,9 +78,9 @@ impl Prop {
             ],
             // две стены и скаты уступами
             Prop::Garage => &[
-                [-32.6, 1.4, -17., 17., 0., 21.], [2.4, 32.4, -17., 17., 0., 21.],
+                [-32.1, 0.9, -17., 17., 0., 21.], [2., 32., -17., 17., 0., 21.],
                 [-29.6, -1.6, -18.6, 18.6, 21., 23.4], [-24., -7.2, -18.6, 18.6, 23.4, 26.2], [-18.4, -12.8, -18.6, 18.6, 26.2, 28.6],
-                [4.9, 29.9, -18.6, 18.6, 21., 23.4], [9.9, 24.9, -18.6, 18.6, 23.4, 26.2], [14.9, 19.9, -18.6, 18.6, 26.2, 28.6],
+                [4.5, 29.5, -18.6, 18.6, 21., 23.4], [9.5, 24.5, -18.6, 18.6, 23.4, 26.2], [14.5, 19.5, -18.6, 18.6, 26.2, 28.6],
             ],
             Prop::Bus => &[[-34., 34., -12.5, 12.5, 0., 23.6], [-33.2, 33.2, -11.3, 11.3, 23.6, 25.6]],
             // кузов и кабина
@@ -101,7 +97,7 @@ impl Prop {
                 [-19.8, -13.8, -1.3, 1.3, 10.6, 12.], [-11.4, -5.4, -1.3, 1.3, 10.6, 12.], [-3.0, 3.0, -1.3, 1.3, 10.6, 12.], [5.4, 11.4, -1.3, 1.3, 10.6, 12.], [13.8, 19.8, -1.3, 1.3, 10.6, 12.],
             ],
             // ковёр, перекладина, столбы
-            Prop::Carpet => &[[-13.1, 13.9, -0.8, 0.8, 3.6, 22.9], [-19.3, 19.8, -0.8, 0.8, 21., 22.6], [-19.3, -16., -0.8, 0.8, 0., 25.2], [16., 19.8, -0.8, 0.8, 0., 25.2]],
+            Prop::Carpet => &[[-15.9, 15.9, -0.8, 0.8, 3.2, 25.1], [-20., 20., -0.8, 0.8, 23.3, 25.], [-19.6, -17.4, -0.8, 0.8, 0., 24.6], [17.5, 19.6, -0.8, 0.8, 0., 24.6]],
         }
     }
 }
@@ -127,9 +123,7 @@ const COVERS: [(Prop, Vec2); 15] = [
 
 #[derive(Clone, Default)]
 struct Runner {
-    wet: bool,
-    /// Ещё лежит после первого попадания.
-    fall: f32,
+    /// Когда промок: хватает одного попадания.
     out: Option<f32>,
     /// Добежал: когда и каким по счёту.
     home: Option<(f32, usize)>,
@@ -144,7 +138,7 @@ impl Runner {
     fn done(&self) -> bool {
         self.out.is_some() || self.home.is_some()
     }
-    /// Добежал или промок насквозь и уже убран со двора.
+    /// Добежал или промок и уже убран со двора.
     fn gone(&self, now: f32) -> bool {
         self.out.map(|t| t + 2.).or(self.home.map(|h| h.0 + 0.5)).is_some_and(|t| now > t)
     }
@@ -353,8 +347,7 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     if target.is_none() && arena.bot.react < 0. {
         let mut best = f32::MIN;
         for &(i, p) in at {
-            // подмоченный — уже полдела
-            let worth = p.y + arena.players[i].wet as u8 as f32 * 60. + rng.range(-45., 45.);
+            let worth = p.y + rng.range(-45., 45.);
             if p.y > 10. && worth > best && visible(p) {
                 (best, target) = (worth, Some((i, p)));
             }
@@ -374,7 +367,7 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     let want = aim_at(point);
     let aim = arena.aim.lerp(want, 1. - (-5. * dt).exp_x());
     arena.bot.miss *= 1. - dt * 0.9;
-    let action = target.is_some_and(|t| arena.players[t.0].fall < 0.15) && arena.load <= 0. && arena.bot.react < 0. && (aim - want).abs().element_sum() < 0.03;
+    let action = target.is_some() && arena.load <= 0. && arena.bot.react < 0. && (aim - want).abs().element_sum() < 0.03;
     if action {
         arena.bot.react = rng.range(0.25, 0.8) * (1.6 - skill) * ease * ease;
         arena.bot.miss = Vec2::new(rng.range(-15., 15.), rng.range(-7., 7.)) * (1.5 - skill) * ease;
@@ -434,9 +427,7 @@ fn logic(
         return;
     }
     let before: Vec<Vec2> = list.iter().map(|b| pos(&b.1)).collect();
-    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| {
-        if arena.players[i].wet { WET } else { 1. }
-    });
+    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |_, _| 1.);
     for ((b, t, c), from) in list.iter_mut().zip(before) {
         let r = &mut arena.players[b.i];
         if b.out {
@@ -449,12 +440,6 @@ fn logic(
         let p = push_out(pos(t));
         t.translation = p.extend(0.);
         r.vel = (p - from) / dt.max(0.001);
-        if r.fall > 0. {
-            r.fall -= dt;
-            if r.fall <= 0. {
-                c.anim = Anim::Idle;
-            }
-        }
         if p.y >= DEEP - 7.01 && p.x > DOOR.0 && p.x < DOOR.1 {
             b.out = true;
             r.home = Some((clock.elapsed, arena.homes));
@@ -488,21 +473,10 @@ fn logic(
         tf.translation += jet.dir * t;
         if let Some(k) = victim {
             let (b, _, c) = &mut list[k];
-            let r = &mut arena.players[b.i];
             c.anim = Anim::Fail;
-            if r.fall > 0. {
-                // лежачего не бьют: вода расплескалась впустую
-                sfx.write(Sfx::Splat);
-            } else if r.wet {
-                r.out = Some(clock.elapsed);
-                b.out = true;
-                sfx.write(Sfx::Splash);
-            } else {
-                r.wet = true;
-                r.fall = FALL;
-                b.stun = b.stun.max(FALL);
-                sfx.write(Sfx::Splat);
-            }
+            arena.players[b.i].out = Some(clock.elapsed);
+            b.out = true;
+            sfx.write(Sfx::Splash);
         }
         if victim.is_some() || stopped {
             view::splash(&mut commands, &art, tf.translation, victim.is_none() && tf.translation.z < 1.);
@@ -529,7 +503,7 @@ fn logic(
     }
 }
 
-/// Добежавшие по порядку, за ними стрелок, за ним остальные: сначала сухие и подмоченные, потом мокрые насквозь,
+/// Добежавшие по порядку, за ними стрелок, за ним остальные: сначала сухие, потом мокрые,
 /// кто дальше пробежал — выше.
 fn places(arena: &Arena, deep: &[f32]) -> RoundOver {
     let score = |(i, r): (usize, &Runner)| match r.home {
@@ -569,24 +543,30 @@ mod tests {
     /// Нарисовано — значит, вода упрётся; нет — пролетит. Лучи с балкона по каждому укрытию и вокруг него.
     #[test]
     fn water_stops_at_what_is_drawn() {
+        let mut bad = vec![];
         for (p, at) in COVERS {
             let drawn = view::Drawn::new(p, at);
             let s = p.size();
             let (mut ghost, mut hole, mut all) = (0, 0, 0);
-            let mut map = vec![]; for (i, j) in (0..60).flat_map(|i| (0..40).map(move |j| (i, j))) {
+            for (i, j) in (0..60).flat_map(|i| (0..40).map(move |j| (i, j))) {
                 let to = Vec3::new(at.x + (i as f32 / 59. - 0.5) * (s.x + 8.), at.y - s.y * 0.5, j as f32 / 39. * (s.z + 4.));
                 let dir = (to - EYE).normalize();
                 let solid = strike(EYE, dir, 2000., &[(p, at)]).1;
                 let seen = drawn.hit(EYE, dir);
-                map.push(if solid && !seen { 35u8 } else if seen { 111 } else { 46 }); all += (solid || seen) as usize;
+                all += (solid || seen) as usize;
                 ghost += (solid && !seen) as usize;
                 hole += (seen && !solid) as usize;
             }
-            assert!(ghost + hole <= all * 7 / 100, "{p:?}: {ghost} и {hole} из {all}");
+            if ghost + hole > all * 7 / 100 {
+                bad.push(format!("{p:?}: лишнее {ghost}, дыры {hole} из {all}"));
+            }
             // и бегун упирается в то же, что видит: у земли размеры совпадают
             let (lo, hi) = drawn.foot();
-            assert!((hi - lo - s.truncate()).abs().max_element() < 1.6 && ((hi + lo) * 0.5 - at).abs().max_element() < 1., "{p:?}: {lo} {hi}");
+            if (hi - lo - s.truncate()).abs().max_element() >= 1.6 || ((hi + lo) * 0.5 - at).abs().max_element() >= 1. {
+                bad.push(format!("{p:?}: у земли {lo} {hi}"));
+            }
         }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

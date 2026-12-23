@@ -49,24 +49,74 @@ async function hats() {
   await sharp(source).composite(layers).webp(webp).toFile(out('props/hats.webp'));
 }
 
-// Дужка ключа на кончике клюва Карги, в координатах игровых кадров. Во сне ключа нет.
-function keyHooks() {
-  const links = [
-    [186, 92, 192, 80], [180, 89, 185, 77], [155, 88, 158, 78], [123, 113, 121, 97],
-    [204, 116, 210, 105], [196, 123, 201, 113], [196, 113, 201, 103], [200, 111, 205, 101],
-    [201, 120, 206, 109], [196, 119, 202, 107], [162, 81, 165, 70],
-  ];
-  return atlasSvg(links.map(([x, y, b, t], i) => `
-    <g transform="translate(${i % 4 * 240} ${Math.floor(i / 4) * 240})" fill="none" stroke-linecap="round">
-      <path d="M${x} ${y}L${b} ${t}q2 -4 5 1" stroke="#211a18" stroke-width="5.6"/>
-      <path d="M${x - 1} ${y + 2}L${b} ${t}q2 -4 5 1" stroke="#efc54b" stroke-width="2.8"/>
-    </g>`).join(''), 240);
+// Ключ Карги. На исходном листе он нарисован перед клювом и ни на чём не висит: стираем его вместе с тушью,
+// дорисовываем под ним кончик клюва, на клюв надеваем колечко, а ключ вешаем вниз. Во сне ключа нет.
+// Координаты — ячейка 320: что стереть; верх и низ клюва у стёртого места, кончик; наклон ключа;
+// [где под ключом была не пустота, а чёрные перья].
+const KEYS = [
+  { box: [207, 112, 270, 176], beak: [[210, 152], [210, 163], [231, 168]], swing: 4 },
+  { box: [205, 108, 262, 170], beak: [[204, 153], [211, 163], [229, 166]], swing: -4, coat: '205,108 262,108 262,172 205,172' },
+  { box: [176, 106, 226, 167], beak: [[176, 155], [186, 164], [198, 163]], swing: 16 },
+  { box: [146, 140, 182, 197], beak: [[147, 192], [154, 200], [173, 179]], swing: -6, speck: [178, 185] },
+  { box: [236, 144, 292, 203], beak: [[237, 179], [238, 189], [256, 195]], swing: 22 },
+  { box: [226, 152, 280, 212], beak: [[227, 186], [227, 197], [244, 203]], swing: 14 },
+  { box: [229, 140, 280, 191], beak: [[227, 173], [229, 185], [246, 189]], swing: 8 },
+  { box: [234, 136, 286, 193], beak: [[233, 167], [234, 178], [251, 184]], swing: 22 },
+  { box: [231, 147, 286, 206], beak: [[232, 182], [233, 193], [250, 199]], swing: 12 },
+  { box: [229, 146, 277, 203], beak: [[229, 179], [230, 189], [247, 195]], swing: 6 },
+  { box: [193, 98, 234, 154], beak: [[185, 155], [186, 164], [205, 167]], swing: -8, coat: '239,103 217,131 207,139 196,142 200,162 242,162' },
+];
+async function karga() {
+  const file = src('art/cast/vorona.webp');
+  const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const wipe = Buffer.alloc(info.width * info.height * 4);
+  const at = (x, y) => (y * info.width + x) * 4;
+  const cell = i => [i % 4 * 320, Math.floor(i / 4) * 320];
+  KEYS.forEach(({ box, speck }, i) => {
+    const [ox, oy] = cell(i);
+    if (speck) for (let v = -4; v <= 4; v++) for (let u = -4; u <= 4; u++) wipe[at(ox + speck[0] + u, oy + speck[1] + v) + 3] = 255;
+    for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
+      const p = at(ox + x, oy + y);
+      // золото, а вокруг него — тушь
+      if (data[p + 1] - data[p + 2] < 32 || data[p + 3] < 90) continue;
+      for (let v = -5; v <= 5; v++) for (let u = -5; u <= 5; u++) {
+        if (u * u + v * v < 27) wipe[at(ox + x + u, oy + y + v) + 3] = 255;
+      }
+    }
+  });
+  const raw = { raw: { width: info.width, height: info.height, channels: 4 } };
+  const mask = await sharp(wipe, raw).png().toBuffer();
+  const sheet = body => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${info.width}" height="${info.height}">${body}</svg>`);
+  const each = f => KEYS.map((k, i) => `<g transform="translate(${cell(i)})">${f(k)}</g>`).join('');
+  const ink = '#1b1718';
+  const coat = await sharp(sheet(each(k => k.coat ? `<polygon points="${k.coat}" fill="${ink}"/>` : '')))
+    .composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
+  const keys = sheet(each(({ beak: [a, b, tip], swing }) => {
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const on = k => [mid[0] + (tip[0] - mid[0]) * k, mid[1] + (tip[1] - mid[1]) * k];
+    const [x, y] = on(0.5);
+    const tilt = Math.atan2(tip[1] - mid[1], tip[0] - mid[0]) * 57.3;
+    const ring = (sweep, w, c) => `<path d="M0 -7.5A3.6 7.5 0 0 ${sweep} 0 7.5" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+    const half = sweep => `<g transform="translate(${x} ${y}) rotate(${tilt})">${ring(sweep, 6.4, ink)}${ring(sweep, 2.8, '#efb92f')}</g>`;
+    const key = (w, c) => `<g fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="square">
+      <circle cx="-4.2" cy="5" r="3.7"/><circle cx="4.2" cy="5" r="3.7"/><path d="M0 9V31M0 24.5H6.5M0 30.5H8.5"/></g>`;
+    // к уцелевшему клюву — внахлёст
+    const back = p => [p[0] - (tip[0] - mid[0]) * 0.25, p[1] - (tip[1] - mid[1]) * 0.25];
+    const edge = `L${a}Q${on(0.6)[0] + 1} ${on(0.6)[1] - 6} ${tip}Q${on(0.5)[0]} ${on(0.5)[1] + 5} ${b}`;
+    return `${half(0)}<path d="M${back(a)}${edge}L${back(b)}" fill="#8f8a8f"/>
+      <path d="M${a}${edge}" fill="none" stroke="${ink}" stroke-width="4" stroke-linejoin="round"/>
+      ${half(1)}
+      <g transform="translate(${x} ${y + 7}) rotate(${swing})">${key(8.4, ink)}${key(3.6, '#efb92f')}</g>`;
+  }));
+  const clean = await sharp(file).ensureAlpha().composite([{ input: mask, blend: 'dest-out' }]).png().toBuffer();
+  const whole = await sharp(clean).composite([{ input: coat }, { input: keys }]).png().toBuffer();
+  await sharp(whole).resize(960, 720, { kernel: 'lanczos3' }).webp(webp).toFile(out('cast/vorona.webp'));
 }
 
 (async () => {
   fs.mkdirSync(out('cast'), { recursive: true });
   fs.mkdirSync(out('props'), { recursive: true });
-  await sharp(src('art/cast/vorona.webp')).resize(960, 720).composite([{ input: keyHooks() }]).webp(webp).toFile(out('cast/vorona.webp'));
+  await karga();
   await hats();
   if (process.argv.includes('--costumes')) return;
   for (const f of fs.readdirSync(src('art/cast'))) {

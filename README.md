@@ -156,10 +156,10 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 | `src/flow.rs` | ход ночи: меню, голосование, итоги, ларёк, пьедестал, ввод, таймеры фаз |
 | `src/lobby.rs` | подвал |
 | `src/minigames/` | по файлу на мини-игру, реестр в `mod.rs` |
-| `src/space.rs` | объём для мини-игр: камера с перспективой, предметы из готовых рисунков |
-| `src/figure.rs`, `src/figure_cast.rs` | объёмные чушпаны и шапки: лепка, краска, позы |
+| `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками |
+| `src/figure.rs`, `src/figure_cast.rs` | объёмные чушпаны и шапки: лепка, краска, позы (флаг `--clay`) |
 | `src/net/` | игра по сети и протокол |
-| `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs` |
+| `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs` |
 | `server/` | сервер подвалов |
 
 Документы: [MINIGAMES.md](docs/MINIGAMES.md) — как написать новую мини-игру,

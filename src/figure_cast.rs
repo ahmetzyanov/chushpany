@@ -51,11 +51,15 @@ impl Eye {
         }
         let (x, z) = (p.x.abs() - self.x, p.z - self.z);
         let lid = z - self.brow - self.slope * x;
-        let ball = oval(x, z, self.rx, self.rz);
+        let ball = oval(x, z, self.rx * 1.14, self.rz * 1.14);
         let d = ball.max(lid);
-        let brow = lid.abs() < 0.3 && x.abs() < self.rx * 1.12;
-        let pupil = oval(x + self.rx * 0.3, z + self.rz * 0.12, 0.5, 0.62);
-        if brow || d.abs() < 0.13 { INK } else if d > 0. { base } else if pupil < 0. { INK } else { hex(0xf4e8d2) }
+        // бровь толще к переносице
+        let brow = lid.abs() < 0.36 - x * 0.1 && x.abs() < self.rx * 1.3;
+        let pupil = oval(x + self.rx * 0.32, z + self.rz * 0.2, 0.52, 0.64);
+        let glint = oval(x + self.rx * 0.32 - 0.18, z + self.rz * 0.2 - 0.2, 0.17, 0.17);
+        // мешок под глазом
+        let bag = (oval(x, z + 0.15, self.rx * 1.42, self.rz * 1.42)).abs() < 0.08 && z < -self.rz * 0.75;
+        if brow || d.abs() < 0.13 || (bag && d > 0.) { INK } else if d > 0. { base } else if glint < 0. { hex(WHITE) } else if pupil < 0. { INK } else { hex(WHITE) }
     }
 }
 
@@ -73,7 +77,7 @@ fn legs(k: &mut Clay, l: Leg, paint: Option<Brush>) {
         let j = leg(s);
         k.pivot[j as usize] = v(s * l.x * 0.7, 0., l.hip);
         let path = [(v(s * l.x * 0.75, 0., l.hip), l.r.0, l.r.0), (v(s * l.x * 1.05, 0.35, l.hip * 0.55), (l.r.0 + l.r.1) * 0.5, (l.r.0 + l.r.1) * 0.5), (v(s * l.x, 0., 1.1), l.r.1, l.r.1)];
-        k.tube(j, &path, X, paint.map_or(Flat(l.c), |b| Paint(80, 48, b)));
+        k.tube(j, &path, X, Paint(80, 48, paint.unwrap_or(&|_| hex(l.c))));
         let f = l.foot;
         let toes = |d: Dab| {
             let u = (d.p.x - s * l.x) / f.x;
@@ -98,7 +102,7 @@ fn arms(k: &mut Clay, a: Arm, paint: Option<Brush>) {
         let j = arm(s);
         let m = v(s, 1., 1.);
         k.pivot[j as usize] = a.from * m;
-        k.tube(j, &[(a.from * m, a.r.0, a.r.0), (a.elbow * m, (a.r.0 + a.r.1) * 0.5, (a.r.0 + a.r.1) * 0.5), (a.fist * m, a.r.1, a.r.1)], X, paint.map_or(Flat(a.c), |b| Paint(72, 64, b)));
+        k.tube(j, &[(a.from * m, a.r.0, a.r.0), (a.elbow * m, (a.r.0 + a.r.1) * 0.5, (a.r.0 + a.r.1) * 0.5), (a.fist * m, a.r.1, a.r.1)], X, Paint(72, 64, paint.unwrap_or(&|_| hex(a.c))));
         let f = a.fist * m;
         // пальцы сжаты: три чёрточки спереди
         let knuckles = |d: Dab| {
@@ -210,6 +214,12 @@ fn enot(k: &mut Clay) -> Crown {
     ear(k, v(3.3, -0.2, 16.6), v(5.1, -0.4, 21.2), 1.95, true, FUR, DARK);
     let rings = |d: Dab| if d.v > 0.9 || saw(d.v * 5.2) + saw(d.th * 2.4) * 0.12 > 0.56 { hex(DARK) } else { hex(0xb3a398) };
     tail(k, &[(v(0., -2., 4.6), 0.9), (v(0.4, -4.6, 4.4), 1.9), (v(1., -6.6, 7.4), 2.5), (v(1.2, -6.9, 11.), 2.3), (v(1., -6., 13.6), 0.9)], Paint(100, 140, &rings));
+    // хвост и загривок топорщатся
+    for (at, dir, r, c) in [(v(0.4, -4.6, 4.4), v(0., -1., 1.), 1.9, 0xb3a398), (v(1., -6.7, 8.2), v(0., 0., 1.6), 2.4, DARK), (v(1.2, -6.8, 11.), v(0., 0., 1.6), 2.2, 0xb3a398)] {
+        shag(k, Tail, at, dir, r, 8, c);
+    }
+    // молния и карманы куртки
+    k.blob(Body, v(0., 3.1, 6.7), v(0.28, 0.25, 0.5), NO, Flat(0xe0ab2e));
     Crown(v(0., 0.1, 16.3), 4.5, 0.05)
 }
 
@@ -224,9 +234,15 @@ fn muzzle(k: &mut Clay, from: Vec3, to: Vec3, r: (f32, f32), tip: f32, top: u32,
     let mouth = |d: Dab| {
         let t = ((d.p.y - from.y) / (to.y - from.y)).clamp(0., 1.);
         let line = from.z.lerp(to.z, t) - r.1 * 0.36 + (1. - t) * d.p.x.abs() * 0.35;
-        on(hex(top), d.p.z - line, under, 0.26)
+        // ухмылка: ряд зубов под чертой, к щеке сходит на нет
+        let gap = 0.75 * (1. - ((t - 0.5) / 0.4).powi(2));
+        let below = line - d.p.z;
+        if gap > 0. && below > 0.1 && below < gap {
+            return if saw(d.p.y * 1.25) < 0.16 { INK } else { hex(WHITE) };
+        }
+        if gap > 0. && (below - gap).abs() < 0.12 { INK } else { on(hex(top), d.p.z - line, under, 0.26) }
     };
-    k.tube(Head, &[(from, r.0, r.1), (from.lerp(to, 0.5), (r.0 + tip) * 0.52, (r.1 + tip) * 0.52), (to, tip, tip * 0.9)], X, Paint(96, 56, &mouth));
+    k.tube(Head, &[(from, r.0, r.1), (from.lerp(to, 0.5), (r.0 + tip) * 0.52, (r.1 + tip) * 0.52), (to, tip, tip * 0.9)], X, Paint(112, 64, &mouth));
     k.blob(Head, to + v(0., tip * 0.55, tip * 0.5), Vec3::splat(nose_r) * v(1.15, 0.9, 0.85), NO, Flat(nose));
 }
 
@@ -234,6 +250,17 @@ fn tail(k: &mut Clay, keys: &[(Vec3, f32)], skin: Skin) {
     k.pivot[Tail as usize] = keys[0].0;
     let keys: Vec<_> = keys.iter().map(|q| (q.0, q.1, q.1)).collect();
     k.tube(Tail, &keys, X, skin);
+}
+
+/// Воротник из клочьев вокруг оси `dir`: `n` штук, корни на радиусе `r`, острия дальше на `dir`.
+fn shag(k: &mut Clay, j: Joint, at: Vec3, dir: Vec3, r: f32, n: usize, c: u32) {
+    let axis = dir.normalize();
+    let s = axis.any_orthonormal_vector();
+    for i in 0..n {
+        let (sin, cos) = ((i as f32 + 0.3 * saw(i as f32 * 0.37)) / n as f32 * TAU).sin_cos();
+        let out = s * cos + axis.cross(s) * sin;
+        k.spike(j, at + out * r * 0.8, at + out * r * 1.3 + dir * (0.8 + 0.4 * saw(i as f32 * 0.29)), r * 0.42, 0.6, axis.cross(out), c);
+    }
 }
 
 /// Птичья нога: голая лапа с тремя пальцами.
@@ -281,6 +308,10 @@ fn golub(k: &mut Clay) -> Crown {
         k.spike(Tail, v(s * 0.9, -3.2, 5.2), v(s * 1.8, -8.6, 3.2), 1.3, 0.35, X, 0x6d6a78);
     }
     k.pivot[Tail as usize] = Vec3::ZERO;
+    shag(k, Head, v(0., 0.7, 12.6), v(0., 0., -1.4), 3., 10, 0x5aa58f);
+    for s in PAIR {
+        shag(k, leg(s), v(s * 1.9, 0., 3.9), v(0., 0., -1.2), 1.4, 6, 0xb7b4bb);
+    }
     Crown(v(0., 0.7, 17.4), 3.3, 0.08)
 }
 
@@ -313,6 +344,10 @@ fn krysa(k: &mut Clay) -> Crown {
     ear(k, v(2.4, -0.4, 15.2), v(5.8, -0.6, 21.4), 3.2, true, FUR, SKIN);
     let bands = |d: Dab| if saw(d.v * 13.) < 0.16 { hex(0xa8574c) } else { hex(SKIN) };
     tail(k, &[(v(0., -1.4, 4.2), 0.75), (v(0.3, -4.2, 2.2), 0.62), (v(1.6, -7.2, 3.2), 0.55), (v(2.4, -7.6, 6.4), 0.48), (v(1.4, -6.6, 8.8), 0.36), (v(0.6, -7.6, 10.4), 0.05)], Paint(24, 160, &bands));
+    shag(k, Body, v(0., 0.2, 10.4), v(0., 0., -1.5), 1.7, 8, FUR);
+    for s in PAIR {
+        shag(k, arm(s), v(s * 3.5, 1.2, 6.5), v(0., -0.9, 0.4), 0.85, 5, FUR);
+    }
     Crown(v(0., 0.1, 15.6), 3.3, 0.06)
 }
 
@@ -344,8 +379,18 @@ fn vorona(k: &mut Clay) -> Crown {
     k.tube(Head, &[(v(0., 3.3, 12.7), 1.3, 0.7), (v(0., 5.8, 11.9), 0.8, 0.45), (v(0., 7.6, 11.4), 0.08, 0.08)], X, Flat(0x6b686c));
     k.blob(Head, v(0., 4.6, 13.2), v(0.9, 1.5, 0.35), NO, Flat(0xc8655a));
     // ключ в клюве
-    k.tube(Head, &[(v(0., 7.8, 13.6), 0.3, 0.3), (v(0.2, 8.2, 9.8), 0.3, 0.3)], X, Flat(0xe0ab2e));
-    k.blob(Head, v(0.2, 8.2, 9.2), v(1., 0.35, 0.9), NO, Flat(0xe0ab2e));
+    const GOLD: u32 = 0xe0ab2e;
+    let ring = |r: f32, at: Vec3| -> Vec<(Vec3, f32, f32)> { (0..=10).map(|i| i as f32 / 10. * TAU).map(|a| (at + v(a.cos() * r, 0., a.sin() * r), 0.2, 0.2)).collect() };
+    k.tube(Head, &ring(1., v(0., 6.6, 11.2)), Y, Flat(GOLD));
+    k.tube(Head, &ring(0.85, v(0., 6.6, 9.5)), Y, Flat(GOLD));
+    k.tube(Head, &[(v(0., 6.6, 8.7), 0.28, 0.28), (v(0., 6.6, 5.6), 0.28, 0.28)], X, Flat(GOLD));
+    for z in [5.8, 6.7] {
+        k.tube(Head, &[(v(0., 6.6, z), 0.24, 0.24), (v(1.1, 6.6, z), 0.24, 0.24)], Y, Flat(GOLD));
+    }
+    shag(k, Body, v(0., 0.1, 10.6), v(0., 0., -1.6), 2.9, 9, 0x3b383e);
+    for s in PAIR {
+        shag(k, leg(s), v(s * 1.8, 0., 3.9), v(0., 0., -1.2), 1.2, 6, BLACK);
+    }
     Crown(v(0., 0.1, 16.3), 3.6, 0.1)
 }
 
@@ -383,6 +428,10 @@ fn zhaba(k: &mut Clay) -> Crown {
         k.blob(Body, v(s * 1.2, -4.2, 7.6), v(0.8, 0.6, 0.8), NO, Flat(0x8f8443));
         k.blob(Body, v(s * 3.4, -3.2, 6.6), v(0.8, 0.7, 0.8), NO, Flat(0x8f8443));
     }
+    // бородавки спереди, перепонки между пальцами
+    for (x, y, z) in [(4.4, 1.8, 13.6), (-4.6, 1.4, 12.6), (3.6, 3.4, 14.2), (-1.1, 4.4, 14.4)] {
+        k.blob(Head, v(x, y, z), Vec3::splat(0.5), NO, Flat(0x8f8443));
+    }
     Crown(v(0., 0.4, 15.4), 4., 0.04)
 }
 
@@ -412,13 +461,14 @@ fn opossum(k: &mut Clay) -> Crown {
     ear(k, v(2.7, -0.3, 16.2), v(4.6, -0.5, 20.4), 1.95, true, 0x3b3230, 0x5e5052);
     let bands = |d: Dab| if saw(d.v * 12.) < 0.16 { hex(0xa0605a) } else { hex(SKIN) };
     tail(k, &[(v(0., -2.2, 3.6), 0.85), (v(0.6, -5.2, 2.6), 0.7), (v(2., -7.6, 4.6), 0.6), (v(2., -7.2, 7.4), 0.5), (v(0.6, -6.2, 7.6), 0.4), (v(0.2, -6.6, 6.2), 0.2)], Paint(24, 150, &bands));
+    shag(k, Body, v(0., 0.1, 10.8), v(0., 0., -1.7), 2.6, 9, FUR);
     Crown(v(0., 0.1, 16.1), 3.6, 0.05)
 }
 
 fn chayka(k: &mut Clay) -> Crown {
-    const WHITE: u32 = 0xefe4d4;
-    let coat = |d: Dab| Eye { x: 1.6, z: 16., rx: 1.15, rz: 1., brow: 0.25, slope: 0.4 }.on(hex(WHITE), d.p);
-    trunk(k, &[(-1.6, 4., 1.9, 2.4), (-0.8, 5.8, 3.7, 4.2), (0., 8., 3.7, 4.), (0.6, 9.8, 2.5, 2.6)], Flat(WHITE));
+    const PLUME: u32 = 0xefe4d4;
+    let coat = |d: Dab| Eye { x: 1.6, z: 16., rx: 1.15, rz: 1., brow: 0.25, slope: 0.4 }.on(hex(PLUME), d.p);
+    trunk(k, &[(-1.6, 4., 1.9, 2.4), (-0.8, 5.8, 3.7, 4.2), (0., 8., 3.7, 4.), (0.6, 9.8, 2.5, 2.6)], Flat(PLUME));
     k.pivot[Head as usize] = v(0., 0.5, 10.4);
     k.tube(Head, &[(v(0., 0.6, 9.6), 2.5, 2.5), (v(0., 1.1, 12.), 1.75, 1.75), (v(0., 0.9, 14.), 2.3, 2.3), (v(0., 0.9, 16.), 3., 3.), (v(0., 0.7, 17.8), 2., 2.), (v(0., 0.7, 18.4), 1., 1.)], X, Paint(170, 120, &coat));
     // разинутый клюв
@@ -426,10 +476,14 @@ fn chayka(k: &mut Clay) -> Crown {
     k.tube(Head, &[(v(0., 3., 14.6), 1.15, 0.7), (v(0., 5.4, 12.8), 0.85, 0.55), (v(0., 7.4, 11.4), 0.1, 0.1)], X, Flat(0xe39b3d));
     k.blob(Head, v(0., 4.4, 14.6), v(0.8, 1.6, 0.4), Quat::from_rotation_x(-0.3), Flat(0xc4554c));
     claws(k, 1.7, 4.2, 0xe39b3d);
-    let wing = |d: Dab| if d.v > 0.45 { feathers(d, 0xa19795, 0x3a3230, 4.) } else if d.th.sin() < -0.75 { hex(WHITE) } else { hex(0xa8a09f) };
+    let wing = |d: Dab| if d.v > 0.45 { feathers(d, 0xa19795, 0x3a3230, 4.) } else if d.th.sin() < -0.75 { hex(PLUME) } else { hex(0xa8a09f) };
     folded(k, 3.5, Vec2::new(0.8, 9.2), Vec2::new(-7.4, 4.6), 2.8, &wing, 0x3a3230);
     for s in [-1., 0., 1.] {
-        k.spike(Tail, v(s * 0.8, -4., 5.8), v(s * 1.7, -8.6, 4.2), 1.2, 0.35, X, WHITE);
+        k.spike(Tail, v(s * 0.8, -4., 5.8), v(s * 1.7, -8.6, 4.2), 1.2, 0.35, X, PLUME);
+    }
+    shag(k, Head, v(0., 0.8, 11.2), v(0., 0., -1.5), 2.2, 9, PLUME);
+    for s in PAIR {
+        shag(k, leg(s), v(s * 1.7, 0., 4.2), v(0., 0., -1.2), 1.4, 6, PLUME);
     }
     Crown(v(0., 0.7, 16.9), 2.9, 0.08)
 }
@@ -459,6 +513,7 @@ fn mysh(k: &mut Clay) -> Crown {
         }
     }
     ear(k, v(2.3, -0.2, 13.6), v(4.6, -0.5, 21.6), 2.2, false, FUR, SKIN);
+    shag(k, Body, v(0., 0.2, 9.2), v(0., 0., -1.7), 2.3, 9, 0xb08d80);
     Crown(v(0., 0.1, 13.9), 3.3, 0.04)
 }
 
@@ -493,6 +548,14 @@ fn lisa(k: &mut Clay) -> Crown {
     }
     let brush = |d: Dab| if d.v + saw(d.th * 1.6) * 0.14 > 0.74 { hex(0xf4e6d2) } else { hex(FUR) };
     tail(k, &[(v(0., -1.8, 4.6), 0.8), (v(0.3, -4.4, 3.8), 1.9), (v(0.9, -6.8, 6.2), 2.7), (v(1.2, -7.2, 9.6), 2.3), (v(0.7, -6.2, 13.4), 0.05)], Paint(100, 130, &brush));
+    for (at, dir, r, c) in [(v(0.3, -4.4, 3.9), v(0., -1., 1.), 1.9, FUR), (v(0.9, -6.9, 6.8), v(0., 0., 1.7), 2.6, FUR), (v(1.2, -7.1, 9.8), v(0., 0., 1.8), 2.1, 0xf4e6d2)] {
+        shag(k, Tail, at, dir, r, 8, c);
+    }
+    // карманы и пуговицы джинсовки
+    for s in PAIR {
+        k.blob(Body, v(s * 1.95, 2.1, 7.9), v(0.8, 0.3, 0.7), Quat::from_rotation_z(-s * 0.55), Flat(0x46759f));
+        k.blob(Body, v(s * 1.95, 2.45, 8.2), Vec3::splat(0.2), NO, Flat(0xe0ab2e));
+    }
     Crown(v(0., 0., 15.8), 3.7, 0.05)
 }
 
@@ -531,6 +594,7 @@ fn blokha(k: &mut Clay) -> Crown {
     }
     let tuft = |d: Dab| if d.v + saw(d.th * 1.6) * 0.12 > 0.7 { hex(0xf3dfc2) } else { hex(BROWN) };
     tail(k, &[(v(0., -2.2, 4.4), 0.8), (v(0.3, -4.4, 5.), 1.25), (v(0.7, -5.6, 7.6), 1.35), (v(0.4, -5., 10.6), 0.05)], Paint(64, 72, &tuft));
+    shag(k, Tail, v(0.5, -5.2, 6.6), v(0., -0.3, 1.7), 1.3, 6, 0xf3dfc2);
     Crown(v(0., 0.1, 16.1), 3.8, 0.05)
 }
 
@@ -554,7 +618,7 @@ fn mol(k: &mut Clay) -> Crown {
         let eye = oval(x - 1.75 - (z - 12.) * 0.18, z - 12., 1.15, 1.6);
         let shine = oval(x - 1.75, z - 12.8, 0.35, 0.42);
         let mouth = oval(x, z - 9.9, 0.6, 0.5).max(z - 10.1);
-        if shine < 0. { hex(0xf4e8d2) } else if eye < 0. || mouth < 0. { hex(0x14100e) } else { coat(d) }
+        if shine < 0. { hex(WHITE) } else if eye < 0. || mouth < 0. { hex(0x14100e) } else { coat(d) }
     };
     head(k, v(0., 0.3, 12.), v(3.9, 3.6, 3.4), 9.3, Paint(180, 100, &face));
     for i in 0..10 {
@@ -600,7 +664,7 @@ fn krot(k: &mut Clay) -> Crown {
     let coat = |d: Dab| {
         let (x, z) = (d.p.x, d.p.z);
         let mouth = d.p.y > 0. && z < 10.9 + (x - 0.4).abs() * 0.32 && oval(x, z - 11.1, 2.3, 1.2) < 0.;
-        if mouth { hex(0xf4e8d2) } else { hex(FUR) }
+        if mouth { hex(WHITE) } else { hex(FUR) }
     };
     head(k, v(0., 0.5, 12.8), v(4.5, 4.2, 3.9), 9.8, Paint(170, 90, &coat));
     muzzle(k, v(0., 3.6, 12.6), v(0., 7.6, 13.2), (2., 1.6), 0.95, FUR, 0x6d666b, SKIN, 1.15);
@@ -613,6 +677,9 @@ fn krot(k: &mut Clay) -> Crown {
         k.tube(Head, &[(v(s * 3.4, 3.6, 14.4), 0.24, 0.24), (v(s * 4.7, 0.6, 14.2), 0.24, 0.24), (v(s * 4.4, -1., 13.6), 0.2, 0.2)], Vec3::Z, Flat(0xf0e2cf));
     }
     tail(k, &[(v(0., -3.4, 3.6), 0.7), (v(0., -5.2, 3.4), 0.5), (v(0., -6.6, 4.4), 0.1)], Flat(SKIN));
+    shag(k, Body, v(0., 0.1, 10.9), v(0., 0., -1.2), 3.8, 11, FUR);
+    // карман с цепочкой от часов
+    k.tube(Body, &[(v(0.3, 4.1, 7.4), 0.14, 0.14), (v(1.6, 4.1, 6.4), 0.14, 0.14), (v(2.8, 3.4, 7.2), 0.14, 0.14)], X, Flat(0xe0ab2e));
     Crown(v(0., 0.1, 15.), 4.1, 0.04)
 }
 

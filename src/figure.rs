@@ -92,6 +92,19 @@ impl Ring {
     }
 }
 
+/// Белок глаза, зубы: по ним кисть не штрихует.
+const WHITE: u32 = 0xf4e8d2;
+
+/// Короткие мазки шерсти и складок поверх краски: темнее и светлее основы, к концу тоньше.
+fn strokes(q: Vec2) -> f32 {
+    let cell = (q / Vec2::new(19., 27.)).floor();
+    let mix = |k: f32| ((cell.x * 12.98 + cell.y * 78.2 + k).sin() * 43758.5).rem_euclid(1.);
+    let at = q - cell * Vec2::new(19., 27.) - Vec2::new(5. + mix(1.) * 9., 5.);
+    let (long, t) = (9. + mix(2.) * 8., at.y / (9. + mix(2.) * 8.));
+    let bend = (mix(3.) - 0.5) * 7. * t * t;
+    if at.y < 0. || at.y > long || (at.x - bend).abs() > 1.7 * (1. - t * 0.85) { 1. } else if mix(4.) < 0.5 { 0.6 } else if mix(4.) < 0.72 { 1.16 } else { 1. }
+}
+
 struct Clay {
     parts: [Shape; JOINTS],
     pivot: [Vec3; JOINTS],
@@ -228,7 +241,8 @@ impl Clay {
                             let i = far.partition_point(|f| *f <= v * long).clamp(1, r.len() - 1);
                             let k = ((v * long - far[i - 1]) / (far[i] - far[i - 1]).max(1e-4)).clamp(0., 1.);
                             let th = u * tau;
-                            sum += brush(Dab { p: r[i - 1].at(th).lerp(r[i].at(th), k), v, th: th.rem_euclid(tau) }).clamp(Vec3::ZERO, Vec3::splat(255.));
+                            let c = brush(Dab { p: r[i - 1].at(th).lerp(r[i].at(th), k), v, th: th.rem_euclid(tau) }).clamp(Vec3::ZERO, Vec3::splat(255.));
+                            sum += if c == hex(WHITE) { c } else { c * strokes(Vec2::new(u * w as f32, v * h as f32)) };
                         }
                         let c = sum * 0.25;
                         self.px[(y0 + y) * ATLAS + x0 + x] = [c.x as u8, c.y as u8, c.z as u8, 255];
@@ -274,6 +288,17 @@ pub struct Act {
     pub armed: bool,
 }
 
+/// Во сколько раз сустав крупнее вылепленного: голова, кисти и ноги большие, как на рисунке.
+pub fn grow(j: usize) -> Vec3 {
+    match j {
+        j if j == Head as usize || j == Bucket as usize => Vec3::new(1.2, 1.2, 1.14),
+        j if j == ArmL as usize || j == ArmR as usize => Vec3::new(1.12, 1.12, 1.08),
+        j if j == LegL as usize || j == LegR as usize => Vec3::new(1.05, 1.2, 1.22),
+        j if j == Tail as usize => Vec3::splat(1.12),
+        _ => Vec3::new(0.94, 0.94, 1.),
+    }
+}
+
 /// Поза: куда сдвинуть и наклонить всего чушпана и как повёрнут каждый сустав.
 pub fn pose(a: &Act, bird: bool) -> (Transform, [Quat; JOINTS]) {
     let (x, y, z) = (Quat::from_rotation_x, Quat::from_rotation_y, Quat::from_rotation_z);
@@ -294,11 +319,12 @@ pub fn pose(a: &Act, bird: bool) -> (Transform, [Quat; JOINTS]) {
         Anim::Run => {
             let step = a.path * 0.21 + a.seed;
             let (s, c) = step.sin_cos();
-            root.translation.z = c.abs() * 1.5;
-            root.rotation = x(-0.17) * y(s * 0.06) * z(s * 0.09);
-            (q[LegL as usize], q[LegR as usize]) = (x(s * 0.95 + 0.1), x(-s * 0.95 + 0.1));
-            arms(&mut q, -s * 0.95, s * 0.95, 0.08);
-            q[Head as usize] = x(0.13) * z(-s * 0.09) * y(-s * 0.05);
+            root.translation.z = c.abs() * 2.6 + 0.9;
+            root.rotation = x(-0.36) * y(s * 0.06) * z(s * 0.2);
+            (q[LegL as usize], q[LegR as usize]) = (x(s * 1.35 + 0.1), x(-s * 1.35 + 0.1));
+            arms(&mut q, -s * 1.35, s * 1.35, 0.22);
+            // оглядывается: камера сзади, а рожу видно
+            q[Head as usize] = x(0.3) * z(0.55 + s * 0.12) * y(-s * 0.06);
             q[Tail as usize] = x(-0.15 + c.abs() * 0.2) * z(-s * 0.28);
             let flap = (step * 2.).sin() * 0.28;
             (q[WingL as usize], q[WingR as usize]) = (z(0.15 + flap), z(-0.15 - flap));

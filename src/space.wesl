@@ -1,6 +1,7 @@
 // Предметы двора в объёме: рисунок с листа, дырки вырезаны, даль тает в цвет неба за ней.
-// У вершин с прозрачностью 0 вместо рисунка небо, с 0.7 — контур тушью: видна только изнанка оболочки.
-// Есть нормаль — вещь лепная (`figure`): свет считаем здесь, в две ступени. Нет — он уже в цвете вершины.
+// Что за поверхность, говорит прозрачность вершины (`space::mark`): 0 — небо, 0.7 — контур тушью (видна только
+// изнанка оболочки), 0.92 — крона, 0.95 — дом, 0.98 — вещь в руках, 1 — вещь во дворе или, если есть нормаль,
+// лепной чушпан (`figure`).
 import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
@@ -69,33 +70,76 @@ fn paint(uv: vec2<f32>) -> vec4<f32> {
     return mix(near, far, smoothstep(0.55, 1.1, max(step.x, step.y)));
 }
 
+// Тёплые круги под фонарями, подъездами и у ларька: три ступени, край волной, как вырезано ножницами.
+fn pools(p: vec3<f32>) -> f32 {
+    let at = array<vec3<f32>, 9>(vec3(-133.0, 106.0, 74.0), vec3(133.0, 206.0, 74.0), vec3(-133.0, 336.0, 74.0), vec3(133.0, 36.0, 74.0),
+        vec3(-120.0, 408.0, 50.0), vec3(0.0, 408.0, 66.0), vec3(120.0, 408.0, 50.0), vec3(100.0, 286.0, 52.0), vec3(0.0, -60.0, 60.0));
+    var w = 0.0;
+    for (var i = 0; i < 9; i++) {
+        w = max(w, 1.0 - length(vec3<f32>(p.xy - at[i].xy, max(p.z - 40.0, 0.0))) / at[i].z);
+    }
+    // сдвиг по высоте разный для x и y: на любой стене и на земле пятна круглые, а не полосы
+    w += (noise((p.xy + p.z * vec2<f32>(1.0, -0.7)) * 0.13) - 0.5) * 0.2;
+    return smoothstep(0.02, 0.1, w) * 0.34 + smoothstep(0.32, 0.38, w) * 0.33 + smoothstep(0.62, 0.68, w) * 0.33;
+}
+
+// Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
+fn night(t: vec4<f32>, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> vec3<f32> {
+    let glow = smoothstep(0.95, 0.86, t.a);
+    var c = t.rgb * shade;
+    if mark > 0.94 && mark < 0.96 {
+        c *= mix(0.8, 0.4, smoothstep(10.0, 150.0, p.z));
+    }
+    let grey = dot(c, vec3<f32>(0.3, 0.59, 0.11));
+    let cold = mix(vec3<f32>(grey), c, 0.88) * vec3<f32>(0.32, 0.43, 0.48);
+    let warm = c * vec3<f32>(1.18, 0.86, 0.56);
+    return mix(mix(cold, warm, pools(p)), t.rgb * 1.2, glow);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let t = paint(in.uv);
-    let away = in.world_position.xyz - view.world_position;
-    if in.color.a < 0.5 {
-        return vec4<f32>(linear(sky(normalize(away))), 1.0);
+    let p = in.world_position.xyz;
+    let away = p - view.world_position;
+    let mark = in.color.a;
+    if mark < 0.5 {
+        return vec4<f32>(linear(sky(normalize(away)) * 0.72), 1.0);
     }
-    let ink = in.color.a < 0.9;
+    let ink = mark < 0.9;
     if (ink && front) || (!ink && t.a < 0.5) {
         discard;
     }
     var c = in.color.rgb;
-    if !ink {
-        if dot(in.world_normal, in.world_normal) > 0.1 {
-            let n = normalize(in.world_normal);
-            let light = dot(n, vec3<f32>(-0.5, -0.12, 0.86));
-            let edge = fwidth(light) + 0.02;
-            c *= t.rgb * mix(vec3<f32>(0.5, 0.55, 0.62), vec3<f32>(1.08, 1.04, 0.98), smoothstep(-0.12 - edge, -0.12 + edge, light)) * tint.rgb;
-        } else {
-            // листы рисованы для ночи: света ярче и сочнее, тушь остаётся чёрной
-            let lit = t.rgb * 1.55;
-            let grey = dot(lit, vec3<f32>(0.3, 0.59, 0.11));
-            c *= max(mix(vec3<f32>(grey), lit, 1.12), vec3<f32>(0.0));
-        }
+    if ink {
+        // контур уже нужного цвета
+    } else if mark < 0.93 {
+        // крона: три тона пятнами
+        let light = dot(normalize(in.world_normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
+        let k = 1.0 + 1.3 * smoothstep(0.08, 0.12, light) + 2.0 * smoothstep(0.62, 0.66, light);
+        c *= k * mix(vec3<f32>(0.31, 0.43, 0.48), vec3<f32>(0.95, 0.68, 0.4), pools(vec3<f32>(p.xy, 0.0)));
+    } else if dot(in.world_normal, in.world_normal) > 0.1 {
+        // чушпан: чистый цвет, тень тёплым тоном и клиньями штриха, по краю блик фонаря
+        let n = normalize(in.world_normal);
+        let light = dot(n, vec3<f32>(-0.5, -0.12, 0.86));
+        let e = fwidth(light) + 0.02;
+        let q = in.uv * vec2<f32>(textureDimensions(sheet));
+        let wide = smoothstep(-0.3, -0.95, light);
+        let s = abs(fract((q.y + noise(q * 0.12) * 4.0) / 7.0) - 0.5) * 2.0;
+        let line = smoothstep(wide * 0.45 + 0.03, wide * 0.45 - 0.05, s) * step(0.02, wide) * step(0.2, fwidth(q.x) + fwidth(q.y));
+        c *= pow(t.rgb, vec3<f32>(0.94)) * (0.94 + 0.12 * noise(q * 0.7)) * tint.rgb;
+        c *= mix(vec3<f32>(0.60, 0.50, 0.52), vec3<f32>(1.12, 1.07, 0.98), smoothstep(-0.12 - e, -0.12 + e, light));
+        c = mix(c, vec3<f32>(0.012, 0.008, 0.007), line * 0.7);
+        let rim = pow(1.0 - abs(dot(n, normalize(away))), 3.0) * smoothstep(0.1, 0.5, n.z + 0.3 * n.x);
+        c += rim * vec3<f32>(0.28, 0.18, 0.07);
+    } else if mark > 0.97 && mark < 0.99 {
+        // в руках: лист рисован для ночи — света ярче и сочнее, тушь остаётся чёрной
+        let lit = t.rgb * 1.55;
+        c *= max(mix(vec3<f32>(dot(lit, vec3<f32>(0.3, 0.59, 0.11))), lit, 1.12), vec3<f32>(0.0));
+    } else {
+        c = night(t, c, p, mark);
     }
     // дымка — только на соседних кварталах
     let fog = smoothstep(430.0, 1300.0, length(away)) * 0.8;
-    let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.45;
+    let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.2;
     return vec4<f32>(mix(c, haze, fog), 1.0);
 }

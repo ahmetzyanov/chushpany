@@ -8,7 +8,7 @@ use crate::{
     net::LocalInput,
     palette,
     settings::SettingsUi,
-    space::{self, Cut, Shape, Sheet3d},
+    space::{self, Cut, Shape, Sheet3d, mark},
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -17,6 +17,10 @@ use bevy::{
     window::{CursorOptions, PrimaryWindow},
 };
 use std::f32::consts::{FRAC_PI_2, PI};
+
+/// Вырезки листа `balkon.webp`.
+#[path = "balkon_art.rs"]
+mod leaf;
 
 /// Куда падают тени, на единицу высоты.
 const SUN: Vec2 = Vec2::new(0.72, -0.55);
@@ -34,8 +38,6 @@ struct Sight {
     cursor: Option<Vec2>,
     /// Где камера сейчас: глаз, точка взгляда, угол.
     cam: Option<(Vec3, Vec3, f32)>,
-    /// Насколько камера отъехала от бегуна, 0..1: у укрытия за спиной — ближе.
-    arm: f32,
 }
 
 /// Объёмные чушпаны: сколько уже слеплено (по одному за кадр) и походка каждого.
@@ -55,6 +57,9 @@ struct Gait {
     anim: Anim,
     t: f32,
 }
+/// Листы двора и асфальта: держим от раунда к раунду, иначе следующий начинается без укрытий, пока они грузятся.
+#[derive(Resource, Clone)]
+pub(super) struct Leaves(Handle<Image>, Handle<Image>);
 /// Сустав чушпана: чей, какой, где ось.
 #[derive(Component, Clone)]
 struct Limb(usize, usize, Vec3);
@@ -74,6 +79,11 @@ enum Part {
 struct Spot;
 #[derive(Component, Clone)]
 struct Gun;
+/// Лазер от дула до того места, куда целится стрелок, и блик у дула: видно, где он сидит и на кого смотрит.
+#[derive(Component, Clone)]
+struct Beam;
+#[derive(Component, Clone)]
+struct Glint;
 /// Стрелка над подъездом.
 #[derive(Component, Clone)]
 struct Here;
@@ -101,6 +111,8 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Tag>();
     r.comp::<Spot>();
     r.comp::<Gun>();
+    r.comp::<Beam>();
+    r.comp::<Glint>();
     r.comp::<Here>();
     r.comp::<Tail>();
     r.comp::<Splash>();
@@ -115,9 +127,10 @@ pub(super) fn plugin(app: &mut App) {
         app.add_systems(Update, warm.run_if(in_state(AppState::Menu).and_then(bevy::time::common_conditions::once_after_delay(std::time::Duration::from_millis(1500)))));
     }
     app.add_systems(OnEnter(G), setup)
+        .add_systems(OnEnter(AppState::Results), |mut commands: Commands| commands.remove_resource::<Leaves>())
         .add_systems(OnExit(G), (space::leave, cleanup))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)))
-        .add_systems(EachFrame, (camera, stand, (sculpt, act).chain(), hold, fly, screen).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (camera, stand, (sculpt, act).chain().run_if(clay), hold, laser, fly, screen).chain().run_if(on_screen(G)));
 }
 
 /// Шейдер двора собираем в меню, а не на первой карточке правил (см. `luzha::warm`).
@@ -125,6 +138,11 @@ fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>,
     let mut dot = Shape::new(Vec2::ONE);
     dot.quad([Vec3::ZERO; 4], [0.; 4], Vec3::ONE);
     dot.spawn(&mut commands, &mut meshes, &mut sheets, art.soft_shadow.clone(), DespawnOnExit(AppState::Menu));
+}
+
+/// Лепные чушпаны (`--clay`) вместо рисованных. Рисованные — временно: пока лепка не догнала рисунок.
+fn clay(cfg: Res<crate::flow::Config>) -> bool {
+    cfg.clay
 }
 
 /// Чьими глазами смотрим; в автоигре «меня» нет — глазами первого.
@@ -141,159 +159,187 @@ fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
 
 // ---------------------------------------------------------------- двор
 
-/// Лист, перед (или силуэт «фанерки») и верх.
-fn look(p: Prop) -> (usize, Cut, Option<Cut>) {
-    match p {
-        Prop::Container => (0, [402., 908., 748., 994.], Some([404., 851., 746., 905.])),
-        Prop::Blocks => (0, [784., 901., 1136., 972.], Some([790., 916., 1130., 936.])),
-        Prop::Kiosk => (0, [422., 160., 734., 283.], Some([416., 88., 742., 150.])),
-        Prop::Garage => (0, [24., 186., 364., 280.], Some([40., 112., 350., 166.])),
-        Prop::Bus => (0, [402., 440., 748., 526.], Some([408., 366., 744., 438.])),
-        Prop::Crates => (0, [788., 626., 1136., 766.], None),
-        Prop::Bins => (0, [30., 656., 357., 756.], Some([34., 616., 354., 654.])),
-        Prop::Car => (0, [32., 452., 354., 536.], Some([32., 370., 354., 458.])),
-        Prop::Tires => (0, [1160., 640., 1530., 750.], None),
-        Prop::Carpet => (1, [804., 796., 1114., 1000.], None),
-        Prop::Cabinet => (2, [1212., 798., 1460., 990.], Some([1206., 768., 1466., 796.])),
-    }
+/// Вырезка задом наперёд.
+fn flip(c: Cut) -> Cut {
+    [c[2], c[1], c[0], c[3]]
+}
+/// Полоса вырезки: доли от левого верха.
+fn part(c: Cut, x: (f32, f32), y: (f32, f32)) -> Cut {
+    let (w, h) = (c[2] - c[0], c[3] - c[1]);
+    [c[0] + w * x.0, c[1] + h * y.0, c[0] + w * x.1, c[1] + h * y.1]
+}
+/// Перед и зад, бока.
+fn around(front: Cut, side: Cut) -> [Cut; 4] {
+    [front, front, side, side]
+}
+/// Зерно узора: 0..1, у одного места всегда одно и то же.
+fn chance(a: usize, b: usize, seed: f32) -> f32 {
+    ((a as f32 * 12.98 + b as f32 * 78.23 + seed * 3.7).sin() * 43758.5).rem_euclid(1.)
 }
 
-/// Точка рисунка дома в мире.
-const PX: f32 = 360. / 1536.;
+/// Высота первого этажа, остальных и карниза.
+const STOREY: (f32, f32, f32) = (48.75, 33.05, 15.5);
+/// Шаг панели, из которых сложен дом: подъезд с балконами над ним — средняя из каждых трёх.
+const PANEL: f32 = 40.;
 
-/// Пятиэтажка с рисунка «Двойников»: первый этаж, дальше повторяется второй, через раз отражённый, сверху карниз.
-/// `at` — середина низа.
-fn house(s: &mut Shape, at: Vec2, thick: f32, yaw: f32, floors: usize, shade: f32) {
-    let mut z = 0.;
-    let mut layer = |cut: Cut, top| {
-        let h = (cut[3] - cut[1]) * PX;
-        s.block(at.extend(z), Vec3::new(360., thick, h), yaw, cut, top, shade);
-        z += h;
-    };
-    layer([0., 229., 1536., 437.], None);
-    for i in 1..floors {
-        let (a, b) = if i % 2 == 0 { (1536., 0.) } else { (0., 1536.) };
-        layer([a, 88., b, 229.], None);
+/// Панелька, `wide` панелей по фасаду. `at` — середина низа.
+fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
+    let from = s.len();
+    let seed = at.x * 0.37 + at.y * 0.11;
+    let turn = Vec2::from_angle(yaw);
+    let long = wide as f32 * PANEL;
+    let deep = (thick / PANEL).round() as usize;
+    // стены: перед, зад, бока; (угол, откуда считать панели, ширина, сколько, яркость)
+    let v = |x: f32, y: f32, z: f32| (at + turn.rotate(Vec2::new(x, y))).extend(z);
+    let (hx, hy) = (long * 0.5, thick * 0.5);
+    let walls = [(Vec2::new(-hx, -hy), Vec2::X, long, wide, 1.), (Vec2::new(hx, hy), -Vec2::X, long, wide, 0.9), (Vec2::new(hx, -hy), Vec2::Y, thick, deep, 0.72), (Vec2::new(-hx, hy), -Vec2::Y, thick, deep, 0.62)];
+    for (w, (corner, along, len, n, light)) in walls.into_iter().enumerate() {
+        for i in 0..n {
+            let (a, b) = (corner + along * len * i as f32 / n as f32, corner + along * len * (i + 1) as f32 / n as f32);
+            let mut put = |z0: f32, h: f32, cut: Cut| s.quad([v(a.x, a.y, z0 + h), v(b.x, b.y, z0 + h), v(b.x, b.y, z0), v(a.x, a.y, z0)], cut, Vec3::splat(shade * light));
+            let porch = w == 0 && i % 3 == 1;
+            put(0., STOREY.0, if porch { leaf::ENTRY } else if (i + w) % 3 == 0 { leaf::GROUND_NET } else { leaf::GROUND_LIT });
+            for f in 0..floors - 1 {
+                let r = chance(i + w * 31, f, seed);
+                let cut = match r {
+                    // за спиной стрелка горит свет: его силуэт виден
+                    _ if porch => if r < 0.3 || (f == 0 && i == wide / 2) { leaf::DOOR_LIT } else { leaf::DOOR_DARK },
+                    ..0.4 => leaf::WALL_DARK,
+                    ..0.56 => leaf::WALL_BLIND,
+                    ..0.72 => leaf::WALL_LIT,
+                    ..0.79 => leaf::WALL_CAT,
+                    ..0.86 => leaf::WALL_FOIL,
+                    ..0.94 => leaf::WALL_TV,
+                    _ => leaf::WALL_MAN,
+                };
+                put(STOREY.0 + STOREY.1 * f as f32, STOREY.1, cut);
+            }
+            put(STOREY.0 + STOREY.1 * (floors - 1) as f32, STOREY.2, leaf::CORNICE);
+        }
     }
-    layer([0., 22., 1536., 88.], Some([0., 31., 1536., 42.]));
+    let top = STOREY.0 + STOREY.1 * (floors - 1) as f32 + STOREY.2;
+    s.quad([v(-hx, hy, top), v(hx, hy, top), v(hx, -hy, top), v(-hx, -hy, top)], leaf::ROOF, Vec3::splat(shade));
+    s.mark(from, mark::HOUSE);
 }
 
-/// Дерево: силуэт и ещё несколько крон крест-накрест, чтобы было круглым со всех сторон.
-fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, shade: f32) {
-    let all = [1235., 800., 1450., 994.];
-    let crown = [1238., 800., 1448., 946.];
-    let turn = |yaw: f32, tip: f32, k: f32| (Quat::from_rotation_z(yaw) * Quat::from_rotation_x(tip), k);
-    for i in 0..2 {
-        let q = Quat::from_rotation_z(seed + i as f32 * FRAC_PI_2);
-        let v = [(-0.55, 1.), (0.55, 1.), (0.55, 0.), (-0.55, 0.)].map(|(x, z)| at.extend(0.) + q * Vec3::new(x, 0., z) * h);
-        s.quad(v, all, Vec3::splat(shade * 0.86));
+/// Дерево: ствол и крона из рваных шаров.
+fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32) {
+    let color = [Vec3::new(0.62, 0.50, 0.25), Vec3::new(0.50, 0.55, 0.29), Vec3::new(0.70, 0.44, 0.20)][(seed.abs() * 3.) as usize % 3];
+    for (x, y, z, r) in [(0., 0., 0.62, 0.30), (-0.22, 0.06, 0.50, 0.22), (0.23, -0.05, 0.52, 0.23), (0.05, 0.12, 0.84, 0.20), (-0.02, -0.2, 0.46, 0.2)] {
+        let to = at + Vec2::from_angle(seed).rotate(Vec2::new(x, y)) * h;
+        s.puff(to.extend(z * h), Vec3::new(1., 1., 0.86) * r * h, seed + z * 9., leaf::CROWN, color * (0.8 + z * 0.35));
     }
-    for (i, (q, k)) in [turn(0.8, 0.35, 1.), turn(2.3, -0.4, 0.96), turn(3.9, 0.5, 1.04), turn(5.3, -0.3, 1.), turn(0.3, 1.2, 0.9)].into_iter().enumerate() {
-        let q = Quat::from_rotation_z(seed) * q;
-        let mid = at.extend(h * 0.62) + q * Vec3::new(0.05, 0.06, 0.02) * h;
-        let v = [(-0.5, 0.37), (0.5, 0.37), (0.5, -0.37), (-0.5, -0.37)].map(|(x, z)| mid + q * Vec3::new(x, 0., z) * h * k);
-        s.quad(v, crown, Vec3::splat(shade * (0.92 + i as f32 * 0.035)));
-    }
+    s.puff(at.extend(h * 0.15), Vec3::new(0.035, 0.035, 0.22) * h, seed, leaf::CROWN, Vec3::new(0.34, 0.26, 0.2));
 }
 
-/// Укрытие по-настоящему: габариты — как в правилах (`Prop::size`), форма — своя.
+/// Укрытие: габариты — как в правилах (`Prop::size`), форма — своя.
 fn cover(s: &mut Shape, p: Prop, at: Vec2) {
     let size = p.size();
+    let from = s.len();
     let v = |x: f32, y: f32, z: f32| (at + Vec2::new(x, y)).extend(z);
     match p {
-        // каждый ящик отдельно, глубина у всех разная
+        Prop::Container => s.solid(v(0., 0., 0.), size, 0., around(leaf::BOX_SIDE, leaf::BOX_END), Some(leaf::BOX_TOP), 1.),
+        Prop::Blocks => s.solid(v(0., 0., 0.), size, 0., around(leaf::BLOCK_SIDE, leaf::BLOCK_END), Some(leaf::BLOCK_TOP), 1.),
+        Prop::Cabinet => s.solid(v(0., 0., 0.), size, 0., around(leaf::CABINET, leaf::CABINET_SIDE), Some(leaf::CABINET_TOP), 1.),
+        // каждый ящик отдельно; высокие — это два, один на другом
         Prop::Crates => {
-            let k = size.x / 346.;
-            for (i, c) in [[790., 668., 847., 752.], [848., 712., 909., 756.], [848., 629., 910., 711.], [912., 656., 962., 752.], [975., 713., 1026., 762.], [966., 657., 1018., 711.], [1022., 634., 1104., 752.], [1105., 679., 1134., 745.]].into_iter().enumerate() {
-                let c: Cut = c;
-                let (w, h) = ((c[2] - c[0]) * k, (c[3] - c[1]) * k);
-                let low = if matches!(i, 2 | 5) { [44., 0., 0., 49.][i - 2] * k } else { 0. };
-                let deep = size.y * [1., 0.94, 0.8, 0.9, 1., 0.76, 1., 0.7][i];
-                s.block(v(((c[0] + c[2]) * 0.5 - 962.) * k, (i % 3) as f32 * 0.5 - 0.5, low), Vec3::new(w, deep, h), 0., c, Some(c), 1.);
+            for (i, b) in p.boxes().iter().enumerate() {
+                let box_ = Vec3::new(b[1] - b[0], b[3] - b[2], b[5] - b[4]);
+                let n = (box_.z / box_.x).round().max(1.);
+                for k in 0..n as usize {
+                    let face = [leaf::CRATE_X, leaf::CRATE_UP, leaf::CRATE_Z][(i + k) % 3];
+                    let z = b[4] + box_.z * k as f32 / n;
+                    s.solid(v((b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5, z), box_ / Vec3::new(1., 1., n), 0., around(face, leaf::CRATE_Z), Some(leaf::CRATE_Z), 1.);
+                }
+            }
+        }
+        // три бака, средний без крышки
+        Prop::Bins => {
+            let w = size.x / 3. - 0.5;
+            for (i, x) in [-1., 0., 1.].into_iter().enumerate() {
+                let x = x * size.x / 3.;
+                let open = i == 1;
+                let h = if open { size.z - 1.2 } else { size.z - 3.2 };
+                s.solid(v(x, 0., 0.), Vec3::new(w, size.y - 0.8, h), 0., [leaf::BIN_FRONT; 4], Some(leaf::BIN_OPEN), 1.);
+                if !open {
+                    s.solid(v(x, 0., h), Vec3::new(w + 0.4, size.y, 3.2), 0., [part(leaf::BIN_LID, (0., 1.), (0.55, 1.)); 4], Some(leaf::BIN_LID), 1.);
+                }
             }
         }
         // двускатные крыши
         Prop::Garage => {
-            for (x, w, c, roof) in [(-15.6, 34., [24., 186., 206., 280.], [30., 92., 128., 166.]), (17.4, 30., [212., 186., 364., 280.], [214., 96., 284., 166.])] {
-                let (c, roof): (Cut, Cut) = (c, roof);
+            for (x, w, gate) in [(-15.6, 33., leaf::GATE_RED), (17., 30., leaf::GATE_BLUE)] {
+                let from = s.len();
                 let (h, top, d) = (21., size.z + 1.5, size.y * 0.5);
-                s.block(v(x, 0., 0.), Vec3::new(w, size.y, h), 0., c, None, 1.);
-                let gable = [c[0] + 20., c[1] + 4., c[2] - 20., c[1] + 26.];
+                s.block(v(x, 0., 0.), Vec3::new(w, size.y, h), 0., around(gate, leaf::TIN), None, 1.);
                 for y in [-d, d] {
-                    let f = [v(x, y, top), v(x, y, top), v(x + w * 0.5, y, h), v(x - w * 0.5, y, h)];
-                    s.quad(f, gable, Vec3::splat(0.95));
+                    s.quad([v(x, y, top), v(x, y, top), v(x + w * 0.5, y, h), v(x - w * 0.5, y, h)], leaf::GABLE, Vec3::splat(0.95));
                 }
                 let (e, o) = (w * 0.5 + 1.4, d + 1.6);
                 for (side, k) in [(-1., 1.12), (1., 0.9)] {
-                    s.quad([v(x, -o, top + 0.5), v(x, o, top + 0.5), v(x + side * e, o, h - 0.9), v(x + side * e, -o, h - 0.9)], roof, Vec3::splat(k));
+                    s.quad([v(x, -o, top + 0.5), v(x, o, top + 0.5), v(x + side * e, o, h - 0.9), v(x + side * e, -o, h - 0.9)], leaf::TIN_ROOF, Vec3::splat(k));
                 }
+                s.hull(from);
             }
         }
         Prop::Kiosk => {
-            s.block(v(0., 0., 0.), Vec3::new(size.x, size.y, size.z - 3.), 0., [422., 160., 734., 283.], None, 1.);
-            s.block(v(0., 0., size.z - 3.), Vec3::new(size.x + 3., size.y + 2., 3.), 0., [416., 148., 742., 160.], Some([428., 90., 730., 148.]), 1.05);
+            s.solid(v(0., 0., 0.), Vec3::new(size.x, size.y, size.z - 3.), 0., around(leaf::KIOSK_FRONT, leaf::KIOSK_SIDE), None, 1.);
+            s.solid(v(0., 0., size.z - 3.), Vec3::new(size.x + 3., size.y + 2., 3.), 0., around(leaf::KIOSK_SIGN, part(leaf::KIOSK_SIGN, (0.72, 1.), (0., 1.))), Some(leaf::ROOF), 1.05);
             // козырёк над витриной с обеих сторон
-            let c: Cut = [485., 166., 734., 208.];
             for side in [-1., 1.] {
                 let (y, out) = (side * size.y * 0.5, side * (size.y * 0.5 + 6.5));
-                let x = |k: f32| k * 28. * -side;
-                s.quad([v(x(-0.6) + 0.4, y, 25.), v(x(1.) + 0.4, y, 25.), v(x(1.) + 0.4, out, 18.), v(x(-0.6) + 0.4, out, 18.)], c, Vec3::splat(1.12));
+                let x = |k: f32| k * 28. * -side + 0.4;
+                s.quad([v(x(-0.6), y, 25.), v(x(1.), y, 25.), v(x(1.), out, 18.), v(x(-0.6), out, 18.)], leaf::AWNING, Vec3::splat(1.12));
             }
         }
         // кузов, кабина с покатыми стёклами, колёса
         Prop::Car => {
             let (hx, hy) = (size.x * 0.5, size.y * 0.5);
-            let side: Cut = [36., 484., 352., 520.];
-            s.block(v(0., 0., 1.8), Vec3::new(size.x, size.y, 8.), 0., side, None, 1.);
-            for (x0, x1, c) in [(-hx, -9.5, [38., 392., 118., 470.]), (17., hx, [286., 388., 350., 470.])] {
+            s.block(v(0., 0., 1.8), Vec3::new(size.x, size.y, 8.), 0., [leaf::CAR_SIDE, flip(leaf::CAR_SIDE), leaf::CAR_TAIL, leaf::CAR_FACE], None, 1.);
+            for (x0, x1, c) in [(-hx, -9.5, leaf::CAR_HOOD), (17., hx, flip(leaf::CAR_HOOD))] {
                 let (y, z) = (hy, 9.8);
                 s.quad([v(x0, y, z), v(x1, y, z), v(x1, -y, z), v(x0, -y, z)], c, Vec3::splat(1.1));
             }
             let (a, b, c, d) = (-11.5, 18.5, -4.5, 13.5);
             let (z0, z1, i) = (9.6, 16.4, hy - 2.4);
-            s.quad([v(c, -i, z1), v(d, -i, z1), v(b, -hy, z0), v(a, -hy, z0)], [118., 456., 290., 488.], Vec3::splat(1.));
-            s.quad([v(d, i, z1), v(c, i, z1), v(a, hy, z0), v(b, hy, z0)], [118., 456., 290., 488.], Vec3::splat(0.94));
-            s.quad([v(c, i, z1), v(d, i, z1), v(d, -i, z1), v(c, -i, z1)], [150., 374., 258., 450.], Vec3::splat(1.14));
-            let glass: Cut = [122., 392., 142., 462.];
-            s.quad([v(c, i, z1), v(c, -i, z1), v(a, -hy, z0), v(a, hy, z0)], glass, Vec3::splat(1.1));
-            s.quad([v(d, -i, z1), v(d, i, z1), v(b, hy, z0), v(b, -hy, z0)], glass, Vec3::splat(1.1));
+            s.quad([v(c, -i, z1), v(d, -i, z1), v(b, -hy, z0), v(a, -hy, z0)], leaf::CAR_WINDOWS, Vec3::splat(1.));
+            s.quad([v(d, i, z1), v(c, i, z1), v(a, hy, z0), v(b, hy, z0)], leaf::CAR_WINDOWS, Vec3::splat(0.94));
+            s.quad([v(c, i, z1), v(d, i, z1), v(d, -i, z1), v(c, -i, z1)], leaf::CAR_ROOF, Vec3::splat(1.14));
+            s.quad([v(c, i, z1), v(c, -i, z1), v(a, -hy, z0), v(a, hy, z0)], leaf::CAR_GLASS, Vec3::splat(1.1));
+            s.quad([v(d, -i, z1), v(d, i, z1), v(b, hy, z0), v(b, -hy, z0)], leaf::CAR_GLASS, Vec3::splat(1.1));
+            s.hull(from);
             for x in [-17.5, 14.5] {
                 for y in [-hy + 0.6, hy - 0.6] {
                     wheel(s, v(x, y, 3.7), 3.7, 2.2);
                 }
             }
         }
-        // вкопанные шины
+        // вкопанные шины, крашены через одну
         Prop::Tires => {
             for i in 0..5 {
-                tyre(s, v((i as f32 - 2.) * 8.4, 0., 4.2), 8., 2.5);
+                let from = s.len();
+                tyre(s, v((i as f32 - 2.) * 8.4, 0., 4.2), 8., 2.5, if i % 2 == 0 { leaf::TYRE_PAINT } else { leaf::TYRE });
+                s.hull(from);
             }
         }
         Prop::Bus => {
-            s.block(v(0., 0., 1.4), Vec3::new(size.x, size.y, size.z - 2.8), 0., [402., 440., 748., 518.], None, 1.);
+            s.block(v(0., 0., 1.4), Vec3::new(size.x, size.y, size.z - 2.8), 0., [leaf::BUS_SIDE, flip(leaf::BUS_SIDE), leaf::BUS_TAIL, leaf::BUS_FACE], None, 1.);
             // скруглённая крыша
             let (hx, hy, z) = (size.x * 0.5, size.y * 0.5, size.z - 1.4);
-            let c: Cut = [412., 372., 740., 436.];
-            s.quad([v(-hx + 1.6, hy - 2.4, z + 2.), v(hx - 1.6, hy - 2.4, z + 2.), v(hx - 1.6, -hy + 2.4, z + 2.), v(-hx + 1.6, -hy + 2.4, z + 2.)], c, Vec3::splat(1.14));
-            let rim: Cut = [412., 424., 740., 440.];
+            s.quad([v(-hx + 1.6, hy - 2.4, z + 2.), v(hx - 1.6, hy - 2.4, z + 2.), v(hx - 1.6, -hy + 2.4, z + 2.), v(-hx + 1.6, -hy + 2.4, z + 2.)], leaf::BUS_ROOF, Vec3::splat(1.14));
+            let rim = part(leaf::BUS_ROOF, (0.02, 0.98), (0.84, 0.97));
             for k in [-1., 1.] {
                 s.quad([v(-hx + 1.6, k * (hy - 2.4), z + 2.), v(hx - 1.6, k * (hy - 2.4), z + 2.), v(hx, k * hy, z), v(-hx, k * hy, z)], rim, Vec3::splat(1.05));
                 s.quad([v(k * (hx - 1.6), -hy + 2.4, z + 2.), v(k * (hx - 1.6), hy - 2.4, z + 2.), v(k * hx, hy, z), v(k * hx, -hy, z)], rim, Vec3::splat(0.8));
             }
+            s.hull(from);
             for x in [-17., 20.5] {
                 for y in [-hy + 0.4, hy - 0.4] {
                     wheel(s, v(x, y, 4.), 4., 2.2);
                 }
             }
         }
-        _ => {
-            let (_, cut, top) = look(p);
-            if top.is_some() {
-                s.block(at.extend(0.), size, 0., cut, top, 1.);
-            } else {
-                s.board(at.extend(0.), size, 0., cut, 1.);
-            }
-        }
+        Prop::Carpet => s.board(v(0., 0., 0.), size, 0., leaf::CARPET, 1.),
     }
 }
 
@@ -304,11 +350,10 @@ pub(super) struct Drawn(Vec<([Vec3; 3], [Vec2; 3])>, Image);
 #[cfg(test)]
 impl Drawn {
     pub fn new(p: Prop, at: Vec2) -> Self {
-        let mut s = Shape::new(Vec2::new(1536., 1024.));
+        let mut s = Shape::new(leaf::LEAF);
         cover(&mut s, p, at);
-        let file = ["zelenka-props.webp", "dvoyniki-props.webp", "dvoyniki-street.webp"][look(p).0];
         let kind = bevy::image::ImageType::Extension("webp");
-        let img = Image::from_buffer(art::file(file), kind, default(), true, default(), bevy::asset::RenderAssetUsages::MAIN_WORLD).unwrap();
+        let img = Image::from_buffer(art::file("balkon.webp"), kind, default(), true, default(), bevy::asset::RenderAssetUsages::MAIN_WORLD).unwrap();
         Drawn(s.triangles(), img)
     }
 
@@ -326,8 +371,8 @@ impl Drawn {
             if x < 0. || y < 0. || x + y > 1. || b.dot(r) / det < 0. {
                 return false;
             }
-            let p = (uv[0] + (uv[1] - uv[0]) * x + (uv[2] - uv[0]) * y) * Vec2::new(1536., 1024.);
-            self.1.get_color_at((p.x as u32).min(1535), (p.y as u32).min(1023)).is_ok_and(|c| c.alpha() > 0.5)
+            let p = (uv[0] + (uv[1] - uv[0]) * x + (uv[2] - uv[0]) * y) * leaf::LEAF;
+            self.1.get_color_at((p.x as u32).min(self.1.width() - 1), (p.y as u32).min(self.1.height() - 1)).is_ok_and(|c| c.alpha() > 0.5)
         })
     }
 
@@ -338,116 +383,140 @@ impl Drawn {
     }
 }
 
-/// Колесо с диском, ось вдоль y.
-fn wheel(s: &mut Shape, at: Vec3, r: f32, half: f32) {
-    let c = Vec2::new(486.5, 519.);
-    for k in 0..12 {
-        let [a, b] = [k, k + 1].map(|k| Vec2::from_angle(k as f32 / 12. * 2. * PI));
-        let p = |d: Vec2, y: f32| at + Vec3::new(d.x * r, y, d.y * r);
-        for y in [-half * 0.5, half * 0.5] {
-            s.tri([at + Vec3::Y * y, p(a, y), p(b, y)], [c, c + a * Vec2::new(19., -17.), c + b * Vec2::new(19., -17.)], 1.);
-        }
-        s.quad([p(a, -half * 0.5), p(b, -half * 0.5), p(b, half * 0.5), p(a, half * 0.5)], [484., 503., 489., 505.], Vec3::splat(0.6 + 0.3 * a.y.max(0.)));
+/// Живая изгородь: спереди и сзади рисунок с рваным верхом, между ними листва, которую видно с балкона.
+fn hedge(s: &mut Shape, at: Vec3, size: Vec3, yaw: f32) {
+    let core = part(leaf::HEDGE, (0.06, 0.94), (0.3, 0.62));
+    s.block(at, size * Vec3::new(0.97, 0.9, 0.82), yaw, [core; 4], Some(core), 1.05);
+    for y in [-0.5, 0.5] {
+        s.board(at + Vec2::from_angle(yaw).rotate(Vec2::Y * y * size.y).extend(0.), size.with_y(0.5), yaw, leaf::HEDGE, 1.05);
     }
 }
 
-/// Шина стоймя, ось вдоль y: бублик, протектор — рисунок вкопанной шины.
-fn tyre(s: &mut Shape, at: Vec3, r: f32, half: f32) {
+/// Колесо с диском, ось вдоль y.
+fn wheel(s: &mut Shape, at: Vec3, r: f32, half: f32) {
+    let hub = leaf::HUB;
+    let c = Vec2::new(hub[0] + hub[2], hub[1] + hub[3]) * 0.5;
+    let out = (hub[2] - hub[0]) * 0.49;
+    for k in 0..16 {
+        let [a, b] = [k, k + 1].map(|k| Vec2::from_angle(k as f32 / 16. * 2. * PI));
+        let p = |d: Vec2, y: f32| at + Vec3::new(d.x * r, y, d.y * r);
+        for y in [-half * 0.5, half * 0.5] {
+            s.tri([at + Vec3::Y * y, p(a, y), p(b, y)], [c, c + a * Vec2::new(out, -out), c + b * Vec2::new(out, -out)], 1.);
+        }
+        s.quad([p(a, -half * 0.5), p(b, -half * 0.5), p(b, half * 0.5), p(a, half * 0.5)], part(leaf::TREAD, (0., 0.3), (0., 1.)), Vec3::splat(0.6 + 0.3 * a.y.max(0.)));
+    }
+}
+
+/// Шина стоймя, ось вдоль y: бублик.
+fn tyre(s: &mut Shape, at: Vec3, r: f32, half: f32, side: Cut) {
     const N: usize = 18;
     // поперёк: внутренний край, бок, протектор, бок, внутренний край
     let ring = [(0.56, -0.7, 0.42), (0.72, -1., 0.95), (0.94, -0.8, 1.), (1., 0., 0.8), (0.94, 0.8, 1.), (0.72, 1., 0.95), (0.56, 0.7, 0.42), (0.56, -0.7, 0.42)];
+    let dark = Vec2::new(leaf::TYRE[0] + 6., leaf::TYRE[1] + 6.);
     for k in 0..N {
         let [a, b] = [k, k + 1].map(|k| Vec2::from_angle(k as f32 / N as f32 * 2. * PI));
-        // резина — с рисунка чёрных труб, внутри темно: шина вкопана
-        let u = 1200. + (k % 5) as f32 * 16.;
+        // внутри темно: шина вкопана
         for y in [-half * 0.55, half * 0.55] {
             let p = |d: Vec2| at + Vec3::new(d.x * r * 0.6, y, d.y * r * 0.6);
-            s.tri([at + Vec3::Y * y, p(a), p(b)], [Vec2::new(1300., 905.), Vec2::new(1306., 905.), Vec2::new(1306., 908.)], 0.42);
+            s.tri([at + Vec3::Y * y, p(a), p(b)], [dark; 3], 0.42);
         }
-        for w in ring.windows(2) {
+        let from = (k % 6) as f32 / 6.;
+        for (i, w) in ring.windows(2).enumerate() {
             let p = |d: Vec2, q: (f32, f32, f32)| at + Vec3::new(d.x * r * q.0, q.1 * half, d.y * r * q.0);
-            let light = (0.7 + 0.5 * a.y.max(0.)) * (w[0].2 + w[1].2) * 0.42;
-            s.quad([p(a, w[0]), p(b, w[0]), p(b, w[1]), p(a, w[1])], [u, 878., u + 14., 890.], Vec3::splat(light));
+            let light = (0.8 + 0.3 * a.y.max(0.)) * (w[0].2 + w[1].2) * 0.5;
+            // протектор: две грани по кругу
+            let cut = if i == 2 || i == 3 { part(leaf::TREAD, (from, from + 1. / 6.), (0., 1.)) } else { part(side, (from, from + 1. / 6.), (0., 0.8)) };
+            s.quad([p(a, w[0]), p(b, w[0]), p(b, w[1]), p(a, w[1])], cut, Vec3::splat(light));
         }
     }
 }
 
-/// Всё, что стоит, по листам: `zelenka-props`, `dvoyniki-props`, `dvoyniki-street`.
-fn yard() -> [Shape; 3] {
-    let mut s = [0; 3].map(|_| Shape::new(Vec2::new(1536., 1024.)));
+/// Весь двор, кроме асфальта и неба.
+fn yard() -> Shape {
+    let mut yard = Shape::new(leaf::LEAF);
+    let s = &mut yard;
     for (p, at) in COVERS {
-        cover(&mut s[look(p).0], p, at);
+        cover(s, p, at);
     }
-    let [props, park, street] = &mut s;
-    house(street, Vec2::new(0., DEEP + 40.), 80., 0., 5, 1.);
-    // балконы и козырьки вырезаны из того же рисунка и выдвинуты вперёд
-    let mut out = |r: Cut, up: f32, thick: f32, ahead: f32, top: Cut| {
-        let at = Vec3::new(((r[0] + r[2]) * 0.5 - 768.) * PX, DEEP - ahead, (437. - r[3]) * PX + up);
-        street.block(at, Vec3::new((r[2] - r[0]) * PX, thick, (r[3] - r[1]) * PX), 0., r, Some(top), 1.);
-    };
-    let wall = [60., 233., 162., 266.];
-    for x in [-512., 0., 512.] {
+    house(s, Vec2::new(0., DEEP + 40.), (9, 80.), 0., 5, 1.);
+    // балконы: плита, ограждение спереди и с боков; у стрелка — красно-белое
+    for (i, x) in [-120., 0., 120.].into_iter().enumerate() {
         for floor in 0..4 {
-            let up = floor as f32 * 141. * PX;
-            out([682. + x, 220., 854. + x, 229.], up, 15., 7.5, wall);
-            out([682. + x, 158., 854. + x, 222.], up, 0.8, 14.6, [682., 158., 854., 164.]);
+            let z = STOREY.0 + STOREY.1 * floor as f32;
+            let rail = if i == 1 && floor == 0 { leaf::RAIL_NEST } else { [leaf::RAIL_SLATE, leaf::RAIL_BARS, leaf::RAIL_WOOD][(i + floor) % 3] };
+            s.solid(Vec3::new(x, DEEP - 7.5, z), Vec3::new(40.3, 15., 2.1), 0., [leaf::SLAB; 4], Some(leaf::SLABS), 1.);
+            let edge = part(rail, (0., 1.), (0., 0.07));
+            s.block(Vec3::new(x, DEEP - 14.6, z + 1.65), Vec3::new(40.3, 0.8, 15.), 0., [rail; 4], Some(edge), 1.);
+            for side in [-20., 20.] {
+                s.block(Vec3::new(x + side, DEEP - 7.5, z + 1.65), Vec3::new(15., 0.8, 15.), FRAC_PI_2, [part(rail, (0., 0.375), (0., 1.)); 4], Some(edge), 0.8);
+            }
         }
-        out([660. + x, 251., 875. + x, 270.], 0., 17., 8.5, wall);
-    }
-    // боковые перила — кусок передних
-    for x in [-512., 0., 512.] {
-        for (side, floor) in [683., 853.].into_iter().flat_map(|s| (0..4).map(move |f| (s, f))) {
-            let at = Vec3::new((side + x - 768.) * PX, DEEP - 7.5, (215. + floor as f32 * 141.) * PX);
-            street.block(at, Vec3::new(15., 0.8, 64. * PX), FRAC_PI_2, [682., 158., 746., 222.], Some([682., 158., 746., 164.]), 0.8);
-        }
+        s.solid(Vec3::new(x, DEEP - 8.5, 39.1), Vec3::new(50.4, 17., 4.5), 0., [leaf::CANOPY; 4], Some(leaf::ROOF), 1.);
     }
     // двор замкнут: дом за спиной старта, дома по бокам, за ними — соседние кварталы, тающие в дымке
-    house(street, Vec2::new(0., -250.), 60., PI, 5, 0.9);
+    house(s, Vec2::new(0., -250.), (9, 60.), PI, 5, 0.9);
     for side in [-1., 1.] {
         for y in [DEEP - 20., 40., -330.] {
-            house(street, Vec2::new(side * 300., y), 60., -side * FRAC_PI_2, 5, if side < 0. { 0.8 } else { 0.92 });
+            house(s, Vec2::new(side * 300., y), (9, 60.), -side * FRAC_PI_2, 5, if side < 0. { 0.8 } else { 0.92 });
         }
-        house(street, Vec2::new(side * 385., DEEP + 170.), 70., 0., 9, 0.8);
-        house(street, Vec2::new(side * 420., -420.), 70., PI, 9, 0.8);
+        house(s, Vec2::new(side * 385., DEEP + 170.), (9, 70.), 0., 9, 0.8);
+        house(s, Vec2::new(side * 420., -420.), (9, 70.), PI, 9, 0.8);
         for (x, y, n) in [(560., 330., 9), (600., -60., 12), (150., DEEP + 420., 12), (560., DEEP + 480., 9), (170., -640., 12), (620., -600., 9)] {
-            house(street, Vec2::new(side * x, y), 90., if x > 555. && y < 400. { -side * FRAC_PI_2 } else if y > 0. { 0. } else { PI }, n, 0.8);
+            house(s, Vec2::new(side * x, y), (9, 90.), if x > 555. && y < 400. { -side * FRAC_PI_2 } else if y > 0. { 0. } else { PI }, n, 0.8);
         }
         for i in 0..13 {
             let at = Vec3::new(side * (HALF + 12.), -186. + i as f32 * 48., 0.);
-            props.block(at, Vec3::new(48., 3., 21.), FRAC_PI_2, [18., 866., 368., 990.], Some([18., 866., 368., 876.]), 1.);
+            s.solid(at, Vec3::new(48., 3., 21.), FRAC_PI_2, around(leaf::FENCE, part(leaf::FENCE, (0., 0.06), (0., 1.))), Some(part(leaf::FENCE, (0.03, 0.97), (0., 0.06))), 1.);
         }
-        // между забором и домом: кусты, гаражи, будки
+        // между забором и домом: деревья, кусты, будки
         for (i, y) in [-150., -60., 44., 140., 236., 330., 408.].into_iter().enumerate() {
-            tree(park, Vec2::new(side * (182. + (i * 37 % 23) as f32), y + side * 14.), 74. + (i * 29 % 24) as f32, i as f32 * 1.3 + side, 1.);
+            tree(s, Vec2::new(side * (182. + (i * 37 % 23) as f32), y + side * 14.), 74. + (i * 29 % 24) as f32, i as f32 * 1.3 + side);
         }
         for y in [0., 96., 290., 372.] {
-            props.board(Vec3::new(side * 168., y, 0.), Vec3::new(52., 6., 21.), FRAC_PI_2, [396., 612., 756., 764.], 1.05);
+            hedge(s, Vec3::new(side * 168., y, 0.), Vec3::new(52., 6., 21.), FRAC_PI_2);
         }
         // под окнами подъезда
-        props.board(Vec3::new(side * 98., DEEP - 12., 0.), Vec3::new(44., 6., 17.), 0., [396., 612., 756., 764.], 1.05);
-        street.board(Vec3::new(side * 40., DEEP - 9., 0.), Vec3::new(20., 4., 11.), 0., [418., 514., 732., 694.], 1.05);
+        hedge(s, Vec3::new(side * 98., DEEP - 12., 0.), Vec3::new(42., 6., 17.), 0.);
+        s.board(Vec3::new(side * 40., DEEP - 9., 0.), Vec3::new(20., 4., 11.), 0., leaf::BENCH, 1.05);
     }
-    props.block(Vec3::new(-206., 190., 0.), Vec3::new(60., 36., 34.), FRAC_PI_2, [792., 150., 1130., 286.], Some([800., 90., 1120., 146.]), 1.);
-    props.block(Vec3::new(212., 66., 0.), Vec3::new(62., 36., 32.), -FRAC_PI_2, [1184., 158., 1514., 288.], Some([1200., 86., 1500., 150.]), 1.);
+    s.solid(Vec3::new(-206., 190., 0.), Vec3::new(60., 36., 34.), FRAC_PI_2, around(leaf::BOOTH, part(leaf::BOOTH, (0.4, 1.), (0., 1.))), Some(leaf::ROOF), 1.);
+    s.solid(Vec3::new(212., 66., 0.), Vec3::new(62., 36., 32.), -FRAC_PI_2, around(leaf::BOILER, part(leaf::BOILER, (0., 0.38), (0., 0.55))), Some(leaf::ROOF), 1.);
+    s.solid(Vec3::new(220., 48., 32.), Vec3::new(9., 9., 30.), 0., [leaf::CHIMNEY; 4], None, 1.);
     for at in LAMPS {
         // столб у забора, плафон над двором
-        let cut = if at.x < 0. { [144., 452., 258., 722.] } else { [258., 452., 144., 722.] };
-        street.board(at.extend(0.), Vec3::new(24., 1.4, 58.), 0., cut, 1.1);
+        s.board(at.extend(0.), Vec3::new(24., 1.4, 58.), 0., if at.x < 0. { leaf::LAMP } else { flip(leaf::LAMP) }, 1.1);
     }
     // детская площадка за стартом
-    for (x, y, w, h, yaw, c) in [(-92., -120., 60., 42., 0.4, [48., 16., 336., 246.]), (92., -116., 60., 40., -0.3, [418., 28., 744., 244.]), (-36., -160., 40., 34., 0.1, [830., 14., 1086., 246.]), (44., -158., 40., 31., -0.1, [1198., 34., 1460., 246.])] {
-        park.board(Vec3::new(x, y, 0.), Vec3::new(w, 2., h), yaw, c, 1.1);
+    for (x, y, w, h, yaw, c) in [(-92., -120., 60., 42., 0.4, leaf::SLIDE), (92., -116., 60., 40., -0.3, leaf::SWING), (-36., -160., 34., 42., 0.1, leaf::ROCKET), (44., -158., 44., 30., -0.1, leaf::MUSHROOM)] {
+        s.board(Vec3::new(x, y, 0.), Vec3::new(w, 2., h), yaw, c, 1.1);
     }
-    street.board(Vec3::new(0., -104., 0.), Vec3::new(46., 5., 26.), 0., [418., 514., 732., 694.], 1.1);
+    s.board(Vec3::new(0., -104., 0.), Vec3::new(40., 5., 23.), 0., leaf::BENCH, 1.1);
     for x in [-128., 128.] {
-        tree(park, Vec2::new(x, -150.), 84., x, 1.);
+        tree(s, Vec2::new(x, -150.), 84., x);
     }
-    s
+    lawns(s);
+    // мел, люки и заплаты на асфальте
+    for (at, size, turn, cut) in [
+        (Vec2::new(-14., 48.), Vec2::new(18., 48.), 0.06, leaf::HOPSCOTCH),
+        (Vec2::new(-106., 118.), Vec2::new(34., 26.), -0.1, leaf::CHALK),
+        (Vec2::new(100., 206.), Vec2::new(34., 26.), 0.2, leaf::CHALK),
+        (Vec2::new(-46., 306.), Vec2::new(18., 48.), -0.5, leaf::HOPSCOTCH),
+        (Vec2::new(92., 88.), Vec2::splat(10.), 0.3, leaf::HATCH),
+        (Vec2::new(-12., 194.), Vec2::splat(10.), 0., leaf::HATCH),
+        (Vec2::new(50., 326.), Vec2::splat(10.), 0.7, leaf::HATCH),
+        (Vec2::new(60., 118.), Vec2::new(46., 30.), 0.2, leaf::PATCH),
+        (Vec2::new(-62., 160.), Vec2::new(40., 28.), -0.3, leaf::PATCH),
+        (Vec2::new(8., 262.), Vec2::new(52., 28.), 1.5, leaf::PATCH),
+    ] {
+        let turn = Vec2::from_angle(turn);
+        let v = [(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)].map(|(x, y)| (at + turn.rotate(size * 0.5 * Vec2::new(x, y))).extend(0.14));
+        s.quad(v, cut, Vec3::ONE);
+    }
+    yard
 }
 
-/// Земля вокруг асфальта: газоны, плитка у подъезда, бордюры. Лист `dvoyniki-ground`: трава, плитка.
-fn lawns() -> Shape {
-    let mut s = Shape::new(Vec2::new(1536., 1024.));
+/// Земля вокруг асфальта: газоны, плитка у подъезда, бордюры.
+fn lawns(s: &mut Shape) {
     let mut lay = |x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32| {
         let n = Vec2::new((x.1 - x.0) / tile.x, (y.1 - y.0) / tile.y).ceil();
         for (i, j) in (0..n.x as i32).flat_map(|i| (0..n.y as i32).map(move |j| (i, j))) {
@@ -465,22 +534,17 @@ fn lawns() -> Shape {
             s.quad([Vec3::new(a, d, z), Vec3::new(c, d, z), Vec3::new(c, b, z), Vec3::new(a, b, z)], [l, w, r, t], Vec3::splat(shade));
         }
     };
-    let grass = [776., 8., 1528., 504.];
-    let slabs = [2., 514., 766., 1022.];
-    let tile = Vec2::new(150., 100.);
-    lay((-1100., -HALF - 10.), (-1000., DEEP + 1000.), 0.1, grass, tile, 1.75);
-    lay((HALF + 10., 1100.), (-1000., DEEP + 1000.), 0.1, grass, tile, 1.75);
-    lay((-HALF - 10., HALF + 10.), (-1000., -60.), 0.1, grass, tile, 1.75);
-    lay((-HALF - 10., HALF + 10.), (DEEP - 24., DEEP + 4.), 0.12, slabs, Vec2::new(120., 80.), 1.45);
-    lay((-HALF - 10., HALF + 10.), (-60., -46.), 0.12, slabs, Vec2::new(120., 80.), 1.35);
-    // бордюры
-    let kerb = [100., 580., 130., 600.];
-    for (y, k) in [(DEEP - 24.6, 1.), (-45.4, 1.), (-60.6, 1.)] {
+    let (grass, slabs) = (Vec2::splat(90.), Vec2::new(48., 32.));
+    lay((-1100., -HALF - 10.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
+    lay((HALF + 10., 1100.), (-1000., DEEP + 1000.), 0.1, leaf::GRASS, grass, 1.);
+    lay((-HALF - 10., HALF + 10.), (-1000., -60.), 0.1, leaf::GRASS, grass, 1.);
+    lay((-HALF - 10., HALF + 10.), (DEEP - 24., DEEP + 4.), 0.12, leaf::SLABS, slabs, 1.);
+    lay((-HALF - 10., HALF + 10.), (-60., -46.), 0.12, leaf::SLABS, slabs, 0.95);
+    for y in [DEEP - 24.6, -45.4, -60.6] {
         for i in 0..20 {
-            s.block(Vec3::new(-142.5 + i as f32 * 15., y, 0.), Vec3::new(14.7, 1.3, 1.), 0., kerb, Some(kerb), 1.75 * k);
+            s.block(Vec3::new(-142.5 + i as f32 * 15., y, 0.), Vec3::new(14.7, 1.3, 1.), 0., [leaf::KERB; 4], Some(leaf::KERB), 1.);
         }
     }
-    s
 }
 
 /// Водяной пистолет в объёме: выкройка и краска — рисунок с листа `garden`, где ствол задран на 14°.
@@ -572,7 +636,7 @@ pub(super) fn setup(
     mut sheets: ResMut<Assets<Sheet3d>>,
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
-    mut hud: ResMut<crate::flow::HudLine>,
+    (mut hud, cfg, leaves): (ResMut<crate::flow::HudLine>, Res<crate::flow::Config>, Option<Res<Leaves>>),
 ) {
     let Some(arena) = arena else { return };
     hud.0.clear();
@@ -583,9 +647,9 @@ pub(super) fn setup(
     commands.insert_resource(Sight::default());
     commands.insert_resource(Troupe { made: 0, gait: vec![Gait::default(); roster.len()] });
     let scope = DespawnOnExit(G);
-    for (shape, file) in yard().into_iter().zip(["zelenka-props.webp", "dvoyniki-props.webp", "dvoyniki-street.webp"]) {
-        shape.spawn(&mut commands, &mut meshes, &mut sheets, ld.load(file, true), scope.clone());
-    }
+    let leaves = leaves.map_or_else(|| Leaves(ld.load("balkon.webp", true), ld.load("balkon-asphalt.webp", true)), |l| l.clone());
+    commands.insert_resource(leaves.clone());
+    yard().spawn(&mut commands, &mut meshes, &mut sheets, leaves.0, scope.clone());
     // асфальт плиткой, через одну отражён; за ним небо
     let mut ground = Shape::new(Vec2::ONE);
     let tile = Vec2::new(280., 210.);
@@ -593,11 +657,10 @@ pub(super) fn setup(
         let c = tile * Vec2::new(i as f32, j as f32);
         let (x, y) = (if i % 2 == 0 { 1. } else { -1. }, if j % 2 == 0 { 1. } else { -1. });
         let v = [(-x, y), (x, y), (x, -y), (-x, -y)].map(|(a, b)| (c + tile * 0.5 * Vec2::new(a, b)).extend(0.));
-        ground.quad(v, [0., 0., 1., 1.], Vec3::new(1.5, 1.42, 1.3));
+        ground.quad(v, [0., 0., 1., 1.], Vec3::ONE);
     }
     ground.sky();
-    lawns().spawn(&mut commands, &mut meshes, &mut sheets, ld.load("dvoyniki-ground.webp", true), scope.clone());
-    ground.spawn(&mut commands, &mut meshes, &mut sheets, ld.load("zelenka-asphalt.webp", true), scope.clone());
+    ground.spawn(&mut commands, &mut meshes, &mut sheets, leaves.1, scope.clone());
     commands.spawn((sprite(&images.add(light()), LIGHT.0 * 2., Color::WHITE), Transform::from_translation(LIGHT.1.extend(0.2)), scope.clone()));
 
     let dot = stamp(&mut images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(0.7));
@@ -615,7 +678,11 @@ pub(super) fn setup(
         let k = i - (i > arena.shooter) as usize;
         let at = if shooter { NEST } else { Vec3::new((k as f32 - (runners as f32 - 1.) * 0.5) * gap, 2. + (k % 2) as f32 * 9., 0.) };
         let e = spawn_critter(&mut commands, &art, &roster, i, at.truncate());
-        commands.entity(e).queue(flat_off);
+        if cfg.clay {
+            commands.entity(e).queue(flat_off);
+        } else {
+            commands.entity(e).queue(shadow_off);
+        }
         commands.entity(e).remove::<YSort>().insert((Body { out: shooter, ..Body::new(i) }, Transform::from_translation(at), scope.clone()));
         add_stun_stars(&mut commands, &art, e);
         let color = roster.players[i].color;
@@ -636,6 +703,14 @@ pub(super) fn setup(
         }
     }
     gun().spawn(&mut commands, &mut meshes, &mut sheets, art.props[Sheet::Garden as usize].clone(), (Gun, scope.clone()));
+    // луч: поперёк — красное зарево, посередине раскалённая нитка
+    let ray = stamp(&mut images, 4, 64, 255, |p| {
+        let d = p.y.abs();
+        (1. - d).powi(3) * 0.55 + (1. - d * 5.).clamp(0., 1.)
+    });
+    let red = Color::srgb(1., 0.13, 0.08);
+    commands.spawn((Beam, sprite(&ray, Vec2::ONE, red), Transform::default(), scope.clone()));
+    commands.spawn((Glint, sprite(&dot, Vec2::ONE, red), Transform::default(), scope.clone())).with_child((sprite(&dot, Vec2::ONE, Color::srgb(1., 0.9, 0.8)), Transform::from_xyz(0., 0., 0.01)));
     commands.spawn((Here, art.prop(Sheet::Signals, 8, 14.), Transform::default(), scope.clone()));
     if me != Some(arena.shooter) {
         commands.spawn((Spot, sprite(&mark, Vec2::splat(15.), Color::srgb(1., 0.3, 0.14)), Transform::default(), Visibility::Hidden, scope.clone()));
@@ -800,23 +875,11 @@ fn camera(
     } else {
         let at: Vec<(usize, Vec2)> = critters.iter().filter(|c| c.0.player < arena.players.len()).map(|(c, t)| (c.player, t.translation.truncate())).collect();
         let Some(p) = follow(&arena, me, clock.elapsed, &at) else { return };
-        // из-за правого плеча и строго вдоль двора: W на экране — прямо вперёд
-        let x = (p.x + 11.).clamp(-HALF - 4., HALF + 4.);
-        let head = p.extend(17.);
-        let arm = Vec3::new(x, p.y - 54., 31.) - head;
-        let (long, dir) = (arm.length(), arm.normalize());
-        // укрытие за спиной: камера подъезжает сразу, отъезжает не спеша
-        let free = (ray(head, dir, long + 4.).0 - 4.).clamp(20., long) / long;
-        if sight.cam.is_none() {
-            sight.arm = free;
-        }
-        sight.arm += (free - sight.arm) * ease(if free < sight.arm { 14. } else { 2.5 });
-        // и чем ближе, тем выше: иначе бегун уходит под нижний край
-        let close = 1. - sight.arm;
-        let eye = head + arm * sight.arm + Vec3::Z * close * 34.;
+        // сверху и сзади, строго вдоль двора: W на экране — прямо вперёд, балкон виден, укрытия не заслоняют
+        let eye = Vec3::new(p.x * 0.9, p.y - 84., 62.);
         // у дома взгляд поднимается, чтобы стрелок не ушёл за край экрана
         let up = ((p.y - 220.) / (DEEP - 220.)).clamp(0., 1.);
-        ((eye, Vec3::new(eye.x, p.y + 60. - close * 44., 12. + up * up * 9. * sight.arm - close * 10.), 0.96), ease(16.))
+        ((eye, Vec3::new(eye.x, p.y + 62., 19. + up * 22.), 0.9), ease(16.))
     };
     let (eye, to, fov) = sight.cam.map_or(goal, |c| (c.0.lerp(goal.0, k), c.1.lerp(goal.1, k), c.2 + (goal.2 - c.2) * k));
     sight.cam = Some((eye, to, fov));
@@ -825,6 +888,16 @@ fn camera(
     if let Projection::Perspective(p) = &mut *lens {
         p.near = if me == arena.shooter { 1.5 } else { 4. };
     }
+}
+
+/// Рисованному чушпану не нужно только пятно под ногами: во дворе у него своя тень.
+fn shadow_off(mut e: EntityWorldMut) {
+    let kids: Vec<Entity> = e.get::<Children>().map(|c| c.iter().collect()).unwrap_or_default();
+    e.world_scope(|w| {
+        for k in kids.into_iter().filter(|&k| w.get::<CritterShadow>(k).is_some()).collect::<Vec<_>>() {
+            w.despawn(k);
+        }
+    });
 }
 
 /// Рисунок чушпана не нужен: вместо него фигура. Остаются звёздочки, дуга толчка и сам кадр — по нему падает тень.
@@ -896,11 +969,12 @@ fn act(
         let turn = (goal - now + PI).rem_euclid(2. * PI) - PI;
         let yaw = now + turn * (1. - (-14. * dt).exp());
         g.yaw = Some(yaw);
-        if r.wet != g.wet
+        let wet = r.out.is_some();
+        if wet != g.wet
             && let Some(mut s) = sheets.get_mut(&g.skin)
         {
-            g.wet = r.wet;
-            s.tint = if r.wet { LinearRgba::rgb(0.42, 0.68, 0.95) } else { LinearRgba::WHITE };
+            g.wet = wet;
+            s.tint = if wet { LinearRgba::rgb(0.42, 0.68, 0.95) } else { LinearRgba::WHITE };
         }
         let what = Act { anim: c.anim, t: g.t, path: g.path, seed: i as f32 * 1.7, shove, armed: shooter && c.anim != Anim::Win };
         let (root, joints) = figure::pose(&what, g.bird);
@@ -913,7 +987,7 @@ fn act(
         let pose = poses[*i].filter(|p| *j != Joint::Bucket as usize || p.2);
         vis.set_if_neq(if pose.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some((base, joints, _)) = pose {
-            *tf = base * Transform { translation: *pivot, rotation: joints[*j], scale: Vec3::ONE };
+            *tf = base * Transform { translation: *pivot, rotation: joints[*j], scale: figure::grow(*j) };
         }
     }
 }
@@ -963,7 +1037,7 @@ fn stand(
         let place = seen[*i].filter(|_| match part {
             Part::Shadow => true,
             Part::Ring => !r.done(),
-            Part::Drip(_) => r.wet && !r.done(),
+            Part::Drip(_) => r.out.is_some(),
             Part::Danger => !r.done() && !arena.end.over() && hit.truncate().distance(critters_at(&seen, *i)) < 21.,
         });
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
@@ -1009,6 +1083,55 @@ fn hold(roster: Res<Roster>, arena: Res<Arena>, sight: Res<Sight>, cams: Query<&
         let dir = aim_dir(arena.aim);
         Transform::from_translation(Vec3::new(0., DEEP - 13.5, 68.) - dir * kick * 2.5).looking_to(dir, Vec3::Z).with_scale(Vec3::splat(0.095))
     };
+}
+
+/// Лазер стрелка. Пока он перезаряжается, луч тускнеет: можно бежать.
+#[allow(clippy::type_complexity)]
+fn laser(
+    time: Res<Time>,
+    roster: Res<Roster>,
+    arena: Res<Arena>,
+    cams: Query<&Transform, With<Camera2d>>,
+    guns: Query<(&Transform, &Visibility), (With<Gun>, Without<Camera2d>)>,
+    bodies: Query<(&Body, &Transform), Without<Gun>>,
+    mut beams: Query<(&mut Transform, &mut Sprite, &mut Visibility), (With<Beam>, Without<Glint>, Without<Gun>, Without<Camera2d>, Without<Body>)>,
+    mut glints: Query<(&mut Transform, &mut Sprite, &mut Visibility, &Children), (With<Glint>, Without<Beam>, Without<Gun>, Without<Camera2d>, Without<Body>)>,
+    mut cores: Query<&mut Sprite, (Without<Beam>, Without<Glint>)>,
+) {
+    let (Ok(cam), Ok((gun, held))) = (cams.single(), guns.single()) else { return };
+    let me = eyes(&roster);
+    let dir = aim_dir(arena.aim);
+    let hit = EYE + dir * ray(EYE, dir, 1500.).0;
+    let nose = gun.transform_point(Vec3::new(0., -26., -107.));
+    let shown = if arena.end.over() || *held == Visibility::Hidden { Visibility::Hidden } else { Visibility::Visible };
+    let ready = arena.load < 0.1;
+    let beat = (time.elapsed_secs() * 23.).sin() * 0.5 + 0.5;
+    if let Ok((mut tf, mut s, mut vis)) = beams.single_mut() {
+        vis.set_if_neq(shown);
+        let along = (hit - nose).normalize_or(dir);
+        // полоса вдоль луча, шириной к камере
+        let side = (cam.translation - nose).cross(along).normalize_or(Vec3::X);
+        *tf = Transform::from_translation((nose + hit) * 0.5).with_rotation(Quat::from_mat3(&Mat3::from_cols(along, side, along.cross(side))));
+        // своя рука у самого глаза: там луч тоньше
+        let wide = if me == arena.shooter { 0.5 } else { 2.2 + beat * 0.3 };
+        s.custom_size = Some(Vec2::new(nose.distance(hit), wide));
+        s.color.set_alpha(if ready { 0.9 } else { 0.28 });
+    }
+    if let Ok((mut tf, mut s, mut vis, kids)) = glints.single_mut() {
+        vis.set_if_neq(if me == arena.shooter { Visibility::Hidden } else { shown });
+        // целятся в меня — блик разгорается
+        let mine = bodies.iter().find(|b| b.0.i == me).map_or(f32::INFINITY, |b| b.1.translation.truncate().distance(hit.truncate()));
+        let hot = (1. - mine / 45.).clamp(0., 1.);
+        *tf = Transform::from_translation(nose + (cam.translation - nose).normalize_or(Vec3::NEG_Y) * 2.).with_rotation(cam.rotation);
+        let size = (13. + hot * 16. + beat * 2.) * if ready { 1. } else { 0.55 };
+        s.custom_size = Some(Vec2::splat(size));
+        s.color.set_alpha(if ready { 0.85 } else { 0.4 });
+        for k in kids.iter() {
+            if let Ok(mut core) = cores.get_mut(k) {
+                core.custom_size = Some(Vec2::splat(size * (0.3 + hot * 0.2)));
+            }
+        }
+    }
 }
 
 fn critters_at(seen: &[Option<(Vec3, (usize, bool))>], i: usize) -> Vec2 {
@@ -1072,7 +1195,7 @@ fn screen(
         let r = &arena.players[*i];
         let y = bodies.iter().find(|b| b.0.i == *i).map_or(0., |b| b.1.translation.y);
         n.left = Val::Percent(if r.home.is_some() { 100. } else { (y / DEEP).clamp(0., 1.) * 100. });
-        let color = if r.out.is_some() { Color::srgba(0.35, 0.45, 0.6, 0.55) } else if r.wet { WATER } else { Color::WHITE };
+        let color = if r.out.is_some() { Color::srgba(0.35, 0.45, 0.6, 0.55) } else { Color::WHITE };
         if img.color != color {
             img.color = color;
         }
