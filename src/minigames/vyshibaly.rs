@@ -33,6 +33,7 @@ enum Ball {
 }
 
 #[derive(Component, Clone)]
+#[require(Rides)]
 struct BallC {
     st: Ball,
     vel: Vec2,
@@ -139,7 +140,7 @@ fn logic(
     mut sfx: MessageWriter<Sfx>,
     mut hud: ResMut<HudLine>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter), Without<BallC>>,
-    mut balls: Query<(&mut BallC, &mut Transform), Without<Body>>,
+    mut balls: Query<(&mut BallC, &mut Transform, &mut Rides), Without<Body>>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let mut list = sorted(&mut q);
@@ -177,8 +178,9 @@ fn logic(
         st.hold[b.i] = if holding[b.i] { st.hold[b.i] + dt } else { 0.0 };
     }
     let body_at = |list: &Bodies, i: usize| pos(&list[i].1) + Vec2::new(0.0, 6.0);
-    for (ball, btf) in bl.iter_mut() {
+    for (ball, btf, on) in bl.iter_mut() {
         let mut p = pos(btf);
+        on.0 = None;
         match ball.st {
             Ball::Held(h) => {
                 if list[h].0.out {
@@ -198,7 +200,9 @@ fn logic(
                     p = hp + dir * 6.0;
                     sfx.write(Sfx::Whoosh);
                 } else {
-                    p = hp + Vec2::new(if list[h].2.facing_left { -5.0 } else { 5.0 }, 0.0);
+                    let off = Vec2::new(if list[h].2.facing_left { -5.0 } else { 5.0 }, 0.0);
+                    p = hp + off;
+                    on.0 = Some((h, off));
                 }
             }
             Ball::Fly { by, t } => {

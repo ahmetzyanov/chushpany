@@ -12,7 +12,7 @@ use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::common::{Particle, YouArrow, H, W};
+use crate::common::{Critter, Particle, Rides, YouArrow, H, W};
 
 /// Сдвиг за такт больше этого (пикс игры) — прыжок: новый раунд, возрождение. Не сглаживаем.
 pub const JUMP: f32 = 16.0;
@@ -106,10 +106,24 @@ pub fn show(world: &mut World, t: f32, k: f32) {
     world.insert_resource(s);
 }
 
-/// До тактов: вернуть настоящие места.
+/// Последним перед отрисовкой: метки (`Rides`) — к чушпанам там, где те нарисованы в этом кадре.
+pub fn ride(world: &mut World) {
+    let mut q = world.query::<(Entity, &Rides)>();
+    let on: Vec<(Entity, usize, Vec2)> = q.iter(world).filter_map(|(e, r)| r.0.map(|(i, off)| (e, i, off))).collect();
+    let mut q = world.query::<(&Critter, &Transform)>();
+    for (e, i, off) in on {
+        let Some(at) = q.iter(world).find(|(c, _)| c.player == i).map(|(_, t)| t.translation.truncate() + off) else { continue };
+        let Some(mut tf) = world.get_mut::<Transform>(e) else { continue };
+        let old = tf.translation;
+        tf.translation = at.extend(old.z);
+        world.resource_mut::<Smooth>().saved.push((e, old));
+    }
+}
+
+/// До тактов: вернуть настоящие места. С конца: метку подменяют и `show`, и `ride`.
 pub fn restore(world: &mut World) {
     let saved = std::mem::take(&mut world.resource_mut::<Smooth>().saved);
-    for (e, v) in saved {
+    for (e, v) in saved.into_iter().rev() {
         if let Some(mut tf) = world.get_mut::<Transform>(e) {
             tf.translation = v;
         }
@@ -148,6 +162,21 @@ mod tests {
         restore(&mut w);
         assert_eq!(x(&w, walk).to_bits(), real.to_bits());
         assert_eq!(between(Vec3::ZERO, Vec3::X, 1.0, 6.0), Some(Vec3::X));
+
+        // метка едет с нарисованным чушпаном, а не с настоящим, и тоже возвращается бит в бит
+        w.entity_mut(walk).insert(Critter::test(7));
+        let ring = w.spawn((Rides(Some((7, Vec2::Y))), Transform::from_xyz(real, 1.0, 3.0))).id();
+        after_tick(&mut w);
+        set(&mut w, walk, real + 1.0);
+        set(&mut w, ring, real + 1.0);
+        after_tick(&mut w);
+        show(&mut w, 0.5, 4.0);
+        ride(&mut w);
+        let t = |w: &World, e: Entity| w.get::<Transform>(e).unwrap().translation;
+        assert!(t(&w, walk).x < real + 1.0);
+        assert_eq!(t(&w, ring), t(&w, walk).truncate().extend(3.0) + Vec3::Y);
+        restore(&mut w);
+        assert_eq!(x(&w, ring).to_bits(), (real + 1.0).to_bits());
         assert_eq!(between(Vec3::ZERO, Vec3::X * 2.0, -0.25, 2.0), Some(Vec3::X * -0.5));
     }
 }

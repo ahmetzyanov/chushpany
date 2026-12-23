@@ -422,6 +422,12 @@ impl Critter {
 #[derive(Component, Clone)]
 pub(crate) struct ShoveArc;
 
+/// Метка при чушпане, но не его ребёнок: хозяин меняется на ходу (кружок, петарда над головой, мяч в лапах).
+/// Внутри — номер из `Critter::player` и сдвиг от его ног. По сети метку предсказывает тень, а чужой чушпан
+/// нарисован по настоящим тактам, позади: экран ставит метку к нарисованному (`net::smooth::ride`). Вешать через `#[require(Rides)]`.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+pub struct Rides(pub Option<(usize, Vec2)>);
+
 /// Чушпан в маске («Двойники»): значки подлянок над ним не вешаем, иначе видно, кто настоящий.
 #[derive(Component, Clone)]
 pub struct Disguised;
@@ -1045,6 +1051,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Critter>();
     r.comp::<YSort>();
     r.comp::<Shot>();
+    r.comp::<Rides>();
     r.comp::<CritterBody>();
     r.comp::<ShoveArc>();
     r.comp::<Disguised>();

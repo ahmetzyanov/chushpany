@@ -92,6 +92,7 @@ struct VisionCone;
 
 /// Метла с совком, которые заметают пойманного.
 #[derive(Component, Clone)]
+#[require(Rides)]
 struct SweepFx {
     player: usize,
     t: f32,
@@ -418,11 +419,11 @@ fn sweep_fx(
     mut commands: Commands,
     time: Res<Time>,
     art: Res<Art>,
-    mut fx: Query<(Entity, &mut SweepFx, &mut Transform, &mut Sprite), Without<PPlayer>>,
+    mut fx: Query<(Entity, &mut SweepFx, &mut Transform, &mut Sprite, &mut Rides), Without<PPlayer>>,
     players: Query<(&PPlayer, &Transform), Without<SweepFx>>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut f, mut tf, mut sp) in &mut fx {
+    for (e, mut f, mut tf, mut sp, mut on) in &mut fx {
         f.t += dt;
         let Some((pp, ptf)) = players.iter().find(|(pp, _)| pp.i == f.player) else {
             commands.entity(e).despawn();
@@ -455,6 +456,7 @@ fn sweep_fx(
                 tf.translation.y = target.y - 3.0;
             }
         }
+        on.0 = Some((f.player, tf.translation.truncate() - target));
     }
 }
 

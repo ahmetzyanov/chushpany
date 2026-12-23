@@ -58,6 +58,7 @@ impl St {
 
 /// Всё нарисованное поверх: петарда, фитиль, кольца, прицел.
 #[derive(Component, Clone, Copy, PartialEq)]
+#[require(Rides)]
 enum Fx {
     Cracker,
     Wick,
@@ -80,7 +81,8 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)))
+        .add_systems(EachFrame, sparks.run_if(on_screen(G)));
 }
 
 /// Точку снаружи двора — обратно на бордюр по лучу из центра.
@@ -246,12 +248,10 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 
 /// Петарда с горящим фитилём над держащим, кольца под ногами, прицел и полёт новой петарды.
 fn visuals(
-    mut commands: Commands,
     time: Res<Time>,
     st: Option<Res<St>>,
-    mut fx: ResMut<FxRng>,
     critters: Query<(&Body, &Transform), Without<Fx>>,
-    mut q: Query<(&Fx, &mut Transform, &mut Visibility, &mut Sprite), Without<Body>>,
+    mut q: Query<(&Fx, &mut Transform, &mut Visibility, &mut Sprite, &mut Rides), Without<Body>>,
 ) {
     let Some(st) = st else { return };
     let at = |i: Option<usize>| i.and_then(|i| critters.iter().find(|(b, _)| b.i == i)).map(|(_, tf)| pos(tf));
@@ -269,19 +269,13 @@ fn visuals(
         })
     });
     let scale = if last { 1.0 + 0.3 * (1.0 - st.fuse) } else { 1.0 };
-    let mut tip = None;
-    for (kind, mut tf, mut vis, mut sprite) in &mut q {
+    for (kind, mut tf, mut vis, mut sprite, mut on) in &mut q {
         let shown = match kind {
             Fx::Cracker => cracker.inspect(|&p| {
                 tf.translation = p.extend(40.0);
                 tf.scale = Vec3::splat(scale);
                 let blink = last && (t * 10.0) as i32 % 2 == 0;
                 sprite.color = if blink { Color::srgb(1.0, 0.45, 0.4) } else { Color::WHITE };
-                // фитиль — дочерний спрайт, повёрнут на 0.6 рад вправо от вертикали
-                let dir = Vec2::new(0.6f32.sin_x(), 0.6f32.cos_x());
-                if holder.is_some() {
-                    tip = Some(p + (Vec2::new(2.5, 4.0) + dir * WICK * left) * scale);
-                }
             }),
             Fx::Wick => {
                 sprite.custom_size = Some(Vec2::new(1.0, WICK * if holder.is_some() { left } else { 1.0 }));
@@ -307,13 +301,28 @@ fn visuals(
             }),
         };
         *vis = if shown.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let who = match kind {
+            Fx::Cracker => st.holder.or(st.next_holder),
+            Fx::Holder => st.holder,
+            Fx::Giver => st.giver.map(|g| g.0),
+            Fx::Aim | Fx::Arrow => st.next_holder,
+            Fx::Wick => None,
+        };
+        on.0 = who.zip(at(who)).map(|(i, p)| (i, pos(&tf) - p));
     }
-    if let Some(tip) = tip {
-        let rate = if last { 0.9 } else { 0.35 };
-        if fx.0.chance(rate) {
-            let v = Vec2::new(fx.0.range(-25.0, 25.0), fx.0.range(10.0, 40.0));
-            spawn_particle(&mut commands, tip, v, palette::LAMP, 0.3, 60.0, 41.0, 1.0);
-        }
+}
+
+/// Искры с фитиля — оттуда, где петарда нарисована в этом кадре.
+fn sparks(mut commands: Commands, time: Res<Time>, st: Option<Res<St>>, mut fx: ResMut<FxRng>, q: Query<(&Fx, &Transform)>) {
+    let Some(st) = st.filter(|s| s.holder.is_some()) else { return };
+    let Some((_, tf)) = q.iter().find(|(k, _)| **k == Fx::Cracker) else { return };
+    let rate = if st.fuse < 1.0 { 54.0 } else { 21.0 };
+    if fx.0.chance(rate * time.delta_secs()) {
+        // фитиль — дочерний спрайт, повёрнут на 0.6 рад вправо от вертикали
+        let dir = Vec2::new(0.6f32.sin_x(), 0.6f32.cos_x());
+        let tip = pos(tf) + (Vec2::new(2.5, 4.0) + dir * WICK * st.fuse / st.fuse_len) * tf.scale.x;
+        let v = Vec2::new(fx.0.range(-25.0, 25.0), fx.0.range(10.0, 40.0));
+        spawn_particle(&mut commands, tip, v, palette::LAMP, 0.3, 60.0, 41.0, 1.0);
     }
 }
 

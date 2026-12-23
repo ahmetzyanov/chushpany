@@ -595,6 +595,7 @@ mod view {
     pub(super) struct Reveal(usize);
     /// Кого сейчас достанешь.
     #[derive(Component, Clone)]
+    #[require(Rides)]
     pub(super) struct Aim;
     /// Свет площадки, куда зовёт колокольчик.
     #[derive(Component, Clone)]
@@ -877,7 +878,8 @@ mod view {
         mut sprites: Query<&mut Sprite, Or<(With<CritterBody>, With<CritterHat>)>>,
         mut alarms: Shown<Alarm>,
         mut reveals: Query<(&Reveal, &mut Visibility), (Without<Alarm>, Without<Aim>, Without<Hot>)>,
-        mut aim: Query<(&mut Transform, &mut Visibility), (With<Aim>, Without<Critter>, Without<Hot>)>,
+        intents: Res<Intents>,
+        mut aim: Query<(&mut Transform, &mut Visibility, &mut Rides), (With<Aim>, Without<Critter>, Without<Hot>)>,
         mut hot: Query<(&mut Transform, &mut Visibility), (With<Hot>, Without<Critter>, Without<Aim>)>,
         mut portraits: Query<(&Portrait, Option<&mut ImageNode>, &mut Visibility, Has<ui::Ico>), (Without<Alarm>, Without<Reveal>, Without<Aim>, Without<Hot>)>,
     ) {
@@ -938,11 +940,12 @@ mod view {
         for (&Reveal(k), mut v) in &mut reveals {
             set(&mut v, ghost && k != me && yard.reals[k].out.is_none());
         }
-        for (mut t, mut v) in &mut aim {
-            let target = (!ghost && !over && now >= PEACE && now >= yard.reals[me].ready).then(|| yard.target(me, now, 0)).flatten();
+        for (mut t, mut v, mut on) in &mut aim {
+            let target = (!ghost && !over && now >= PEACE && now >= yard.reals[me].ready).then(|| yard.target(me, now, intents.get(me).lag)).flatten();
             set(&mut v, target.is_some());
             if let Some(j) = target {
                 t.translation = (yard.dolls[j].pos + Vec2::Y).extend(2.);
+                on.0 = Some((if j < yard.reals.len() { j } else { CROWD_ID + j }, Vec2::Y));
             }
         }
         for (mut t, mut v) in &mut hot {

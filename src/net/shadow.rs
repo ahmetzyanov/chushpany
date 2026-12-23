@@ -20,7 +20,7 @@ use bevy::prelude::*;
 
 use super::{DT_NS, Net, Phase, TickIn, predict::Predict};
 use crate::audio::Sfx;
-use crate::common::{Intent, Particle, Roster, Shot};
+use crate::common::{Intent, Particle, Rides, Roster, Shot};
 use crate::flow::{AppState, MenuInput};
 use crate::minigames::Game;
 
@@ -250,6 +250,7 @@ struct View {
     vis: Vec<(Entity, Visibility)>,
     text: Vec<(Entity, Text)>,
     text2d: Vec<(Entity, Text2d)>,
+    rides: Vec<(Entity, Rides)>,
     /// (сущность, место на T, место на T+1) — между ними сглаживаем по доле такта.
     ahead: Vec<(Entity, Vec3, Vec3)>,
     /// Всё, что рисует тень (кроме чужих чушпанов).
@@ -280,6 +281,7 @@ pub struct Shown {
     vis: Vec<(Entity, Visibility)>,
     text: Vec<(Entity, Text)>,
     text2d: Vec<(Entity, Text2d)>,
+    rides: Vec<(Entity, Rides)>,
     ghosts: Vec<Entity>,
 }
 
@@ -315,6 +317,7 @@ pub fn restore(world: &mut World) {
     back(world, s.vis);
     back(world, s.text);
     back(world, s.text2d);
+    back(world, s.rides);
     for e in s.ghosts {
         world.try_despawn(e).ok();
     }
@@ -571,8 +574,8 @@ fn capture(main: &mut World, sh: &mut World, at: &mut EntityHashMap<Vec3>) -> Vi
     let mut q = main.query::<(Entity, &crate::common::Critter, Option<&Children>)>();
     let others: HashSet<Entity> = q.iter(main).filter(|(e, ..)| Some(*e) != me).flat_map(|(e, _, ch)| std::iter::once(e).chain(ch.into_iter().flat_map(|c| c.iter()))).collect();
     let mut v = View::default();
-    let mut q = sh.query::<(&Mirror, Option<&Transform>, Option<&Sprite>, Option<&Visibility>, Option<&Text>, Option<&Text2d>)>();
-    for (m, tf, sprite, vis, text, text2d) in q.iter(sh) {
+    let mut q = sh.query::<(&Mirror, Option<&Transform>, Option<&Sprite>, Option<&Visibility>, Option<&Text>, Option<&Text2d>, Option<&Rides>)>();
+    for (m, tf, sprite, vis, text, text2d, rides) in q.iter(sh) {
         let e = m.0;
         if others.contains(&e) {
             continue;
@@ -586,6 +589,7 @@ fn capture(main: &mut World, sh: &mut World, at: &mut EntityHashMap<Vec3>) -> Vi
         diff(main, e, vis, &mut v.vis, |a, b| a == b);
         diff(main, e, text, &mut v.text, |a, b| a == b);
         diff(main, e, text2d, &mut v.text2d, |a, b| a.0 == b.0);
+        diff(main, e, rides, &mut v.rides, |a, b| a == b);
     }
     v
 }
@@ -601,10 +605,16 @@ fn diff<T: Component + Clone>(main: &World, e: Entity, new: Option<&T>, out: &mu
     }
 }
 
-/// Где тень рисует `e` на доле `t` между T и T+1 (прыжок — на T); без поправки и точки экрана.
+/// Где тень рисует `e` на доле `t` между T и T+1; без поправки и точки экрана. Прыжок не едет: до T+1 — на старом
+/// месте, с T+1 — уже на новом. Иначе следующий прогон примет сам прыжок за промах и повезёт метку через двор.
 fn at_t(v: &View, e: Entity, t: f32) -> Option<Vec3> {
     let &(_, a, b) = v.ahead.iter().find(|x| x.0 == e)?;
-    Some(if a.truncate().distance(b.truncate()) > super::smooth::JUMP { a } else { a.lerp(b, t) })
+    let jump = a.truncate().distance(b.truncate()) > super::smooth::JUMP;
+    Some(match jump {
+        true if t < 1.0 => a,
+        true => b,
+        false => a.lerp(b, t),
+    })
 }
 
 fn place(v: &View, main: &World, e: Entity, t: f32) -> Option<Vec2> {
@@ -637,6 +647,9 @@ fn show(main: &mut World, v: &View, err: &EntityHashMap<Vec2>, t: f32, k: f32) {
     }
     for (e, s) in &v.text2d {
         swap(main, *e, Some(s), &mut shown.text2d, |a, b| a.0 == b.0);
+    }
+    for (e, r) in &v.rides {
+        swap(main, *e, Some(r), &mut shown.rides, |a, b| a == b);
     }
     for (s, tf, b) in &v.ghosts {
         let p = tf.translation.lerp(*b, t);
@@ -698,6 +711,16 @@ mod tests {
         assert_eq!((sh.get::<Hp>(m[&a]), sh.get::<Hp>(m[&b]), sh.get::<Hp>(m[&late])), (Some(&Hp(7)), None, Some(&Hp(9))));
         assert!(sh.get::<Aim>(m[&b]).is_some());
         assert_eq!(out, [born]);
+    }
+
+    /// Метка прыгнула к другому чушпану: следующий прогон видит её там же, где старый, и гасить нечего.
+    #[test]
+    fn jump_is_not_a_miss() {
+        let mut w = World::new();
+        let e = w.spawn_empty().id();
+        let view = |b: f32| View { ahead: vec![(e, Vec3::ZERO, Vec3::X * b)], ..default() };
+        assert_eq!([0.5, 1.5].map(|t| at_t(&view(40.0), e, t).unwrap().x), [0.0, 40.0]);
+        assert_eq!([0.5, 1.5].map(|t| at_t(&view(2.0), e, t).unwrap().x), [1.0, 3.0]);
     }
 
     /// Всё состояние игры, что объявлено в модулях логики, должно копироваться в тень:

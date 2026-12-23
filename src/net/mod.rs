@@ -400,7 +400,7 @@ fn drive_update(world: &mut World) {
     let smooth_on = smooth::enabled();
     let k = if smooth_on { smooth::screen_k(world) } else { 1.0 };
     let own_t = (world.resource::<Net>().in_acc / step).clamp(-0.25, 1.0);
-    let next = smooth_on.then_some(Intent { action: false, alt: false, ..world.resource::<LocalInput>().outgoing() });
+    let next = smooth_on.then_some(Intent { action: false, alt: false, lag: world.resource::<Net>().view(), ..world.resource::<LocalInput>().outgoing() });
     world.resource_mut::<smooth::Covered>().0.clear();
     // предсказание: вся игра в тени, а если не вышло — хотя бы своя ходьба
     // для проверок: CHUSHPANY_PREDICT=0 — без предсказания, =walk — только своя ходьба
@@ -416,6 +416,9 @@ fn drive_update(world: &mut World) {
         // подтверждённое: по часам воспроизведения, между тактами `tick − 1` и `tick`
         let t = net.shown_t();
         smooth::show(world, t, k);
+    }
+    if world.resource::<Net>().online {
+        smooth::ride(world);
     }
     run_frame(world);
     if let Some(real) = trace {
