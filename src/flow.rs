@@ -2450,9 +2450,6 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                         }
                     });
                 }
-                if sum.losers.is_empty() {
-                    p.spawn(text_center("Все справились одинаково, беды не случилось.", SMALL, PANEL_DIM));
-                }
                 primary_button(p, if mstate.is_final() { "К пьедесталу" } else { "Дальше" }, ());
                 timer_bar(p, 240.0);
                 ready_strip(p, &art, &roster);
