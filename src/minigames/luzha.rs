@@ -349,7 +349,8 @@ fn logic(
         if pl.out {
             continue;
         }
-        let it = if pl.stun > 0.0 { Intent::default() } else { intents.get(pl.i) };
+        let dazed = pl.stun > 0.0;
+        let it = if dazed { Intent::default() } else { intents.get(pl.i) };
         pl.stun = (pl.stun - dt).max(0.0);
         pl.cd = (pl.cd - dt).max(0.0);
         pl.push_cd = (pl.push_cd - dt).max(0.0);
@@ -384,8 +385,8 @@ fn logic(
         pl.vel *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
-        c.anim = if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
-        if v.x.abs() > 4.0 {
+        c.anim = if pl.stun > 0.0 { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
+        if v.x.abs() > 4.0 && !dazed {
             c.facing_left = v.x < 0.0;
         }
     }

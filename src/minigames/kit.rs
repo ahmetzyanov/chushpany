@@ -16,7 +16,7 @@ const HIT_DIST: f32 = 11.0;
 /// Толчок без разбега: дотягивается до соседа перед мордой.
 const PUSH_R: f32 = 15.0;
 const PUSH_CD: f32 = 0.4;
-/// Толкнутый на миг замирает.
+/// Толкнутый падает и столько лежит.
 pub(super) const STUN: f32 = 1.0;
 
 /// Конец раунда: когда случилось решающее событие и отправлены ли итоги.
@@ -117,7 +117,8 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         if b.out {
             continue;
         }
-        let it = if b.stun > 0.0 { Intent::default() } else { intents.get(b.i) };
+        let dazed = b.stun > 0.0;
+        let it = if dazed { Intent::default() } else { intents.get(b.i) };
         b.stun = (b.stun - dt).max(0.0);
         if it.mv.length() > 0.2 {
             b.face = it.mv.normalize();
@@ -134,10 +135,13 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         b.knock *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
-        if c.anim != Anim::Fail {
+        // оглушённый лежит, даже пока скользит от толчка: иначе кажется, что он бежит дальше
+        if b.stun > 0.0 {
+            c.anim = Anim::Fail;
+        } else if dazed || c.anim != Anim::Fail {
             c.anim = if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
         }
-        if v.x.abs() > 4.0 {
+        if v.x.abs() > 4.0 && !dazed {
             c.facing_left = v.x < 0.0;
         }
     }
@@ -303,6 +307,37 @@ mod tests {
         };
         assert_eq!(run(0), []);
         assert_eq!(run(10), [(0, 1)]);
+    }
+
+    /// Толкнутый секунду не управляется и видно, что оглушён; потом бежит сам.
+    #[test]
+    fn pushed_is_stunned() {
+        let mut w = World::new();
+        for i in 0..2 {
+            w.spawn((Body::new(i), Transform::from_xyz(i as f32 * 12.0, 0.0, 0.0), Critter::test(i)));
+        }
+        let mut intents = Intents::default();
+        intents.set(0, Intent { action: true, ..default() });
+        // жмёт вбок всё время: толкают его вправо, значит, любой сдвиг по y — его собственный
+        intents.set(1, Intent { mv: Vec2::Y, ..default() });
+        let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
+        let (dt, far) = (1.0 / 60.0, Vec2::splat(500.0));
+        for t in 0..90 {
+            let mut q = s.get_mut(&mut w).unwrap();
+            let mut list = sorted(&mut q);
+            if t == 0 {
+                assert_eq!(pushes(&mut list, &intents), [(0, 1)]);
+                intents.set(0, Intent::default());
+            }
+            walk(&mut list, &intents, dt, 50.0, -far, far, |_, _| 1.0);
+            let (p, anim, now) = (pos(&list[1].1), list[1].2.anim, (t + 1) as f32 * dt);
+            if now < STUN - 0.02 {
+                assert!(p.y == 0.0, "{now}: идёт сам, {p}");
+                assert!(anim == Anim::Fail, "{now}: {anim:?}");
+            } else if now > STUN + 0.05 {
+                assert!(p.y > 0.0 && anim == Anim::Run, "{now}: {p} {anim:?}");
+            }
+        }
     }
 
     #[test]
