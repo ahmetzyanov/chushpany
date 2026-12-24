@@ -331,7 +331,7 @@ impl Game {
                 title: "Пейнтбол",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Weapon, "оружие"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Raid => GameInfo {

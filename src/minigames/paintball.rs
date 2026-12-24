@@ -55,7 +55,6 @@ struct Fighter {
     /// Бег: насколько вскинут ствол, 0..`RAISE`. Щелчок на бегу ждёт в `cue`, пока тот опустится.
     run: f32,
     cue: bool,
-    weapon: Weapon,
     last_shot: Option<f32>,
     /// Сколько раз попал: по счётчику вспыхивает метка у прицела.
     hits: u32,
@@ -79,6 +78,7 @@ impl Fighter {
 
 #[derive(Resource, Clone)]
 struct Arena {
+    weapon: Weapon,
     walls: Arc<[Wall]>,
     things: Arc<[Thing]>,
     boxes: Arc<[[Vec3; 2]]>,
@@ -278,19 +278,18 @@ fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f
     best
 }
 
-fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<crate::flow::MatchState>, mut rng: ResMut<GameRng>) {
+fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
     let (walls, things) = quarter(&mut rng);
     let team = split_into(roster.len(), G.team_count(roster.len()).unwrap_or(2), &mut rng);
     let players = team
         .iter()
-        .enumerate()
-        .map(|(i, &t)| {
-            let weapon = if roster.players[i].is_bot { Weapon::ALL[(i + turn.sub) % Weapon::ALL.len()] } else { Weapon::Ak };
+        .map(|&t| {
             let dir = -CORNERS[t as usize];
-            Fighter { hp: 3, weapon, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
+            Fighter { hp: 3, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
         })
         .collect();
     commands.insert_resource(Arena {
+        weapon: if rng.chance(0.5) { Weapon::Ak } else { Weapon::Pistol },
         roads: Roads::new(&walls),
         boxes: boxes(&things).into(),
         walls: walls.into(),
@@ -394,15 +393,6 @@ fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Int
     for i in roster.ids().filter(|&i| !roster.players[i].is_bot) {
         let it = intents.get(i);
         let f = &mut arena.players[i];
-        if it.alt && f.out.is_none() {
-            f.weapon = match f.weapon {
-                Weapon::Ak => Weapon::Pistol,
-                Weapon::Pistol => Weapon::Rifle,
-                Weapon::Rifle => Weapon::Ak,
-            };
-            f.last_shot = None;
-            f.cue = false;
-        }
         let mut way = Vec2::ZERO;
         if let Some(it) = unpack(it.aim) {
             (f.look, way) = it;
@@ -511,15 +501,13 @@ fn logic(
         }
         f.cue = false;
         f.last_shot = Some(clock.elapsed);
-        let (gun, eye, dir) = (f.weapon, eye_at(p), look_dir(f.look));
+        let (eye, dir) = (eye_at(p), look_dir(f.look));
+        let gun = arena.weapon;
         list[k].0.cd = gun.reload();
         let foes = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag)));
         let (far, victim) = arena.gaze(eye, dir, foes);
         if let Some(j) = victim {
-            let damage = if gun == Weapon::Rifle { 2 } else { 1 };
-            if hits[j].is_none_or(|(_, d)| damage > d) {
-                hits[j] = Some((i, damage));
-            }
+            hits[j].get_or_insert(i);
         }
         super::balkon::view::bullet(&mut commands, &art, G, i, eye + dir * far);
         sfx.write(if roster.me() == Some(i) { Sfx::Shot(gun) } else { Sfx::FarShot(gun) });
@@ -539,7 +527,7 @@ fn logic(
         if f.burn >= BURN {
             f.burn = 0.;
         }
-        f.hp = f.hp.saturating_sub(hit.map_or(1, |(_, damage)| damage));
+        f.hp = f.hp.saturating_sub(1);
         f.immune = SAFE;
         if f.hp == 0 {
             b.out = true;
@@ -548,7 +536,7 @@ fn logic(
             c.anim = Anim::Fail;
         }
         sfx.write(Sfx::Thud);
-        if let Some((owner, _)) = hit {
+        if let Some(owner) = hit {
             arena.players[owner].hits += 1;
         }
     }
@@ -586,7 +574,7 @@ mod tests {
     #[test]
     fn bullet_hits_nearest_target_before_cover() {
         let a = Arena {
-            walls: default(), things: default(), roads: Roads::new(&[]), players: vec![], team: vec![], end: default(),
+            weapon: Weapon::Ak, walls: default(), things: default(), roads: Roads::new(&[]), players: vec![], team: vec![], end: default(),
             boxes: Arc::from([[Vec3::new(60., -5., 0.), Vec3::new(70., 5., 22.)]]),
         };
         let shoot = |foes: &[(usize, f32)]| a.gaze(eye_at(Vec2::ZERO), Vec3::X, foes.iter().map(|&(i, x)| (i, Vec2::X * x)));

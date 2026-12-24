@@ -249,11 +249,9 @@ pub(crate) fn read_input(
         if pad.pressed(GamepadButton::South) {
             it.action_held = true;
         }
-        it.alt |= if *game.get() == Game::Paintball {
-            pad.just_pressed(GamepadButton::LeftTrigger)
-        } else {
-            pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger)
-        };
+        if pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger) {
+            it.alt = true;
+        }
         if pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger) {
             it.alt_held = true;
         }
@@ -343,8 +341,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
         mv: mv.clamp_length_max(1.0),
         action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
         action_held: k(Bind::Action),
-        // Удержание Shift отвечает за бег, отдельное нажатие Q — за смену оружия.
-        alt: if game == Game::Paintball { keys.just_pressed(KeyCode::KeyQ) } else { kj(Bind::Alt) },
+        alt: kj(Bind::Alt),
         // «Балкон»: приседают на Ctrl. В браузере Ctrl вместе с W закроет вкладку, поэтому там годится и второе действие
         alt_held: match game {
             Game::Balkon => keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) || cfg!(target_arch = "wasm32") && k(Bind::Alt),
@@ -2103,7 +2100,6 @@ fn hud_keys(
             Press::Do(Ctl::Up) => it.mv.y > 0.3,
             Press::Do(Ctl::Down) => it.mv.y < -0.3,
             Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
-            Press::Do(Ctl::Weapon) => it.alt,
             Press::Do(Ctl::Alt) => it.alt || it.alt_held,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
@@ -3704,19 +3700,6 @@ mod tests {
             keys.press(code);
             assert_eq!([Game::Balkon, Game::Paintball].map(|g| keyboard_intent(g, &settings, &keys).alt_held), [balkon, paintball], "{code:?}");
         }
-    }
-
-    #[test]
-    fn sprint_never_switches_weapons() {
-        let mut keys = ButtonInput::default();
-        let settings = Settings::default();
-        keys.press(KeyCode::ShiftLeft);
-        assert!(!keyboard_intent(Game::Paintball, &settings, &keys).alt);
-        keys.press(KeyCode::KeyQ);
-        let it = keyboard_intent(Game::Paintball, &settings, &keys);
-        assert!(it.alt && it.alt_held);
-        keys.clear();
-        assert!(!keyboard_intent(Game::Paintball, &settings, &keys).alt);
     }
 
     #[test]

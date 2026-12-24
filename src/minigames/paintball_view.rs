@@ -90,7 +90,7 @@ impl Stage for Arena {
         self.players[i].out.is_none() && !self.end.over()
     }
     fn weapon(&self, i: usize) -> Option<Weapon> {
-        self.armed(i).then_some(self.players[i].weapon)
+        self.armed(i).then_some(self.weapon)
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         let f = &self.players[i];
@@ -621,7 +621,7 @@ fn screen(
         let color = match h {
             Hud::Cross => {
                 // перезарядка: перекрестье сходится
-                let size = Val::Px(38. + (body.cd / f.weapon.reload()).min(1.) * 26.);
+                let size = Val::Px(38. + (body.cd / arena.weapon.reload()).min(1.) * 26.);
                 (node.width, node.height) = (size, size);
                 // на бегу не прицелиться: перекрестья нет
                 if !playing || f.run > 0. { Color::NONE } else if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM }

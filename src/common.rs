@@ -179,6 +179,7 @@ pub enum Weapon {
 }
 
 impl Weapon {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Ak, Self::Pistol, Self::Rifle];
 
     pub fn reload(self) -> f32 {
