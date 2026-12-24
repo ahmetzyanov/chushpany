@@ -30,7 +30,7 @@ const FRICTION: f32 = 4.5;
 const BODY_R: f32 = 5.0;
 /// Толчок (Пробел): дотягивается до соседа перед мордой, откат.
 const PUSH_R: f32 = 15.0;
-const PUSH_CD: f32 = 0.4;
+const PUSH_CD: f32 = STUN;
 /// Пауза после решающего события.
 const END_PAUSE: f32 = 1.3;
 
