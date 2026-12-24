@@ -275,7 +275,8 @@ fn whose_turn(caps: &[i32], trial: usize, sub: usize) -> usize {
 }
 
 fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<MatchState>, mut rng: ResMut<GameRng>) {
-    let reload = reload(roster.len() - 1);
+    // не чаще раза в 1,25 с, сколько бы ни было бегунов
+    let reload = reload(roster.len() - 1).max(1.25);
     let caps: Vec<i32> = roster.players.iter().map(|p| p.caps).collect();
     commands.insert_resource(Arena {
         shooter: whose_turn(&caps, turn.matches_played + turn.round, turn.sub),
@@ -349,7 +350,7 @@ fn think(arena: &mut Arena, i: usize, p: Vec2, now: f32, dt: f32, skill: f32, rn
 fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32, rng: &mut GameRng) -> Intent {
     arena.bot.react -= dt;
     // по толпе бьёт собраннее, одинокого бегуна выцеливает не спеша
-    let ease = arena.reload / 1.2;
+    let ease = reload(arena.players.len() - 1) / 1.2;
     let find = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1).filter(|&p| visible(p, arena.players[i].tall()));
     let mut target = arena.bot.target.and_then(|i| Some((i, find(i)?)));
     if target.is_none() && arena.bot.react < 0. {
