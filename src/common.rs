@@ -170,6 +170,26 @@ impl Exact for f32 {
 #[derive(Component, Clone)]
 pub struct Shot(pub usize);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum Weapon {
+    #[default]
+    Ak,
+    Pistol,
+    Rifle,
+}
+
+impl Weapon {
+    pub const ALL: [Self; 3] = [Self::Ak, Self::Pistol, Self::Rifle];
+
+    pub fn reload(self) -> f32 {
+        match self {
+            Self::Ak => 0.115,
+            Self::Pistol => 0.3,
+            Self::Rifle => 0.9,
+        }
+    }
+}
+
 #[derive(Resource, Default, Clone)]
 pub struct Intents(pub Vec<Intent>);
 

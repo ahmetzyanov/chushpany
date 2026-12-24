@@ -1,5 +1,5 @@
 //! «Пейнтбол». Команды сходятся из углов случайного квартала, зона сжимается к середине.
-//! Квартал и ходьба — те же, что в «Зелёнке», но постройки стоят в объёме (`Thing`): шарики, взгляд и камера
+//! Квартал и ходьба — те же, что в «Зелёнке», но постройки стоят в объёме (`Thing`): пули, взгляд и камера
 //! бьются о те же коробки, что нарисованы. Картинка — в `paintball_view.rs`.
 use super::{
     Game,
@@ -20,9 +20,7 @@ mod view;
 
 const G: Game = Game::Paintball;
 const SPEED: f32 = 76.;
-const PELLET: f32 = 900.;
-const RELOAD: f32 = 0.3;
-/// Бег на Shift: во сколько раз быстрее и сколько секунд пистолет вскидывают вверх, а потом обратно — пока не опущен, стрелять нельзя.
+/// Бег на Shift: во сколько раз быстрее и сколько секунд ствол вскидывают вверх, а потом обратно — пока не опущен, стрелять нельзя.
 const SPRINT: f32 = 1.5;
 const RAISE: f32 = 0.2;
 /// Сколько после попадания новое не считается.
@@ -31,9 +29,8 @@ const SAFE: f32 = 0.3;
 const BURN: f32 = 0.9;
 /// Дальше боты никого не замечают.
 const SIGHT: f32 = 230.;
-/// Высота глаз и где от них дуло: вперёд, вправо, вниз — там же, где сопло перед глазами (`view::hold`).
+/// Высота глаз.
 const EYE: f32 = 14.5;
-const MUZZLE: Vec3 = Vec3::new(6.4, 1.6, 1.2);
 /// Насколько можно задрать или опустить голову.
 const PITCH: f32 = 0.7;
 /// Забор: три четверти двора «Зелёнки» по каждой стороне.
@@ -55,11 +52,11 @@ struct Fighter {
     /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
     look: Vec2,
     vel: Vec2,
-    /// Бег: насколько вскинут пистолет, 0..`RAISE`. Щелчок на бегу ждёт в `cue`, пока тот опустится.
+    /// Бег: насколько вскинут ствол, 0..`RAISE`. Щелчок на бегу ждёт в `cue`, пока тот опустится.
     run: f32,
     cue: bool,
-    /// Чья краска на шкуре: команда.
-    paint: usize,
+    weapon: Weapon,
+    last_shot: Option<f32>,
     /// Сколько раз попал: по счётчику вспыхивает метка у прицела.
     hits: u32,
     // для ботов: куда идёт, в кого целится и насколько мажет, жмёт ли, когда думать снова
@@ -71,7 +68,7 @@ struct Fighter {
 }
 
 impl Fighter {
-    /// Вскинуть или опустить пистолет: бегут только вперёд, а огонь важнее бега.
+    /// Вскинуть или опустить ствол: бегут только вперёд, а огонь важнее бега.
     fn hurry(&mut self, it: Intent, dt: f32) {
         let ahead = it.mv.dot(Vec2::new(self.look.x.cos_x(), self.look.x.sin_x())) > 0.3;
         self.cue |= it.action && self.run > 0.;
@@ -91,14 +88,6 @@ struct Arena {
     end: End,
 }
 
-/// Летящий шарик. `lag` — насколько в прошлом стрелок видел чужих, когда стрелял.
-#[derive(Component, Clone)]
-struct Pellet {
-    owner: usize,
-    dir: Vec3,
-    lag: u8,
-}
-
 impl Arena {
     /// Чьими глазами досматривает раунд выбывший: своих, а если их нет — любого, кто ещё в игре.
     fn eye(&self, me: usize) -> usize {
@@ -112,7 +101,7 @@ impl Arena {
 
     /// Куда попадёт взгляд: путь и чужой, если он на пути. `foes` — кто где стоит.
     fn gaze(&self, from: Vec3, dir: Vec3, foes: impl Iterator<Item = (usize, Vec2)>) -> (f32, Option<usize>) {
-        let wall = strike(&self.boxes, from, dir, 400.).map_or(400., |h| h.0);
+        let wall = strike(&self.boxes, from, dir, 1100.).map_or(1100., |h| h.0);
         let hit = foes.filter_map(|(i, p)| touch(from, dir, p, BODY.y).map(|t| (t, i))).min_by(|a, b| a.0.total_cmp(&b.0));
         hit.filter(|h| h.0 < wall).map_or((wall, None), |(t, i)| (t, Some(i)))
     }
@@ -289,14 +278,16 @@ fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f
     best
 }
 
-fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
+fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<crate::flow::MatchState>, mut rng: ResMut<GameRng>) {
     let (walls, things) = quarter(&mut rng);
     let team = split_into(roster.len(), G.team_count(roster.len()).unwrap_or(2), &mut rng);
     let players = team
         .iter()
-        .map(|&t| {
+        .enumerate()
+        .map(|(i, &t)| {
+            let weapon = if roster.players[i].is_bot { Weapon::ALL[(i + turn.sub) % Weapon::ALL.len()] } else { Weapon::Ak };
             let dir = -CORNERS[t as usize];
-            Fighter { hp: 3, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
+            Fighter { hp: 3, weapon, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
         })
         .collect();
     commands.insert_resource(Arena {
@@ -403,12 +394,21 @@ fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Int
     for i in roster.ids().filter(|&i| !roster.players[i].is_bot) {
         let it = intents.get(i);
         let f = &mut arena.players[i];
+        if it.alt && f.out.is_none() {
+            f.weapon = match f.weapon {
+                Weapon::Ak => Weapon::Pistol,
+                Weapon::Pistol => Weapon::Rifle,
+                Weapon::Rifle => Weapon::Ak,
+            };
+            f.last_shot = None;
+            f.cue = false;
+        }
         let mut way = Vec2::ZERO;
         if let Some(it) = unpack(it.aim) {
             (f.look, way) = it;
         }
         let ahead = Vec2::new(f.look.x.cos_x(), f.look.x.sin_x());
-        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, ..it });
+        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, alt: false, ..it });
     }
 }
 
@@ -427,7 +427,6 @@ fn bots(
     let mut at: Vec<_> = q.iter().filter(|(b, _)| !b.out).map(|(b, t)| (b.i, pos(t))).collect();
     at.sort_by_key(|x| x.0);
     let Arena { walls, boxes, roads, players, team, .. } = &mut *arena;
-    let vel: Vec<Vec2> = players.iter().map(|f| f.vel).collect();
     for &(i, p) in at.iter().filter(|x| roster.players[x.0].is_bot) {
         let f = &mut players[i];
         let sk = skill.get(i);
@@ -446,11 +445,10 @@ fn bots(
             f.miss = Vec2::new(rng.range(-1., 1.), rng.range(-1., 1.)) * (0.04 + 0.13 * (1. - sk));
             f.think_at = now + 0.35 - sk * 0.15;
         }
-        let foe = f.target.and_then(|j| at.iter().find(|x| x.0 == j)).and_then(|&(j, q)| Some((q, spot(boxes, p, q)?, vel[j])));
+        let foe = f.target.and_then(|j| at.iter().find(|x| x.0 == j)).and_then(|&(_, q)| Some((q, spot(boxes, p, q)?)));
         let want = match foe {
-            Some((q, z, v)) => {
-                // с упреждением: пока шарик долетит, враг сдвинется
-                let to = (q + v * q.distance(p) / PELLET).extend(z) - eye_at(p);
+            Some((q, z)) => {
+                let to = q.extend(z) - eye_at(p);
                 Vec2::new(to.y.atan2_x(to.x), to.z.atan2_x(to.truncate().length())) + f.miss
             }
             None => Vec2::new(f.dir.y.atan2_x(f.dir.x), 0.),
@@ -477,7 +475,6 @@ fn logic(
     intents: Res<Intents>,
     mut arena: ResMut<Arena>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
-    mut shots: Query<(Entity, &Pellet, &mut Transform), Without<Body>>,
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
 ) {
@@ -502,28 +499,30 @@ fn logic(
         t.translation = p.extend(0.);
         arena.players[b.i].vel = (p - from) / dt.max(0.001);
     }
-    // кого задело: сам и чей шарик
+    // Выстрелы одного такта одновременны. Точка под перекрестьем учитывает укрытия и задержку стрелка.
     let mut hits = vec![None; roster.len()];
-    for (e, shot, mut tf) in &mut shots {
-        let (from, step) = (tf.translation, PELLET * dt);
-        let paint = arena.team[shot.owner] as usize;
-        let wall = strike(&arena.boxes, from, shot.dir, step);
-        // своих шарик пролетает насквозь
-        let victim = (0..list.len())
-            .filter(|&k| !list[k].0.out && arena.team[list[k].0.i] != arena.team[shot.owner])
-            .filter_map(|k| touch(from, shot.dir, seen(&list, k, shot.lag), BODY.y).filter(|&t| t <= step).map(|t| (list[k].0.i, t)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|v| wall.is_none_or(|w| v.1 < w.0));
-        tf.translation += shot.dir * step;
-        if let Some((i, t)) = victim {
-            hits[i] = Some(shot.owner);
-            view::splash(&mut commands, &art, from + shot.dir * t, paint);
-        } else if let Some((t, normal)) = wall {
-            view::splat(&mut commands, &art, from + shot.dir * t, normal, paint);
+    for k in 0..list.len() {
+        let (b, t, _) = &list[k];
+        let (i, p, lag) = (b.i, pos(t), b.lag);
+        let it = intents.get(i);
+        let f = &mut arena.players[i];
+        if b.out || b.cd > 0. || f.run > 0. || !(it.action || it.action_held || f.cue) {
+            continue;
         }
-        if victim.is_some() || wall.is_some() || pos(&tf).abs().cmpgt(EDGE + 200.).any() {
-            commands.entity(e).despawn();
+        f.cue = false;
+        f.last_shot = Some(clock.elapsed);
+        let (gun, eye, dir) = (f.weapon, eye_at(p), look_dir(f.look));
+        list[k].0.cd = gun.reload();
+        let foes = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag)));
+        let (far, victim) = arena.gaze(eye, dir, foes);
+        if let Some(j) = victim {
+            let damage = if gun == Weapon::Rifle { 2 } else { 1 };
+            if hits[j].is_none_or(|(_, d)| damage > d) {
+                hits[j] = Some((i, damage));
+            }
         }
+        super::balkon::view::bullet(&mut commands, &art, G, i, eye + dir * far);
+        sfx.write(if roster.me() == Some(i) { Sfx::Shot(gun) } else { Sfx::FarShot(gun) });
     }
     let safe = bounds(clock.elapsed);
     for (b, t, c) in &mut list {
@@ -540,7 +539,7 @@ fn logic(
         if f.burn >= BURN {
             f.burn = 0.;
         }
-        f.hp = f.hp.saturating_sub(1);
+        f.hp = f.hp.saturating_sub(hit.map_or(1, |(_, damage)| damage));
         f.immune = SAFE;
         if f.hp == 0 {
             b.out = true;
@@ -548,33 +547,9 @@ fn logic(
             f.vel = Vec2::ZERO;
             c.anim = Anim::Fail;
         }
-        sfx.write(Sfx::Splat);
-        if let Some(owner) = hit {
-            arena.players[b.i].paint = arena.team[owner] as usize;
+        sfx.write(Sfx::Thud);
+        if let Some((owner, _)) = hit {
             arena.players[owner].hits += 1;
-        }
-    }
-    for k in 0..list.len() {
-        let (b, t, _) = &list[k];
-        let (i, p, lag) = (b.i, pos(t), b.lag);
-        let it = intents.get(i);
-        let f = &mut arena.players[i];
-        if b.out || b.cd > 0. || f.run > 0. || !(it.action || it.action_held || f.cue) {
-            continue;
-        }
-        f.cue = false;
-        list[k].0.cd = RELOAD;
-        // дуло сбоку от глаз, а летит шарик туда, где перекрестье
-        let look = arena.players[i].look;
-        let (eye, dir) = (eye_at(p), look_dir(look));
-        let foes = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag)));
-        let (far, _) = arena.gaze(eye, dir, foes);
-        let right = Vec3::new(look.x.sin_x(), -look.x.cos_x(), 0.);
-        let from = eye + dir * MUZZLE.x + right * MUZZLE.y - right.cross(dir) * MUZZLE.z;
-        let dir = (eye + dir * far.max(20.) - from).normalize();
-        view::shot(&mut commands, &art, Pellet { owner: i, dir, lag }, from, arena.team[i] as usize);
-        if roster.me() == Some(i) {
-            sfx.write(Sfx::Click);
         }
     }
     let alive = list.iter().filter(|(b, _, _)| !b.out).count();
@@ -597,7 +572,6 @@ fn sole_team(team: &[u8], players: &[Fighter]) -> Option<u8> {
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Arena>();
-    r.comp::<Pellet>();
     view::sim_types(r);
 }
 
@@ -607,6 +581,17 @@ mod tests {
 
     fn rng(seed: u64) -> GameRng {
         GameRng(rand::SeedableRng::seed_from_u64(seed))
+    }
+
+    #[test]
+    fn bullet_hits_nearest_target_before_cover() {
+        let a = Arena {
+            walls: default(), things: default(), roads: Roads::new(&[]), players: vec![], team: vec![], end: default(),
+            boxes: Arc::from([[Vec3::new(60., -5., 0.), Vec3::new(70., 5., 22.)]]),
+        };
+        let shoot = |foes: &[(usize, f32)]| a.gaze(eye_at(Vec2::ZERO), Vec3::X, foes.iter().map(|&(i, x)| (i, Vec2::X * x)));
+        assert_eq!(shoot(&[(1, 90.)]), (60., None));
+        assert_eq!(shoot(&[(1, 90.), (2, 40.), (3, 20.)]), (20., Some(3)));
     }
 
     #[test]
@@ -630,7 +615,7 @@ mod tests {
             run(&mut f, it, 9);
             assert_eq!(f.run, 0.);
         }
-        // щелчок на бегу не теряется: Shift ещё держат, а пистолет уже опускается
+        // щелчок на бегу не теряется: Shift ещё держат, а ствол уже опускается
         f.hurry(Intent { action: true, ..ahead }, 0.05);
         run(&mut f, ahead, 9);
         assert!(f.run == 0. && f.cue);
@@ -654,7 +639,7 @@ mod tests {
         }
     }
 
-    /// Постройки не вылезают за то, во что упираются лапы: шарик не бьётся о пустоту, а бегущий не проходит сквозь стену.
+    /// Постройки не вылезают за то, во что упираются лапы: пуля не бьётся о пустоту, а бегущий не проходит сквозь стену.
     #[test]
     fn things_stand_where_walls_are() {
         for seed in 0..16 {
@@ -669,7 +654,7 @@ mod tests {
             }
             let all = boxes(&things);
             for w in &walls {
-                // между коврами на соседних стойках есть просвет: шарик в него пролетает, но сама стена не пустая
+                // между коврами на соседних стойках есть просвет: пуля в него пролетает, но сама стена не пустая
                 let (size, mid) = (w.rect.size(), w.rect.center());
                 let (along, out) = if size.x > size.y { (Vec2::X, Vec2::Y) } else { (Vec2::Y, Vec2::X) };
                 let half = size.min_element() * 0.5;

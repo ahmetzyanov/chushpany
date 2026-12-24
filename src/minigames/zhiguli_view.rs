@@ -1256,7 +1256,7 @@ fn seat(
     }
     for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
         let g = &troupe.gait[*i];
-        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&l.0)) } else { Some(&g.meshes[g.far as usize]) };
+        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&(l.0, l.2))) } else { Some(&g.meshes[g.far as usize]) };
         let shown = places[*i].zip(shape);
         vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some((body, shape)) = shown {

@@ -1,8 +1,6 @@
 //! Объём без bevy_pbr: та же `Camera2d`, но с перспективой. Предметы — коробки и «фанерки», оклеенные
 //! готовыми рисунками с листов; чушпаны — лепные фигуры (`clay`).
 //!
-//! Вещи в руках — `lathe` (точёное) и `slab` (плоское), с контуром тушью; пример — пистолет «Балкона».
-//!
 //! Мир: x — вправо, y — вглубь двора, z — вверх. Поэтому `Transform` чушпана — то же место на асфальте,
 //! что и в играх с видом сверху: ходьба из `kit`, сглаживание и предсказание работают как есть.
 //!
@@ -551,79 +549,6 @@ impl Shape {
             let v = |x: f32, z: f32| at + turn.rotate(Vec2::new(x * size.x * 0.5, y)).extend(z * size.z);
             let k = if i == 0 || i == n { Vec3::ONE } else { Vec3::new(0.72, 0.68, 0.64) };
             self.quad([v(-1., 1.), v(1., 1.), v(1., 0.), v(-1., 0.)], cut, k * shade);
-        }
-    }
-
-    /// Грань вещи: `out` — куда смотрит наружу, `uv` — точки листа. Свет в три ступени, как в рисунке;
-    /// `ink` — контур тушью.
-    fn facet(&mut self, mut v: [Vec3; 4], mut uv: [Vec2; 4], out: Vec3, ink: bool) {
-        let mut n = (v[2] - v[0]).cross(v[1] - v[3]).normalize_or_zero();
-        if n.dot(out) < 0.0 {
-            v.reverse();
-            uv.reverse();
-            n = -n;
-        }
-        let light = n.dot(Vec3::new(-0.42, 0.8, 0.43));
-        let k = if light > 0.35 { 1.0 } else if light > -0.25 { 0.8 } else { 0.56 };
-        let c = if ink { INK.into() } else { Vec3::splat(k).powf(2.2).extend(mark::HELD) };
-        self.pos.extend(v.map(|p| p.to_array()));
-        self.uv.extend(uv.map(|p| (p / self.size).to_array()));
-        self.color.extend([c.to_array(); 4]);
-        self.four();
-    }
-
-    /// Точёная деталь вокруг оси на высоте `axis`: `profile` — (вдоль, радиус) от зада к носу. Вещь смотрит в −z,
-    /// верх — y. Краска — рисунок сбоку: `paint` переводит (вдоль, вверх) в точку листа. `ink` — толщина контура.
-    pub fn lathe(&mut self, axis: f32, profile: &[Vec2], ink: f32, paint: impl Fn(Vec2) -> Vec2) {
-        const N: usize = 20;
-        let last = profile.len() - 1;
-        for hull in [0.0, ink] {
-            let at = |i: usize, k: usize| {
-                let side = if i == 0 { -1.0 } else if i == last { 1.0 } else { 0.0 };
-                let (s, r) = (profile[i].x + side * hull, profile[i].y + hull);
-                let (sin, cos) = (k as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
-                (Vec3::new(cos * r, axis + sin * r, -s), paint(Vec2::new(profile[i].x, axis + sin * profile[i].y)))
-            };
-            for k in 0..N {
-                let mut face = |c: [(Vec3, Vec2); 4], along: f32| {
-                    let mid = (c[0].0 + c[1].0 + c[2].0 + c[3].0) * 0.25;
-                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::new(mid.x, mid.y - axis, along), hull > 0.0);
-                };
-                for i in 0..last {
-                    // уступ смотрит вдоль оси: наружу там, где радиус убывает
-                    let slope = (profile[i].y - profile[i + 1].y) / (profile[i + 1].x - profile[i].x).max(0.01);
-                    face([at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)], -slope * profile[i].y.max(profile[i + 1].y));
-                }
-                for (i, along) in [(0, 1.0e3), (last, -1.0e3)] {
-                    let hub = (Vec3::new(0.0, axis, at(i, 0).0.z), paint(Vec2::new(profile[i].x, axis)));
-                    face([hub, at(i, k), at(i, k + 1), hub], along);
-                }
-            }
-        }
-    }
-
-    /// Плоская деталь: выпуклый профиль (вдоль, вверх), выдавленный на `half` в обе стороны, со снятой фаской.
-    pub fn slab(&mut self, poly: &[Vec2], half: f32, ink: f32, paint: impl Fn(Vec2) -> Vec2) {
-        let mid = poly.iter().sum::<Vec2>() / poly.len() as f32;
-        for hull in [0.0, ink] {
-            let at = |p: Vec2, x: f32, inset: f32| {
-                let q = p + (p - mid).normalize_or_zero() * (hull * 1.3 - inset);
-                (Vec3::new(x, q.y, -q.x), paint(p - (p - mid).normalize_or_zero() * inset))
-            };
-            let bevel = half * 0.35;
-            let rings = [(-half - hull, bevel), (-half + bevel - hull, 0.0), (half - bevel + hull, 0.0), (half + hull, bevel)];
-            for (i, &a) in poly.iter().enumerate() {
-                let b = poly[(i + 1) % poly.len()];
-                let away = (a + b) * 0.5 - mid;
-                for w in rings.windows(2) {
-                    let c = [at(a, w[0].0, w[0].1), at(b, w[0].0, w[0].1), at(b, w[1].0, w[1].1), at(a, w[1].0, w[1].1)];
-                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::new((w[0].0 + w[1].0) * 0.5, away.y, -away.x), hull > 0.0);
-                }
-                for (x, inset) in [rings[0], rings[3]] {
-                    let c = [at(mid, x, 0.0), at(a, x, inset), at(b, x, inset), at(mid, x, 0.0)];
-                    self.facet(c.map(|x| x.0), c.map(|x| x.1), Vec3::X * x, hull > 0.0);
-                }
-            }
         }
     }
 

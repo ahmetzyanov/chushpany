@@ -224,6 +224,8 @@ struct Pose {
     bones: array<vec4<f32>, 128>,
     squash: vec4<f32>,
     lid: f32,
+    slide: f32,
+    gun: i32,
 }
 @if(CLAY)
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pose: Pose;
@@ -269,7 +271,39 @@ fn vertex(in: Skin) -> Shown {
     let long = length(q);
     q /= long;
     u /= long;
-    var p = turned(q, in.place.xyz * 32.767) + 2.0 * (q.w * u.xyz - u.w * q.xyz + cross(q.xyz, u.xyz));
+    // Номер материала из tools/cast/kit.mjs лежит в четвёртом байте нормали.
+    let material = in.normal.w * 127.0;
+    var local = in.place.xyz * 32.767;
+    if (material > 28.5 && material < 31.5) || abs(material - 35.0) < 0.5 || abs(material - 39.0) < 0.5 {
+        local.y -= pose.slide;
+    }
+    var p = turned(q, local) + 2.0 * (q.w * u.xyz - u.w * q.xyz + cross(q.xyz, u.xyz));
+    // У лап разная длина пальцев и когтей. В осях оружия огибаем рукоять и цевьё,
+    // оставляя затвору место для отката. Кости кистей из skeleton в kit.mjs.
+    if pose.gun != 0 && material < -0.5 {
+        let right = material > -1.5;
+        let left = !right;
+        let slot = u32(abs(pose.gun));
+        let rot = pose.bones[slot];
+        let dual = pose.bones[slot + 1u];
+        let origin = 2.0 * (rot.w * dual.xyz - dual.w * rot.xyz + cross(rot.xyz, dual.xyz));
+        var hand = turned(vec4<f32>(-rot.xyz, rot.w), p - origin);
+        if left && pose.gun > 0 {
+            // Ладонь под цевьём, пальцы ложатся по бокам.
+            let around = smoothstep(4.52, 5.38, hand.y);
+            hand.x = mix(min(hand.x, -0.74), hand.x, around);
+            hand.z = min(hand.z, 0.1 + 1.02 * smoothstep(0.51, 0.84, abs(hand.x)));
+        } else if right || (abs(hand.x) < 2.5 && abs(hand.y) < 2.8) {
+            hand.z = min(hand.z, -0.07 + 0.39 * smoothstep(0.6, 0.91, abs(hand.x)));
+            let fore = hand.y - 0.25 * hand.z;
+            let side = 0.55 * (1.0 - smoothstep(0.4, 0.74, fore));
+            hand.x = select(min(hand.x, -side), max(hand.x, side), right);
+            if pose.gun > 0 {
+                hand.y = min(hand.y, 2.24);
+            }
+        }
+        p = origin + turned(rot, hand);
+    }
     let foot = vec3<f32>(0.0, 0.0, pose.squash.w);
     p = (p - foot) * pose.squash.xyz + foot;
     let model = get_world_from_local(in.instance);
@@ -287,6 +321,11 @@ fn vertex(in: Skin) -> Shown {
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
     out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
     out.extra = vec4<f32>(in.place.w, in.extra.yzw);
+    // У оружия вместо открытости и меха — материал и координаты поверхности до отката.
+    if material > 25.5 {
+        out.extra = vec4<f32>(-material, in.place.xyz * 32.767);
+        out.color.a = in.extra.y;
+    }
     return out;
 }
 
@@ -302,6 +341,56 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let n = normalize(in.normal);
         let v = -normalize(away);
         let ao = in.extra.x;
+        if ao < 0.0 {
+            let part = -ao;
+            let p = in.extra.yzw;
+            // Воронение: тусклое отражение неба, продольная шлифовка, потёртые рёбра затвора.
+            let sky = smoothstep(0.18, 0.94, reflect(-v, n).z);
+            let edge = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
+            let grain = noise(vec2<f32>(p.y * 4.0, (p.x + p.z) * 46.0));
+            let light = 0.18 + 0.27 * max(n.z, 0.0) + 0.2 * grain;
+            var shine = in.color.a * (0.015 + 0.24 * sky + 0.31 * edge);
+            if abs(part - 29.0) < 0.5 {
+                let bevel = min(abs(abs(p.x) - 0.395), abs(abs(p.z - 1.02) - 0.30));
+                let wear = (1.0 - smoothstep(0.0, 0.024, bevel)) * (0.1 + grain * 0.24);
+                shine += wear + 0.03 * smoothstep(0.6, 1.35, p.z);
+            }
+            let steel = in.color.rgb * light + vec3<f32>(0.8, 0.9, 1.0) * shine;
+            var paint = select(steel, in.color.rgb, abs(part - 31.0) < 0.5);
+            if abs(part - 32.0) < 0.5 || abs(part - 33.0) < 0.5 {
+                // Воронение на штампованной стали темнее во впадинах, блестит на кантах и сгибах.
+                let rib = abs(fract((p.y + 0.59) / 1.215) - 0.5) * 1.215;
+                let cap = p.z > 1.03 && p.y < 3.6 && p.y > -1.22;
+                let folds = select(1.0, smoothstep(0.04, 0.17, rib) * 0.66 + 0.34, cap);
+                let bright = max(smoothstep(0.539, 0.583, abs(p.x)), smoothstep(1.83, 1.89, p.z));
+                let patina = noise(vec2<f32>(p.y * 6.8, p.z * 15.0 + p.x * 8.0));
+                let scratch = smoothstep(0.78, 0.99, grain) * patina;
+                let rim = select(0.0, bright * (0.04 + 0.19 * patina), cap && rib < 0.064);
+                let sheen = pow(clamp(dot(reflect(-v, n), normalize(vec3<f32>(0.3, -0.28, 0.91))), 0.0, 1.0), 7.0);
+                paint = steel * folds * (0.34 + 0.46 * patina) + vec3<f32>(0.81,0.88,1.0) * (rim + 0.06 * scratch + 0.17 * sheen);
+            }
+            if abs(part - 34.0) < 0.5 || abs(part - 38.0) < 0.5 {
+                // Волокна огибают сучки. По краю лака — узкий блик.
+                let knot = noise(vec2<f32>(p.y * 0.61, 2.3 * p.z + p.x));
+                let band = p.z + 0.29 * abs(p.x) + knot * 0.16 + 0.06 * sin(2.1 * p.y);
+                let wood = noise(vec2<f32>(p.y * 1.3, band * 16.0));
+                let fiber = noise(vec2<f32>(p.y * 3.0, band * 70.0));
+                let amber = smoothstep(0.26, 0.81, wood + 0.2 * fiber);
+                let lacquer = pow(max(0.0, reflect(-v,n).z), 9.0) * (0.04 + 0.06 * fiber);
+                let tone = mix(vec3<f32>(0.34,0.25,0.22), vec3<f32>(1.05,1.13,1.22), amber);
+                paint = in.color.rgb * tone * (0.55 + 0.5 * max(n.z,0.0) + 0.27 * fiber) + lacquer + 0.22 * shine;
+            }
+            if abs(part - 37.0) < 0.5 && p.y < -2.02 {
+                // Утопленное стекло внутри тёмной оправы. Блик смещается при повороте камеры.
+                let uv = (p.xz - vec2<f32>(0.0, 2.79)) / 0.68;
+                let r = length(uv);
+                let sky_band = smoothstep(-0.52, 0.6, uv.y - uv.x * 0.38 + v.z);
+                let glint = pow(max(0.0, 1.0 - distance(uv, vec2<f32>(-0.4, 0.36) + v.xz * 0.26)), 7.0);
+                let glass = mix(vec3<f32>(0.003, 0.009, 0.021), vec3<f32>(0.055, 0.19, 0.24), sky_band);
+                paint = mix((glass + 0.55 * glint) * (1.0 - 0.8 * r * r), steel, smoothstep(0.88, 0.97, r));
+            }
+            return vec4<f32>(misty(paint, away), tint.a);
+        }
         let fur = in.extra.w;
         // свет сверху-сбоку, край тени рвётся по прядям
         let d = dot(n, vec3<f32>(-0.5, 0.05, 0.865));

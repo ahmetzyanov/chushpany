@@ -1,4 +1,4 @@
-//! «Дуэль»: кто быстрее (как «Quick Draw»). Ждут сигнала: зажглось окно — стреляй из водяного
+//! «Дуэль»: кто быстрее (как «Quick Draw»). Ждут сигнала: зажглось окно — стреляй из
 //! пистолета по своей банке. Кошка в окне — обман. Раньше сигнала — фальстарт. Пять выстрелов.
 use bevy::prelude::*;
 
@@ -134,12 +134,12 @@ fn logic(
             for (s, tf, c) in list.iter_mut() {
                 let i = s.0;
                 if intents.get(i).action && !st.foul[i] {
-                    // фальстарт: облился сам
+                    // фальстарт
                     st.foul[i] = true;
                     st.score[i] -= 1;
                     c.anim = Anim::Fail;
-                    burst(&mut commands, &mut rng, pos(tf) + Vec2::new(0.0, 14.0), palette::SKY_BLUE, 10, 50.0, 25.0);
-                    sfx.write(Sfx::Splash);
+                    burst(&mut commands, &mut rng, pos(tf) + Vec2::new(0.0, 14.0), palette::LAMP, 6, 50.0, 25.0);
+                    sfx.write(if roster.me() == Some(i) { Sfx::Shot(Weapon::Pistol) } else { Sfx::FarShot(Weapon::Pistol) });
                 }
             }
             if st.t >= st.fire_at {
@@ -154,13 +154,15 @@ fn logic(
                 if intents.get(i).action && !st.foul[i] && st.took[i].is_none() {
                     st.took[i] = Some(st.t);
                     c.anim = Anim::Win;
-                    // струя к своей банке
-                    let from = pos(tf) + Vec2::new(0.0, 12.0);
-                    for k in 0..5 {
-                        let v = Vec2::new(0.0, 160.0) + Vec2::new(rng.range(-6.0, 6.0), k as f32 * 6.0);
-                        spawn_particle(&mut commands, from, v, palette::SKY_BLUE, 0.18, 0.0, 26.0, 1.0);
-                    }
-                    sfx.write(Sfx::Splat);
+                    let from = pos(tf) + Vec2::Y * 12.;
+                    let to = Vec2::new(from.x, CAN_Y);
+                    commands.spawn((
+                        Particle { vel: Vec2::ZERO, life: 0.055, gravity: 0. },
+                        Sprite::from_color(palette::LAMP, Vec2::new(0.55, to.distance(from))),
+                        Transform::from_translation(from.lerp(to, 0.5).extend(26.)),
+                    ));
+                    burst(&mut commands, &mut rng, to, palette::LAMP, 6, 36., 26.);
+                    sfx.write(if roster.me() == Some(i) { Sfx::Shot(Weapon::Pistol) } else { Sfx::FarShot(Weapon::Pistol) });
                 }
             }
             let waiting = (0..n).any(|i| !st.foul[i] && st.took[i].is_none());

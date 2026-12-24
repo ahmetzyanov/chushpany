@@ -1,4 +1,4 @@
-//! «Балкон». Один с водяным пистолетом на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
+//! «Балкон». Один с винтовкой на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
 //! Правила считаются на асфальте (x, y — вглубь двора) плюс высота; объём — только картинка (`space`).
 use super::{Game, kit::*, playing};
 use crate::{audio::Sfx, common::*, flow::MatchState};
@@ -20,7 +20,6 @@ const DOOR: (f32, f32) = (-23., 25.);
 /// Куда убраны отыгравшие.
 const AWAY: f32 = 1000.;
 const SPEED: f32 = 47.;
-const JET: f32 = 1860.;
 /// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
 fn reload(runners: usize) -> f32 {
     0.72 + 1.68 / runners.max(1) as f32
@@ -64,8 +63,8 @@ impl Prop {
         Vec3::new(w, d, h)
     }
 
-    /// Из чего сложено на самом деле: от и до по x, y, z от середины низа. О них бьётся вода; картинка (`view::cover`)
-    /// стоит на тех же размерах, что проверяет тест `water_stops_at_what_is_drawn`.
+    /// Из чего сложено на самом деле: от и до по x, y, z от середины низа. О них бьётся пуля; картинка (`view::cover`)
+    /// стоит на тех же размерах, что проверяет тест `bullet_stops_at_what_is_drawn`.
     #[rustfmt::skip]
     pub(super) const fn boxes(self) -> &'static [[f32; 6]] {
         match self {
@@ -126,13 +125,13 @@ const COVERS: [(Prop, Vec2); 15] = [
 
 #[derive(Clone, Default)]
 struct Runner {
-    /// Когда промок: хватает одного попадания.
+    /// Когда выбыл: хватает одного попадания.
     out: Option<f32>,
     /// Добежал: когда и каким по счёту.
     home: Option<(f32, usize)>,
     /// Скорость за прошлый такт: в какую сторону смотрит и куда упреждать.
     vel: Vec2,
-    /// Присел: за низким укрытием не видно, вода проходит выше.
+    /// Присел: за низким укрытием не видно, пуля проходит выше.
     low: bool,
     // для ботов: куда бежит, сколько ещё сидит за укрытием
     goal: Option<Vec2>,
@@ -146,7 +145,7 @@ impl Runner {
     fn done(&self) -> bool {
         self.out.is_some() || self.home.is_some()
     }
-    /// Добежал или промок и уже убран со двора.
+    /// Добежал или выбыл и уже убран со двора.
     fn gone(&self, now: f32) -> bool {
         self.out.map(|t| t + 2.).or(self.home.map(|h| h.0 + 0.5)).is_some_and(|t| now > t)
     }
@@ -171,14 +170,6 @@ struct Arena {
     homes: usize,
     bot: Sniper,
     end: End,
-}
-
-/// Летящая вода.
-#[derive(Component, Clone)]
-struct Jet {
-    dir: Vec3,
-    /// Насколько в прошлом стрелок видел бегунов, когда стрелял.
-    lag: u8,
 }
 
 pub fn plugin(app: &mut App) {
@@ -240,7 +231,7 @@ pub(super) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Opt
     (near > 0. && near < out).then_some((near, axis))
 }
 
-/// Путь луча до чушпана ростом `tall` с ногами в `p`. Чуть назад тоже считается: он мог шагнуть навстречу воде между тактами.
+/// Путь луча до чушпана ростом `tall` с ногами в `p`.
 pub(super) fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
     let flat = dir.truncate();
     let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
@@ -379,8 +370,7 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     arena.bot.target = target.map(|t| t.0);
     let point = match target {
         Some((i, p)) => {
-            let lead = p + arena.players[i].vel * (p.distance(EYE.truncate()) / JET);
-            Vec3::new(lead.x + arena.bot.miss.x, lead.y, arena.players[i].tall() * 0.54 + arena.bot.miss.y)
+            Vec3::new(p.x + arena.bot.miss.x, p.y, arena.players[i].tall() * 0.54 + arena.bot.miss.y)
         }
         // никого не видно — водит по двору
         None => Vec3::new((now * 0.7).sin_x() * 80., DEEP - 240. - (now * 0.43).sin_x() * 120., 4.),
@@ -436,7 +426,6 @@ fn logic(
     art: Res<crate::art::Art>,
     mut arena: ResMut<Arena>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
-    mut jets: Query<(Entity, &Jet, &mut Transform), Without<Body>>,
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
 ) {
@@ -484,41 +473,28 @@ fn logic(
     if !effects.stunned(s) {
         arena.aim = it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE);
     }
-    for (e, jet, mut tf) in &mut jets {
-        let from = tf.translation;
-        let (mut t, _) = ray(from, jet.dir, JET * dt);
-        let stopped = t < JET * dt - 0.001;
+    arena.load -= dt;
+    if arena.load <= 0. && (it.action || it.action_held) {
+        arena.load = arena.reload;
+        let dir = aim_dir(arena.aim);
+        let (mut t, _) = ray(EYE, dir, 1500.);
         let mut victim = None;
         for k in 0..list.len() {
-            if let (false, Some(d)) = (list[k].0.out, touch(from, jet.dir, seen(&list, k, jet.lag), arena.players[list[k].0.i].tall()))
+            if let (false, Some(d)) = (list[k].0.out, touch(EYE, dir, seen(&list, k, it.lag), arena.players[list[k].0.i].tall()))
                 && d <= t
             {
                 (t, victim) = (d, Some(k));
             }
         }
-        tf.translation += jet.dir * t;
         if let Some(k) = victim {
             let (b, _, c) = &mut list[k];
             c.anim = Anim::Fail;
             arena.players[b.i].out = Some(clock.elapsed);
             b.out = true;
-            sfx.write(Sfx::Splash);
+            sfx.write(Sfx::Thud);
         }
-        if victim.is_some() || stopped {
-            view::splash(&mut commands, &art, tf.translation, victim.is_none() && tf.translation.z < 1.);
-            commands.entity(e).despawn();
-        } else if tf.translation.distance(EYE) > 1500. {
-            commands.entity(e).despawn();
-        }
-    }
-    arena.load -= dt;
-    if arena.load <= 0. && (it.action || it.action_held) {
-        arena.load = arena.reload;
-        let dir = aim_dir(arena.aim);
-        view::jet(&mut commands, &art, Jet { dir, lag: it.lag }, s);
-        if roster.me() == Some(s) {
-            sfx.write(Sfx::Whoosh);
-        }
+        view::bullet(&mut commands, &art, G, s, EYE + dir * t);
+        sfx.write(if roster.me() == Some(s) { Sfx::Shot(Weapon::Rifle) } else { Sfx::FarShot(Weapon::Rifle) });
     }
     let running = (0..arena.players.len()).any(|i| i != s && !arena.players[i].done());
     if !running || clock.time_up() {
@@ -529,7 +505,7 @@ fn logic(
     }
 }
 
-/// Добежавшие по порядку, за ними стрелок, за ним остальные: сначала сухие, потом мокрые,
+/// Добежавшие по порядку, за ними стрелок, за ним остальные: сначала уцелевшие, потом выбывшие,
 /// кто дальше пробежал — выше.
 fn places(arena: &Arena, deep: &[f32]) -> RoundOver {
     let score = |(i, r): (usize, &Runner)| match r.home {
@@ -543,7 +519,6 @@ fn places(arena: &Arena, deep: &[f32]) -> RoundOver {
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Arena>();
-    r.comp::<Jet>();
     view::sim_types(r);
 }
 
@@ -553,12 +528,12 @@ mod tests {
 
     #[test]
     fn aim_hits_what_it_points_at() {
-        // навёл на грудь — вода доходит, а за контейнером того же не достать
+        // навёл на грудь — пуля доходит, а за контейнером того же не достать
         for p in [Vec2::new(110., 20.), Vec2::new(-10., 200.), Vec2::new(0., 330.)] {
             let dir = aim_dir(aim_at(p.extend(9.)));
             let t = touch(EYE, dir, p, BODY.y).unwrap_or_else(|| panic!("мимо {p}"));
             assert!(visible(p, BODY.y) && t <= ray(EYE, dir, 2000.).0, "{p}");
-            assert!(touch(EYE + dir * (t + 3.), dir, p, BODY.y).is_some(), "шагнул навстречу между тактами");
+            assert!(touch(EYE + dir * (t + 3.), dir, p, BODY.y).is_some(), "глаз внутри цели");
         }
         assert!(!visible(Vec2::new(-20., 110.), BODY.y));
         assert!(COVERS.iter().all(|(_, at)| push_out(*at) != *at));
@@ -567,7 +542,7 @@ mod tests {
     }
 
     /// За любым укрытием, у самой стенки, присевшего не видно (под самым балконом низкое не спасёт); а в чистом поле
-    /// струя в голову стоящего проходит над присевшим.
+    /// пуля в голову стоящего проходит над присевшим.
     #[test]
     fn duck_hides_behind_any_cover() {
         for (c, at) in COVERS.into_iter().filter(|(c, at)| at.y < 370. || c.size().z > 13.) {
@@ -579,9 +554,9 @@ mod tests {
         assert!(touch(EYE, dir, p, BODY.y).is_some() && touch(EYE, dir, p, LOW).is_none());
     }
 
-    /// Нарисовано — значит, вода упрётся; нет — пролетит. Лучи с балкона по каждому укрытию и вокруг него.
+    /// Нарисовано — значит, пуля упрётся; нет — пролетит. Лучи с балкона по каждому укрытию и вокруг него.
     #[test]
-    fn water_stops_at_what_is_drawn() {
+    fn bullet_stops_at_what_is_drawn() {
         let mut bad = vec![];
         for (p, at) in COVERS {
             let drawn = view::Drawn::new(p, at);

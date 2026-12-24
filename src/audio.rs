@@ -1,4 +1,4 @@
-//! Звук: эффекты и музыка синтезируются в `synth.rs` (файлов нет) и играются как свой источник `Pcm`.
+//! Синтезированные эффекты, сэмплы выстрелов и музыка играются как свой источник `Pcm`.
 //! Музыка — три петли по месту действия, между ними плавный переход.
 //! Громкость: общая × музыка или × эффекты, в квадрате — так ползунок ощущается ровнее.
 use std::f32::consts::{PI, TAU};
@@ -10,6 +10,7 @@ use bevy::audio::{AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, Cha
 use bevy::platform::{cell::SyncCell, time::Instant};
 use bevy::prelude::*;
 
+use crate::common::Weapon;
 use crate::flow::{AppState, Paused};
 use crate::synth::*;
 
@@ -27,15 +28,18 @@ pub enum Sfx {
     Bark,
     Honk,
     Click,
+    Shot(Weapon),
+    FarShot(Weapon),
     Slip,
     Thud,
     Splat,
     Coin,
 }
 
-const ALL: [Sfx; 16] = [
+const ALL: [Sfx; 22] = [
     Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
-    Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
+    Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
+    Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
 ];
 
 #[derive(Resource)]
@@ -142,6 +146,17 @@ fn thump(f0: f32, f1: f32, decay: f32, noise: f32, noise_fc: f32) -> Vec<f32> {
 fn synth(s: Sfx) -> (Vec<f32>, f32) {
     let mut v = vec![];
     match s {
+        // Выстрелы (Sound), моно s16le на частоте RATE. Чужие выстрелы тише.
+        Sfx::Shot(kind) | Sfx::FarShot(kind) => {
+            let sample: &[u8] = match kind {
+                Weapon::Pistol => include_bytes!("../assets/audio/pistol.pcm"),
+                Weapon::Ak => include_bytes!("../assets/audio/ak.pcm"),
+                Weapon::Rifle => include_bytes!("../assets/audio/rifle.pcm"),
+            };
+            let gain = if matches!(s, Sfx::Shot(_)) { 1. } else { 0.29 };
+            v.extend(sample.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.));
+            (v, 0.14 * gain)
+        }
         // отсчёт и громкость в настройках: мягкий деревянный «тук»
         Sfx::Beep => {
             add(&mut v, &marimba(hz(81.0), 0.09), 0.0, 1.0);
@@ -496,6 +511,19 @@ pub fn dump(path: &str, data: &[i16], ch: u16) {
 mod tests {
     use super::*;
     use bevy::tasks::block_on;
+
+    #[test]
+    fn shots_start_immediately_and_others_are_quieter() {
+        let peak = |s| {
+            let (v, level) = synth(s);
+            let p = to_pcm(&v, level);
+            p.data.iter().take(len(0.01)).map(|x| x.unsigned_abs()).max().unwrap()
+        };
+        for gun in Weapon::ALL {
+            let (own, other) = (peak(Sfx::Shot(gun)), peak(Sfx::FarShot(gun)));
+            assert!(own > 16000 && other > 0 && other < own / 2, "{gun:?}: {own}, {other}");
+        }
+    }
 
     /// Все звуки и петли: без NaN, без перегруза; у петель шов не щёлкает.
     #[test]

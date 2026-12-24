@@ -519,9 +519,13 @@ void plain(){
  else if(mat==22){c=C(0xf2ac2a);gloss=.6;}
  else if(mat==23){c=C(0xf6ead2);done=true;}
  else if(mat==24){c=C(0xe9dabb);gloss=.4;}
- else if(mat==26){c=C(0xdc4a30)*(.92+.14*n1);gloss=.55;}
- else if(mat==27){ // бак: вода плещется ровно, как его ни наклони
-  float lvl=vPos.z-uGun.z-2.55+.05*sin(vPos.x*3.);c=mix(C(0x9adccb),C(0x3a9c9a),cut(-lvl));c=mix(c,vec3(1.),line(lvl,.045)*.7);gloss=1.;}
+ else if(mat>=32){
+  int part=(mat-32)%4;
+  c=part==0?C(0x454a50):part==1?C(0x1b1e22):part==2?(mat==34?C(0x753a24):C(0x65523d)):C(0x787d84);
+  gloss=part==0?.31:part==1?.145:part==2?.08:.47;}
+ else if(mat>=26){
+  c=mat==26?C(0x34353a):mat==27?C(0x777e85):mat==28?C(0x111216):mat==29?C(0x424952):mat==30?C(0x202329):C(0xffedbc);
+  gloss=mat==27||mat==29?.32:.045;done=mat==31;}
 }
 `;
 const FRAG = (r) => HEAD + LIGHT + BRUSH + r.glsl.common + r.glsl.paint + `

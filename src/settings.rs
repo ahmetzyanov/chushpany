@@ -68,6 +68,7 @@ pub enum Ctl {
     Hit,
     /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
+    Weapon,
 }
 
 /// Нажата ли смена вида.
@@ -85,7 +86,7 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action | Ctl::Fire | Ctl::Hit => &[Bind::Action],
-            Ctl::Look | Ctl::View => &[],
+            Ctl::Look | Ctl::View | Ctl::Weapon => &[],
             Ctl::Alt | Ctl::Duck => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }

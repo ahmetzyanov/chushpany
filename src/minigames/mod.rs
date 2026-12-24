@@ -331,7 +331,7 @@ impl Game {
                 title: "Пейнтбол",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Weapon, "оружие"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Raid => GameInfo {
@@ -379,7 +379,7 @@ impl Game {
                 key: "balkon",
                 title: "Балкон",
                 mode: Mode::Ffa,
-                rules: "Добеги до подъезда сухим. Стрелок — не пусти никого",
+                rules: "Добеги до подъезда. Стрелок — не пусти никого",
                 controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Hit, "толкнуть, стрелять"), (Ctl::Duck, "присесть"), (Ctl::Alt, "прицел"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
