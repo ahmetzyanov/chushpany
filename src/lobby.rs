@@ -264,7 +264,7 @@ impl LobbySim {
                 fx.push(Fx::Kick(self.ball));
             } else {
                 // толкнуть всех рядом (кто не в прыжке)
-                p.cd = 1.0; // столько же, сколько лежит толкнутый
+                p.cd = 0.6;
                 let slot = p.slot;
                 let mut dir = if p.face_left { Vec2::NEG_X } else { Vec2::X };
                 let mut hit = false;

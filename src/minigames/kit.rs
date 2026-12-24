@@ -15,7 +15,7 @@ const BODY_R: f32 = 5.0;
 const HIT_DIST: f32 = 11.0;
 /// Толчок без разбега: дотягивается до соседа перед мордой.
 const PUSH_R: f32 = 15.0;
-const PUSH_CD: f32 = STUN;
+const PUSH_CD: f32 = 0.4;
 /// Толкнутый падает и столько лежит.
 pub(super) const STUN: f32 = 1.0;
 
