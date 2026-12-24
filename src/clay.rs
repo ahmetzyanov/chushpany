@@ -524,10 +524,10 @@ impl Model {
 
     /// Поза из смеси движений: какое, на каком кадре, с каким весом. `arms` — выше пояса держит оружие (кадр `AIM`),
     /// что бы ни делали ноги; второе число — насколько вскинул его на бегу, 0..1, третье — что держит. `swing` — как повёрнуто висячее на шапке (слева −1, справа 1).
-    pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<(f32, f32, Option<Weapon>)>) -> Pose {
+    pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>) -> Pose {
         let (mut raw, mut p, s) = self.blend(mix);
-        if let Some((at, run, weapon)) = arms {
-            let (mut q, mut up, _) = self.blend(&[(AIM, at, 1.)]);
+        if let Some(((clip, at), run, weapon)) = arms {
+            let (mut q, mut up, _) = self.blend(&[(clip, at, 1.)]);
             let run = if matches!(weapon, Some(Weapon::Ak | Weapon::Rifle)) { 0. } else { run };
             if let Some(gun) = weapon {
                 // Оставляем место между прикладом и корпусом.
@@ -855,7 +855,7 @@ mod tests {
             assert!(lo.abs() < 1.2 && tall > 13. && tall < 24. && low < tall - 1.5, "{}: {lo} {tall} {low}", c.key);
             // бежит и целится: пистолет в лапах, а не там, где он на бегу; перед глазами правая на рукояти, левая у ствола, плечи за кадром
             let at = |pose: &Pose, b: usize| pose.spot(b, m.bones[b].rest);
-            let (aim, run) = (m.pose(None, |_| Quat::IDENTITY, &[(AIM, 0., 1.)], None), m.pose(None, |_| Quat::IDENTITY, &[(RUN, 5., 1.)], Some((0., 0., None))));
+            let (aim, run) = (m.pose(None, |_| Quat::IDENTITY, &[(AIM, 0., 1.)], None), m.pose(None, |_| Quat::IDENTITY, &[(RUN, 5., 1.)], Some(((AIM, 0.), 0., None))));
             // глаз сзади-сверху-слева от пистолета, как в игре
             let eye = Mat4::from_translation(Vec3::new(-5., -10., 4.)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
             let grip = m.grip(0., eye, default());
@@ -878,7 +878,7 @@ mod tests {
             }
             for k in 0..6 {
                 let mix = [(RUN, m.len(RUN) * k as f32 / 6., 1.)];
-                let (dash, free) = (m.pose(None, |_| Quat::IDENTITY, &mix, Some((0., 1., None))), m.pose(None, |_| Quat::IDENTITY, &mix, None));
+                let (dash, free) = (m.pose(None, |_| Quat::IDENTITY, &mix, Some(((AIM, 0.), 1., None))), m.pose(None, |_| Quat::IDENTITY, &mix, None));
                 span(&bare, &dash);
                 let far = |b: usize| at(&dash, b).distance(at(&dash, m.gun));
                 assert!((far(8) - at(&aim, 8).distance(at(&aim, m.gun))).abs() < 0.02 && far(24) > 3., "{}: на бегу пистолет не в правой", c.key);
@@ -891,7 +891,7 @@ mod tests {
             let mut total = 0;
             for gun in Weapon::ALL {
                 let long = gun != Weapon::Pistol;
-                let armed = m.pose(None, |_| Quat::IDENTITY, &[(RUN, 2., 1.)], Some((0., 1., Some(gun))));
+                let armed = m.pose(None, |_| Quat::IDENTITY, &[(RUN, 2., 1.)], Some(((AIM, 0.), 1., Some(gun))));
                 let local = |pose: &Pose, hand| {
                     let rot = Quat::from_vec4(pose.bones[m.gun * 2]);
                     rot.inverse() * (at(pose, hand) - at(pose, m.gun))

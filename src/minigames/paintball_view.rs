@@ -428,13 +428,13 @@ fn take_aim(
 // ---------------------------------------------------------------- каждый кадр
 
 /// От головы до камеры за спиной: чушпан левее середины и не закрывает перекрестье.
-fn away(look: Vec2) -> (Vec3, f32) {
+pub(in crate::minigames) fn away(look: Vec2) -> (Vec3, f32) {
     let dir = look_dir(look);
     let v = dir * -27. + dir.cross(Vec3::Z).normalize_or(Vec3::X) * 8. + Vec3::Z * 5.;
     (v.normalize(), v.length())
 }
 
-fn behind(p: Vec2, look: Vec2, back: f32) -> Transform {
+pub(in crate::minigames) fn behind(p: Vec2, look: Vec2, back: f32) -> Transform {
     Transform::from_translation(p.extend(EYE + 3.) + away(look).0 * back).looking_to(look_dir(look), Vec3::Z)
 }
 

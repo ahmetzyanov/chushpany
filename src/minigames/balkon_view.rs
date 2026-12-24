@@ -59,6 +59,10 @@ pub(in crate::minigames) trait Stage: Resource {
     fn weapon(&self, i: usize) -> Option<Weapon> {
         self.armed(i).then_some(Weapon::Rifle)
     }
+    /// Несёт что-то без ствола: из какого движения и мига взять лапы выше пояса.
+    fn carries(&self, _i: usize) -> Option<(usize, f32)> {
+        None
+    }
     /// Куда целится; `None` — смотрит, куда бежит.
     fn aim(&self, i: usize) -> Option<Vec3>;
     fn vel(&self, i: usize) -> Vec2;
@@ -1227,7 +1231,7 @@ pub(in crate::minigames) fn act<A: Stage>(
             mix = vec![(clay::AIM, rest(clay::AIM), 1.)];
         }
         let (who, cap) = (CHARACTERS[look.0].key, HATS[hat].key);
-        let mut pose = m.pose((hat > 0).then(|| (hat, &*cast.models[cap])), |side| g.sway.swing(cap, who, side), &mix, armed.then(|| (rest(clay::AIM), run, look.2)));
+        let mut pose = m.pose((hat > 0).then(|| (hat, &*cast.models[cap])), |side| g.sway.swing(cap, who, side), &mix, if armed { Some(((clay::AIM, rest(clay::AIM)), run, look.2)) } else { arena.carries(i).map(|(clip, t)| ((clip, m.frame(clip, t)), 0., None)) });
         pose.lid = clay::blink(g.rest + i as f32 * 1.7);
         g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), g.go * (1. - g.low), dt);
         let k = fall * fall * (3. - 2. * fall);
@@ -1250,7 +1254,8 @@ pub(in crate::minigames) fn act<A: Stage>(
                 tf
             })
         } else {
-            (c.anim != Anim::Hidden).then_some(base)
+            // сосед вплотную: камера у него в голове — не рисуем, иначе экран чёрный
+            (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 7.).then_some(base)
         };
         if hide == Some(i) {
             g.nose = places[i].filter(|_| armed).map(|tf| tf.transform_point(m.nose(&pose, gun)));

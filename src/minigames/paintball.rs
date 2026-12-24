@@ -16,7 +16,7 @@ use std::{
 };
 
 #[path = "paintball_view.rs"]
-mod view;
+pub(in crate::minigames) mod view;
 
 const G: Game = Game::Paintball;
 const SPEED: f32 = 76.;
@@ -123,14 +123,14 @@ fn wrap(a: f32) -> f32 {
 /// нужно и то и другое. Поперёк — поворот, вдоль — наклон (177 ступеней) и один из девяти ходов.
 /// `way` — куда идти относительно взгляда: вправо и вперёд.
 /// ponytail: стик толкает только в полную силу и по восьми сторонам; для плавного хода нужны свои байты в протоколе.
-fn pack(look: Vec2, way: Vec2) -> Vec2 {
+pub(in crate::minigames) fn pack(look: Vec2, way: Vec2) -> Vec2 {
     let step = if way.length() < 0.2 { 0. } else { (way.to_angle() / FRAC_PI_4).round().rem_euclid(8.) + 1. };
     let (x, y) = ((wrap(look.x) / PI * 800.).round(), (look.y / PITCH * 88.).round().clamp(-88., 88.) * 9. + step - 4.);
     // ноль занят: он значит «прицела нет»
     Vec2::new(if x == 0. && y == 0. { 1. } else { x }, y) / 800.
 }
 
-fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
+pub(in crate::minigames) fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
     if aim == Vec2::ZERO {
         return None;
     }
@@ -263,7 +263,7 @@ fn boxes(things: &[Thing]) -> Vec<[Vec3; 2]> {
 }
 
 /// Первое на пути луча не длиннее `far`: сколько до него и куда смотрит его грань.
-fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f32, Vec3)> {
+pub(in crate::minigames) fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f32, Vec3)> {
     let mut best = None;
     if dir.z < -1e-4 && -from.z / dir.z < far {
         far = -from.z / dir.z;

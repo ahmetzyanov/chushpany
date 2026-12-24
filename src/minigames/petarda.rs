@@ -78,11 +78,13 @@ struct Brain {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(G), setup)
-        .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)))
-        .add_systems(EachFrame, sparks.run_if(on_screen(G)));
+    // играют в 3D-версию (`petarda3d`), плоская молчит
+    let flat = || !super::petarda3d::on();
+    app.add_systems(OnEnter(G), setup.run_if(flat))
+        .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)).run_if(flat))
+        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)).run_if(flat))
+        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)).run_if(flat))
+        .add_systems(EachFrame, sparks.run_if(on_screen(G)).run_if(flat));
 }
 
 /// Точку снаружи двора — обратно на бордюр по лучу из центра.

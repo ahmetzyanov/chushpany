@@ -27,6 +27,7 @@ pub mod musorovoz;
 pub mod nozhichki;
 pub mod palych;
 pub mod petarda;
+pub mod petarda3d;
 pub mod pochta;
 pub mod shashlyk;
 pub mod shelkovitsa;
@@ -141,9 +142,13 @@ impl Game {
         Game::Balkon,
     ];
 
-    /// Игра в объёме: на афише билет «3D», перед ней выбирают вид.
+    /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon)
+        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon) || self == Game::Petarda && petarda3d::on()
+    }
+    /// Перед игрой выбирают вид, а в ней работает V. «Петарда» — всегда из глаз: бомба должна закрывать лицо.
+    pub fn two_views(self) -> bool {
+        self.deep() && self != Game::Petarda
     }
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
@@ -245,6 +250,14 @@ impl Game {
                 rules: "Музыка стихла — садись. Кому не хватило — выбыл",
                 controls: &[(Ctl::Move, "бегать, сесть — подбежать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть, согнать")],
                 limit: 75.0,
+            },
+            Game::Petarda if petarda3d::on() => GameInfo {
+                key: "petarda",
+                title: "Петарда",
+                mode: Mode::Ffa,
+                rules: "Отдери бомбу с лица и кинь в соседа",
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "отодрать: держи, бросить, толкнуть"), (Ctl::Alt, "бежать: держи")],
+                limit: 210.0,
             },
             Game::Petarda => GameInfo {
                 key: "petarda",
@@ -428,6 +441,7 @@ impl Plugin for MiniGamesPlugin {
         tarzanka::plugin(app);
         taburetki::plugin(app);
         petarda::plugin(app);
+        petarda3d::plugin(app);
         kucha::plugin(app);
         kanat::plugin(app);
         skakalka::plugin(app);
@@ -491,6 +505,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     tarzanka::sim_types(r);
     taburetki::sim_types(r);
     petarda::sim_types(r);
+    petarda3d::sim_types(r);
     kucha::sim_types(r);
     kanat::sim_types(r);
     skakalka::sim_types(r);

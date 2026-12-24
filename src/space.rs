@@ -156,7 +156,7 @@ impl Default for Eyes {
     }
 }
 
-/// Смотрим из глаз (в «Жигулях» — из салона): V в любой игре в объёме, если за вид выбрали третье лицо.
+/// Смотрим из глаз (в «Жигулях» — из салона): V в игре с двумя видами, если за вид выбрали третье лицо.
 /// Держится до следующего голосования за вид. CHUSHPANY_CAB=1 — сразу из глаз: посмотреть в автоигре, где нажимать некому.
 #[derive(Resource, Clone)]
 pub struct Inside(pub bool);
@@ -280,7 +280,7 @@ impl Plugin for SpacePlugin {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_depth.wesl");
         app.init_resource::<Eyes>().init_resource::<Inside>();
-        app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.deep()));
+        app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.two_views()));
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));

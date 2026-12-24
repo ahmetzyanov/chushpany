@@ -34,12 +34,28 @@ pub enum Sfx {
     Thud,
     Splat,
     Coin,
+    // «Петарда»: топот, фитиль, лапа отлипла, взвизг перед прыжком, взрыв, одышка
+    Patter,
+    Hiss,
+    Rip,
+    Screech,
+    Boom,
+    Pant,
 }
 
-const ALL: [Sfx; 22] = [
+/// Звук со стороны: `pan` −1 слева, 1 справа. Только для экрана, на игру не влияет.
+#[derive(Message, Clone, Copy)]
+pub struct SfxAt {
+    pub s: Sfx,
+    pub pan: f32,
+    pub gain: f32,
+}
+
+const ALL: [Sfx; 28] = [
     Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
     Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
+    Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant,
 ];
 
 #[derive(Resource)]
@@ -281,6 +297,42 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
             add(&mut v, &swish(0.2, 17, 0.7, |t| 900.0 - 2000.0 * t, |t| env(t, 0.05, 0.004, 0.05, 0.1)), 0.01, 0.8);
             (v, 0.17)
         }
+        // лапка по асфальту: сухой короткий стук
+        Sfx::Patter => {
+            add(&mut v, &thump(300.0, 150.0, 0.018, 0.9, 2600.0), 0.0, 1.0);
+            (v, 0.12)
+        }
+        // фитиль: шипение, края мягкие — куски идут внахлёст и сливаются
+        Sfx::Hiss => {
+            v = swish(0.42, 51, 0.6, |t| 5200.0 + 900.0 * (TAU * 11.0 * t).sin(), |t| (PI * t / 0.42).sin().powi(2));
+            (v, 0.035)
+        }
+        // лапа отлипла: треск липучки и «чпок»
+        Sfx::Rip => {
+            add(&mut v, &swish(0.16, 61, 1.2, |t| 1400.0 + 9000.0 * t, |t| env(t, 0.12, 0.004, 0.0, 0.03) * (0.4 + 0.6 * (TAU * 55.0 * t).sin().max(0.0))), 0.0, 1.0);
+            add(&mut v, &bubble(520.0), 0.13, 1.4);
+            (v, 0.17)
+        }
+        // взвизг перед прыжком: вверх, с дрожью
+        Sfx::Screech => {
+            let (mut o, mut m, mut flt) = (Osc::default(), Osc::default(), Svf::default());
+            v = voice(0.36, |t| {
+                let f = 520.0 + 2300.0 * t + 90.0 * m.sine(38.0);
+                flt.step(o.saw(f), 2400.0, 1.4).1 * env(t, 0.28, 0.02, 0.0, 0.07)
+            });
+            (v, 0.13)
+        }
+        // взрыв: низкий удар и долгий раскат
+        Sfx::Boom => {
+            add(&mut v, &thump(150.0, 34.0, 0.16, 1.6, 2400.0), 0.0, 1.0);
+            add(&mut v, &swish(0.9, 71, 0.5, |t| 900.0 * (-t * 4.0).exp() + 120.0, |t| (-t * 5.0).exp()), 0.0, 1.1);
+            (v.into_iter().map(|s| (1.6 * s).tanh()).collect(), 0.3)
+        }
+        // одышка: выдох
+        Sfx::Pant => {
+            v = swish(0.34, 81, 0.9, |t| 1500.0 - 1700.0 * t, |t| (PI * t / 0.34).sin().powi(2));
+            (v, 0.06)
+        }
     }
 }
 
@@ -350,6 +402,28 @@ fn play(
             commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx))).with_speed(speed)));
         }
     }
+}
+
+/// Звуки со стороны: тот же эффект, разложенный на два уха.
+fn play_at(mut commands: Commands, mut reader: MessageReader<SfxAt>, bank: Option<Res<SfxBank>>, settings: Res<AudioSettings>, net: Res<crate::net::Net>, mut sources: ResMut<Assets<Pcm>>) {
+    let Some(bank) = bank.filter(|_| settings.enabled && !net.catching_up()) else {
+        reader.clear();
+        return;
+    };
+    for e in reader.read() {
+        let Some(mono) = bank.0.iter().find(|(k, _)| *k == e.s).and_then(|(_, h)| sources.get(h)) else { continue };
+        let ears = split(e.pan).map(|g| g * e.gain.min(2.0));
+        let data = mono.data.iter().flat_map(|&x| ears.map(|g| (x as f32 * g) as i16)).collect();
+        let speed = 1.0 + (rand::random::<f32>() - 0.5) * 0.12;
+        let pcm = sources.add(Pcm { data, channels: 2, looped: false });
+        commands.spawn((AudioPlayer(pcm), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx))).with_speed(speed)));
+    }
+}
+
+/// Громкость левого и правого уха: вместе всегда одинаково громко.
+fn split(pan: f32) -> [f32; 2] {
+    let p = pan.clamp(-1.0, 1.0);
+    [(0.5 - p * 0.5).sqrt(), (0.5 + p * 0.5).sqrt()]
 }
 
 // ================================================================= музыка
@@ -479,12 +553,13 @@ impl Plugin for SfxPlugin {
         app.add_audio_source::<Pcm>()
             .add_audio_source::<crate::motor::Motors>()
             .add_message::<Sfx>()
+            .add_message::<SfxAt>()
             .insert_resource(AudioSettings { enabled: self.enabled, master: 0.8, music: 0.6, sfx: 0.8 })
             .init_resource::<MusicBank>()
             .init_resource::<Hush>()
             .init_resource::<Heard>()
             .add_systems(Startup, setup)
-            .add_systems(PostUpdate, (play, music));
+            .add_systems(PostUpdate, (play, play_at, music));
     }
 }
 

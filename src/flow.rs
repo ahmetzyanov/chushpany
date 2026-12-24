@@ -160,11 +160,11 @@ impl MatchState {
         if self.current() == Game::Zhiguli { 1 } else { self.repeats }
     }
     /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу),
-    /// для игры в объёме — ещё и за вид.
+    /// для игры с двумя видами — ещё и за вид.
     pub fn next_screen(&self) -> AppState {
         match self.view {
             _ if self.schedule.len() <= self.round => AppState::Vote,
-            None if self.current().deep() => AppState::View,
+            None if self.current().two_views() => AppState::View,
             _ => AppState::Intro,
         }
     }
@@ -4094,7 +4094,7 @@ mod tests {
     fn view_is_chosen_before_deep_games() {
         let state = |g, view| MatchState { schedule: vec![g], total: 1, repeats: 3, view, ..default() };
         assert_eq!(MatchState::default().next_screen(), AppState::Vote);
-        assert_eq!(state(Game::Kucha, None).next_screen(), AppState::Intro);
+        assert_eq!([Game::Kucha, Game::Petarda].map(|g| state(g, None).next_screen()), [AppState::Intro; 2]);
         for g in [Game::Zhiguli, Game::Paintball, Game::Balkon] {
             assert_eq!([None, Some(false), Some(true)].map(|v| state(g, v).next_screen()), [AppState::View, AppState::Intro, AppState::Intro]);
             let mut roster = shop_world().remove_resource::<Roster>().unwrap();
