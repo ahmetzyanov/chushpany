@@ -1942,7 +1942,8 @@ fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
         Press::Do(Ctl::Alt | Ctl::Duck) if swap => Press::Do(if jump { Ctl::Jump } else { Ctl::Action }),
         p => p,
     };
-    (now, now != press || (flip && press == Press::Do(Ctl::Move)))
+    // стрельба мышью: горит другая кнопка (`ui::draw_mouse`)
+    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && press == Press::Do(Ctl::Fire)))
 }
 
 fn hud_keys(
@@ -1953,6 +1954,7 @@ fn hud_keys(
     game: Res<State<Game>>,
     mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
     mut cues: Query<&mut Cue>,
+    mut aim: Local<Vec2>,
 ) {
     let me = roster.me();
     let e = me.and_then(|i| effects.0.get(i));
@@ -1974,6 +1976,7 @@ fn hud_keys(
             Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
             Press::Do(Ctl::Alt) => it.alt || it.alt_held,
             Press::Do(Ctl::Duck) => it.alt_held,
+            Press::Do(Ctl::Look) => it.aim != *aim,
             _ => it.action || it.action_held,
         };
         k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };
@@ -1984,6 +1987,7 @@ fn hud_keys(
             tf.translation = Val2::px(0.0, 110.0 * k.gone * k.gone);
         }
     }
+    *aim = it.aim;
 }
 
 /// Подлянка над чушпаном в игре: значок полукругом у головы, вокруг кольцо из точек — сколько осталось.
@@ -3584,6 +3588,7 @@ mod tests {
         // под гипнозом «По крышам» стреляют тем, чем прыгали
         assert_eq!(pranked(act(Ctl::Alt), false, true, true), (act(Ctl::Jump), true));
         assert_eq!(pranked(act(Ctl::Jump), false, true, true), (act(Ctl::Alt), true));
+        assert_eq!(pranked(act(Ctl::Fire), true, true, false), (act(Ctl::Fire), true));
     }
 
     #[test]

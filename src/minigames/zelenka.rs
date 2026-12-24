@@ -1,6 +1,6 @@
 //! «Зелёнка». Весь квартал и все чушпаны живут в мировых координатах.
 //! Свой обзор и камера влияют только на картинку.
-//! Двор, взгляд, камера и туман общие с «Пейнтболом».
+//! Двор, взгляд и ходьба вдоль стен общие с «Пейнтболом».
 use super::{Game, kit::End, playing};
 use crate::{audio::Sfx, common::*, flow::HudLine};
 use bevy::prelude::*;
@@ -10,7 +10,7 @@ pub(super) const EDGE: Vec2 = Vec2::new(588., 296.);
 const TAG_DISTANCE: f32 = 12.;
 // В симуляции — центр тела. У общего спрайта точка привязки находится у лап.
 pub(super) const HALF_BODY: f32 = 8.;
-pub(super) const FEET: Vec2 = Vec2::new(0., -HALF_BODY);
+const FEET: Vec2 = Vec2::new(0., -HALF_BODY);
 const SIGHT: f32 = 96.;
 const SCATTER: f32 = 5.;
 const SIGNALS: [f32; 4] = [12., 24., 36., 42.];
@@ -30,8 +30,8 @@ pub(super) const CELLS: [(u32,u32,u32,u32);16] = [
 pub(super) struct Wall {
     pub(super) rect: Rect,
     sprite: Rect,
-    cell: usize,
-    vertical: bool,
+    pub(super) cell: usize,
+    pub(super) vertical: bool,
 }
 
 impl Wall {
@@ -157,11 +157,7 @@ pub(super) fn ray(walls: &[Wall], from: Vec2, delta: Vec2, pad: f32) -> (f32, f3
 }
 
 fn sees(walls: &[Wall], from: Vec2, to: Vec2) -> bool {
-    visible(walls, from, to, SIGHT)
-}
-
-pub(super) fn visible(walls: &[Wall], from: Vec2, to: Vec2, sight: f32) -> bool {
-    from.distance_squared(to) <= sight * sight && ray(walls, from, to - from, 0.).0 == 1.
+    from.distance_squared(to) <= SIGHT * SIGHT && ray(walls, from, to - from, 0.).0 == 1.
 }
 
 pub(super) fn walk(walls: &[Wall], edge: Vec2, mut p: Vec2, delta: Vec2) -> Vec2 {
@@ -194,18 +190,6 @@ pub(super) fn steer(walls: &[Wall], edge: Vec2, pos: Vec2, dir: Vec2, goal: Vec2
         space * 3. + d.dot(goal) + 0.3 * d.dot(dir)
     };
     DIRS.into_iter().map(|d| (d, score(d))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
-}
-
-/// Игра в тумане: по ней рисуются камера и обзор.
-pub(super) trait Foggy: Resource {
-    const SIGHT: f32;
-    /// Забор: полуразмер двора.
-    const EDGE: Vec2;
-    fn walls(&self) -> &[Wall];
-    /// Чьими глазами смотрит игрок `me`.
-    fn eye(&self, me: usize) -> usize {
-        me
-    }
 }
 
 #[derive(Clone, Default)]
@@ -244,14 +228,6 @@ struct Arena {
 // Фиксированные направления без платформенных sin/cos в сетевой симуляции.
 const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const DIRS: [Vec2; 8] = [Vec2::X, Vec2::new(D, D), Vec2::Y, Vec2::new(-D, D), Vec2::NEG_X, Vec2::new(-D, -D), Vec2::NEG_Y, Vec2::new(D, -D)];
-
-impl Foggy for Arena {
-    const SIGHT: f32 = SIGHT;
-    const EDGE: Vec2 = EDGE;
-    fn walls(&self) -> &[Wall] {
-        &self.walls
-    }
-}
 
 impl Arena {
     fn new(n: usize, rng: &mut GameRng) -> Self {
@@ -332,10 +308,10 @@ impl Arena {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), view::setup)
-        .add_systems(OnExit(G), view::cleanup::<Arena>)
+        .add_systems(OnExit(G), view::cleanup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, view::display).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(EachFrame, view::camera::<Arena>.run_if(super::on_screen(G)));
+        .add_systems(EachFrame, view::camera.run_if(super::on_screen(G)));
 }
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
@@ -441,9 +417,9 @@ pub(super) mod view {
     const SCREEN: Vec2 = Vec2::new(W, H);
 
     #[derive(Component, Clone)]
-    pub(in crate::minigames) struct Fog;
+    pub(super) struct Fog;
     #[derive(Component, Clone)]
-    pub(in crate::minigames) struct Reflection(Vec2);
+    pub(super) struct Reflection(Vec2);
     #[derive(Component, Clone)]
     pub(super) struct Banner;
     #[derive(Component, Clone)]
@@ -486,14 +462,14 @@ pub(super) mod view {
         }
     }
 
-    pub(in crate::minigames) fn scenery(commands: &mut Commands, game: Game, ld: &mut ArtLoader, images: &mut Assets<Image>, edge: Vec2, walls: &[Wall]) -> Handle<Image> {
-        let scope = DespawnOnExit(game);
+    fn scenery(commands: &mut Commands, ld: &mut ArtLoader, images: &mut Assets<Image>, walls: &[Wall]) -> Handle<Image> {
+        let scope = DespawnOnExit(G);
         let glow = &disc(images, 128, |r| (1. - r * r).max(0.).powi(4));
-        commands.spawn((Sprite { image: ld.map(G.info().key), custom_size: Some(MAP * (edge.x / EDGE.x)), ..default() }, scope.clone()));
+        commands.spawn((Sprite { image: ld.map(G.info().key), custom_size: Some(MAP), ..default() }, scope.clone()));
         // Общий фон даёт окна и фонари по краям. Для асфальта вблизи — шесть
         // отражённых участков одной текстуры, почти пиксель в пиксель при 720p.
         let asphalt = ld.load("zelenka-asphalt.webp", false);
-        let tile = edge * Vec2::new(2. / 3., 1.);
+        let tile = EDGE * Vec2::new(2. / 3., 1.);
         for x in -1..=1 {
             for y in [-0.5, 0.5] {
                 let sprite = Sprite {
@@ -515,7 +491,7 @@ pub(super) mod view {
         ));
         commands.spawn((Sprite::from_color(palette::CREAM.with_alpha(0.36), Vec2::new(208., 1.5)), Transform::from_xyz(0., 0., 0.1), scope.clone()));
         for normal in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
-            let length = (normal.perp().abs().dot(edge) * 2.) as u32 + 16;
+            let length = (normal.perp().abs().dot(EDGE) * 2.) as u32 + 16;
             // При тройном разрешении даже длинный бордюр укладывается в 4096 пикселей.
             let mut bytes = Vec::with_capacity(length as usize * 3 * 24 * 4);
             for y in 0..24 {
@@ -535,7 +511,7 @@ pub(super) mod view {
             curb.sampler = ImageSampler::linear();
             commands.spawn((
                 Sprite { image: images.add(curb), custom_size: Some(Vec2::new(length as f32, 8.)), ..default() },
-                Transform::from_translation((normal * (edge + 4.)).extend(2.)).with_rotation(Quat::from_rotation_z(angle)),
+                Transform::from_translation((normal * (EDGE + 4.)).extend(2.)).with_rotation(Quat::from_rotation_z(angle)),
                 scope.clone(),
             ));
             commands.spawn((
@@ -582,7 +558,7 @@ pub(super) mod view {
         mut rng: ResMut<GameRng>,
     ) {
         let arena = Arena::new(roster.len(), &mut rng);
-        let glow = scenery(&mut commands, G, &mut ld, &mut images, EDGE, &arena.walls);
+        let glow = scenery(&mut commands, &mut ld, &mut images, &arena.walls);
         let me = roster.me().unwrap_or(0);
         for (i, p) in arena.players.iter().enumerate() {
             let e = spawn_critter(&mut commands, &art, &roster, i, p.pos + FEET);
@@ -614,12 +590,12 @@ pub(super) mod view {
         commands.insert_resource(arena);
     }
 
-    pub(in crate::minigames) fn cleanup<A: Foggy>(mut commands: Commands, mut cameras: Query<&mut Transform, With<Camera2d>>) {
+    pub(super) fn cleanup(mut commands: Commands, mut cameras: Query<&mut Transform, With<Camera2d>>) {
         for mut t in &mut cameras {
             t.translation.x = 0.;
             t.translation.y = 0.;
         }
-        commands.remove_resource::<A>();
+        commands.remove_resource::<Arena>();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -691,25 +667,25 @@ pub(super) mod view {
         }
     }
 
-    pub(in crate::minigames) fn camera<A: Foggy>(
+    pub(super) fn camera(
         roster: Res<Roster>,
-        arena: Res<A>,
+        arena: Res<Arena>,
         mut images: ResMut<Assets<Image>>,
         critters: Query<(&Critter, &Transform)>,
         mut cameras: Query<&mut Transform, (With<Camera2d>, Without<Critter>)>,
         mut fog: Query<(&Sprite, &mut Transform), (With<Fog>, Without<Camera2d>, Without<Critter>)>,
         mut edges: Query<(&Reflection, &mut Sprite, &mut Transform), (Without<Fog>, Without<Camera2d>, Without<Critter>)>,
     ) {
-        let eye = arena.eye(roster.me().unwrap_or(0));
-        let Some((_, tf)) = critters.iter().find(|(c, _)| c.player == eye) else { return };
+        let me = roster.me().unwrap_or(0);
+        let Some((_, tf)) = critters.iter().find(|(c, _)| c.player == me) else { return };
         let pos = tf.translation.truncate() - FEET;
-        let max = (MAP * (A::EDGE.x / EDGE.x) - SCREEN) * 0.5;
+        let max = (MAP - SCREEN) * 0.5;
         let center = pos.clamp(-max, max);
         for mut t in &mut cameras {
             t.translation = center.extend(t.translation.z);
         }
         for (Reflection(n), mut sprite, mut t) in &mut edges {
-            let at = pos * n.perp().abs() + *n * A::EDGE;
+            let at = pos * n.perp().abs() + *n * EDGE;
             t.translation = at.extend(4.);
             sprite.color = palette::LAMP.with_alpha(((18. - at.distance(pos)) / 12.).clamp(0., 1.));
         }
@@ -718,15 +694,15 @@ pub(super) mod view {
             if let Some(mut img) = images.get_mut(&sprite.image)
                 && let Some(data) = img.data.as_mut()
             {
-                shade(data, pos, center, arena.walls(), A::SIGHT);
+                shade(data, pos, center, &arena.walls);
             }
         }
     }
 
     // Маска в полразрешения. Два луча на градус, линейная фильтрация смягчает край.
-    fn shade(data: &mut [u8], pos: Vec2, center: Vec2, walls: &[Wall], sight: f32) {
+    fn shade(data: &mut [u8], pos: Vec2, center: Vec2, walls: &[Wall]) {
         // Свет гаснет на последних 60 единицах и кончается чуть дальше взгляда.
-        let far = sight + 16.;
+        let far = SIGHT + 16.;
         let nearby: Vec<_> = walls.iter().filter(|w| w.rect.inflate(far).contains(pos)).cloned().collect();
         let mut reach = [0.; 720];
         for (i, d) in reach.iter_mut().enumerate() {

@@ -23,6 +23,37 @@ pub const SNEAK: usize = 3;
 pub const PUSH: usize = 4;
 pub const JUMP: usize = 5;
 pub const AIM: usize = 6;
+/// Плечо правой и левой лапы, следом локоть и кисть: порядок костей — из `skeleton` в `tools/cast/kit.mjs`.
+const ARMS: [usize; 2] = [6, 22];
+/// Хват перед глазами, правая и левая: правая на рукояти, как в `AIM`, левая обнимает ствол снизу. Предплечье продолжает кисть и
+/// гнётся в запястье не больше `BEND`: сломанной лапы не бывает. Подобран на всех двенадцати сразу; единицы — лепные.
+const HOLD: [Hold; 2] = [
+    Hold { turn: [0.; 3], shift: Vec3::ZERO, twist: 0., shoulder: [Vec3::new(8., -9., 1.), Vec3::new(7., -14., 1.)] },
+    Hold { turn: [-0.35, 0.5, 0.5], shift: Vec3::new(-0.3, -0.9, -0.7), twist: -0.6, shoulder: [Vec3::new(-6., -11., 1.), Vec3::new(-5., -12., 2.)] },
+];
+const BEND: f32 = 0.35;
+/// Мах левой на бегу, сзади и спереди: где запястье, куда пальцы и куда большой. В осях глаза: x вправо, y вверх, вперёд — −z.
+const SWING: [[Vec3; 3]; 2] = [
+    [Vec3::new(-5.2, -5.6, -7.), Vec3::new(0.15, 0., -0.97), Vec3::new(0.1, 1., 0.1)],
+    [Vec3::new(-3.6, -3.6, -9.), Vec3::new(0.3, 0.6, -0.7), Vec3::new(0.3, 0.7, 0.6)],
+];
+/// Что делают лапы на пистолете, 0..1: выжат ли курок, отведена ли левая назад (насос), бежит ли — тогда пистолет в одной правой,
+/// а левая машет; `swing` — мах: −1 сзади, 1 спереди.
+#[derive(Clone, Copy, Default)]
+pub struct Hands {
+    pub pull: f32,
+    pub pump: f32,
+    pub run: f32,
+    pub swing: f32,
+}
+struct Hold {
+    /// Доворот кисти и сдвиг запястья от `AIM`, в осях пистолета; скрутка предплечья.
+    turn: [f32; 3],
+    shift: Vec3,
+    twist: f32,
+    /// Где плечо в осях глаза, на месте и на бегу: за краем экрана.
+    shoulder: [Vec3; 2],
+}
 /// Костей не больше стольких: столько места в шейдере.
 const BONES: usize = 64;
 /// Точек на единицу мира в готовой сетке: так влезает и самая высокая шапка.
@@ -357,6 +388,18 @@ impl Model {
         [build(pos, nor, [color, extra, bone, weight, lid], index), far]
     }
 
+    /// Одни лапы: то, что чушпан видит у себя перед глазами.
+    pub fn paws(&self) -> Mesh {
+        let arm = |v: &u32| {
+            let v = *v as usize;
+            (0..4).filter(|&k| ARMS.iter().any(|&a| self.under(self.bone[v][k] as usize, a))).map(|k| self.weight[v][k] as u32).sum::<u32>() > 250
+        };
+        let index = self.index[0].chunks_exact(3).filter(|t| t.iter().all(arm)).flatten().copied().collect();
+        let [mut mesh, _] = self.mesh(None, false);
+        mesh.insert_indices(Indices::U32(index));
+        mesh
+    }
+
     /// Дуло пистолета в этой позе (сжатие не в счёт: с пистолетом его нет).
     pub fn nose(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.gun, Vec3::new(0., 5.7, 1.02))
@@ -373,8 +416,20 @@ impl Model {
         self.clips[clip].len as f32
     }
 
-    /// Смесь движений: какое, на каком кадре, с каким весом. `swing` — как повёрнуто висячее на шапке (слева −1, справа 1).
-    pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)]) -> Pose {
+    /// Растёт ли кость из `root` (или это она сама).
+    fn under(&self, mut b: usize, root: usize) -> bool {
+        while b > root {
+            b = self.bones[b].up;
+        }
+        b == root
+    }
+    /// Выше ли пояса (поясница вторая, сразу за тазом): голова, лапы, пистолет, но не ноги и не хвост.
+    fn above(&self, b: usize) -> bool {
+        b == self.gun || self.under(b, 1)
+    }
+
+    /// Смесь движений: повороты и места костей, сжатие.
+    fn blend(&self, mix: &[(usize, f32, f32)]) -> (Vec<Quat>, Vec<Vec3>, Vec3) {
         let (n, wide) = (self.bones.len(), self.bones.len() * 7 + 3);
         let mut q = vec![Vec4::ZERO; n];
         let mut p = vec![Vec3::ZERO; n];
@@ -398,7 +453,47 @@ impl Model {
                 s += v(n * 7) * w;
             }
         }
-        let raw: Vec<Quat> = q.iter().map(|q| Quat::from_vec4(q.normalize())).collect();
+        (q.iter().map(|q| Quat::from_vec4(q.normalize())).collect(), p, s)
+    }
+
+    /// Поза из смеси движений: какое, на каком кадре, с каким весом. `arms` — выше пояса держит пистолет (кадр `AIM`),
+    /// что бы ни делали ноги; второе число — насколько вскинул его на бегу, 0..1. `swing` — как повёрнуто висячее на шапке (слева −1, справа 1).
+    pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<(f32, f32)>) -> Pose {
+        let (mut raw, mut p, s) = self.blend(mix);
+        if let Some((at, run)) = arms {
+            let (q, up, _) = self.blend(&[(AIM, at, 1.)]);
+            let lift = p[1] - up[1];
+            if run > 0. {
+                self.tote(&mut raw, &mut p, &q, &up);
+            }
+            for b in (0..raw.len()).filter(|&b| self.above(b)) {
+                (raw[b], p[b]) = (q[b].slerp(raw[b], run), (up[b] + lift).lerp(p[b], run));
+            }
+        }
+        self.wear(raw, p, s, hat, swing)
+    }
+
+    /// Бежит с пистолетом в одной правой, стволом вверх; остальное тело бежит, как бежало. `aim`, `spot` — поза `AIM`: из неё кулак.
+    fn tote(&self, q: &mut [Quat], p: &mut [Vec3], aim: &[Quat], spot: &[Vec3]) {
+        let (arm, fore, hand) = (ARMS[0], ARMS[0] + 1, ARMS[0] + 2);
+        let [a, b, c] = [arm, fore, hand].map(|b| self.bones[b].rest);
+        // ствол вверх и чуть наружу, мимо головы; качается вместе с грудью, но втрое слабее
+        let own = Quat::IDENTITY.slerp(q[2], 0.3) * Quat::from_euler(EulerRot::ZXY, -0.9, 1.05, -0.3) * aim[self.gun].inverse();
+        let palm = own * aim[hand];
+        let elbow = p[arm] + q[2] * Vec3::new(0.9, 0.4, -0.35).normalize() * a.distance(b);
+        // предплечье продолжает кисть
+        let wrist = elbow + palm * (c - b);
+        for b in (0..q.len()).filter(|&b| b == self.gun || self.under(b, hand)) {
+            (q[b], p[b]) = (own * aim[b], wrist + own * (spot[b] - spot[hand]));
+        }
+        let (pin, was) = (p[arm], q[arm]);
+        self.carry(q, p, arm, fore, pin, pin, Quat::from_rotation_arc((was * (b - a)).normalize(), (elbow - pin).normalize()));
+        let (pin, was) = (p[fore], q[fore]);
+        self.carry(q, p, fore, hand, pin, elbow, palm * was.inverse());
+    }
+
+    /// На готовую позу — шапка с отогнутыми под ней ушами и сжатие.
+    fn wear(&self, raw: Vec<Quat>, mut p: Vec<Vec3>, s: Vec3, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat) -> Pose {
         let mut q = raw.clone();
         let mut rest: Vec<Vec3> = self.bones.iter().map(|b| b.rest).collect();
         if let Some((seat, hat)) = hat.map(|(h, hat)| (&self.seats[h - 1], hat)) {
@@ -420,16 +515,77 @@ impl Model {
                 q.push(q[h] * seat.q * swing(b.rest.x.signum() * (b.rest.x != 0.) as u8 as f32) * seat.q.inverse());
             }
         }
-        let mut bones = [Vec4::ZERO; BONES * 2];
-        for b in 0..rest.len() {
-            let t = p[b] - q[b] * rest[b];
-            bones[b * 2] = q[b].into();
-            bones[b * 2 + 1] = Vec4::from(Quat::from_vec4(t.extend(0.)) * q[b]) * 0.5;
-        }
         // сжатие (`sq`, `long`) от опоры: присел — раздался вширь
         let side = 1. / (s.x * s.y).sqrt();
-        Pose { bones, squash: Vec4::new(side, side * s.y * s.y, s.x, s.z), lid: 0. }
+        pack(&q, &p, rest, Vec4::new(side, side * s.y * s.y, s.x, s.z))
     }
+
+    /// Унести кость `root` с её ветками, кроме `but`: точка `pin` встаёт в `put`, вокруг неё — поворот `r`.
+    #[allow(clippy::too_many_arguments)]
+    fn carry(&self, q: &mut [Quat], p: &mut [Vec3], root: usize, but: usize, pin: Vec3, put: Vec3, r: Quat) {
+        for b in (0..q.len()).filter(|&b| self.under(b, root) && !self.under(b, but)) {
+            (q[b], p[b]) = (r * q[b], put + r * (p[b] - pin));
+        }
+    }
+
+    /// Поза для `paws` в осях пистолета: пальцы сжаты, как в `AIM` (кадр `at`), кисти лежат по `HOLD`, а на бегу левая машет по `SWING`.
+    /// Плечи — под глазом, за краем экрана: у локтя лапа растягивается, зато обрезанного конца не видно при любом обзоре.
+    /// `eye` — из осей глаза в оси пистолета.
+    pub fn grip(&self, at: f32, eye: Mat4, h: Hands) -> Pose {
+        let (mut q, mut p, _) = self.blend(&[(AIM, at, 1.)]);
+        let (turn, from) = (q[self.gun].inverse(), p[self.gun]);
+        for (q, p) in q.iter_mut().zip(&mut p) {
+            (*q, *p) = (turn * *q, turn * (*p - from));
+        }
+        let (q, p) = (&mut q[..], &mut p[..]);
+        let rest = |b: usize| self.bones[b].rest;
+        for (arm, hold) in ARMS.into_iter().zip(&HOLD) {
+            let (fore, hand, right) = (arm + 1, arm + 2, arm == ARMS[0]);
+            let was = (q[hand], p[hand]);
+            let mut palm = Quat::from_euler(EulerRot::ZXY, hold.turn[0], hold.turn[1], hold.turn[2]) * was.0;
+            let mut wrist = was.1 + hold.shift;
+            if !right {
+                wrist.y -= h.pump * 1.1;
+                let [place, tips, thumb] = [0, 1, 2].map(|k| SWING[0][k].lerp(SWING[1][k], h.swing * 0.5 + 0.5));
+                // кисть по двум направлениям: куда пальцы и куда большой (от мизинца к указательному)
+                let axes = |tips: Vec3, thumb: Vec3| {
+                    let (y, z) = (tips.normalize(), tips.cross(thumb).normalize());
+                    Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z))
+                };
+                let free = Quat::from_mat4(&eye) * axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse();
+                (palm, wrist) = (palm.slerp(free, h.run), wrist.lerp(eye.transform_point3(place), h.run));
+            }
+            self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
+            if right {
+                // указательный растёт из кисти первым
+                let knuckle = p[hand + 1];
+                self.carry(q, p, hand + 1, usize::MAX, knuckle, knuckle, Quat::from_rotation_z(h.pull * 0.4));
+            }
+            let to = eye.transform_point3(hold.shoulder[0].lerp(hold.shoulder[1], h.run));
+            let (calm, want) = (palm * (rest(fore) - rest(hand)).normalize(), (to - wrist).normalize());
+            let bend = Quat::IDENTITY.slerp(Quat::from_rotation_arc(calm, want), (BEND / calm.angle_between(want).max(BEND)).min(1.));
+            let way = bend * calm;
+            let lower = Quat::from_axis_angle(way, hold.twist * (1. - h.run)) * bend * palm;
+            let elbow = wrist + way * rest(fore).distance(rest(hand));
+            let upper = Quat::from_rotation_arc(lower * (rest(arm) - rest(fore)).normalize(), (to - elbow).normalize()) * lower;
+            let (pin, was) = (p[fore], q[fore]);
+            self.carry(q, p, fore, hand, pin, elbow, lower * was.inverse());
+            let (pin, was) = (p[arm], q[arm]);
+            self.carry(q, p, arm, fore, pin, to, upper * was.inverse());
+        }
+        pack(q, p, self.bones.iter().map(|b| b.rest), Vec4::new(1., 1., 1., 0.))
+    }
+}
+
+/// Повороты и места костей → то, что понимает шейдер.
+fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Vec4) -> Pose {
+    let mut bones = [Vec4::ZERO; BONES * 2];
+    for (b, rest) in rest.into_iter().enumerate() {
+        let t = p[b] - q[b] * rest;
+        bones[b * 2] = q[b].into();
+        bones[b * 2 + 1] = Vec4::from(Quat::from_vec4(t.extend(0.)) * q[b]) * 0.5;
+    }
+    Pose { bones, squash, lid: 0. }
 }
 
 /// Пустышка для прогрева шейдера: одна точка трижды.
@@ -532,18 +688,51 @@ mod tests {
             assert!(size(&far).0 <= 16_000 && size(&far).1 < size(&bare).1 / 3, "{} издали не проще: {:?}", c.key, size(&far));
             for clip in 0..m.clips.len() {
                 for k in 0..6 {
-                    let pose = m.pose(None, |_| Quat::IDENTITY, &[(clip, m.len(clip) * k as f32 / 6., 1.)]);
+                    let pose = m.pose(None, |_| Quat::IDENTITY, &[(clip, m.len(clip) * k as f32 / 6., 1.)], None);
                     span(&bare, &pose);
                     span(&far, &pose);
                 }
             }
-            let (lo, tall) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 3., 1.)]));
-            let (_, low) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(SIT, 3., 1.)]));
+            let (lo, tall) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 3., 1.)], None));
+            let (_, low) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(SIT, 3., 1.)], None));
             assert!(lo.abs() < 1.2 && tall > 13. && tall < 24. && low < tall - 1.5, "{}: {lo} {tall} {low}", c.key);
+            // бежит и целится: пистолет в лапах, а не там, где он на бегу; перед глазами правая на рукояти, левая у ствола, плечи за кадром
+            let at = |pose: &Pose, b: usize| pose.spot(b, m.bones[b].rest);
+            let (aim, run) = (m.pose(None, |_| Quat::IDENTITY, &[(AIM, 0., 1.)], None), m.pose(None, |_| Quat::IDENTITY, &[(RUN, 5., 1.)], Some((0., 0.))));
+            // глаз сзади-сверху-слева от пистолета, как в игре
+            let eye = Mat4::from_translation(Vec3::new(-5., -10., 4.)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            let grip = m.grip(0., eye, default());
+            for (hand, h) in ARMS.map(|a| a + 2).into_iter().zip(&HOLD) {
+                let far = |pose: &Pose| at(pose, hand).distance(at(pose, m.gun));
+                assert!(far(&aim) < 3.5 && (far(&run) - far(&aim)).abs() < 0.02 && at(&grip, hand).distance(at(&grip, m.gun)) < 3.5, "{}: пистолет не в лапах", c.key);
+                assert!(at(&grip, hand - 2).distance(eye.transform_point3(h.shoulder[0])) < 0.02, "{}: лапа не тянется к плечу", c.key);
+            }
+            // запястье не ломается ни на месте, ни на бегу, ни посередине; на бегу пистолет в правой и смотрит вверх, левая от него далеко
+            let bone = |pose: &Pose, a: usize, b: usize| (pose.spot(a, m.bones[b].rest) - pose.spot(a, m.bones[a].rest)).normalize();
+            for run in [0., 0.5, 1.] {
+                for swing in [-1., 0., 1.] {
+                    let grip = m.grip(0., eye, Hands { run, swing, ..default() });
+                    for fore in ARMS.map(|a| a + 1) {
+                        // куда глядело бы предплечье, продолжай оно кисть, — и куда глядит
+                        let calm = (grip.spot(fore + 1, m.bones[fore + 1].rest) - grip.spot(fore + 1, m.bones[fore].rest)).normalize();
+                        assert!(calm.angle_between(bone(&grip, fore, fore + 1)) < BEND + 0.02, "{}: запястье сломано на {run}", c.key);
+                    }
+                }
+            }
+            for k in 0..6 {
+                let mix = [(RUN, m.len(RUN) * k as f32 / 6., 1.)];
+                let (dash, free) = (m.pose(None, |_| Quat::IDENTITY, &mix, Some((0., 1.))), m.pose(None, |_| Quat::IDENTITY, &mix, None));
+                span(&bare, &dash);
+                let far = |b: usize| at(&dash, b).distance(at(&dash, m.gun));
+                assert!((far(8) - at(&aim, 8).distance(at(&aim, m.gun))).abs() < 0.02 && far(24) > 3., "{}: на бегу пистолет не в правой", c.key);
+                assert!((m.nose(&dash) - at(&dash, m.gun)).normalize().z > 0.7, "{}: пистолет не вверх", c.key);
+                assert!(at(&dash, 24).distance(at(&free, 24)) < 0.01, "{}: левая не машет", c.key);
+            }
+            assert!(m.paws().indices().unwrap().len() > 3000, "{} без лап", c.key);
             for (h, hat) in hats.iter().enumerate() {
                 let [worn, far] = m.mesh(Some((h + 1, hat)), false);
                 let key = HATS[h + 1].key;
-                let pose = |swing: &dyn Fn(f32) -> Quat| m.pose(Some((h + 1, hat)), swing, &[(RUN, 5.5, 0.5), (SNEAK, 9., 0.5)]);
+                let pose = |swing: &dyn Fn(f32) -> Quat| m.pose(Some((h + 1, hat)), swing, &[(RUN, 5.5, 0.5), (SNEAK, 9., 0.5)], None);
                 let still = pose(&|_| Quat::IDENTITY);
                 let (lo, hi) = span(&worn, &still);
                 let (low, high) = span(&far, &still);

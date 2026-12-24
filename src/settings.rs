@@ -60,6 +60,10 @@ pub enum Ctl {
     Jump,
     /// Присесть («Балкон»): Ctrl или второе действие.
     Duck,
+    /// Крутить головой («Пейнтбол»): мышь, на геймпаде правый стик.
+    Look,
+    /// Стрелять туда, куда смотришь: левая кнопка мыши (или действие), на геймпаде A.
+    Fire,
 }
 
 impl Ctl {
@@ -70,7 +74,8 @@ impl Ctl {
             Ctl::Left => &[Bind::Left],
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
-            Ctl::Action => &[Bind::Action],
+            Ctl::Action | Ctl::Fire => &[Bind::Action],
+            Ctl::Look => &[],
             Ctl::Alt | Ctl::Duck => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }

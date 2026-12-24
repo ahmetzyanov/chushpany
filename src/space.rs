@@ -14,6 +14,7 @@ use bevy::{
     asset::{RenderAssetUsages, embedded_asset, embedded_path},
     camera::visibility::NoFrustumCulling,
     core_pipeline::core_2d::Transparent2d,
+    ecs::system::SystemParam,
     math::FloatOrd,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -133,12 +134,99 @@ pub fn under(commands: &mut Commands, depths: &mut Assets<Depth3d>, mesh: Handle
     commands.spawn((Mesh2d(mesh), MeshMaterial2d(depths.add(Depth3d { image })), scope));
 }
 
+/// Вид от первого лица («Пейнтбол», стрелок «Балкона»): крутится в отладочном окне.
+#[derive(Resource, Clone, PartialEq, Debug)]
+pub struct Eyes {
+    /// Рисовать, обо что бьются выстрелы.
+    pub hitboxes: bool,
+    /// Угол обзора по высоте, градусы.
+    pub fov: f32,
+    /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
+    pub hands: Vec3,
+}
+
+impl Default for Eyes {
+    fn default() -> Self {
+        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO }
+    }
+}
+
+/// Проволочки отладки.
+#[derive(Component)]
+pub struct Wire;
+
+/// Рисует, обо что бьются выстрелы, если в отладочном окне включены хитбоксы.
+#[derive(SystemParam)]
+pub struct Wires<'w, 's> {
+    commands: Commands<'w, 's>,
+    view: Res<'w, Eyes>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    paints: ResMut<'w, Assets<ColorMaterial>>,
+    old: Query<'w, 's, (Entity, &'static Mesh2d), With<Wire>>,
+}
+
+impl Wires<'_, '_> {
+    /// `boxes` — нижний и верхний угол, `bodies` — место на земле, радиус и рост. Звать каждый кадр.
+    /// ponytail: сетка строится каждый кадр заново — это только для отладки.
+    pub fn draw(&mut self, boxes: impl Iterator<Item = [Vec3; 2]>, bodies: impl Iterator<Item = (Vec2, Vec2)>, scope: impl Bundle) {
+        if !self.on() {
+            return;
+        }
+        let (mut pos, mut color) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 4]>::new());
+        let mut line = |a: Vec3, b: Vec3, c: [f32; 4]| {
+            pos.extend([a.to_array(), b.to_array()]);
+            color.extend([c; 2]);
+        };
+        for [lo, hi] in boxes {
+            // чуть раздуты: на самой грани рябят
+            let (lo, hi) = (lo - 0.2, hi + 0.2);
+            for k in 0..3 {
+                for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let mut p = lo;
+                    (p[(k + 1) % 3], p[(k + 2) % 3]) = (if a { hi } else { lo }[(k + 1) % 3], if b { hi } else { lo }[(k + 2) % 3]);
+                    line(p, p.with_x(if k == 0 { hi.x } else { p.x }).with_y(if k == 1 { hi.y } else { p.y }).with_z(if k == 2 { hi.z } else { p.z }), [0.1, 1., 0.9, 1.]);
+                }
+            }
+        }
+        for (at, size) in bodies {
+            for i in 0..16 {
+                let [a, b] = [i, i + 1].map(|i| at + Vec2::from_angle(i as f32 / 8. * PI) * size.x);
+                for z in [0.3, size.y] {
+                    line(a.extend(z), b.extend(z), [1., 0.1, 0.1, 1.]);
+                }
+                if i % 4 == 0 {
+                    line(a.extend(0.3), a.extend(size.y), [1., 0.1, 0.1, 1.]);
+                }
+            }
+        }
+        self.show(pos, color, scope);
+    }
+
+    /// Включены ли; выключили — старые убираем.
+    fn on(&mut self) -> bool {
+        if !self.view.hitboxes && let Ok((e, _)) = self.old.single() {
+            self.commands.entity(e).despawn();
+        }
+        self.view.hitboxes
+    }
+
+    fn show(&mut self, pos: Vec<[f32; 3]>, color: Vec<[f32; 4]>, scope: impl Bundle) {
+        let mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos).with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, color);
+        if let Ok((_, m)) = self.old.single() {
+            let _ = self.meshes.insert(&m.0, mesh);
+        } else {
+            self.commands.spawn((Wire, Mesh2d(self.meshes.add(mesh)), MeshMaterial2d(self.paints.add(ColorMaterial::from(Color::WHITE))), NoFrustumCulling, scope));
+        }
+    }
+}
+
 pub struct SpacePlugin;
 
 impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_depth.wesl");
+        app.init_resource::<Eyes>();
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
@@ -304,6 +392,11 @@ impl Shape {
         let turn = Quat::from_rotation_z(yaw);
         self.pos[from..].iter_mut().for_each(|p| *p = (at + turn * Vec3::from(*p)).to_array());
         self.normal[from..].iter_mut().for_each(|n| *n = (turn * Vec3::from(*n)).to_array());
+    }
+
+    /// Всё, что начиная с `from`, растянуть по осям.
+    pub fn stretch(&mut self, from: usize, k: Vec3) {
+        self.pos[from..].iter_mut().for_each(|p| *p = (Vec3::from(*p) * k).to_array());
     }
 
     /// Грань цвета `rgb` без рисунка, с двух сторон видна одинаково.

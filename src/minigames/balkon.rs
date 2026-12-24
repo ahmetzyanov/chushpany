@@ -25,7 +25,7 @@ const JET: f32 = 1860.;
 fn reload(runners: usize) -> f32 {
     0.72 + 1.68 / runners.max(1) as f32
 }
-const BODY: Vec2 = Vec2::new(5.5, 17.5);
+pub(super) const BODY: Vec2 = Vec2::new(5.5, 17.5);
 /// Вприсядку: какого роста и во сколько раз медленнее.
 const LOW: f32 = 11.;
 const SNEAK: f32 = 0.5;
@@ -67,7 +67,7 @@ impl Prop {
     /// Из чего сложено на самом деле: от и до по x, y, z от середины низа. О них бьётся вода; картинка (`view::cover`)
     /// стоит на тех же размерах, что проверяет тест `water_stops_at_what_is_drawn`.
     #[rustfmt::skip]
-    const fn boxes(self) -> &'static [[f32; 6]] {
+    pub(super) const fn boxes(self) -> &'static [[f32; 6]] {
         match self {
             Prop::Container => &[[-31., 31., -11.5, 11.5, 0., 23.5]],
             Prop::Blocks => &[[-23., 23., -4.5, 4.5, 0., 11.5]],
@@ -211,21 +211,9 @@ fn ray(from: Vec3, dir: Vec3, far: f32) -> (f32, bool) {
 fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, bool) {
     let mut best = (if dir.z < -1e-4 { (-from.z / dir.z).min(far) } else { far }, false);
     for (p, at) in covers {
-        'boxes: for b in p.boxes() {
+        for b in p.boxes() {
             let (lo, hi) = (Vec3::new(at.x + b[0], at.y + b[2], b[4]), Vec3::new(at.x + b[1], at.y + b[3], b[5]));
-            let (mut near, mut out) = (0f32, best.0);
-            for k in 0..3 {
-                if dir[k].abs() < 1e-6 {
-                    if from[k] < lo[k] || from[k] > hi[k] {
-                        continue 'boxes;
-                    }
-                    continue;
-                }
-                let (m, n) = ((lo[k] - from[k]) / dir[k], (hi[k] - from[k]) / dir[k]);
-                near = near.max(m.min(n));
-                out = out.min(m.max(n));
-            }
-            if near > 0. && near < out {
+            if let Some((near, _)) = pierce(from, dir, lo, hi, best.0) {
                 best = (near, true);
             }
         }
@@ -233,8 +221,27 @@ fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, boo
     best
 }
 
+/// Где луч не длиннее `far` входит в коробку: путь и ось, поперёк которой стоит пробитая грань.
+pub(super) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Option<(f32, usize)> {
+    let (mut near, mut out, mut axis) = (0f32, far, 0);
+    for k in 0..3 {
+        if dir[k].abs() < 1e-6 {
+            if from[k] < lo[k] || from[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (m, n) = ((lo[k] - from[k]) / dir[k], (hi[k] - from[k]) / dir[k]);
+        if m.min(n) > near {
+            (near, axis) = (m.min(n), k);
+        }
+        out = out.min(m.max(n));
+    }
+    (near > 0. && near < out).then_some((near, axis))
+}
+
 /// Путь луча до чушпана ростом `tall` с ногами в `p`. Чуть назад тоже считается: он мог шагнуть навстречу воде между тактами.
-fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
+pub(super) fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
     let flat = dir.truncate();
     let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
     let q = from + dir * t;

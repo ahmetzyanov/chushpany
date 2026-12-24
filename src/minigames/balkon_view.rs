@@ -2,13 +2,13 @@
 use super::*;
 use crate::{
     art::{self, Art, ArtLoader, CHARACTERS, FOOT, HATS, Sheet},
-    clay::{self, Clay, Model, Sway},
+    clay::{self, Clay, Hands, Model, Sway},
     flow::{AppState, Paused},
     minigames::on_screen,
     net::LocalInput,
     palette,
     settings::SettingsUi,
-    space::{self, Cut, Depth3d, Shape, Sheet3d, mark},
+    space::{self, Cut, Depth3d, Eyes, Light, Shape, Sheet3d, Wires, mark},
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -27,7 +27,7 @@ use std::{
 pub(in crate::minigames) mod leaf;
 
 /// Куда падают тени, на единицу высоты.
-const SUN: Vec2 = Vec2::new(0.72, -0.55);
+pub(in crate::minigames) const SUN: Vec2 = Vec2::new(0.72, -0.55);
 /// Фонари вплотную к забору: на дороге в них не упираются.
 const LAMPS: [Vec2; 4] = [Vec2::new(-139., 110.), Vec2::new(139., 210.), Vec2::new(-139., 340.), Vec2::new(139., 40.)];
 const WATER: Color = Color::srgb(0.62, 0.86, 1.);
@@ -44,21 +44,84 @@ struct Sight {
     cam: Option<(Vec3, Vec3, f32)>,
 }
 
-/// Кто во что одет (чушпан, шапка, с пистолетом ли), как движется, и где дуло у стрелка.
-#[derive(Resource, Clone, Default)]
-struct Troupe {
-    gait: Vec<Gait>,
-    nose: Option<Vec3>,
+/// Игра с лепными чушпанами: что о каждом нужно знать, чтобы одеть его (`dress`) и двигать (`act`).
+pub(in crate::minigames) trait Stage: Resource {
+    const GAME: Game;
+    fn light(&self) -> Light {
+        Light::default()
+    }
+    fn armed(&self, i: usize) -> bool;
+    /// Куда целится; `None` — смотрит, куда бежит.
+    fn aim(&self, i: usize) -> Option<Vec3>;
+    fn vel(&self, i: usize) -> Vec2;
+    fn low(&self, _i: usize) -> bool {
+        false
+    }
+    fn tint(&self, i: usize) -> LinearRgba;
+    /// Насколько вскинул пистолет на бегу, 0..1.
+    fn run(&self, _i: usize) -> f32 {
+        0.
+    }
+    /// На какой высоте лежит ствол, какого бы роста ни был стрелок; `None` — держит в лапах и бегает с ним.
+    fn rail(&self) -> Option<f32> {
+        None
+    }
 }
-type Look = (usize, usize, bool);
+
+impl Stage for Arena {
+    const GAME: Game = G;
+    fn armed(&self, i: usize) -> bool {
+        i == self.shooter && !self.end.over()
+    }
+    fn aim(&self, i: usize) -> Option<Vec3> {
+        self.armed(i).then(|| aim_dir(self.aim))
+    }
+    fn vel(&self, i: usize) -> Vec2 {
+        self.players[i].vel
+    }
+    fn low(&self, i: usize) -> bool {
+        self.players[i].low
+    }
+    fn tint(&self, i: usize) -> LinearRgba {
+        if self.players[i].out.is_some() { LinearRgba::rgb(0.42, 0.68, 0.95) } else { LinearRgba::WHITE }
+    }
+    fn rail(&self) -> Option<f32> {
+        Some(STOREY.0 + 17.2)
+    }
+}
+
+/// Кто во что одет (чушпан, шапка, с пистолетом ли), как движется и где у него дуло.
+#[derive(Resource, Clone, Default)]
+pub(in crate::minigames) struct Troupe {
+    pub gait: Vec<Gait>,
+    /// Его глазами смотрим: вместо фигуры — одни лапы на пистолете.
+    pub hide: Option<usize>,
+    pub grip: Option<Grip>,
+}
+/// Пистолет перед глазами: где стоит и что на нём делают лапы.
+#[derive(Clone, Copy)]
+pub(in crate::minigames) struct Grip {
+    pub at: Transform,
+    pub hands: Hands,
+}
+impl Troupe {
+    pub fn new(n: usize) -> Self {
+        Troupe { gait: vec![default(); n], ..default() }
+    }
+    pub fn nose(&self, i: usize) -> Option<Vec3> {
+        self.gait.get(i)?.nose
+    }
+}
+pub(in crate::minigames) type Look = (usize, usize, bool);
 #[derive(Clone, Default)]
-struct Gait {
-    look: Option<Look>,
+pub(in crate::minigames) struct Gait {
+    nose: Option<Vec3>,
+    pub look: Option<Look>,
     /// Сам и его контур.
-    skins: [Handle<Clay>; 2],
+    pub skins: [Handle<Clay>; 2],
     /// Вблизи и издали; что из них сейчас.
-    meshes: [Handle<Mesh>; 2],
-    far: bool,
+    pub meshes: [Handle<Mesh>; 2],
+    pub far: bool,
     yaw: Option<f32>,
     at: Vec2,
     anim: Anim,
@@ -70,21 +133,27 @@ struct Gait {
     low: f32,
     fall: f32,
     push: Option<f32>,
-    sway: Sway,
+    pub sway: Sway,
 }
 /// Модели и готовые сетки: держим до итогов, чтобы не собирать каждый раунд заново.
 #[derive(Resource, Clone, Default)]
-pub(super) struct Cast {
+pub(in crate::minigames) struct Cast {
     wait: HashMap<&'static str, Handle<Image>>,
-    models: HashMap<&'static str, Arc<Model>>,
+    pub models: HashMap<&'static str, Arc<Model>>,
     meshes: HashMap<Look, [Handle<Mesh>; 2]>,
+    pub paws: HashMap<usize, Handle<Mesh>>,
 }
 /// Сетка чушпана: чей.
 #[derive(Component, Clone)]
-struct Skin(usize);
+pub(in crate::minigames) struct Skin(pub usize);
 /// Листы двора и асфальта: держим от раунда к раунду, иначе следующий начинается без укрытий, пока они грузятся.
 #[derive(Resource, Clone)]
-pub(super) struct Leaves(Handle<Image>, Handle<Image>);
+pub(in crate::minigames) struct Leaves(pub Handle<Image>, pub Handle<Image>);
+impl Leaves {
+    pub fn load(ld: &mut ArtLoader) -> Self {
+        Leaves(ld.load("balkon.webp", true), ld.load("balkon-asphalt.webp", true))
+    }
+}
 /// Спрайты за бегуном: круг цвета игрока, тень, восклицание, капли.
 #[derive(Component, Clone)]
 struct Tag(usize, Part);
@@ -155,7 +224,7 @@ pub(super) fn plugin(app: &mut App) {
         })
         .add_systems(OnExit(G), (space::leave, cleanup))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)))
-        .add_systems(EachFrame, (camera, stand, dress, act, hold, laser, fly, screen).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, laser, fly, screen, hitboxes).chain().run_if(on_screen(G)));
 }
 
 /// Шейдер двора собираем в меню, а не на первой карточке правил (см. `luzha::warm`).
@@ -174,7 +243,7 @@ fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>,
 }
 
 /// Чьими глазами смотрим; в автоигре «меня» нет — глазами первого.
-fn eyes(roster: &Roster) -> usize {
+pub(in crate::minigames) fn eyes(roster: &Roster) -> usize {
     roster.me().unwrap_or(0)
 }
 
@@ -201,7 +270,7 @@ pub(in crate::minigames) fn around(front: Cut, side: Cut) -> [Cut; 4] {
     [front, front, side, side]
 }
 /// Зерно узора: 0..1, у одного места всегда одно и то же.
-fn chance(a: usize, b: usize, seed: f32) -> f32 {
+pub(in crate::minigames) fn chance(a: usize, b: usize, seed: f32) -> f32 {
     ((a as f32 * 12.98 + b as f32 * 78.23 + seed * 3.7).sin() * 43758.5).rem_euclid(1.)
 }
 
@@ -579,7 +648,7 @@ fn lawns(s: &mut Shape) {
 
 /// Водяной пистолет в объёме: выкройка и краска — рисунок с листа `garden`, где ствол задран на 14°.
 /// Единица — точка листа; нос смотрит в −z, верх — y.
-fn gun() -> Shape {
+pub(in crate::minigames) fn gun() -> Shape {
     let mut s = Shape::new(Vec2::new(960., 720.));
     let draw = |p: Vec2| Vec2::new(120. + p.x * 0.97 - p.y * 0.242, 560. - p.x * 0.242 - p.y * 0.97);
     let v = |list: &[(f32, f32)]| list.iter().map(|&p| Vec2::from(p)).collect::<Vec<_>>();
@@ -604,26 +673,57 @@ fn gun() -> Shape {
     s
 }
 
+/// Лепной пистолет → этот, нарисованный: рукоять к рукояти, дуло к дулу.
+fn fit() -> Transform {
+    Transform { translation: Vec3::new(0., -56., 61.), rotation: Quat::from_rotation_x(-FRAC_PI_2), scale: Vec3::splat(29.3) }
+}
+
+/// Стойка от первого лица: пистолет справа внизу, чуть завален и дышит. `size` — сколько в мире лепная единица: ближе и мельче —
+/// та же картинка, зато в стену не уходит. `step` — покачивание, `drag` — отстал от рывка мыши; на бегу ствол вверх.
+pub(in crate::minigames) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hands, step: Vec2, drag: Vec2) -> Grip {
+    let (breath, Hands { pull: kick, run, swing, .. }) = ((t * 1.7).sin(), hands);
+    let aim = Quat::from_euler(EulerRot::YXZ, 0.32 - drag.x * 0.4, 0.12 + kick * 0.16 + drag.y * 0.3 + breath * 0.007, -0.2 - step.x * 0.08 + drag.x * 0.3);
+    let up = Quat::from_euler(EulerRot::YXZ, 0.3 - drag.x * 0.4, 1. - swing * 0.09, -0.3 + swing * 0.07);
+    let at = Vec3::new(5.4, -4.6 + breath * 0.05, -10.5 + kick * 1.3).lerp(Vec3::new(6.2, -4.2, -10. + swing * 0.6), run) + (step + drag * Vec2::new(3.2, -2.3)).extend(0.);
+    // стоит и поворачивается рукоятью
+    let at = Transform { translation: at * size + view.hands * Vec3::new(1., 1., -1.), rotation: aim.slerp(up, run), scale: Vec3::splat(size / fit().scale.x) };
+    Grip { at: *cam * at * Transform::from_translation(-fit().translation), hands }
+}
+
 /// Половина и середина света на асфальте.
 const LIGHT: (Vec2, Vec2) = (Vec2::new(220., 260.), Vec2::new(0., 220.));
 
-/// Тени предметов и пятна фонарей одной картинкой: лежит на асфальте.
 fn light() -> Image {
-    let (w, h) = (220, 260);
     let glows = [-120., 0., 120.].map(|x| (Vec2::new(x, DEEP - 28.), 0.5)).into_iter().chain(LAMPS.map(|l| (l + Vec2::new(-6. * l.x.signum(), -4.), 0.42))).chain([(Vec2::new(100., 286.), 0.35)]);
-    let glows: Vec<_> = glows.collect();
+    shades(LIGHT.0, LIGHT.1, 1., COVERS.map(|(c, at)| (at, c.size())), &glows.collect::<Vec<_>>())
+}
+
+/// Тени предметов (середина низа и размер) и пятна фонарей (место и сила) одной картинкой: лежит на асфальте.
+/// `half` и `mid` — половина и середина куска земли, `grain` — точек картинки на две единицы.
+pub(in crate::minigames) fn shades(half: Vec2, mid: Vec2, grain: f32, things: impl IntoIterator<Item = (Vec2, Vec3)>, glows: &[(Vec2, f32)]) -> Image {
+    let [w, h] = (half * grain).to_array().map(|v| v as usize);
+    let step = half * 2. / Vec2::new(w as f32, h as f32);
+    // в тени — если на пути к солнцу предмет: его след, протянутый от низа до тени верхушки
+    let mut dark = vec![false; w * h];
+    for (at, s) in things {
+        for k in 0..=8 {
+            let c = at + SUN * s.z * k as f32 / 8. - mid;
+            let lo = ((c - s.truncate() * 0.5 + half) / step - 0.5).ceil().max(Vec2::ZERO).as_uvec2();
+            let hi = ((c + s.truncate() * 0.5 + half) / step + 0.5).floor().max(Vec2::ZERO).as_uvec2();
+            for y in lo.y as usize..(hi.y as usize).min(h) {
+                let row = (h - 1 - y) * w;
+                let x = (lo.x as usize).min(w)..(hi.x as usize).min(w);
+                if !x.is_empty() {
+                    dark[row + x.start..row + x.end].fill(true);
+                }
+            }
+        }
+    }
     let mut data = Vec::with_capacity(w * h * 4);
     for j in 0..h {
         for i in 0..w {
-            let p = LIGHT.1 + LIGHT.0 * Vec2::new((i as f32 + 0.5) / w as f32 * 2. - 1., 1. - (j as f32 + 0.5) / h as f32 * 2.);
-            // в тени, если на пути к солнцу предмет
-            let dark = COVERS.iter().any(|(c, at)| {
-                let s = c.size();
-                (0..=8).any(|k| {
-                    let q = (p - SUN * s.z * k as f32 / 8. - at).abs();
-                    q.x < s.x * 0.5 && q.y < s.y * 0.5
-                })
-            });
+            let p = mid + half * Vec2::new((i as f32 + 0.5) / w as f32 * 2. - 1., 1. - (j as f32 + 0.5) / h as f32 * 2.);
+            let dark = dark[j * w + i];
             let warm = glows.iter().map(|(g, a)| a * (1. - p.distance(*g) / 40.).max(0.).powi(2)).sum::<f32>().min(0.6);
             let shade = if dark { 0.45 } else { 0. };
             let a = shade + warm * (1. - shade);
@@ -675,12 +775,12 @@ pub(super) fn setup(
         *v = Visibility::Hidden;
     }
     commands.insert_resource(Sight::default());
-    commands.insert_resource(Troupe { gait: vec![Gait::default(); roster.len()], nose: None });
+    commands.insert_resource(Troupe::new(roster.len()));
     if cast.is_none() {
         commands.insert_resource(Cast::default());
     }
     let scope = DespawnOnExit(G);
-    let leaves = leaves.map_or_else(|| Leaves(ld.load("balkon.webp", true), ld.load("balkon-asphalt.webp", true)), |l| l.clone());
+    let leaves = leaves.map_or_else(|| Leaves::load(&mut ld), |l| l.clone());
     commands.insert_resource(leaves.clone());
     let yard = meshes.add(yard().mesh());
     space::under(&mut commands, &mut depths, yard.clone(), leaves.0.clone(), (NoFrustumCulling, scope.clone()));
@@ -888,6 +988,7 @@ fn camera(
     roster: Res<Roster>,
     arena: Res<Arena>,
     effects: Res<Effects>,
+    view: Res<Eyes>,
     mut sight: ResMut<Sight>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
@@ -902,7 +1003,9 @@ fn camera(
         // подлянки: ведро путает стороны, оглушённый не шевелится
         let bucket = effects.0.get(me).is_some_and(|e| e.bucket > 0.);
         let aim = if effects.stunned(me) { arena.aim } else if bucket { -sight.aim } else { sight.aim };
-        ((EYE, EYE + aim_dir(aim) * 100., 0.98 + (0.27 - 0.98) * sight.near), 1.)
+        // с балкона обзор на четыре градуса уже, чем во дворе
+        let wide = (view.fov - 4.).to_radians();
+        ((EYE, EYE + aim_dir(aim) * 100., wide + (0.27 - wide) * sight.near), 1.)
     } else {
         let at: Vec<(usize, Vec2)> = critters.iter().filter(|c| c.0.player < arena.players.len()).map(|(c, t)| (c.player, t.translation.truncate())).collect();
         let Some(p) = follow(&arena, me, clock.elapsed, &at) else { return };
@@ -922,7 +1025,7 @@ fn camera(
 }
 
 /// Рисунок чушпана не нужен: вместо него фигура. Остаются звёздочки, дуга толчка и сам кадр — по нему падает тень.
-fn flat_off(mut e: EntityWorldMut) {
+pub(in crate::minigames) fn flat_off(mut e: EntityWorldMut) {
     let kids: Vec<Entity> = e.get::<Children>().map(|c| c.iter().collect()).unwrap_or_default();
     e.world_scope(|w| {
         for k in kids {
@@ -938,10 +1041,10 @@ fn flat_off(mut e: EntityWorldMut) {
 /// Одеваем: чушпан и шапка из картинок с числами, вместе одной сеткой. Качаем по нескольку сразу,
 /// а разбираем за кадр что-то одно: сразу все — запинка в браузере.
 #[allow(clippy::too_many_arguments)]
-fn dress(
+pub(in crate::minigames) fn dress<A: Stage>(
     mut commands: Commands,
     roster: Res<Roster>,
-    arena: Res<Arena>,
+    arena: Res<A>,
     effects: Res<Effects>,
     (mut troupe, mut cast, mut ld): (ResMut<Troupe>, ResMut<Cast>, ResMut<ArtLoader>),
     mut images: ResMut<Assets<Image>>,
@@ -949,17 +1052,15 @@ fn dress(
     mut clays: ResMut<Assets<Clay>>,
     old: Query<(Entity, &Skin)>,
 ) {
-    let (me, over) = (eyes(&roster), arena.end.over());
     let look = |i: usize| {
-        let shooter = i == arena.shooter;
         // ведро-подлянка — на голову поверх своей шапки
         let bucket = effects.0.get(i).is_some_and(|e| e.bucket > 0.);
         let hat = if bucket { HATS.iter().position(|h| h.key == "bucket").unwrap_or(0) } else { roster.players[i].hat };
-        (!shooter || me != i).then_some((roster.players[i].character, hat, shooter && !over))
+        (roster.players[i].character, hat, arena.armed(i))
     };
     let keys = |(who, hat, _): Look| std::iter::once(CHARACTERS[who].key).chain((hat > 0).then(|| HATS[hat].key));
     // больше четырёх разом не ждём: каждая картинка — до пяти мегабайт памяти, пока не разобрана
-    for key in (0..troupe.gait.len()).filter_map(look).flat_map(keys) {
+    for key in (0..troupe.gait.len()).map(look).flat_map(keys) {
         if cast.wait.len() < 4 && !cast.models.contains_key(key) {
             cast.wait.entry(key).or_insert_with(|| ld.load(&format!("clay/{key}.png"), false));
         }
@@ -971,8 +1072,18 @@ fn dress(
         cast.wait.remove(key);
         return;
     }
+    if let Some(who) = troupe.hide.map(|i| roster.players[i].character).filter(|w| !cast.paws.contains_key(w))
+        && let Some(m) = cast.models.get(CHARACTERS[who].key)
+    {
+        let mesh = meshes.add(m.paws());
+        cast.paws.insert(who, mesh);
+        return;
+    }
     for (i, g) in troupe.gait.iter_mut().enumerate() {
-        let Some(look) = look(i).filter(|l| g.look != Some(*l) && keys(*l).all(|k| cast.models.contains_key(k))) else { continue };
+        let look = look(i);
+        if g.look == Some(look) || !keys(look).all(|k| cast.models.contains_key(k)) {
+            continue;
+        }
         let hat = look.1;
         let keys = [CHARACTERS[look.0].key, HATS[hat].key];
         let body = cast.models[keys[0]].clone();
@@ -981,10 +1092,10 @@ fn dress(
         for (e, _) in old.iter().filter(|o| o.1.0 == i) {
             commands.entity(e).despawn();
         }
-        let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)]);
-        g.skins = [false, true].map(|ink| clays.add(Clay { tint: LinearRgba::WHITE, light: default(), pose: pose.clone(), ink }));
+        let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)], None);
+        g.skins = [false, true].map(|ink| clays.add(Clay { tint: LinearRgba::WHITE, light: arena.light(), pose: pose.clone(), ink }));
         for skin in &g.skins {
-            commands.spawn((Skin(i), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, DespawnOnExit(G)));
+            commands.spawn((Skin(i), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, DespawnOnExit(A::GAME)));
         }
         g.look = Some(look);
         return;
@@ -996,9 +1107,9 @@ const FAR: f32 = 0.16;
 
 /// Походка: куда повёрнут, как переставляет лапы.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn act(
+pub(in crate::minigames) fn act<A: Stage>(
     time: Res<Time>,
-    arena: Res<Arena>,
+    arena: Res<A>,
     cast: Res<Cast>,
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
@@ -1009,12 +1120,11 @@ fn act(
     let Ok((cam, Projection::Perspective(lens))) = cams.single() else { return };
     let dt = time.delta_secs();
     let mut places = vec![None; troupe.gait.len()];
-    let mut nose = None;
+    let (hide, grip) = (troupe.hide, troupe.grip);
     for (c, tf) in &critters {
         let i = c.player;
         let Some(g) = troupe.gait.get_mut(i) else { continue };
-        let r = &arena.players[i];
-        let shooter = i == arena.shooter;
+        let aim = arena.aim(i);
         if g.anim != c.anim {
             (g.anim, g.t) = (c.anim, 0.);
         }
@@ -1023,20 +1133,20 @@ fn act(
         let way = g.at.distance(at).min(4.);
         g.at = at;
         let to = match c.shove {
-            _ if shooter && c.anim != Anim::Win => aim_dir(arena.aim).truncate(),
+            _ if aim.is_some() => aim.unwrap_or_default().truncate(),
             Some((dir, _)) => dir,
             _ if c.anim == Anim::Win => cam.translation.truncate() - at,
-            _ if c.anim == Anim::Run => r.vel,
+            _ if c.anim == Anim::Run => arena.vel(i),
             _ => Vec2::ZERO,
         };
-        let now = g.yaw.unwrap_or(if shooter { PI } else { 0. });
-        let goal = if to.length() > 0.1 { to.to_angle() - FRAC_PI_2 } else { now };
+        let goal = if to.length() > 0.1 { to.to_angle() - FRAC_PI_2 } else { g.yaw.unwrap_or(0.) };
+        let now = g.yaw.unwrap_or(goal);
         let turn = (goal - now + PI).rem_euclid(2. * PI) - PI;
         let ease = |rate: f32| 1. - (-rate * dt).exp();
         let yaw = now + turn * ease(14.);
         g.yaw = Some(yaw);
         g.go += ((c.anim == Anim::Run) as u8 as f32 - g.go) * ease(12.);
-        g.low += (r.low as u8 as f32 - g.low) * ease(14.);
+        g.low += (arena.low(i) as u8 as f32 - g.low) * ease(14.);
         g.rest += dt;
         // толчок в игре мгновенный: замах пропускаем, сразу выпад
         g.push = match (c.shove, g.push) {
@@ -1047,7 +1157,9 @@ fn act(
         let fall = if c.anim == Anim::Fail { (g.t / 0.28).min(1.) } else { (g.fall - dt * 5.).max(0.) };
         g.fall = fall;
         let Some(look) = g.look else { continue };
-        let (_, hat, armed) = look;
+        let hat = look.1;
+        // есть куда целиться — держит пистолет перед собой
+        let armed = look.2 && aim.is_some();
         let m = &cast.models[CHARACTERS[look.0].key];
         // круг шага в игре длиннее, чем на самом деле: иначе лап не разглядеть
         g.step += way / (m.stride[0] * 1.45 * (1. - g.low) + m.stride[1] * 2.1 * g.low);
@@ -1068,26 +1180,39 @@ fn act(
                 mix.push((clip, at, w));
             }
         }
-        if armed {
+        let run = arena.run(i);
+        // с балкона целится стоя, во дворе — на бегу: ноги бегут, лапы держат пистолет
+        let rail = arena.rail().filter(|_| armed);
+        if rail.is_some() || armed && g.go < 0.05 && g.low < 0.05 {
             mix = vec![(clay::AIM, rest(clay::AIM), 1.)];
         }
         let (who, cap) = (CHARACTERS[look.0].key, HATS[hat].key);
-        let mut pose = m.pose((hat > 0).then(|| (hat, &*cast.models[cap])), |side| g.sway.swing(cap, who, side), &mix);
+        let mut pose = m.pose((hat > 0).then(|| (hat, &*cast.models[cap])), |side| g.sway.swing(cap, who, side), &mix, armed.then(|| (rest(clay::AIM), run)));
         pose.lid = clay::blink(g.rest + i as f32 * 1.7);
         g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), g.go * (1. - g.low), dt);
         let k = fall * fall * (3. - 2. * fall);
-        // стрелок наклоняется вслед за стволом
-        let lean = if armed { aim_dir(arena.aim).z * 0.35 } else { 1.5 * k };
+        // стрелок наклоняется вслед за стволом, бегун — вперёд
+        let lean = aim.filter(|_| armed).map_or(1.5 * k, |a| (a.z * 0.35).lerp(-0.12, run));
         let root = Transform::from_xyz(0., 7. * k, 3.6 * k + (fall * PI).sin() * 3.).with_rotation(Quat::from_rotation_x(lean));
         let mut base = Transform::from_translation(tf.translation).with_rotation(Quat::from_rotation_z(yaw)) * root;
-        if armed {
+        g.nose = armed.then(|| {
             // какого бы роста ни был стрелок, ствол лежит на перилах
             let at = base.transform_point(m.nose(&pose));
-            let up = Vec3::Z * (STOREY.0 + 17.2 - at.z);
+            let up = rail.map_or(Vec3::ZERO, |z| Vec3::Z * (z - at.z));
             base.translation += up;
-            nose = Some(at + up);
-        }
-        let tint = if r.out.is_some() { LinearRgba::rgb(0.42, 0.68, 0.95) } else { LinearRgba::WHITE };
+            at + up
+        });
+        places[i] = if hide == Some(i) {
+            grip.map(|g| {
+                let tf = g.at * fit();
+                let eye = tf.to_matrix().inverse() * cam.to_matrix() * Mat4::from_scale(tf.scale);
+                pose = m.grip(rest(clay::AIM), eye, g.hands);
+                tf
+            })
+        } else {
+            (c.anim != Anim::Hidden).then_some(base)
+        };
+        let tint = arena.tint(i);
         for skin in &g.skins {
             if let Some(mut s) = clays.get_mut(skin) {
                 (s.pose, s.tint) = (pose.clone(), tint);
@@ -1096,15 +1221,15 @@ fn act(
         // рост на экране; у самой границы сетка туда-сюда не скачет
         let tall = 10. / (cam.translation.distance(base.translation) * (lens.fov * 0.5).tan());
         g.far = tall < if g.far { FAR * 1.1 } else { FAR };
-        places[i] = (c.anim != Anim::Hidden).then_some(base);
     }
-    troupe.nose = nose;
     for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
         let g = &troupe.gait[*i];
-        mesh.set_if_neq(Mesh2d(g.meshes[g.far as usize].clone()));
-        vis.set_if_neq(if places[*i].is_some() { Visibility::Visible } else { Visibility::Hidden });
-        if let Some(base) = places[*i] {
+        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&l.0)) } else { Some(&g.meshes[g.far as usize]) };
+        let shown = places[*i].zip(shape);
+        vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
+        if let Some((base, shape)) = shown {
             *tf = base;
+            mesh.set_if_neq(Mesh2d(shape.clone()));
         }
     }
 }
@@ -1188,16 +1313,25 @@ fn stand(
     }
 }
 
-/// Пистолет у стрелка перед глазами. Остальные видят тот, что в лапах у самой модели.
-fn hold(roster: Res<Roster>, arena: Res<Arena>, sight: Res<Sight>, cams: Query<&Transform, With<Camera2d>>, mut guns: Query<(&mut Transform, &mut Visibility), (With<Gun>, Without<Camera2d>)>) {
+/// Пистолет у стрелка перед глазами: после выстрела левая лапа качает насос. Остальные видят тот, что в лапах у самой модели.
+#[allow(clippy::too_many_arguments)]
+fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>, sight: Res<Sight>, mut troupe: ResMut<Troupe>, cams: Query<&Transform, With<Camera2d>>, mut guns: Query<(&mut Transform, &mut Visibility), (With<Gun>, Without<Camera2d>)>) {
     let (Ok(cam), Ok((mut tf, mut vis))) = (cams.single(), guns.single_mut()) else { return };
-    let kick = (arena.load / arena.reload - 0.75).max(0.) * 4.;
     let nest = eyes(&roster) == arena.shooter;
-    vis.set_if_neq(if nest && sight.near < 0.5 { Visibility::Visible } else { Visibility::Hidden });
-    if nest {
-        let turn = Quat::from_euler(EulerRot::YXZ, 0.42, 0.16 + kick * 0.12, 0.);
-        *tf = *cam * Transform { translation: Vec3::new(3.3, -2.05, -7.4 + kick * 0.6), rotation: turn, scale: Vec3::splat(0.0215) };
-    }
+    let on = nest && sight.near < 0.5;
+    vis.set_if_neq(if on { Visibility::Visible } else { Visibility::Hidden });
+    let load = (arena.load / arena.reload).clamp(0., 1.);
+    let kick = ((load - 0.75) * 4.).max(0.).powi(2);
+    let pump = (((0.75 - load) / 0.6).clamp(0., 1.) * PI).sin().powi(2);
+    let grip = aimed(cam, &view, 0.63, time.elapsed_secs(), Hands { pull: kick, pump, ..default() }, Vec2::new(-0.1, -0.35) * pump, Vec2::ZERO);
+    *tf = grip.at;
+    (troupe.hide, troupe.grip) = (nest.then_some(arena.shooter), on.then_some(grip));
+}
+
+fn hitboxes(mut wires: Wires, arena: Res<Arena>, bodies: Query<(&Body, &Transform)>) {
+    let boxes = COVERS.iter().flat_map(|(p, at)| p.boxes().iter().map(|b| [Vec3::new(at.x + b[0], at.y + b[2], b[4]), Vec3::new(at.x + b[1], at.y + b[3], b[5])]));
+    let live = bodies.iter().filter(|b| b.0.i != arena.shooter && !arena.players[b.0.i].done()).map(|b| (pos(b.1), Vec2::new(BODY.x, arena.players[b.0.i].tall())));
+    wires.draw(boxes, live, DespawnOnExit(G));
 }
 
 /// Лазер стрелка. Пока он перезаряжается, луч тускнеет: можно бежать.
@@ -1219,7 +1353,7 @@ fn laser(
     let dir = aim_dir(arena.aim);
     let hit = EYE + dir * ray(EYE, dir, 1500.).0;
     let mine = me == arena.shooter;
-    let nose = if mine { gun.transform_point(Vec3::new(0., -26., -107.)) } else { troupe.nose.unwrap_or(EYE + dir * 9.) };
+    let nose = if mine { gun.transform_point(Vec3::new(0., -26., -107.)) } else { troupe.nose(arena.shooter).unwrap_or(EYE + dir * 9.) };
     let shown = if arena.end.over() || mine && *held == Visibility::Hidden { Visibility::Hidden } else { Visibility::Visible };
     let ready = arena.load < 0.1;
     let beat = (time.elapsed_secs() * 23.).sin() * 0.5 + 0.5;

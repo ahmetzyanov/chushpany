@@ -492,10 +492,7 @@ pub fn spawn_critter_look(
             p.spawn((ShoveArc, art.prop(Sheet::Fx, 5, 16.0), Transform::from_xyz(0.0, 0.0, 0.1), Visibility::Hidden));
         }
         p.spawn((CritterBody, art.chushpan(character, frame::IDLE), FOOT, Transform::default()));
-        for (cell, z) in crate::art::hat_layers(hat) {
-            let (at, rot, w) = hat_pose(character, hat, frame::IDLE, false);
-            p.spawn((CritterHat, art.prop(Sheet::Hats, cell, w), Transform::from_translation(at.extend(z)).with_rotation(Quat::from_rotation_z(rot))));
-        }
+        put_hat(p, art, character, hat);
         if mess > 0 {
             // след беды: свой у каждого чушпана, с каждой бедой чуть крупнее
             let size = CELL * (0.28 + 0.04 * (mess.min(4) - 1) as f32);
@@ -505,6 +502,14 @@ pub fn spawn_critter_look(
         p.spawn((CritterBucket, art.prop(Sheet::Wardrobe, 9, CELL), Transform::from_xyz(0.0, 0.0, 0.0035), Visibility::Hidden));
     });
     e.id()
+}
+
+/// Шапка на рисунке чушпана: слои за головой и перед ней.
+pub fn put_hat(p: &mut ChildSpawnerCommands, art: &Art, character: usize, hat: usize) {
+    for (cell, z) in crate::art::hat_layers(hat) {
+        let (at, rot, w) = hat_pose(character, hat, frame::IDLE, false);
+        p.spawn((CritterHat, art.prop(Sheet::Hats, cell, w), Transform::from_translation(at.extend(z)).with_rotation(Quat::from_rotation_z(rot))));
+    }
 }
 
 /// Маркер «это ты»: стрелка над человеком.

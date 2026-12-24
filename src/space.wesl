@@ -268,7 +268,8 @@ fn vertex(in: Skin) -> Shown {
         // издали тушь толще, иначе пропадёт
         let away = view.world_position - out.world;
         let far = length(away);
-        let w = 0.125 + 0.001 * far;
+        // лапы перед глазами мельче своего роста, и тушь на них тоже
+        let w = (0.125 + 0.001 * far) * length(model[0].xyz);
         out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
     }
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);

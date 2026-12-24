@@ -1,13 +1,16 @@
-//! Отладочное окно (F1 или `~`): любая мини-игра с любым числом ботов, параметры ночи, скорость, время раунда.
+//! Отладочное окно (F1 или `~`): любая мини-игра с любым числом ботов, параметры ночи, скорость, время раунда,
+//! облик, хитбоксы и вид от первого лица (`space::Eyes`) — видно сразу, затемнение на этих строках уходит.
 //! Только без сети. Пока окно открыто, нажатия до экрана под ним не доходят.
 use bevy::prelude::*;
 
-use crate::common::Intent;
+use crate::art::{Art, CHARACTERS, HATS};
+use crate::common::{put_hat, Critter, CritterBody, CritterHat, Intent, Roster};
 use crate::flow::{AppState, Config, LobbySettings, MenuInput, Paused};
-use crate::lobby::{Night, MAX_BOTS};
+use crate::lobby::{LobbySim, Night, MAX_BOTS};
 use crate::minigames::{Game, Mode};
 use crate::net::{LocalInput, Net};
 use crate::settings::{Settings, SettingsUi};
+use crate::space::Eyes;
 use crate::ui::*;
 
 const SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
@@ -23,9 +26,14 @@ const R_REPEATS: usize = 4;
 const R_LIMIT: usize = 5;
 const R_SPEED: usize = 6;
 const R_WATCH: usize = 7;
-const R_START: usize = 8;
-const R_MENU: usize = 9;
-const ROWS: usize = 10;
+const R_WHO: usize = 8;
+const R_HAT: usize = 9;
+const R_BOXES: usize = 10;
+const R_FOV: usize = 11;
+const R_HANDS: usize = 12;
+const R_START: usize = 15;
+const R_MENU: usize = 16;
+const ROWS: usize = 17;
 
 #[derive(Resource)]
 struct Dbg {
@@ -38,11 +46,13 @@ struct Dbg {
     speed: usize,
     /// Я тоже бот: смотреть, как играют одни боты (`--autoplay`).
     watch: bool,
+    /// Мой облик: чушпан и шапка.
+    look: (usize, usize),
 }
 
 impl Default for Dbg {
     fn default() -> Self {
-        Dbg { open: false, prev_sel: 0, game: 0, night: Night { bots: 3, rounds: 1, repeats: 1, ..default() }, limit: 0, speed: 2, watch: false }
+        Dbg { open: false, prev_sel: 0, game: 0, night: Night { bots: 3, rounds: 1, repeats: 1, ..default() }, limit: 0, speed: 2, watch: false, look: (0, 0) }
     }
 }
 
@@ -56,7 +66,7 @@ impl Dbg {
         let ok = |b: u8| g.team_count(1 + Night { bots: b, ..self.night }.bots_for(1)).is_some();
         (self.night.bots..=MAX_BOTS).chain((0..self.night.bots).rev()).find(|&b| ok(b)).unwrap_or(self.night.bots)
     }
-    fn value(&self, row: usize) -> String {
+    fn value(&self, view: &Eyes, row: usize) -> String {
         match row {
             R_GAME => match self.game() {
                 None => "голосование".into(),
@@ -72,10 +82,15 @@ impl Dbg {
             R_LIMIT => if LIMITS[self.limit] == 0.0 { "как в игре".into() } else { format!("{} с", LIMITS[self.limit]) },
             R_SPEED => format!("×{}", SPEEDS[self.speed]),
             R_WATCH => if self.watch { "да".into() } else { "нет".into() },
+            R_WHO => CHARACTERS[self.look.0].name.into(),
+            R_HAT => HATS[self.look.1].name.into(),
+            R_BOXES => if view.hitboxes { "видно".into() } else { "нет".into() },
+            R_FOV => format!("{}°", view.fov),
+            R_HANDS..R_START => format!("{:+}", view.hands[row - R_HANDS]),
             _ => String::new(),
         }
     }
-    fn step(&mut self, row: usize, d: i32) {
+    fn step(&mut self, view: &mut Eyes, row: usize, d: i32) {
         let wrap = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
         let n = &mut self.night;
         match row {
@@ -87,6 +102,14 @@ impl Dbg {
             R_LIMIT => self.limit = wrap(self.limit, LIMITS.len()),
             R_SPEED => self.speed = (self.speed as i32 + d).clamp(0, SPEEDS.len() as i32 - 1) as usize,
             R_WATCH => self.watch = !self.watch,
+            R_WHO => self.look.0 = wrap(self.look.0, CHARACTERS.len()),
+            R_HAT => self.look.1 = wrap(self.look.1, HATS.len()),
+            R_BOXES => view.hitboxes = !view.hitboxes,
+            R_FOV => view.fov = (view.fov + d as f32 * 5.0).clamp(30.0, 110.0),
+            R_HANDS..R_START => {
+                let v = &mut view.hands[row - R_HANDS];
+                *v = (*v + d as f32 * 0.25).clamp(-5.0, 5.0);
+            }
             _ => {}
         }
     }
@@ -103,7 +126,7 @@ impl Plugin for DebugPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Dbg>()
             .add_systems(PreUpdate, debug_input.after(crate::flow::mouse_ui))
-            .add_systems(Update, paint_values)
+            .add_systems(Update, (paint_values, wear))
             // в главном меню снова обычная игра, без быстрого старта
             .add_systems(OnEnter(AppState::Menu), |mut cfg: ResMut<Config>| {
                 cfg.quick = false;
@@ -117,8 +140,11 @@ fn spawn(commands: &mut Commands) {
     commands.spawn((root_center(), DbgRoot, Modal(40), GlobalZIndex(40), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
         p.spawn(panel(620.0)).with_children(|p| {
             p.spawn(title("Отладка", 40.0));
-            for (row, label) in ["Мини-игра", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот"].into_iter().enumerate() {
-                p.spawn(setting_row(row, 6.0)).with_children(|p| {
+            for (row, label) in ["Мини-игра", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот", "Чушпан", "Шапка", "Хитбоксы", "Обзор", "Руки вправо", "Руки вверх", "Руки вперёд"].into_iter().enumerate() {
+                if row == R_WHO {
+                    p.spawn(rule());
+                }
+                p.spawn(setting_row(row, 5.0)).with_children(|p| {
                     p.spawn((text(label, SMALL, CHALK), RowText(row, CHALK)));
                     p.spawn(grow());
                     p.spawn((text_center("◀", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
@@ -144,7 +170,8 @@ fn debug_input(
     mut cfg: ResMut<Config>,
     mut lobby: ResMut<LobbySettings>,
     settings: Res<Settings>,
-    (net, sui, paused, state): (Res<Net>, Res<SettingsUi>, Res<Paused>, Res<State<AppState>>),
+    (net, sui, paused, state, mut view): (Res<Net>, Res<SettingsUi>, Res<Paused>, Res<State<AppState>>, ResMut<Eyes>),
+    (mut roster, sim): (ResMut<Roster>, Option<ResMut<LobbySim>>),
     mut time: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<AppState>>,
     mut game: ResMut<NextState<Game>>,
@@ -164,6 +191,7 @@ fn debug_input(
             dbg.open = true;
             dbg.prev_sel = sel.0;
             dbg.watch = cfg.autoplay;
+            dbg.look = (lobby.character, lobby.hat);
             sel.0 = R_START;
             spawn(&mut commands);
         }
@@ -184,9 +212,19 @@ fn debug_input(
     }
     let d = input.right as i32 - input.left as i32;
     if d != 0 {
-        dbg.step(sel.0, d);
+        dbg.step(&mut view, sel.0, d);
     } else if input.confirm && sel.0 < R_START {
-        dbg.step(sel.0, 1);
+        dbg.step(&mut view, sel.0, 1);
+    }
+    if dbg.look != (lobby.character, lobby.hat) {
+        (lobby.character, lobby.hat) = dbg.look;
+        // без сети я — слот 0, даже когда за меня играет бот
+        if let Some(me) = roster.index_of(0) {
+            (roster.players[me].character, roster.players[me].hat) = dbg.look;
+        }
+        if let Some(mut sim) = sim {
+            sim.look(0, dbg.look.0 as u8, dbg.look.1 as u8);
+        }
     }
     time.set_relative_speed(SPEEDS[dbg.speed]);
     if !input.confirm || sel.0 < R_START {
@@ -208,12 +246,47 @@ fn debug_input(
     close(&mut commands, &mut dbg, &mut sel);
 }
 
-fn paint_values(dbg: Res<Dbg>, mut q: Query<(&DbgValue, &mut Text)>) {
-    if !dbg.is_changed() {
+/// Облик сменили посреди раунда: рисунок на экране переодевается (объёмного чушпана переоденет `dress`).
+fn wear(mut commands: Commands, dbg: Res<Dbg>, art: Res<Art>, roster: Res<Roster>, mut critters: Query<(Entity, &mut Critter, &Children)>, mut bodies: Query<(&mut Sprite, &Visibility), With<CritterBody>>, hats: Query<(), With<CritterHat>>) {
+    let Some(me) = roster.index_of(0).filter(|_| dbg.open) else { return };
+    let look = (roster.players[me].character, roster.players[me].hat);
+    for (e, mut c, kids) in &mut critters {
+        if c.player != me || (c.character, c.hat) == look {
+            continue;
+        }
+        (c.character, c.hat) = look;
+        // в объёмной игре рисунок спрятан, шапка ему не нужна
+        let mut flat = false;
+        for k in kids.iter() {
+            if let Ok((mut body, vis)) = bodies.get_mut(k) {
+                flat |= *vis != Visibility::Hidden;
+                body.image = art.chushpan(look.0, 0).image;
+            } else if hats.contains(k) {
+                flat = true;
+                commands.entity(k).despawn();
+            }
+        }
+        if flat {
+            commands.entity(e).with_children(|p| put_hat(p, &art, look.0, look.1));
+        }
+    }
+}
+
+fn paint_values(dbg: Res<Dbg>, view: Res<Eyes>, sel: Res<Sel>, mut q: Query<(&DbgValue, &mut Text)>, mut root: Query<(&mut Node, &mut BackgroundColor), With<DbgRoot>>) {
+    for (mut node, mut back) in &mut root {
+        // крутим вид — окно отъезжает от пистолета и ничего не затемняет
+        let peek = (R_WHO..R_START).contains(&sel.0);
+        let (side, dark) = if peek { (AlignItems::FlexStart, 0.0) } else { (AlignItems::Center, 0.6) };
+        if node.align_items != side {
+            node.align_items = side;
+            back.0.set_alpha(dark);
+        }
+    }
+    if !dbg.is_changed() && !view.is_changed() {
         return;
     }
     for (v, mut t) in &mut q {
-        let s = dbg.value(v.0);
+        let s = dbg.value(&view, v.0);
         if t.0 != s {
             t.0 = s;
         }

@@ -513,7 +513,40 @@ pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Set
     }
 }
 
+/// Мышь: водить (стрелки по бокам) или щёлкать (горит кнопка; под гипнозом — другая).
+fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, look: bool) {
+    let k = it.scale;
+    let lit = if it.odd { T_RED } else { T_ORANGE };
+    let side = |p: &mut ChildSpawnerCommands, turn: f32| {
+        if look {
+            p.spawn((ico(Icon::Arrow, 14.0 * k, lit), UiTransform::from_rotation(Rot2::degrees(turn))));
+        }
+    };
+    side(p, 270.0);
+    let line = Val::Px(2.0 * k);
+    let body = Node { width: Val::Px(25.0 * k), height: Val::Px(33.0 * k), border: UiRect::all(line), border_radius: BorderRadius::all(Val::Px(12.0 * k)), overflow: Overflow::clip(), flex_shrink: 0.0, ..default() };
+    p.spawn((body, BackgroundColor(KEY), BorderColor::all(INK))).with_children(|p| {
+        for right in [false, true] {
+            let r = Val::Px(10.0 * k);
+            let button = Node {
+                width: Val::Percent(50.0),
+                height: Val::Percent(44.0),
+                border: UiRect { bottom: line, right: if right { Val::ZERO } else { line }, ..default() },
+                border_radius: if right { BorderRadius::top_right(r) } else { BorderRadius::top_left(r) },
+                ..default()
+            };
+            let on = !look && right == it.odd;
+            p.spawn((button, BorderColor::all(INK), BackgroundColor(if on && it.down { T_GOLD } else if on { lit } else { Color::NONE })));
+        }
+    });
+    side(p, 90.0);
+}
+
 fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
+    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire)) = it.press {
+        draw_mouse(p, it, ctl == Ctl::Look);
+        return;
+    }
     let names: Vec<String> = match it.press {
         Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
         // в браузере Ctrl вместе с W закроет вкладку
@@ -536,7 +569,8 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
     let holder = |w: f32, h: f32, m: f32| Node { width: Val::Px(w * k), height: Val::Px(h * k), margin: UiRect::vertical(Val::Px(m * k)), flex_shrink: 0.0, ..default() };
     let round = |face: Color, side: Color| Cap { width: 31.0, height: 35.0, radius: 16.0, lip: 4.0, face, side };
     let (cap, letter) = match it.press {
-        Press::Do(Ctl::Action | Ctl::Jump) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+        Press::Do(Ctl::Fire) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Do(Ctl::Alt | Ctl::Duck) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Pause => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), ""),
@@ -544,11 +578,15 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
             // стик и стрелки вокруг него: куда толкать
             p.spawn(holder(44.0, 44.0, -4.0)).with_children(|p| {
                 for (dir, turn, x, y) in [(Ctl::Up, 0.0, 14.0, -3.5), (Ctl::Right, 90.0, 31.5, 14.0), (Ctl::Down, 180.0, 14.0, 31.5), (Ctl::Left, 270.0, -3.5, 14.0)] {
-                    if ctl == dir || ctl == Ctl::Move {
+                    if ctl == dir || matches!(ctl, Ctl::Move | Ctl::Look) {
                         p.spawn((Ico(Icon::Arrow, lit), at(x, y, 16.0, 16.0), UiTransform::from_rotation(Rot2::degrees(turn))));
                     }
                 }
                 p.spawn((Ico(Icon::Stick, white), at(8.0, 8.0, 29.0, 29.0), UiTransform::from_rotation(Rot2::degrees(if it.odd { 180.0 } else { 0.0 }))));
+                if ctl == Ctl::Look {
+                    // правый стик
+                    p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..at(8.0, 8.0, 29.0, 29.0) }).with_child((Text::new("R"), display(13.0 * k), TextColor(white)));
+                }
             });
             return;
         }
