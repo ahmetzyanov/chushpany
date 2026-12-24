@@ -525,7 +525,20 @@ impl Model {
     /// Поза из смеси движений: какое, на каком кадре, с каким весом. `arms` — выше пояса держит оружие (кадр `AIM`),
     /// что бы ни делали ноги; второе число — насколько вскинул его на бегу, 0..1, третье — что держит. `swing` — как повёрнуто висячее на шапке (слева −1, справа 1).
     pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>) -> Pose {
+        self.posed(hat, swing, mix, arms, [Vec2::ZERO; 2])
+    }
+
+    /// То же, а ноги согнуты ещё на `legs`: бедро и голень, правая и левая (подкат, нырок, прыжок).
+    pub fn posed(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>, legs: [Vec2; 2]) -> Pose {
         let (mut raw, mut p, s) = self.blend(mix);
+        for (arm, leg) in ARMS.into_iter().zip(legs).filter(|l| l.1 != Vec2::ZERO) {
+            // колено гнётся следом за бедром
+            let side = raw[arm + 11] * Vec3::X;
+            for (b, a) in [(arm + 11, leg.x), (arm + 12, leg.y)] {
+                let pin = p[b];
+                self.carry(&mut raw, &mut p, b, usize::MAX, pin, pin, Quat::from_axis_angle(side, a));
+            }
+        }
         if let Some(((clip, at), run, weapon)) = arms {
             let (mut q, mut up, _) = self.blend(&[(clip, at, 1.)]);
             let run = if matches!(weapon, Some(Weapon::Ak | Weapon::Rifle)) { 0. } else { run };

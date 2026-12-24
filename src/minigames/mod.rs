@@ -22,6 +22,7 @@ mod kit;
 pub mod kroty;
 pub mod kucha;
 pub mod luzha;
+mod moves;
 pub mod melki;
 pub mod musorovoz;
 pub mod nozhichki;
@@ -344,7 +345,7 @@ impl Game {
                 title: "Пейнтбол",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::Hop, "прыжок · рыбка"), (Ctl::Slide, "присесть · подкат"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Raid => GameInfo {

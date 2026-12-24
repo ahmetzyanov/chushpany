@@ -366,7 +366,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
         sh.shown.clear();
     }
     let resting = super::ws::clock_ms() as f64 <= sh.rest;
-    let held = |i: Option<Intent>| i.map(|i| (i.mv, i.aim, i.action_held, i.alt_held));
+    let held = |i: Option<Intent>| i.map(|i| (i.mv, i.aim, i.action_held, i.alt_held, i.duck));
     let same = held(sh.view.next) == held(next);
     let stale = ticked || sent > 0 || moved || !same || sh.view.cover.is_empty();
     let fade = (-12.0 * dt).exp();
@@ -419,7 +419,7 @@ pub fn predict(world: &mut World, now: Now) -> bool {
 /// (на экране они по настоящим тактам).
 fn step(w: &mut World, last: &[(u8, Intent)], slot: u8, t: u32, mine: Intent) {
     let mine = Intent { lag: super::lag(t, mine.lag), ..mine };
-    let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else { Intent { mv: Vec2::ZERO, action: false, alt: false, ..*i } })).collect();
+    let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else { Intent { mv: Vec2::ZERO, ..i.held() } })).collect();
     *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
     let mut time = Time::<()>::default();
     time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
@@ -474,7 +474,7 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[(Intent, Option<u16>)], next: O
         w.resource_mut::<Messages<Sfx>>().clear();
         step(w, &last, slot, t, *mine);
         // только что нажал — звук сразу; таймеры, победы и прочее ждут настоящего такта
-        if let (Some(seq), true) = (fresh, mine.action || mine.alt || mine.action_held || mine.alt_held) {
+        if let (Some(seq), true) = (fresh, mine.action || mine.alt || mine.action_held || mine.alt_held || mine.jump || mine.duck) {
             let own = |s: &Sfx| matches!(s, Sfx::Jump | Sfx::Shot(_) | Sfx::Whoosh | Sfx::Hit | Sfx::Click | Sfx::Slip | Sfx::Splat);
             let s: Vec<Sfx> = w.resource_mut::<Messages<Sfx>>().drain().filter(own).collect();
             if !s.is_empty() {

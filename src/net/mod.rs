@@ -178,6 +178,8 @@ pub fn server_url(cfg: &Config) -> String {
 pub struct TickIn {
     pub tick: u32,
     pub inputs: Vec<(u8, Intent)>,
+    /// Они же, как пришли: по ним видно, что сервер повторил прошлое.
+    raw: Vec<(u8, NetInput)>,
     pub cmds: Vec<(u8, Cmd)>,
     pub joins: Vec<Joined>,
     pub leaves: Vec<u8>,
@@ -256,6 +258,8 @@ fn to_intent(i: &NetInput) -> Intent {
         action_held: i.held & BTN_ACTION != 0,
         alt: i.pressed & BTN_ALT != 0,
         alt_held: i.held & BTN_ALT != 0,
+        jump: i.pressed & BTN_JUMP != 0,
+        duck: i.pressed & BTN_DUCK != 0,
         aim: Vec2::new(i.mx as f32 * 8.0 + (i.held >> 2 & 7) as f32, i.my as f32 * 8.0 + (i.held >> 5) as f32) / 800.0,
         lag: 0,
     }
@@ -264,14 +268,25 @@ fn to_intent(i: &NetInput) -> Intent {
 fn to_net(it: &Intent) -> NetInput {
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() as i8;
     let bits = |a: bool, b: bool| ((a as u8) * BTN_ACTION) | ((b as u8) * BTN_ALT);
+    let pressed = bits(it.action, it.alt) | if it.jump { BTN_JUMP } else { 0 } | if it.duck { BTN_DUCK } else { 0 };
     // прицелу сотых мало (на том конце двора это полчушпана): ещё по три бита на ось в свободных битах
     // `held` — серверу всё равно, что в них, поэтому протокол прежний
     if it.aim != Vec2::ZERO {
         let a = (it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE) * 800.0).round().as_ivec2();
         let fine = (a.x.rem_euclid(8) << 2 | a.y.rem_euclid(8) << 5) as u8;
-        return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed: bits(it.action, it.alt), seq: 0, view: 0 };
+        return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed, seq: 0, view: 0 };
     }
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed: bits(it.action, it.alt), seq: 0, view: 0 }
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed, seq: 0, view: 0 }
+}
+
+/// Сервер повторил прошлое нажатие (новое опоздало): всё то же, только `pressed` пуст. Присед при этом не отпускали.
+fn keep_held(now: &mut [(u8, NetInput)], was: &[(u8, NetInput)]) {
+    for (slot, i) in now {
+        let old = was.iter().find(|w| w.0 == *slot).map(|w| w.1);
+        if let Some(old) = old.filter(|o| NetInput { pressed: 0, ..*o } == *i) {
+            i.pressed = old.pressed & BTN_DUCK;
+        }
+    }
 }
 
 fn send(world: &World, m: &ToServer) {
@@ -362,7 +377,7 @@ fn drive_update(world: &mut World) {
     let n = inputs_due(&mut world.resource_mut::<Net>().in_acc, dt);
     for k in 0..n {
         // нажатия — в первое, зажатое — во все
-        let it = if k == 0 { it } else { Intent { action: false, alt: false, ..it } };
+        let it = if k == 0 { it } else { it.held() };
         let seq = world.resource_mut::<predict::Predict>().push(to_intent(&to_net(&it)), step, view);
         let m = ToServer::Input(NetInput { seq, view, ..to_net(&it) }).encode();
         if let Some(s) = &world.non_send::<Conn>().0 {
@@ -373,7 +388,7 @@ fn drive_update(world: &mut World) {
     }
     // зажатые кнопки держим до следующего кадра, нажатия уже ушли
     if n > 0 {
-        *world.resource_mut::<LocalInput>() = LocalInput { it: Intent { action: false, alt: false, ..raw }, moved: Vec2::ZERO };
+        *world.resource_mut::<LocalInput>() = LocalInput { it: raw.held(), moved: Vec2::ZERO };
     }
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
@@ -400,7 +415,7 @@ fn drive_update(world: &mut World) {
     let smooth_on = smooth::enabled();
     let k = if smooth_on { smooth::screen_k(world) } else { 1.0 };
     let own_t = (world.resource::<Net>().in_acc / step).clamp(-0.25, 1.0);
-    let next = smooth_on.then_some(Intent { action: false, alt: false, lag: world.resource::<Net>().view(), ..world.resource::<LocalInput>().outgoing() });
+    let next = smooth_on.then_some(Intent { lag: world.resource::<Net>().view(), ..world.resource::<LocalInput>().outgoing().held() });
     world.resource_mut::<smooth::Covered>().0.clear();
     // предсказание: вся игра в тени, а если не вышло — хотя бы своя ходьба
     // для проверок: CHUSHPANY_PREDICT=0 — без предсказания, =walk — только своя ходьба
@@ -550,9 +565,10 @@ fn jitter_ms(offs: &VecDeque<f64>) -> Option<f32> {
     Some((quantile(offs, 0.95) + 2.0 - min) as f32)
 }
 
-fn run_tick(world: &mut World, f: Frame) {
+fn run_tick(world: &mut World, mut f: Frame) {
     let tick = f.tick;
-    *world.resource_mut::<TickIn>() = TickIn { tick, inputs: f.inputs.iter().map(|(s, i)| (*s, Intent { lag: lag(tick, i.view), ..to_intent(i) })).collect(), cmds: f.cmds, joins: f.joins, leaves: f.leaves };
+    keep_held(&mut f.inputs, &world.resource::<TickIn>().raw);
+    *world.resource_mut::<TickIn>() = TickIn { tick, raw: f.inputs.clone(), inputs: f.inputs.iter().map(|(s, i)| (*s, Intent { lag: lag(tick, i.view), ..to_intent(i) })).collect(), cmds: f.cmds, joins: f.joins, leaves: f.leaves };
     // время игры — от номера такта: у всех одно, сколько бы кадров ни рисовал экран
     let mut t = Time::<()>::default();
     t.advance_to(Duration::from_nanos(DT_NS * tick.saturating_sub(1) as u64));
@@ -874,6 +890,14 @@ mod tests {
         let back = to_intent(&to_net(&it));
         assert!((back.mv - Vec2::new(0.6, -0.8)).length() < 0.01, "{:?}", back.mv);
         assert!(back.action && back.action_held && !back.alt && back.alt_held);
+        // прыжок и присед доезжают; сервер повторил опоздавшее — присед держится, прыжок второй раз не играет
+        let sent = NetInput { seq: 7, ..to_net(&Intent { jump: true, duck: true, ..default() }) };
+        let back = to_intent(&sent);
+        assert!(back.jump && back.duck && !back.action && !back.alt);
+        let mut again = [(3, NetInput { pressed: 0, ..sent })];
+        keep_held(&mut again, &[(3, sent)]);
+        let back = to_intent(&again[0].1);
+        assert!(back.duck && !back.jump);
         // одинаковые байты — одинаковое намерение у всех
         assert_eq!(to_intent(&to_net(&Intent { aim: Vec2::ZERO, ..back })).mv, back.mv);
         // прицел: мельче пикселя экрана 1280, кнопки не портит

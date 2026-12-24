@@ -56,6 +56,9 @@ struct Sight {
     shot: Vec2,
     /// Где меня нарисовали и насколько камера за спиной: стена её придвигает.
     at: Vec2,
+    /// Мои глаза в мире и завал головы.
+    eye: Vec3,
+    roll: f32,
     back: f32,
     /// Мышь у игры: курсор спрятан и заперт в окне.
     held: bool,
@@ -100,23 +103,28 @@ impl Stage for Arena {
         self.players[i].vel
     }
     fn run(&self, i: usize) -> f32 {
-        let k = self.players[i].run / RAISE;
+        let k = self.players[i].m.run / RAISE;
         k * k * (3. - 2. * k)
+    }
+    fn moves(&self, i: usize) -> Option<&Moves> {
+        Some(&self.players[i].m)
     }
     fn tint(&self, _: usize) -> LinearRgba {
         LinearRgba::WHITE
     }
 }
 
-/// Спрайты за чушпаном: круг и метка цвета команды, тень.
+/// Спрайты за чушпаном: круг цвета команды и тень.
 #[derive(Component, Clone)]
 struct Tag(usize, Part);
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Ring,
     Shadow,
-    Mate,
 }
+/// Метка над своим: на экране, поэтому видна сквозь стены.
+#[derive(Component, Clone)]
+struct Mate(usize);
 /// Стена зоны.
 #[derive(Component, Clone)]
 struct Edge(Vec2);
@@ -136,6 +144,7 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Sight>();
     r.comp::<Tag>();
     r.comp::<Edge>();
+    r.comp::<Mate>();
     r.comp::<Hud>();
 }
 
@@ -143,7 +152,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(OnExit(G), (space::leave, cleanup))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)))
-        .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, fly, screen, hitboxes).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, fly, screen, mates, hitboxes).chain().run_if(on_screen(G)));
 }
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
@@ -313,7 +322,8 @@ pub(super) fn setup(
         commands.spawn((Tag(i, Part::Shadow), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.6)), hidden()));
         commands.spawn((Tag(i, Part::Ring), sprite(&art.ring_hd, Vec2::splat(15.), color), hidden()));
         if i != me && arena.team[i] == arena.team[me] {
-            commands.spawn((Tag(i, Part::Mate), sprite(&arrow, Vec2::splat(4.4), color), hidden()));
+            let node = Node { position_type: PositionType::Absolute, width: Val::Px(MARK), height: Val::Px(MARK), ..default() };
+            commands.spawn((Mate(i), ImageNode::new(arrow.clone()).with_color(color), node, ZIndex(-2), Visibility::Hidden, scope.clone()));
         }
     }
     flashes(&mut commands, &mut images, G, roster.ids());
@@ -419,7 +429,7 @@ fn take_aim(
         sight.look
     } else {
         let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[me]).map(|b| (b.0.i, pos(b.1)));
-        converge(sight.at, behind(sight.at, sight.look, sight.back).translation, sight.look, |from, dir| arena.gaze(from, dir, foes).0)
+        converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| arena.gaze(from, dir, foes).0)
     };
     (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
     local.moved = Vec2::ZERO;
@@ -438,13 +448,25 @@ pub(in crate::minigames) fn behind(p: Vec2, look: Vec2, back: f32) -> Transform 
     Transform::from_translation(p.extend(EYE + 3.) + away(look).0 * back).looking_to(look_dir(look), Vec3::Z)
 }
 
-/// Куда целиться чушпану в `p`, чтобы шарик попал туда, где перекрестье камеры со спины (`cam`).
+/// То же для чушпана, чьи глаза в `eye`: камера садится и выглядывает вместе с ним.
+fn chase(eye: Vec3, look: Vec2, back: f32) -> Transform {
+    let mut cam = behind(eye.truncate(), look, back);
+    cam.translation.z += eye.z - EYE;
+    cam
+}
+
+/// Глаза чушпана: высота, наклон и присед едут в его `Transform`, поэтому своё движение — без ожидания сервера.
+fn head(tf: &Transform, yaw: f32) -> Vec3 {
+    Moves { z: tf.translation.z, lean: (tf.scale.y - 1.) * 100., sink: (tf.scale.z - 1.) * 100., ..default() }.eye(pos(tf), yaw)
+}
+
+/// Куда целиться чушпану с глазами в `eye`, чтобы шарик попал туда, где перекрестье камеры со спины (`cam`).
 /// `gaze` — сколько от точки до первого на пути. Ближе вытянутой лапы не сводим: пистолет уехал бы вбок.
-fn converge(p: Vec2, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
+fn converge(eye: Vec3, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
     let dir = look_dir(look);
     // что стоит между камерой и чушпаном, перекрестью не мешает
-    let from = cam + dir * (eye_at(p) - cam).dot(dir).max(0.);
-    let to = (from + dir * gaze(from, dir).max(24.) - eye_at(p)).normalize();
+    let from = cam + dir * (eye - cam).dot(dir).max(0.);
+    let to = (from + dir * gaze(from, dir).max(24.) - eye).normalize();
     Vec2::new(to.y.atan2(to.x), to.z.asin().clamp(-PITCH, PITCH))
 }
 
@@ -468,7 +490,8 @@ fn camera(
     let fresh = arena.players[me].out.is_some_and(|t| clock.elapsed < t + WAKE);
     let how = if fresh || arena.end.over() { Cam::Round } else if inside.0 { Cam::Eyes } else { Cam::Back };
     let who = (if fresh { me } else { arena.eye(me) }, how);
-    let Some(p) = critters.iter().find(|c| c.0.player == who.0).map(|c| c.1.translation.truncate()) else { return };
+    let Some(body) = critters.iter().find(|c| c.0.player == who.0).map(|c| *c.1) else { return };
+    let p = body.translation.truncate();
     let f = &arena.players[who.0];
     let mine = who.0 == me && !roster.players[me].is_bot;
     if who != sight.who {
@@ -484,23 +507,37 @@ fn camera(
     let turn = Vec2::new(wrap(f.look.x - sight.soft.x), f.look.y - sight.soft.y) * ease(18.);
     sight.soft = if mine { sight.look } else { Vec2::new(wrap(sight.soft.x + turn.x), sight.soft.y + turn.y) };
     sight.at = p;
+    let eye = head(&body, sight.soft.x);
+    // высоту чужих такты отдают ступеньками — сглаживаем
+    sight.eye = if sight.eye.distance(eye) > 40. || sight.move_t == 0. { eye } else { eye.truncate().extend(sight.eye.z + (eye.z - sight.eye.z) * ease(28.)) };
+    let eye = sight.eye;
+    // завал: в подкате и нырке, а выглядывая — в ту сторону
+    let tip = match f.m.act {
+        Act::Slide => 0.075,
+        Act::Dive => -0.05,
+        Act::Belly => 0.03,
+        Act::Walk => (body.scale.y - 1.) * 11.,
+    };
+    sight.roll += (tip - sight.roll) * ease(11.);
     if !mine {
         sight.shot = sight.soft;
     }
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.soft);
-    let far = strike(&arena.boxes, p.extend(EYE + 3.), back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
+    let far = strike(&arena.boxes, eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
     let fast = f.vel.length();
-    sight.go += ((fast > 6.) as u8 as f32 - sight.go) * ease(10.);
+    sight.go += ((fast > 6. && f.m.act == Act::Walk && f.m.ground) as u8 as f32 - sight.go) * ease(10.);
     sight.step += fast * dt * 0.115;
     let goal = if who.1 == Cam::Back {
-        behind(p, sight.soft, sight.back)
+        chase(eye, sight.soft, sight.back)
     } else if who.1 == Cam::Eyes {
         let dir = look_dir(sight.soft);
         let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + arena.run(who.0) * 0.8);
         let side = dir.cross(Vec3::Z).normalize_or(Vec3::X);
-        Transform::from_translation(eye_at(p) + side * sway.x + Vec3::Z * sway.y).looking_to(dir, Vec3::Z)
+        let mut at = Transform::from_translation(eye + side * sway.x + Vec3::Z * sway.y).looking_to(dir, Vec3::Z);
+        at.rotation *= Quat::from_rotation_z(-sight.roll);
+        at
     } else {
         // со стороны: сзади-сверху, медленно вокруг; стена не заслоняет
         let since = clock.elapsed - f.out.or(arena.end.at).unwrap_or(clock.elapsed);
@@ -515,7 +552,7 @@ fn camera(
     sight.cam = Transform::from_translation(from.translation.lerp(goal.translation, k)).with_rotation(from.rotation.slerp(goal.rotation, k));
     *tf = sight.cam;
     // камера у самой головы — фигуру не рисуем: своими глазами себя не видно, а у стены она закрыла бы двор
-    let near = who.1 != Cam::Round && sight.cam.translation.distance(eye_at(p)) < 9.;
+    let near = who.1 != Cam::Round && sight.cam.translation.distance(eye) < 9.;
     troupe.hide = near.then_some(who.0);
     space::set_fov(&mut lens, view.fov.to_radians());
     if let Projection::Perspective(p) = &mut *lens {
@@ -547,9 +584,8 @@ fn stand(
         let on = arena.players[*i].out.is_none() || *part == Part::Shadow;
         vis.set_if_neq(if on && troupe.hide != Some(*i) { Visibility::Visible } else { Visibility::Hidden });
         *tf = match part {
-            Part::Shadow => Transform::from_translation(at[*i] + Vec3::Z * 0.6),
+            Part::Shadow => Transform::from_translation(at[*i].with_z(0.6)),
             Part::Ring => Transform::from_translation(at[*i] + Vec3::Z * 0.7),
-            Part::Mate => Transform::from_translation(at[*i] + Vec3::Z * 25.).with_rotation(turn),
         };
     }
     let safe = bounds(arena.end.at.unwrap_or(clock.elapsed));
@@ -560,6 +596,32 @@ fn stand(
         tf.translation = (*d * safe).extend(TALL * 0.5);
         tf.rotation = Quat::from_mat3(&Mat3::from_cols(along.extend(0.), Vec3::Z, along.extend(0.).cross(Vec3::Z)));
         s.custom_size = Some(Vec2::new((along.abs() * safe * 2.).max_element(), TALL));
+    }
+}
+
+/// Ширина метки своего на экране.
+const MARK: f32 = 28.;
+
+/// Метки своих: над головой, где бы тот ни стоял.
+fn mates(
+    arena: Res<Arena>,
+    sight: Res<Sight>,
+    ui_scale: Res<UiScale>,
+    cams: Query<&Camera, With<Camera2d>>,
+    bodies: Query<(&Body, &Transform)>,
+    mut marks: Query<(&Mate, &mut Node, &mut Visibility)>,
+) {
+    let Ok(cam) = cams.single() else { return };
+    // камеру этого кадра ещё не разнесли по `GlobalTransform`
+    let from = GlobalTransform::from(sight.cam);
+    let k = ui_scale.0.max(0.01);
+    for (Mate(i), mut node, mut vis) in &mut marks {
+        let shown = *i != sight.who.0 && arena.players[*i].out.is_none() && !arena.end.over();
+        let at = bodies.iter().find(|b| b.0.i == *i).filter(|_| shown).and_then(|b| cam.world_to_viewport(&from, pos(b.1).extend(26.)).ok());
+        vis.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some(v) = at {
+            (node.left, node.top) = (Val::Px(v.x / k - MARK * 0.5), Val::Px(v.y / k - MARK));
+        }
     }
 }
 
@@ -614,7 +676,7 @@ fn screen(
     sight.hits = f.hits;
     let p = pos(tf);
     let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[i]).map(|b| (b.0.i, pos(b.1)));
-    let on_foe = playing && arena.gaze(eye_at(p), look_dir(sight.shot), foes).1.is_some();
+    let on_foe = playing && arena.gaze(head(tf, sight.soft.x), look_dir(sight.shot), foes).1.is_some();
     let burn = if playing && f.burn > 0. { 0.55 + (time.elapsed_secs() * 9.).sin() * 0.2 } else { 0. };
     let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
     for (h, mut node, img, icon, turn, vis) in &mut hud {
@@ -624,7 +686,7 @@ fn screen(
                 let size = Val::Px(38. + (body.cd / arena.weapon.reload()).min(1.) * 26.);
                 (node.width, node.height) = (size, size);
                 // на бегу не прицелиться: перекрестья нет
-                if !playing || f.run > 0. { Color::NONE } else if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM }
+                if !playing || f.m.run > 0. { Color::NONE } else if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM }
             }
             Hud::Mark => Color::WHITE.with_alpha(if playing { (sight.mark / 0.12).clamp(0., 1.) } else { 0. }),
             Hud::Burn => palette::RED.with_alpha(burn.max(f.immune / SAFE * 0.55)),
@@ -669,7 +731,7 @@ fn bullet_meets_the_crosshair() {
         assert!((cam - eye_at(p)).dot(dir) < -20., "камера за спиной");
         for far in [24., 60., 200., 400.] {
             let mut hit = Vec3::ZERO;
-            let shot = look_dir(converge(p, cam, look, |from, dir| {
+            let shot = look_dir(converge(eye_at(p), cam, look, |from, dir| {
                 hit = from + dir * far;
                 far
             }));
@@ -677,6 +739,6 @@ fn bullet_meets_the_crosshair() {
             assert!(miss < 0.1 && shot.dot(dir) > 0.9, "{look} {far}: мимо на {miss}");
         }
         // вплотную сводим не ближе 24: пистолет не выворачивает вбок
-        assert!(look_dir(converge(p, cam, look, |_, _| 1.)).dot(dir) > 0.9);
+        assert!(look_dir(converge(eye_at(p), cam, look, |_, _| 1.)).dot(dir) > 0.9);
     }
 }

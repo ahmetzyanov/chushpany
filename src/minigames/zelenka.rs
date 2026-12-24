@@ -29,7 +29,7 @@ pub(super) const CELLS: [(u32,u32,u32,u32);16] = [
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Wall {
     pub(super) rect: Rect,
-    sprite: Rect,
+    pub(super) sprite: Rect,
     pub(super) cell: usize,
     pub(super) vertical: bool,
 }

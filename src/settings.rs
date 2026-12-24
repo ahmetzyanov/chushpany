@@ -66,6 +66,9 @@ pub enum Ctl {
     Fire,
     /// Ударить («Балкон»): действие или левая кнопка мыши, на геймпаде A.
     Hit,
+    /// «Пейнтбол»: прыжок и присед с подкатом.
+    Hop,
+    Slide,
     /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
 }
@@ -84,8 +87,8 @@ impl Ctl {
             Ctl::Left => &[Bind::Left],
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
-            Ctl::Action | Ctl::Fire | Ctl::Hit => &[Bind::Action],
-            Ctl::Look | Ctl::View => &[],
+            Ctl::Action | Ctl::Fire | Ctl::Hit | Ctl::Hop => &[Bind::Action],
+            Ctl::Look | Ctl::View | Ctl::Slide => &[],
             Ctl::Alt | Ctl::Duck => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }

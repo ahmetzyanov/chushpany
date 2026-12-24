@@ -5,8 +5,9 @@ use super::{
     Game,
     balkon::{BODY, Prop, pierce, touch},
     kit::*,
+    moves::{Act, Beat, EYE, Ground, LOW_WALL, Moves, RAISE, SPRINT},
     playing,
-    zelenka::{self, HALF_BODY, START, Wall, ray, steer, yard},
+    zelenka::{HALF_BODY, START, Wall, ray, steer, yard},
 };
 use crate::{audio::Sfx, common::*};
 use bevy::prelude::*;
@@ -20,17 +21,12 @@ pub(in crate::minigames) mod view;
 
 const G: Game = Game::Paintball;
 const SPEED: f32 = 76.;
-/// Бег на Shift: во сколько раз быстрее и сколько секунд ствол вскидывают вверх, а потом обратно — пока не опущен, стрелять нельзя.
-const SPRINT: f32 = 1.5;
-const RAISE: f32 = 0.2;
 /// Сколько после попадания новое не считается.
 const SAFE: f32 = 0.3;
 /// За краем зоны минус жизнь раз в столько секунд.
 const BURN: f32 = 0.9;
 /// Дальше боты никого не замечают.
 const SIGHT: f32 = 230.;
-/// Высота глаз.
-const EYE: f32 = 14.5;
 /// Насколько можно задрать или опустить голову.
 const PITCH: f32 = 0.7;
 /// Забор: три четверти двора «Зелёнки» по каждой стороне.
@@ -52,8 +48,8 @@ struct Fighter {
     /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
     look: Vec2,
     vel: Vec2,
-    /// Бег: насколько вскинут ствол, 0..`RAISE`. Щелчок на бегу ждёт в `cue`, пока тот опустится.
-    run: f32,
+    /// Бег, подкат, нырок, присед и наклон. Щелчок на бегу ждёт в `cue`, пока ствол опустится.
+    m: Moves,
     cue: bool,
     last_shot: Option<f32>,
     /// Сколько раз попал: по счётчику вспыхивает метка у прицела.
@@ -64,15 +60,60 @@ struct Fighter {
     miss: Vec2,
     fire: bool,
     think_at: f32,
+    /// Задумал трюк: подкат или нырок с разбега, `Act::Walk` — присесть. До какого часа и когда следующий.
+    stunt: Option<Act>,
+    till: f32,
+    trick_at: f32,
 }
 
 impl Fighter {
-    /// Вскинуть или опустить ствол: бегут только вперёд, а огонь важнее бега.
+    fn ahead(&self) -> Vec2 {
+        Vec2::new(self.look.x.cos_x(), self.look.x.sin_x())
+    }
+
+    /// Вскинуть или опустить ствол: бегут только вперёд, а огонь и присед важнее бега.
     fn hurry(&mut self, it: Intent, dt: f32) {
-        let ahead = it.mv.dot(Vec2::new(self.look.x.cos_x(), self.look.x.sin_x())) > 0.3;
-        self.cue |= it.action && self.run > 0.;
-        let on = self.out.is_none() && it.alt_held && ahead && !it.action_held && !self.cue;
-        self.run = (self.run + if on { dt } else { -dt }).clamp(0., RAISE);
+        self.cue |= it.action && self.m.run > 0.;
+        let calm = !(it.action_held || self.cue || it.duck) && self.m.act == Act::Walk;
+        let on = self.out.is_none() && it.alt_held && it.mv.dot(self.ahead()) > 0.3 && calm;
+        self.m.run = (self.m.run + if on { dt } else { -dt }).clamp(0., RAISE);
+    }
+
+    /// Бот задумывает трюк: враг на виду — ещё и присесть, без врага — только на бегу. Досталось — сразу, иначе по очереди.
+    fn dodge(&mut self, now: f32, foe: bool, pause: f32, rng: &mut GameRng) {
+        if self.trick_at == 0. {
+            // чтобы на старте не нырнули все разом
+            self.trick_at = now + rng.range(0.5, 3.);
+        }
+        if self.stunt.is_some() || self.m.act != Act::Walk || now < self.trick_at && self.immune <= 0. {
+            return;
+        }
+        let odd = rng.range(0., if foe { 1. } else { 0.6 });
+        let (act, long) = if odd < 0.35 { (Act::Dive, 1.3) } else if odd < 0.6 { (Act::Slide, 1.3) } else { (Act::Walk, rng.range(0.7, 1.5)) };
+        (self.stunt, self.till) = (Some(act), now + long);
+        self.trick_at = self.till + rng.range(1., 3.) * pause;
+    }
+
+    /// Бот делает, что задумал: разбегается ли, приседает ли (с разбега — подкат), прыгает ли. `clear` — впереди есть место.
+    fn trick(&mut self, now: f32, clear: bool) -> (bool, bool, bool) {
+        self.stunt = self.stunt.filter(|_| now < self.till);
+        match self.stunt {
+            Some(Act::Walk) => (false, true, false),
+            Some(act) if clear && self.m.run >= RAISE && self.m.rest <= 0. && self.m.fast() => {
+                self.stunt = None;
+                (true, act == Act::Slide, act == Act::Dive)
+            }
+            dash => (dash.is_some(), false, false),
+        }
+    }
+
+    fn eye(&self, p: Vec2) -> Vec3 {
+        self.m.eye(p, self.look.x)
+    }
+
+    /// Во что попадают: ноги (выглянул — тело сдвинуто) и рост.
+    fn body(&self, p: Vec2) -> (Vec3, f32) {
+        ((p + self.m.shift(self.look.x) * 4.5).extend(self.m.z), self.m.tall(BODY.y))
     }
 }
 
@@ -83,6 +124,7 @@ struct Arena {
     things: Arc<[Thing]>,
     boxes: Arc<[[Vec3; 2]]>,
     roads: Roads,
+    on: Ground,
     players: Vec<Fighter>,
     team: Vec<u8>,
     end: End,
@@ -102,11 +144,19 @@ impl Arena {
     /// Куда попадёт взгляд: путь и чужой, если он на пути. `foes` — кто где стоит.
     fn gaze(&self, from: Vec3, dir: Vec3, foes: impl Iterator<Item = (usize, Vec2)>) -> (f32, Option<usize>) {
         let wall = strike(&self.boxes, from, dir, 1100.).map_or(1100., |h| h.0);
-        let hit = foes.filter_map(|(i, p)| touch(from, dir, p, BODY.y).map(|t| (t, i))).min_by(|a, b| a.0.total_cmp(&b.0));
+        let hit = foes.filter_map(|(i, p)| self.touch(from, dir, i, p).map(|t| (t, i))).min_by(|a, b| a.0.total_cmp(&b.0));
         hit.filter(|h| h.0 < wall).map_or((wall, None), |(t, i)| (t, Some(i)))
+    }
+
+    /// Путь луча до чушпана `i`, стоящего в `p`.
+    /// ponytail: по сети назад отматывается только место (`Trail`), а высота и присед — нынешние; мешает — класть в `Trail` и их.
+    fn touch(&self, from: Vec3, dir: Vec3, i: usize, p: Vec2) -> Option<f32> {
+        let (feet, tall) = self.players[i].body(p);
+        touch(from - Vec3::Z * feet.z, dir, feet.truncate(), tall)
     }
 }
 
+/// Откуда бот высматривает врага: над укрытием, даже если сейчас присел.
 fn eye_at(p: Vec2) -> Vec3 {
     p.extend(EYE)
 }
@@ -285,12 +335,14 @@ fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) 
         .iter()
         .map(|&t| {
             let dir = -CORNERS[t as usize];
-            Fighter { hp: 3, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
+            let m = Moves { ground: true, ..default() };
+            Fighter { hp: 3, m, dir: dir * FRAC_1_SQRT_2, look: Vec2::new((dir.y * EDGE.y).atan2_x(dir.x * EDGE.x), 0.), ..default() }
         })
         .collect();
     commands.insert_resource(Arena {
-        weapon: if rng.chance(0.5) { Weapon::Ak } else { Weapon::Pistol },
+        weapon: Weapon::Ak,
         roads: Roads::new(&walls),
+        on: Ground::new(walls.clone(), |w| Kind::of(w.cell).1, boxes(&things), EDGE),
         boxes: boxes(&things).into(),
         walls: walls.into(),
         things: things.into(),
@@ -376,15 +428,17 @@ fn plan(walls: &[Wall], roads: &Roads, p: Vec2, dir: Vec2, enemy: Option<Vec2>, 
     steer(walls, EDGE, p, dir, goal)
 }
 
-/// Куда целиться в того, кто стоит в `q`: по поясу, а если он за низким укрытием — в голову. `None` — не видно.
-fn spot(boxes: &[[Vec3; 2]], p: Vec2, q: Vec2) -> Option<f32> {
-    if p.distance(q) > SIGHT {
+/// Куда из `eye` целиться в того, чьи ноги в `at` и кто ростом `tall`: по поясу, а если он за низким укрытием — в голову.
+/// `None` — не видно.
+fn spot(boxes: &[[Vec3; 2]], eye: Vec3, (at, tall): (Vec3, f32)) -> Option<f32> {
+    let q = at.truncate();
+    if eye.truncate().distance(q) > SIGHT {
         return None;
     }
-    [9., 15.].into_iter().find(|&z| {
-        let to = q.extend(z) - eye_at(p);
+    [0.5, 0.86].into_iter().map(|k| at.z + tall * k).find(|&z| {
+        let to = q.extend(z) - eye;
         let far = to.length();
-        far < 1. || strike(boxes, eye_at(p), to / far, far).is_none()
+        far < 1. || strike(boxes, eye, to / far, far).is_none()
     })
 }
 
@@ -397,7 +451,7 @@ fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Int
         if let Some(it) = unpack(it.aim) {
             (f.look, way) = it;
         }
-        let ahead = Vec2::new(f.look.x.cos_x(), f.look.x.sin_x());
+        let ahead = f.ahead();
         intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, alt: false, ..it });
     }
 }
@@ -417,28 +471,40 @@ fn bots(
     let mut at: Vec<_> = q.iter().filter(|(b, _)| !b.out).map(|(b, t)| (b.i, pos(t))).collect();
     at.sort_by_key(|x| x.0);
     let Arena { walls, boxes, roads, players, team, .. } = &mut *arena;
+    let mut body = vec![(Vec3::ZERO, 0.); players.len()];
+    for &(i, p) in &at {
+        body[i] = players[i].body(p);
+    }
     for &(i, p) in at.iter().filter(|x| roster.players[x.0].is_bot) {
         let f = &mut players[i];
         let sk = skill.get(i);
         if now >= f.think_at {
-            // за спиной замечает только тех, кто рядом, или когда уже попали
-            let ahead = Vec2::new(f.look.x.cos_x(), f.look.x.sin_x());
+            // за спиной замечает только тех, кто рядом, или когда уже попали; с кем дрался — помнит
+            let ahead = f.ahead();
             let notice = |q: Vec2| f.immune > 0. || q.distance(p) < 45. || ahead.dot(q - p) > 0.;
             let foe = at
                 .iter()
-                .filter(|x| team[x.0] != team[i] && notice(x.1) && spot(boxes, p, x.1).is_some())
+                .filter(|x| team[x.0] != team[i] && (f.target == Some(x.0) || notice(x.1)) && spot(boxes, eye_at(p), body[x.0]).is_some())
                 .min_by(|a, b| a.1.distance_squared(p).total_cmp(&b.1.distance_squared(p)));
             f.dir = plan(walls, roads, p, f.dir, foe.map(|x| x.1), now, &mut rng);
+            f.dodge(now, foe.is_some(), 1.6 - 0.6 * sk, &mut rng);
             // только что заметил — сперва наводится
             f.fire = foe.is_some() && f.target == foe.map(|x| x.0) && rng.chance(0.15 + 0.5 * sk);
             f.target = foe.map(|x| x.0);
             f.miss = Vec2::new(rng.range(-1., 1.), rng.range(-1., 1.)) * (0.04 + 0.13 * (1. - sk));
             f.think_at = now + 0.35 - sk * 0.15;
         }
-        let foe = f.target.and_then(|j| at.iter().find(|x| x.0 == j)).and_then(|&(_, q)| Some((q, spot(boxes, p, q)?)));
-        let want = match foe {
+        let foe = f.target.and_then(|j| at.iter().find(|x| x.0 == j)).and_then(|&(j, q)| Some((q, spot(boxes, eye_at(p), body[j])?)));
+        // нырком перелетает низкое, подкатом — нет
+        let knee = if f.stunt == Some(Act::Dive) { LOW_WALL + 1. } else { 5. };
+        let clear = f.m.run >= RAISE && strike(boxes, p.extend(knee), f.dir.extend(0.), 60.).is_none();
+        let (dash, duck, jump) = f.trick(now, clear);
+        // присел за укрытием — врага не видно, не стреляет
+        let hidden = f.m.sink > 0. && f.target.is_some_and(|j| spot(boxes, f.eye(p), body[j]).is_none());
+        // перед трюком разбегается: смотрит, куда бежит
+        let want = match foe.filter(|_| !dash) {
             Some((q, z)) => {
-                let to = q.extend(z) - eye_at(p);
+                let to = q.extend(z) - f.eye(p);
                 Vec2::new(to.y.atan2_x(to.x), to.z.atan2_x(to.truncate().length())) + f.miss
             }
             None => Vec2::new(f.dir.y.atan2_x(f.dir.x), 0.),
@@ -447,9 +513,9 @@ fn bots(
         let turn = wrap(want.x - f.look.x);
         f.look.x = wrap(f.look.x + turn.clamp(-rate, rate));
         f.look.y = (f.look.y + (want.y - f.look.y).clamp(-rate, rate)).clamp(-PITCH, PITCH);
-        let action_held = f.fire && foe.is_some() && turn.abs() < 0.08;
+        let action_held = f.fire && foe.is_some() && !dash && !hidden && turn.abs() < 0.08;
         // никого не видно — бегом
-        intents.set(i, Intent { mv: f.dir * (0.7 + 0.3 * sk), action_held, alt_held: foe.is_none(), ..default() });
+        intents.set(i, Intent { mv: f.dir * (0.7 + 0.3 * sk), action_held, alt_held: foe.is_none() || dash, duck, jump, ..default() });
     }
 }
 
@@ -483,11 +549,28 @@ fn logic(
     for (b, _, _) in &list {
         arena.players[b.i].hurry(intents.get(b.i), dt);
     }
-    walk(&mut list, &intents, dt, SPEED, -EDGE, EDGE, |i, _| 1. + (SPRINT - 1.) * arena.players[i].run / RAISE);
+    walk(&mut list, &intents, dt, SPEED, -EDGE, EDGE, |i, _| {
+        let m = &arena.players[i].m;
+        (1. + (SPRINT - 1.) * m.run / RAISE) * m.pace()
+    });
+    let Arena { on, players, .. } = &mut *arena;
     for ((b, t, _), from) in list.iter_mut().zip(before) {
-        let p = zelenka::walk(&arena.walls, EDGE, from, pos(t) - from);
-        t.translation = p.extend(0.);
-        arena.players[b.i].vel = (p - from) / dt.max(0.001);
+        if b.out {
+            continue;
+        }
+        let (f, it) = (&mut players[b.i], intents.get(b.i));
+        let (p, beat) = f.m.step(on, from, pos(t) - from, f.ahead(), &it, SPEED, dt);
+        t.translation = p.extend(f.m.z);
+        f.vel = (p - from) / dt.max(0.001);
+        // присед и наклон едут в растяжке: предсказание возвращает экрану только `Transform`, а спрайта у чушпана тут нет
+        t.scale = Vec3::new(1., 1. + f.m.lean * 0.01, 1. + f.m.sink * 0.01);
+        if roster.me() == Some(b.i) && let Some(beat) = beat {
+            sfx.write(match beat {
+                Beat::Slide | Beat::Dive => Sfx::Whoosh,
+                Beat::Jump => Sfx::Jump,
+                Beat::Land => Sfx::Thud,
+            });
+        }
     }
     // Выстрелы одного такта одновременны. Точка под перекрестьем учитывает укрытия и задержку стрелка.
     let mut hits = vec![None; roster.len()];
@@ -496,12 +579,12 @@ fn logic(
         let (i, p, lag) = (b.i, pos(t), b.lag);
         let it = intents.get(i);
         let f = &mut arena.players[i];
-        if b.out || b.cd > 0. || f.run > 0. || !(it.action || it.action_held || f.cue) {
+        if b.out || b.cd > 0. || f.m.run > 0. || !(it.action || it.action_held || f.cue) {
             continue;
         }
         f.cue = false;
         f.last_shot = Some(clock.elapsed);
-        let (eye, dir) = (eye_at(p), look_dir(f.look));
+        let (eye, dir) = (f.eye(p), look_dir(f.look));
         let gun = arena.weapon;
         list[k].0.cd = gun.reload();
         let foes = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag)));
@@ -533,6 +616,8 @@ fn logic(
             b.out = true;
             f.out = Some(clock.elapsed);
             f.vel = Vec2::ZERO;
+            f.m = default();
+            (t.translation.z, t.scale) = (0., Vec3::ONE);
             c.anim = Anim::Fail;
         }
         sfx.write(Sfx::Thud);
@@ -574,8 +659,9 @@ mod tests {
     #[test]
     fn bullet_hits_nearest_target_before_cover() {
         let a = Arena {
-            weapon: Weapon::Ak, walls: default(), things: default(), roads: Roads::new(&[]), players: vec![], team: vec![], end: default(),
+            weapon: Weapon::Ak, walls: default(), things: default(), roads: Roads::new(&[]), players: vec![Fighter::default(); 4], team: vec![], end: default(),
             boxes: Arc::from([[Vec3::new(60., -5., 0.), Vec3::new(70., 5., 22.)]]),
+            on: Ground::new(vec![], |_| 0., vec![], EDGE),
         };
         let shoot = |foes: &[(usize, f32)]| a.gaze(eye_at(Vec2::ZERO), Vec3::X, foes.iter().map(|&(i, x)| (i, Vec2::X * x)));
         assert_eq!(shoot(&[(1, 90.)]), (60., None));
@@ -596,17 +682,17 @@ mod tests {
         let run = |f: &mut Fighter, it: Intent, n: usize| (0..n).for_each(|_| f.hurry(it, 0.05));
         let (mut f, ahead) = (Fighter::default(), Intent { mv: Vec2::X, alt_held: true, ..default() });
         run(&mut f, ahead, 9);
-        assert_eq!(f.run, RAISE);
+        assert_eq!(f.m.run, RAISE);
         // вбок, назад и без Shift — шагом, с огнём — тоже
         for it in [Intent { mv: Vec2::Y, ..ahead }, Intent { mv: -Vec2::X, ..ahead }, Intent { alt_held: false, ..ahead }, Intent { action_held: true, ..ahead }] {
             let mut f = f.clone();
             run(&mut f, it, 9);
-            assert_eq!(f.run, 0.);
+            assert_eq!(f.m.run, 0.);
         }
         // щелчок на бегу не теряется: Shift ещё держат, а ствол уже опускается
         f.hurry(Intent { action: true, ..ahead }, 0.05);
         run(&mut f, ahead, 9);
-        assert!(f.run == 0. && f.cue);
+        assert!(f.m.run == 0. && f.cue);
     }
 
     /// Взгляд и ход доезжают вместе, ноль не выходит никогда: он значит «прицела нет».
@@ -672,7 +758,7 @@ mod tests {
                     if tick % 15 == 0 {
                         dir = plan(&walls, &roads, p, dir, None, now, &mut rng);
                     }
-                    p = zelenka::walk(&walls, EDGE, p, dir * SPEED * 0.85 / 60.);
+                    p = crate::minigames::zelenka::walk(&walls, EDGE, p, dir * SPEED * 0.85 / 60.);
                     hurt += p.abs().cmpge(bounds(now)).any() as u32;
                 }
                 all += 1;

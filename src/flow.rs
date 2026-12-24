@@ -242,12 +242,14 @@ pub(crate) fn read_input(
             it.mv = v.clamp_length_max(1.0);
             stick = v;
         }
-        if pad.just_pressed(GamepadButton::South) {
-            it.action = true;
-            pad_confirm = true;
-        }
-        if pad.pressed(GamepadButton::South) {
-            it.action_held = true;
+        pad_confirm |= pad.just_pressed(GamepadButton::South);
+        if *game.get() == Game::Paintball {
+            // стреляют курком (`paintball_view::take_aim`)
+            it.jump |= pad.just_pressed(GamepadButton::South);
+            it.duck |= pad.pressed(GamepadButton::East);
+        } else {
+            it.action |= pad.just_pressed(GamepadButton::South);
+            it.action_held |= pad.pressed(GamepadButton::South);
         }
         if pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger) {
             it.alt = true;
@@ -287,8 +289,12 @@ pub(crate) fn read_input(
             monkey.0.mv = if taps { rng.0.pick(&[Vec2::ZERO, Vec2::X, -Vec2::X]).unwrap() } else if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
             monkey.0.action_held = rng.0.chance(0.3);
             monkey.0.alt_held = rng.0.chance(0.1);
+            if *game.get() == Game::Paintball {
+                monkey.0.duck = rng.0.chance(0.3);
+            }
         }
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
+        it.jump = *game.get() == Game::Paintball && rng.0.chance(0.02);
         // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
         if std::env::var_os("CHUSHPANY_PAD").is_some() {
             now = Device::Pad;
@@ -305,7 +311,7 @@ pub(crate) fn read_input(
     if board.open || wardrobe.open || sui.open || paused.0 {
         it = Intent::default();
     }
-    local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
+    local.it = it.after(local.it);
     if it.mv != Vec2::ZERO {
         local.moved = it.mv;
     }
@@ -336,6 +342,17 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
     }
     if game != Game::Raid && k(Bind::Down) {
         mv.y -= 1.0;
+    }
+    if game == Game::Paintball {
+        // стреляют мышью, а пробел — прыжок; в браузере Ctrl вместе с W закроет вкладку, там C
+        return Intent {
+            mv: mv.clamp_length_max(1.0),
+            alt: kj(Bind::Alt),
+            alt_held: k(Bind::Alt),
+            jump: kj(Bind::Action),
+            duck: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC]),
+            ..default()
+        };
     }
     Intent {
         mv: mv.clamp_length_max(1.0),
@@ -2101,6 +2118,8 @@ fn hud_keys(
             Press::Do(Ctl::Down) => it.mv.y < -0.3,
             Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
             Press::Do(Ctl::Alt) => it.alt || it.alt_held,
+            Press::Do(Ctl::Hop) => it.jump,
+            Press::Do(Ctl::Slide) => it.duck,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
             Press::Do(Ctl::View) => crate::settings::view_held(&board, &pads),
