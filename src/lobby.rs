@@ -13,7 +13,7 @@ use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plura
 use crate::net::proto::{Cmd, Joined, MAX_PLAYERS, R, W};
 use crate::net::{Net, Outbox, TickIn};
 use crate::palette;
-use crate::settings::{Bind, Settings};
+use crate::settings::{Ctl, Settings};
 use crate::ui::*;
 
 const SPEED: f32 = 72.0;
@@ -438,7 +438,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, reflection, hud, hud_heads, paint_marks, door_glow, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_brushes).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, reflection, hud, hud_heads, paint_marks, door_glow, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -617,6 +617,9 @@ fn visuals(
     mut ball: Query<&mut Transform, (With<BallSprite>, Without<Avatar>, Without<Glow>)>,
     mut dark: Query<&mut Visibility, (With<Dark>, Without<Glow>)>,
     mut lamp: Query<&mut Visibility, (With<LampLight>, Without<Dark>, Without<Glow>)>,
+    mut marks: Query<(Entity, &mut ReadyMark, &mut Transform), (Without<Avatar>, Without<Glow>, Without<BallSprite>)>,
+    mut you: Query<&mut YouMarker>,
+    time: Res<Time>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     let scope = DespawnOnExit(AppState::Lobby);
@@ -643,7 +646,7 @@ fn visuals(
         let e = spawn_critter_look(&mut commands, &art, p.character as usize, p.hat as usize, 0, Some((usize::MAX - 1, col)), p.pos);
         commands.entity(e).insert((Avatar { slot: p.slot, look: (p.character, p.hat), color: i }, scope.clone()));
         if p.slot == net.slot {
-            commands.entity(e).insert(YouMarker);
+            commands.entity(e).insert(YouMarker(false));
         }
         commands.spawn((Glow(p.slot), Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(p.pos.x, p.pos.y, 31.0), Visibility::Hidden, scope.clone()));
     }
@@ -670,6 +673,27 @@ fn visuals(
         tf.translation.x = p.pos.x;
         tf.translation.y = p.pos.y;
         *vis = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
+    }
+    // галочка над тем, кто отметился: у своего — вместо стрелки «это ты», у остальных — над именем
+    for p in sim.players.iter().filter(|p| p.ready) {
+        if !marks.iter().any(|(_, m, _)| m.0 == p.slot) {
+            let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: Icon::Check as usize };
+            let sprite = Sprite { image: art.icons.clone(), texture_atlas: Some(atlas), custom_size: Some(Vec2::splat(12.0)), ..default() };
+            commands.spawn((ReadyMark(p.slot, 0.0), sprite, Transform::from_xyz(0.0, 0.0, -60.0), scope.clone())); // место — со следующего такта
+        }
+    }
+    for (e, mut m, mut tf) in &mut marks {
+        let Some(p) = sim.player(m.0).filter(|p| p.ready) else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        m.1 += time.delta_secs();
+        let (k, turn) = slap_at(m.1);
+        let head = crate::art::CELL + if m.0 == net.slot { 6.0 } else { 15.0 };
+        *tf = Transform::from_xyz(p.pos.x, p.pos.y + LobbySim::hop_height(p) + head, 60.0).with_rotation(Quat::from_rotation_z(-turn.as_radians())).with_scale(Vec3::splat(k));
+    }
+    for mut y in &mut you {
+        y.0 = sim.player(net.slot).is_some_and(|p| p.ready);
     }
     if ball.is_empty() {
         commands.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone())).with_child((
@@ -771,13 +795,16 @@ struct HudHead;
 /// Отсчёт над дверью: 3 · 2 · 1, когда все отметились.
 #[derive(Component, Clone)]
 struct DoorCount;
-/// Подсказка над своим чушпаном: клавиша и что будет у того, рядом с чем стоишь.
+/// Подсказка под своим чушпаном на обрывке бумаги: клавиша и значок — что будет у того, рядом с чем стоишь.
 #[derive(Component, Clone)]
 struct HudHint;
 #[derive(Component, Clone)]
 struct HintKey;
 #[derive(Component, Clone)]
-struct HintText;
+struct HintIcon;
+/// Галочка над чушпаном, который отметился у двери: чей он и сколько секунд она видна.
+#[derive(Component, Clone)]
+struct ReadyMark(u8, f32);
 /// Плашка с кодом (в браузере): по нажатию копирует ссылку-приглашение в этот подвал.
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
@@ -794,8 +821,6 @@ enum Mark {
     Copy(bool),
     /// Подсказка «бегать / толкнуть» — до первых шагов и первого нажатия.
     Keys,
-    /// У двери: отметиться (true) или снять отметку (false).
-    Door(bool),
     /// На голове в углу: отметился, плохая связь, свернул игру.
     Tick(u8),
     Lag(u8),
@@ -843,7 +868,7 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
     }
 }
 
-fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
+fn spawn_hud(commands: &mut Commands, net: &Net) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
         position_type: PositionType::Absolute,
@@ -870,19 +895,18 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
                 p.spawn(big(net.code.clone(), 22.0, T_INK));
                 if link.is_some() {
                     p.spawn((Ico(Icon::Copy, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Mark::Copy(false)));
-                    p.spawn((Ico(Icon::Check, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Copy(true)));
+                    p.spawn((tick(24.0), Mark::Copy(true)));
                 }
             });
             if let Some(link) = link {
                 chip.insert(CopyLink(link));
             }
         }
-        p.spawn((hbox(6.0), Mark::Keys)).with_children(|p| {
-            control_keys(p, settings, crate::settings::Ctl::Move);
-            p.spawn(hud_text("бегать", SMALL, HUD_TEXT));
-            p.spawn(gap(8.0));
-            keycap(p, settings.name(Bind::Action));
-            p.spawn(hud_text("толкнуть", SMALL, HUD_TEXT));
+        p.spawn((scrap_box(6.0), Scrap, Mark::Keys)).with_children(|p| {
+            p.spawn(cue(Press::Do(Ctl::Move)));
+            p.spawn(Node { width: Val::Px(10.0), ..default() });
+            p.spawn(cue(Press::Do(Ctl::Action)));
+            p.spawn(ico(Icon::Push, 26.0, Color::WHITE));
         });
     });
     // счёт — только после первого гола
@@ -899,43 +923,44 @@ fn spawn_hud(commands: &mut Commands, net: &Net, settings: &Settings) {
         .insert(Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..default() })
         .with_child(ico(Icon::Next, 18.0, T_INK));
     commands.spawn(pinned(Vec2::new(119.0, 48.0))).with_child((hud_title("", 72.0, HUD_ACCENT), DoorCount));
-    // под ногами на тёмной плашке: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
+    // под ногами на обрывке бумаги: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
     commands.spawn((
-        Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)), ..hbox(6.0) },
-        BackgroundColor(Color::srgba(0.12, 0.10, 0.13, 0.8)),
+        Node { position_type: PositionType::Absolute, ..scrap_box(8.0) },
+        UiTransform::from_rotation(Rot2::degrees(-1.5)),
+        Scrap,
         Visibility::Hidden,
         GlobalZIndex(5),
         HudHint,
         scope,
     ))
     .with_children(|p| {
-        keycap_with(p, "", HintKey);
-        p.spawn((hud_text("", SMALL, HUD_TEXT), HintText));
-        p.spawn((Ico(Icon::Check, T_MINT), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Door(true)));
-        p.spawn((Ico(Icon::Close, T_RED), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::None) }, Mark::Door(false)));
+        p.spawn((cue(Press::Do(Ctl::Action)), HintKey));
+        p.spawn((ico(Icon::Check, 28.0, Color::WHITE), HintIcon));
     });
 }
 
 /// Что будет по «действию» там, где стоит игрок (в том же порядке, что в `LobbySim::step`). Нечего — None.
-/// У двери — пустая строка: вместо слов галочка или крестик (`Mark::Door`).
-fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<&'static str> {
+/// Значок того, что будет, и его цвет.
+fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
     let at = |q: Vec2| p.pos.distance(q) < NEAR;
+    let whole = |i: Icon| (i, Color::WHITE);
     Some(if at(MIRROR) {
-        "переодеться"
+        whole(Icon::Hanger)
     } else if at(BOARD) {
-        "настроить ночь"
+        (Icon::Gear, T_INK)
     } else if LobbySim::at_door(p) {
-        ""
+        whole(if p.ready { Icon::Undo } else { Icon::Check })
     } else if at(FRIDGE) {
-        "бегать быстрее"
+        whole(Icon::Bolt)
     } else if at(SWITCH) {
-        if sim.dark { "включить свет" } else { "выключить свет" }
+        // лампочка погаснет — серая
+        (Icon::Bulb, if sim.dark { Color::WHITE } else { Color::srgb(0.5, 0.55, 0.6) })
     } else if LobbySim::on_mattress(p) {
-        "прыгнуть выше"
+        whole(Icon::Jump)
     } else if p.pos.distance(sim.ball) < 14.0 {
-        "пнуть мяч"
+        whole(Icon::Ball)
     } else if sim.players.iter().any(|o| o.slot != p.slot && o.hop <= 0.3 && o.pos.distance(p.pos) < 18.0) {
-        "толкнуть"
+        whole(Icon::Push)
     } else {
         return None;
     })
@@ -946,11 +971,11 @@ fn hud(
     mut commands: Commands,
     sim: Res<LobbySim>,
     net: Res<Net>,
-    settings: Res<Settings>,
     time: Res<Time>,
     mut toast: ResMut<Toast>,
     heads: Query<(), With<HudHead>>,
-    mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&HintKey>, Option<&HintText>, Option<&DoorCount>), Without<NameTag>>,
+    mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&DoorCount>), Without<NameTag>>,
+    (mut hint_key, mut hint_icon): (Query<&mut Cue, With<HintKey>>, Query<&mut Ico, With<HintIcon>>),
     mut tags: Query<(Entity, &NameTag, &mut Node, &mut Text)>,
     mut hint_box: Query<(&mut Node, &mut Visibility, &bevy::ui::ComputedNode), (With<HudHint>, Without<NameTag>)>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
@@ -958,20 +983,25 @@ fn hud(
     ui_scale: Res<UiScale>,
 ) {
     if heads.is_empty() {
-        spawn_hud(&mut commands, &net, &settings);
+        spawn_hud(&mut commands, &net);
     }
     toast.1 -= time.delta_secs();
     let me = sim.player(net.slot);
-    let act = settings.name(Bind::Action);
     let windows = board.open || wardrobe.open;
     let hint = me.filter(|p| !sim.go && !windows && p.stun <= 0.0).and_then(|p| action_hint(&sim, p));
     let count = if sim.all_ready() && !sim.go { (sim.door_t.ceil() as i32).to_string() } else { String::new() };
-    for (mut t, sc, to, hk, ht, dc) in &mut texts {
-        let s = if hk.is_some() {
-            act.to_string()
-        } else if ht.is_some() {
-            hint.unwrap_or_default().to_string()
-        } else if sc.is_some() {
+    if let Some((icon, color)) = hint {
+        for mut i in &mut hint_icon {
+            i.set_if_neq(Ico(icon, color));
+        }
+        // клавиша сама показывает, что её жмут; отметился — так и осталась утопленной
+        let down = icon == Icon::Undo || time.elapsed_secs() % 1.7 > 1.5;
+        for mut q in &mut hint_key {
+            q.set_if_neq(Cue { down, ..*q });
+        }
+    }
+    for (mut t, sc, to, dc) in &mut texts {
+        let s = if sc.is_some() {
             if sim.score == [0, 0] { String::new() } else { format!("{} : {}", sim.score[1], sim.score[0]) }
         } else if to.is_some() {
             if toast.1 > 0.0 { toast.0.clone() } else { String::new() }
@@ -1062,8 +1092,7 @@ fn hud_heads(
                     HeadFace(slot),
                 ))
                 .with_children(|p| {
-                    p.spawn((Node { border_radius: BorderRadius::MAX, ..corner([None, None, Some(-7.0), Some(-7.0)], 20.0, Display::None) }, BackgroundColor(Color::srgb(0.18, 0.48, 0.29)), Outline::new(Val::Px(2.0), Val::ZERO, T_INK), Mark::Tick(slot)))
-                        .with_child(ico(Icon::Check, 14.0, CHALK));
+                    p.spawn((face_tick(44.0), Mark::Tick(slot)));
                     if host {
                         p.spawn((Ico(Icon::Star, T_GOLD), corner([Some(-8.0), Some(-8.0), None, None], 18.0, Display::Flex)));
                     }
@@ -1083,14 +1112,13 @@ fn hud_heads(
     }
 }
 
-/// Значки, которые то видны, то нет: «скопировано», клавиши, галочка у двери, значки на головах.
+/// Значки, которые то видны, то нет: «скопировано», клавиши, значки на головах.
 fn paint_marks(
     sim: Res<LobbySim>,
     net: Res<Net>,
     time: Res<Time>,
     mut copied: ResMut<Copied>,
     mut learned: ResMut<Learned>,
-    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
     mut marks: Query<(&Mark, &mut Node)>,
 ) {
     copied.0 -= time.delta_secs();
@@ -1099,15 +1127,11 @@ fn paint_marks(
         learned.0 |= p.moving;
         learned.1 |= p.cd > 0.0;
     }
-    let windows = board.open || wardrobe.open;
-    // у двери: что сделает нажатие (как в `hud`, только вместо слова — значок)
-    let door = me.filter(|p| !sim.go && !windows && p.stun <= 0.0 && action_hint(&sim, p) == Some("")).map(|p| !p.ready);
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     for (m, mut node) in &mut marks {
         let on = match *m {
             Mark::Copy(done) => (copied.0 > 0.0) == done,
             Mark::Keys => !(learned.0 && learned.1),
-            Mark::Door(mark) => door == Some(mark),
             Mark::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Mark::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Mark::Away(s) => ping(s) == u16::MAX,
@@ -1329,7 +1353,7 @@ fn wardrobe(
     mut commands: Commands,
     (input, paused, board): (Res<crate::flow::MenuInput>, Res<crate::flow::Paused>, Res<BoardUi>),
     (mouse, touches): (Res<ButtonInput<MouseButton>>, Res<Touches>),
-    (art, time, sim, net, settings): (Res<Art>, Res<Time>, Res<LobbySim>, Res<Net>, Res<Settings>),
+    (art, time, sim, net): (Res<Art>, Res<Time>, Res<LobbySim>, Res<Net>),
     mut ui: ResMut<WardrobeUi>,
     mut sel: ResMut<Sel>,
     mut out: ResMut<Outbox>,
@@ -1407,7 +1431,6 @@ fn wardrobe(
     let (row, c, h, left) = (sel.0 - W0, ui.draft.0 as usize, ui.draft.1 as usize, ui.left);
     let mine = sim.players.iter().position(|p| p.slot == net.slot).unwrap_or(0);
     let others = &key.3;
-    let act = settings.name(Bind::Action).to_string();
     commands.spawn((root_center(), WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
         p.spawn((panel(760.0), WardrobePanel)).with_children(|p| {
             p.spawn(hbox(24.0)).with_children(|p| {
@@ -1441,7 +1464,7 @@ fn wardrobe(
                     wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM, false, None, ()));
                 });
             });
-            hints(p, &[("← →".into(), "листать"), ("↑ ↓".into(), "ряд"), (act, "готово")]);
+            hints(p, &[(Press::Nav("←→"), "листать"), (Press::Nav("↑↓"), "ряд"), (Press::Do(Ctl::Action), "готово")]);
         });
     });
     ui.shown = Some(key);
@@ -1647,7 +1670,8 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BoardNote>();
     r.comp::<HudHint>();
     r.comp::<HintKey>();
-    r.comp::<HintText>();
+    r.comp::<HintIcon>();
+    r.comp::<ReadyMark>();
     r.comp::<Reflection>();
     r.comp::<WardrobeCell>();
     r.comp::<WardrobeRoot>();

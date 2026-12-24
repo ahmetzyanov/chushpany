@@ -511,9 +511,9 @@ pub fn spawn_critter_look(
 #[derive(Component, Clone)]
 pub struct YouArrow;
 
-/// Зверёк игрока за этим экраном вне матча (в подвале): над ним стрелка.
+/// Чушпан игрока за этим экраном вне матча (в подвале): над ним стрелка. `true` — он готов, вместо неё галочка.
 #[derive(Component, Clone)]
-pub struct YouMarker;
+pub struct YouMarker(pub bool);
 
 fn animate_critters(
     time: Res<Time>,
@@ -871,7 +871,7 @@ fn you_arrow(
     loader: Option<ResMut<crate::art::ArtLoader>>,
     mut images: ResMut<Assets<Image>>,
     state: Res<State<crate::flow::AppState>>,
-    mut critters: Query<(Entity, &Critter, &mut Transform, Has<YouMarker>, Option<&ChildOf>, &Children, Has<YSort>), Without<YouArrow>>,
+    mut critters: Query<(Entity, &Critter, &mut Transform, Option<&YouMarker>, Option<&ChildOf>, &Children, Has<YSort>), Without<YouArrow>>,
     mut parts: Query<
         (&mut Transform, Option<&mut Sprite>, Option<&Anchor>, &mut Visibility, Option<&YouOutline>, Has<CritterBody>, Has<CritterHat>, Has<CritterMud>, Has<ShoveArc>),
         (Without<Critter>, Without<YouArrow>),
@@ -883,14 +883,14 @@ fn you_arrow(
     // в подвале состав старый: стрелка над своим чушпаном из подвала
     let lobby = *state.get() == crate::flow::AppState::Lobby;
     let human = if lobby { None } else { roster.me() };
-    let me = critters.iter().find(|(_, c, _, marked, ..)| if lobby { *marked } else { Some(c.player) == human }).map(|(e, ..)| e);
+    let me = critters.iter().find(|(_, c, _, marked, ..)| if lobby { marked.is_some() } else { Some(c.player) == human }).map(|(e, ..)| e);
     let Some(me) = me else {
         *avis = Visibility::Hidden;
         return;
     };
     // поверх чушпанов, что стоят перед своим и закрывают его
     let others: Vec<Vec3> = critters.iter().filter(|o| o.0 != me && o.6 && o.1.anim != Anim::Hidden).map(|o| o.2.translation).collect();
-    let (_, c, mut tf, _, parent, children, sorted) = critters.get_mut(me).unwrap();
+    let (_, c, mut tf, marked, parent, children, sorted) = critters.get_mut(me).unwrap();
     if sorted {
         let p = tf.translation;
         let top = others.iter().filter(|q| (q.x - p.x).abs() < 14.0 && q.y < p.y && p.y - q.y < 20.0).fold(p.z, |z, q| z.max(q.z + 0.001));
@@ -904,7 +904,7 @@ fn you_arrow(
     let bob = (time.elapsed_secs() * 4.0).sin() * 1.5;
     atf.translation = Vec3::new(feet.x, feet.y + CELL + 5.0 + bob, 60.0);
     let hidden = c.anim == Anim::Hidden;
-    *avis = if hidden { Visibility::Hidden } else { Visibility::Visible };
+    *avis = if hidden || marked.is_some_and(|m| m.0) { Visibility::Hidden } else { Visibility::Visible };
     let mut hat = 0;
     let kids: Vec<Entity> = children.iter().collect();
 

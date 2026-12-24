@@ -56,6 +56,23 @@ pub enum Ctl {
     Move,
     Action,
     Alt,
+    /// Прыжок «По крышам»: на клавиатуре и вверх, и действие, на геймпаде — только A.
+    Jump,
+}
+
+impl Ctl {
+    pub fn binds(self) -> &'static [Bind] {
+        match self {
+            Ctl::Up => &[Bind::Up],
+            Ctl::Down => &[Bind::Down],
+            Ctl::Left => &[Bind::Left],
+            Ctl::Right => &[Bind::Right],
+            Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
+            Ctl::Action => &[Bind::Action],
+            Ctl::Alt => &[Bind::Alt],
+            Ctl::Jump => &[Bind::Up, Bind::Action],
+        }
+    }
 }
 
 type Keys = [[Option<KeyCode>; 2]; 7];
@@ -135,21 +152,6 @@ impl Settings {
     /// Подпись главной клавиши действия.
     pub fn name(&self, b: Bind) -> String {
         self.bound(b).next().map(key_name).unwrap_or("—").to_string()
-    }
-    /// Подпись кнопки для подсказок: «WASD», «Пробел», «Shift».
-    pub fn ctl(&self, c: Ctl) -> String {
-        match c {
-            Ctl::Up => self.name(Bind::Up),
-            Ctl::Down => self.name(Bind::Down),
-            Ctl::Left => self.name(Bind::Left),
-            Ctl::Right => self.name(Bind::Right),
-            Ctl::Action => self.name(Bind::Action),
-            Ctl::Alt => self.name(Bind::Alt),
-            Ctl::Move => {
-                let n: Vec<String> = [Bind::Up, Bind::Left, Bind::Down, Bind::Right].iter().map(|&b| self.name(b)).collect();
-                if n.iter().all(|s| s.chars().count() == 1) { n.concat() } else { n.join(" ") }
-            }
-        }
     }
 
     fn to_text(&self) -> String {
@@ -452,6 +454,9 @@ pub struct SlotBox(usize, usize);
 pub struct SlotText(usize, usize);
 #[derive(Component)]
 pub struct SetHint;
+/// Клавиша «оставить пустой»: видна, пока ждём новую клавишу.
+#[derive(Component)]
+pub struct SetWipe;
 
 pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel) {
     ui.open = true;
@@ -475,29 +480,28 @@ pub fn open_settings(commands: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel
                 }
                 value_row(p, R_CAP, "Лимит FPS");
                 p.spawn(rule());
-                p.spawn(text_center("Клавиши: Enter или клик по ячейке — и жми новую", SMALL, PANEL_DIM));
+                p.spawn(text_center("Клавиши: выбери ячейку и жми новую", SMALL, PANEL_DIM));
                 for (i, b) in Bind::ALL.iter().enumerate() {
                     let row = R_KEYS + i;
                     p.spawn(setting_row(row, 8.0)).with_children(|p| {
                         p.spawn((text(b.label(), SMALL, CHALK), RowText(row, CHALK)));
                         p.spawn(grow());
                         for col in 0..2 {
-                            p.spawn((
-                                Node { width: Val::Px(108.0), height: Val::Px(24.0), ..key_shape() },
-                                OwnLook,
-                                BackgroundColor(PANEL_KEY),
-                                BorderColor::all(INK),
-                                SlotBox(i, col),
-                                Hot(row, Act::Pick(col)),
-                            ))
-                            .with_child((text_center("", SMALL, INK), SlotText(i, col)));
+                            key_slot(p, 108.0, (OwnLook, Hot(row, Act::Pick(col))), SlotBox(i, col), SlotText(i, col));
                         }
                     });
                 }
                 p.spawn(rule());
                 row_button(p, R_RESET, "Вернуть клавиши как было", SMALL);
                 row_button(p, R_DONE, "Готово", 32.0);
-                p.spawn((text_center("", SMALL, PANEL_DIM), SetHint));
+                p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
+                    p.spawn(cue_big(Press::Back, 0.72));
+                    p.spawn((text("", SMALL, PANEL_DIM), SetHint));
+                    p.spawn((hbox(8.0), SetWipe)).with_children(|p| {
+                        key(p, "Backspace".into(), 0.72, false, false);
+                        p.spawn(text("оставить пустой", SMALL, PANEL_DIM));
+                    });
+                });
             });
         });
 }
@@ -525,6 +529,7 @@ fn value_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
 pub fn settings_update(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
+    device: Res<Device>,
     input: Res<MenuInput>,
     mut ui: ResMut<SettingsUi>,
     mut sel: ResMut<Sel>,
@@ -532,6 +537,7 @@ pub fn settings_update(
     roots: Query<Entity, With<SettingsRoot>>,
     mut texts: Query<(&mut Text, Option<&SetValue>, Option<&SlotText>, Option<&SetHint>)>,
     mut slots: Query<(&SlotBox, &mut BackgroundColor)>,
+    mut wipe: Query<&mut Node, With<SetWipe>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     if !ui.open {
@@ -541,8 +547,8 @@ pub fn settings_update(
     if !ui.armed {
         ui.armed = true;
     } else if let Some((b, col)) = ui.capture {
-        // ждём клавишу: Esc — отмена, Backspace — убрать
-        if keys.just_pressed(KeyCode::Escape) {
+        // ждём клавишу: Esc или B — отмена, Backspace — убрать
+        if keys.just_pressed(KeyCode::Escape) || (*device == Device::Pad && input.back) {
             ui.capture = None;
         } else if keys.just_pressed(KeyCode::Backspace) {
             s.keys[b][col] = None;
@@ -643,13 +649,16 @@ pub fn settings_update(
         } else if let Some(sl) = slot {
             if ui.capture == Some((sl.0, sl.1)) { "жми…".to_string() } else { s.keys[sl.0][sl.1].map(key_name).unwrap_or("—").to_string() }
         } else if hint.is_some() {
-            if ui.capture.is_some() { "Жми клавишу. Esc — отмена, Backspace — убрать".into() } else { "Esc — закрыть".into() }
+            if ui.capture.is_some() { "отмена".into() } else { "закрыть".into() }
         } else {
             continue;
         };
         if t.0 != v {
             t.0 = v;
         }
+    }
+    for mut n in &mut wipe {
+        n.display = if ui.capture.is_some() { Display::Flex } else { Display::None };
     }
     for (b, mut bg) in &mut slots {
         bg.0 = if ui.capture == Some((b.0, b.1)) {
@@ -679,8 +688,7 @@ mod tests {
         let mut s = Settings { volume: 0.3, music: 0.1, sfx: 1.0, show_fps: true, vsync: false, fps_cap: 120, name: "Ёжик".into(), id: "00ff".into(), look: "krysa,pom".into(), ..default() };
         s.keys[Bind::Action as usize] = [Some(KeyCode::KeyL), None];
         assert_eq!(Settings::from_text(&s.to_text()), s);
-        assert_eq!(s.ctl(Ctl::Move), "WASD");
-        assert_eq!(s.ctl(Ctl::Action), "L");
+        assert_eq!(Ctl::Jump.binds().iter().map(|&b| s.name(b)).collect::<Vec<_>>(), ["W", "L"]);
         // старый файл без строк про кадры — как было: VSync, без лимита; чужое число лимита не берём
         assert!(Settings::from_text("volume=1").vsync);
         assert_eq!(Settings::from_text("fps_cap=75").fps_cap, 0);

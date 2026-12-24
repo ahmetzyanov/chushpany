@@ -69,7 +69,7 @@ pub struct Art {
     /// Метки товаров у цели, 4×5.
     pub badges: Handle<Image>,
     pub badges_grid: Handle<TextureAtlasLayout>,
-    /// Пиктограммы `ui::Icon`, белые — красятся цветом узла.
+    /// Пиктограммы `ui::Icon`: белые красятся цветом узла, цветные — как есть.
     pub icons: Handle<Image>,
     pub icons_grid: Handle<TextureAtlasLayout>,
     /// Афиши по `GameInfo.key`.
@@ -83,6 +83,8 @@ pub struct Art {
     pub wordmark: Handle<Image>,
     /// Мазок кисти (белый) под выбранной строкой и главной кнопкой.
     pub brush: Handle<Image>,
+    /// Обрывок бумаги под подсказкой в подвале.
+    pub scrap: Handle<Image>,
     pub panel: Handle<Image>,
     /// Мягкая тень под ногами и кольцо игрока (белое, красится цветом игрока).
     pub soft_shadow: Handle<Image>,
@@ -110,7 +112,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let badges = ld.load("badges.webp", true);
     let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
     let icons = ld.load("icons.webp", true);
-    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(64), 22, 1, None, None));
+    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 8, 4, None, None));
     let mut posters = HashMap::new();
     for g in crate::minigames::Game::ALL {
         let key = g.info().key;
@@ -147,6 +149,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         ticket: ld.load("ticket.webp", true),
         wordmark,
         brush,
+        scrap: ld.load("scrap.webp", true),
         panel: ld.load("panel.webp", true),
         soft_shadow,
         ring_hd,

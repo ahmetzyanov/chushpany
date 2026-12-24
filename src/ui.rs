@@ -11,6 +11,8 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::{RelativeCursorPosition, VisualBox};
 
+use crate::settings::{Bind, Ctl, Settings};
+
 pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
 const DISPLAY_BYTES: &[u8] = include_bytes!("../assets/fonts/RussoOne.ttf");
 const SYMBOL_BYTES: &[u8] = include_bytes!("../assets/fonts/unifont.otf");
@@ -248,7 +250,8 @@ fn brush_node() -> Node {
     }
 }
 
-/// Значок из полосы icons.webp (белые, красятся цветом). Порядок — как в tools/art.cjs.
+/// Значок из icons.webp. Порядок — как в tools/art.cjs. Белые красятся цветом; `Check` и всё от `Stick` —
+/// цветные, с контуром тушью: их цвет — `Color::WHITE`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Star,
@@ -273,15 +276,68 @@ pub enum Icon {
     Clock,
     Menu,
     Copy,
+    Stick,
+    Dpad,
+    /// Стрелка у стика: белая, острием вверх.
+    Arrow,
+    Undo,
+    Hanger,
+    Bolt,
+    Bulb,
+    Jump,
+    Ball,
+    Push,
 }
 
 /// Узел-значок: картинку ставит `dress_brushes` (помощникам интерфейса не нужен `Art`).
-#[derive(Component)]
+#[derive(Component, PartialEq)]
 pub struct Ico(pub Icon, pub Color);
 
 /// Значок размером `size` px.
 pub fn ico(icon: Icon, size: f32, color: Color) -> impl Bundle {
     (Ico(icon, color), Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() })
+}
+
+/// Галочка — одна на всю игру: готов, скопировано. Спрятана (`Display::None`); показали — шлёпается с размаху.
+#[derive(Component, Clone, Default)]
+pub struct Slap(f32);
+
+pub fn tick(size: f32) -> (Ico, Node, Slap) {
+    (Ico(Icon::Check, Color::WHITE), Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, display: Display::None, ..default() }, Slap::default())
+}
+
+/// Галочка на углу мордочки размером `face`.
+pub fn face_tick(face: f32) -> (Ico, Node, Slap) {
+    let (i, n, s) = tick(face * 0.72);
+    let off = Val::Px(face * -0.3);
+    (i, Node { position_type: PositionType::Absolute, top: off, right: off, ..n }, s)
+}
+
+/// Размах галочки: через `t` секунд после появления — во сколько раз она больше и на сколько повёрнута.
+pub fn slap_at(t: f32) -> (f32, Rot2) {
+    let left = (1.0 - t / 0.22).clamp(0.0, 1.0).powi(2);
+    (1.0 + 1.1 * left, Rot2::degrees(-24.0 * left))
+}
+
+pub fn slap(time: Res<Time<Real>>, mut ticks: Query<(&Node, &mut Slap, &mut UiTransform)>) {
+    for (n, mut s, mut tf) in &mut ticks {
+        let t = if n.display == Display::None { 0.0 } else { (s.0 + time.delta_secs()).min(1.0) };
+        if t.min(s.0) < 1.0 {
+            s.0 = t;
+            let (k, turn) = slap_at(t);
+            tf.scale = Vec2::splat(k);
+            tf.rotation = turn;
+        }
+    }
+}
+
+/// Обрывок бумаги под содержимым узла: картинку ставит `dress_brushes`.
+#[derive(Component, Clone)]
+pub struct Scrap;
+
+/// Строка на обрывке: поля — под рваный край и тень справа-снизу.
+pub fn scrap_box(gap: f32) -> Node {
+    Node { padding: UiRect::new(Val::Px(14.0), Val::Px(17.0), Val::Px(7.0), Val::Px(10.0)), align_self: AlignSelf::FlexStart, ..hbox(gap) }
 }
 
 /// Значок и текст рядом: «☠ беда», «⚔ все против всех».
@@ -299,7 +355,8 @@ pub fn dress_brushes(
     panels: Query<(Entity, Has<ImageNode>), With<Panel>>,
     rows: Query<(Entity, &Row, &ChildOf), Added<Row>>,
     brushes: Query<(Entity, &Brush), Without<ImageNode>>,
-    icons: Query<(Entity, &Ico), Without<ImageNode>>,
+    icons: Query<(Entity, &Ico), Or<(Without<ImageNode>, Changed<Ico>)>>,
+    scraps: Query<Entity, (With<Scrap>, Without<ImageNode>)>,
 ) {
     let Some(art) = art else { return };
     for (e, dressed) in &panels {
@@ -307,6 +364,9 @@ pub fn dress_brushes(
             let bg = ImageNode::new(art.panel.clone()).with_mode(NodeImageMode::Stretch).with_visual_box(VisualBox::PaddingBox);
             commands.entity(e).insert(bg);
         }
+    }
+    for e in &scraps {
+        commands.entity(e).insert(ImageNode::new(art.scrap.clone()).with_mode(NodeImageMode::Stretch).with_visual_box(VisualBox::PaddingBox));
     }
     for (e, i) in &icons {
         let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: i.0 as usize };
@@ -383,7 +443,7 @@ pub fn primary_row(p: &mut ChildSpawnerCommands, row: usize, label: impl Into<St
     });
 }
 
-/// Главная кнопка экрана («Готов!», «Дальше»): Russo тушью на золотом мазке.
+/// Главная кнопка экрана («Готов!», «Дальше»): Russo тушью на золотом мазке и клавиша, которой её жмут.
 pub fn primary_button(p: &mut ChildSpawnerCommands, label: impl Into<String>, marker: impl Bundle) {
     p.spawn((
         Node { padding: UiRect::axes(Val::Px(34.0), Val::Px(10.0)), justify_content: JustifyContent::Center, align_self: AlignSelf::Center, ..default() },
@@ -393,59 +453,201 @@ pub fn primary_button(p: &mut ChildSpawnerCommands, label: impl Into<String>, ma
         p.spawn((brush_node(), Brush(T_GOLD)));
         p.spawn(hbox(12.0)).with_children(|p| {
             p.spawn((big(label, 28.0, INK), marker));
-            p.spawn(ico(Icon::Next, 22.0, INK));
+            p.spawn(cue(Press::Ok));
         });
     });
 }
 
-/// Клавиша (`kbd` кита): светлая крышка, тонкая рамка тушью, толстый низ, скруглённая.
-pub fn keycap(p: &mut ChildSpawnerCommands, key: impl Into<String>) {
-    keycap_with(p, key, ());
+// ---------------------------------------------------------------- подсказки ввода
+
+/// Чем игрок управлял последним: под это рисуются все подсказки. Ставит `flow::read_input`.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Device {
+    #[default]
+    Keys,
+    Pad,
 }
 
-/// У каждого направления своя клавиша, в том числе после переназначения.
-pub fn control_keys(p: &mut ChildSpawnerCommands, settings: &crate::settings::Settings, ctl: crate::settings::Ctl) {
-    use crate::settings::{Bind, Ctl};
-    if ctl == Ctl::Move {
-        p.spawn(hbox(2.0)).with_children(|p| {
-            for bind in [Bind::Up, Bind::Left, Bind::Down, Bind::Right] {
-                keycap(p, settings.name(bind));
+/// Что предлагает нажать подсказка. Какая это клавиша или кнопка, решает `dress_cues`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Press {
+    /// В игре: клавиши из настроек или стик, A, X.
+    Do(Ctl),
+    Pause,
+    /// В меню.
+    Ok,
+    Back,
+    /// Стрелки меню, каждая на своей клавише («↑↓»); на геймпаде — стороны крестовины.
+    Nav(&'static str),
+}
+
+/// Подсказка ввода. Хранит смысл, а не надпись: сменился ввод или клавиши в настройках — перерисуется сама.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct Cue {
+    pub press: Press,
+    pub scale: f32,
+    /// Нажата: утоплена и золотая.
+    pub down: bool,
+    /// Подлянка поменяла управление: красная, направления наоборот.
+    pub odd: bool,
+}
+
+pub fn cue(press: Press) -> (Cue, Node) {
+    cue_big(press, 1.0)
+}
+
+pub fn cue_big(press: Press, scale: f32) -> (Cue, Node) {
+    (Cue { press, scale, down: false, odd: false }, Node { flex_shrink: 0.0, ..hbox(3.0 * scale) })
+}
+
+/// Рисует подсказки под текущий ввод и настройки.
+pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Settings>, cues: Query<(Entity, Ref<Cue>)>) {
+    let all = device.is_changed() || settings.is_changed();
+    for (e, cue) in &cues {
+        if all || cue.is_changed() {
+            commands.entity(e).despawn_related::<Children>().with_children(|p| match *device {
+                Device::Keys => draw_keys(p, &cue, &settings),
+                Device::Pad => draw_pad(p, &cue),
+            });
+        }
+    }
+}
+
+fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
+    let names: Vec<String> = match it.press {
+        Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
+        Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
+        Press::Pause => vec![s.name(Bind::Pause)],
+        Press::Ok => vec!["Enter".into()],
+        Press::Back => vec!["Esc".into()],
+        Press::Nav(arrows) => arrows.chars().map(String::from).collect(),
+    };
+    for n in names {
+        key(p, n, it.scale, it.down, it.odd);
+    }
+}
+
+fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
+    let (k, white) = (it.scale, Color::WHITE);
+    let lit = if it.odd { T_RED } else { T_ORANGE };
+    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x * k), top: Val::Px(y * k), width: Val::Px(w * k), height: Val::Px(h * k), ..default() };
+    let holder = |w: f32, h: f32, m: f32| Node { width: Val::Px(w * k), height: Val::Px(h * k), margin: UiRect::vertical(Val::Px(m * k)), flex_shrink: 0.0, ..default() };
+    let round = |face: Color, side: Color| Cap { width: 31.0, height: 35.0, radius: 16.0, lip: 4.0, face, side };
+    let (cap, letter) = match it.press {
+        Press::Do(Ctl::Action | Ctl::Jump) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+        Press::Do(Ctl::Alt) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
+        Press::Pause => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), ""),
+        Press::Do(ctl) => {
+            // стик и стрелки вокруг него: куда толкать
+            p.spawn(holder(44.0, 44.0, -4.0)).with_children(|p| {
+                for (dir, turn, x, y) in [(Ctl::Up, 0.0, 14.0, -3.5), (Ctl::Right, 90.0, 31.5, 14.0), (Ctl::Down, 180.0, 14.0, 31.5), (Ctl::Left, 270.0, -3.5, 14.0)] {
+                    if ctl == dir || ctl == Ctl::Move {
+                        p.spawn((Ico(Icon::Arrow, lit), at(x, y, 16.0, 16.0), UiTransform::from_rotation(Rot2::degrees(turn))));
+                    }
+                }
+                p.spawn((Ico(Icon::Stick, white), at(8.0, 8.0, 29.0, 29.0), UiTransform::from_rotation(Rot2::degrees(if it.odd { 180.0 } else { 0.0 }))));
+            });
+            return;
+        }
+        Press::Nav(arrows) => {
+            p.spawn(holder(40.0, 40.0, -3.0)).with_children(|p| {
+                p.spawn((Ico(Icon::Dpad, white), at(0.0, 0.0, 40.0, 40.0)));
+                for (dir, node) in [('↑', at(15.4, 3.4, 9.2, 9.6)), ('↓', at(15.4, 25.0, 9.2, 9.6)), ('←', at(4.4, 14.4, 9.6, 9.2)), ('→', at(26.0, 14.4, 9.6, 9.2))] {
+                    if arrows.contains(dir) {
+                        p.spawn((node, BackgroundColor(lit)));
+                    }
+                }
+            });
+            return;
+        }
+    };
+    let ring = Outline::new(Val::Px(2.5 * k), Val::Px(k), if it.odd { T_RED } else { Color::NONE });
+    p.spawn((cap.side(k, it.down), ring)).with_children(|p| {
+        p.spawn(cap.face(k)).with_children(|p| match letter {
+            "" => {
+                p.spawn(ico(Icon::Menu, 13.0 * k, INK));
+            }
+            l => {
+                p.spawn((Text::new(l), display(16.0 * k), TextColor(INK)));
             }
         });
-    } else {
-        keycap(p, settings.ctl(ctl));
+    });
+}
+
+/// Объёмная кнопка: светлая крышка на цветной боковине, контур и жёсткая тень тушью. Размеры — в пикселях раскладки.
+struct Cap {
+    width: f32,
+    height: f32,
+    radius: f32,
+    /// Высота видимой боковины.
+    lip: f32,
+    face: Color,
+    side: Color,
+}
+
+const KEY_CAP: Cap = Cap { width: 28.0, height: 32.0, radius: 7.0, lip: 5.0, face: KEY, side: c(0xb0, 0x8a, 0x55) };
+
+impl Cap {
+    /// Нажатая опускается на боковину и теряет тень, место занимает то же.
+    fn side(&self, k: f32, down: bool) -> (Node, BackgroundColor, BorderColor, BoxShadow) {
+        let sunk = if down { self.lip - 1.0 } else { 0.0 };
+        let node = Node {
+            min_width: Val::Px(self.width * k),
+            height: Val::Px((self.height - sunk) * k),
+            margin: UiRect::top(Val::Px(sunk * k)),
+            padding: UiRect::bottom(Val::Px((self.lip - sunk) * k)),
+            border: UiRect::all(Val::Px(2.0 * k)),
+            border_radius: BorderRadius::all(Val::Px(self.radius * k)),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        let drop = Val::Px(2.0 * k);
+        (node, BackgroundColor(self.side), BorderColor::all(INK), BoxShadow::new(if down { Color::NONE } else { INK }, drop, drop, Val::ZERO, Val::ZERO))
+    }
+
+    /// Крышка с бликом по верхнему краю.
+    fn face(&self, k: f32) -> (Node, BackgroundColor, BorderColor) {
+        let node = Node {
+            flex_grow: 1.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::top(Val::Px(1.5 * k)),
+            border_radius: BorderRadius::all(Val::Px((self.radius - 2.0) * k)),
+            ..default()
+        };
+        (node, BackgroundColor(self.face), BorderColor::all(Color::WHITE.with_alpha(0.75)))
     }
 }
 
-pub fn key_shape() -> Node {
-    Node {
-        min_width: Val::Px(26.0),
-        height: Val::Px(27.0),
-        padding: UiRect::horizontal(Val::Px(5.0)),
-        justify_content: JustifyContent::Center,
-        align_items: AlignItems::Center,
-        border: UiRect { left: Val::Px(2.0), right: Val::Px(2.0), top: Val::Px(2.0), bottom: Val::Px(4.0) },
-        border_radius: BorderRadius::all(Val::Px(5.0)),
-        flex_shrink: 0.0,
-        ..default()
-    }
+/// Клавиша клавиатуры.
+pub fn key(p: &mut ChildSpawnerCommands, label: String, k: f32, down: bool, odd: bool) {
+    p.spawn(KEY_CAP.side(k, down)).with_children(|p| {
+        let (mut node, _, blick) = KEY_CAP.face(k);
+        node.padding = UiRect::horizontal(Val::Px(6.0 * k));
+        p.spawn((node, BackgroundColor(if odd { c(0xff, 0xb3, 0xa2) } else if down { T_GOLD } else { KEY }), blick))
+            .with_child((Text::new(label), TextFont { weight: FontWeight(800), ..font(15.0 * k) }, TextColor(if odd { STAMP } else { INK })));
+    });
 }
 
-/// Клавиша, у надписи которой своя метка (чтобы менять надпись на лету).
-pub fn keycap_with(p: &mut ChildSpawnerCommands, key: impl Into<String>, label: impl Bundle) {
-    p.spawn((key_shape(), BackgroundColor(KEY), BorderColor::all(INK)))
-        .with_child((Text::new(key), TextFont { weight: FontWeight(800), ..font(15.0) }, TextColor(INK), label));
+/// Клавиша — ячейка настроек: ширина постоянная, цвет крышки (`face`) и надпись (`label`) меняет экран настроек.
+pub fn key_slot(p: &mut ChildSpawnerCommands, width: f32, side: impl Bundle, face: impl Bundle, label: impl Bundle) {
+    let k = 0.72;
+    let (mut node, bg, border, drop) = KEY_CAP.side(k, false);
+    node.width = Val::Px(width);
+    p.spawn((node, bg, border, drop, side)).with_children(|p| {
+        p.spawn((KEY_CAP.face(k), face)).with_child((text_center("", SMALL, INK), label));
+    });
 }
 
 /// Строка подсказок на плакате: «[клавиша] что делает  [клавиша] что делает».
-pub fn hints(p: &mut ChildSpawnerCommands, items: &[(String, &str)]) {
-    p.spawn(Node { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, align_items: AlignItems::Center, column_gap: Val::Px(6.0), row_gap: Val::Px(6.0), ..default() })
-        .with_children(|p| {
-            for (k, what) in items {
-                keycap(p, k.clone());
-                p.spawn((text(*what, SMALL, PANEL_DIM), Node { margin: UiRect::right(Val::Px(10.0)), ..default() }));
-            }
-        });
+pub fn hints(p: &mut ChildSpawnerCommands, items: &[(Press, &str)]) {
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, row_gap: Val::Px(6.0), ..hbox(6.0) }).with_children(|p| {
+        for (press, what) in items {
+            p.spawn(cue(*press));
+            p.spawn((text(*what, SMALL, PANEL_DIM), Node { margin: UiRect::right(Val::Px(10.0)), ..default() }));
+        }
+    });
 }
 
 /// Подсветка выбранной строки (мазок кисти) и наведённых кнопок. Меняет только то, что поменялось.
@@ -504,5 +706,28 @@ pub fn paint_rows(
         if o.color != oc {
             o.color = oc;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Подсказка перерисовывается сама: сменили клавишу в настройках, взяли геймпад.
+    #[test]
+    fn cue_follows_settings_and_device() {
+        let mut app = App::new();
+        app.init_resource::<Device>().init_resource::<Settings>().add_systems(Update, dress_cues);
+        let e = app.world_mut().spawn(cue(Press::Do(Ctl::Jump))).id();
+        let labels = |app: &mut App| -> Vec<String> {
+            app.update();
+            app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect()
+        };
+        assert_eq!(labels(&mut app), ["W", "Пробел"]);
+        app.world_mut().resource_mut::<Settings>().keys[Bind::Action as usize][0] = Some(KeyCode::KeyE);
+        assert_eq!(labels(&mut app), ["W", "E"]);
+        *app.world_mut().resource_mut::<Device>() = Device::Pad;
+        assert_eq!(labels(&mut app), ["A"]);
+        assert_eq!(app.world().get::<Children>(e).unwrap().len(), 1);
     }
 }

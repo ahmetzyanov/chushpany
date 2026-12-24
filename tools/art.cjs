@@ -167,14 +167,18 @@ async function karga() {
   const mask = decodeURIComponent(css.match(/mask:url\("data:image\/svg\+xml,([^"]+)"\)/)[1]);
   await svg(mask, out('brush.webp'), 1000, 180);
 
-  // пиктограммы из <defs> демо: белые 64 px в ряд, порядок = ui::Icon
+  // пиктограммы из <defs> демо: 8 в ряд по 96 px, порядок = ui::Icon. Белые красит игра, цветные (check и всё от stick) — как есть
   const html = fs.readFileSync(path.join(root, 'docs/DESIGN.html'), 'utf8');
   const defs = html.match(/<defs>([\s\S]*?)<\/defs>/)[1];
   const icons = ['star', 'cap', 'play', 'solo', 'people', 'book', 'gear', 'next', 'back', 'check', 'close', 'audio',
-    'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu', 'copy'];
-  const n = icons.length;
-  const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${n * 24} 24"><defs>${defs}</defs>` +
-    icons.map((id, i) => `<use href="#${id}" x="${i * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';
-  await svg(strip, out('icons.webp'), n * 64, 64);
+    'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu', 'copy',
+    'stick', 'dpad', 'arrow', 'undo', 'hanger', 'bolt', 'bulb', 'jump', 'ball', 'push'];
+  const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 192 ${Math.ceil(icons.length / 8) * 24}"><defs>${defs}</defs>` +
+    icons.map((id, i) => `<use href="#${id}" x="${(i % 8) * 24}" y="${Math.floor(i / 8) * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';
+  await svg(strip, out('icons.webp'), 768, Math.ceil(icons.length / 8) * 96);
+
+  // обрывок бумаги под подсказкой в подвале, с жёсткой тенью
+  const torn = 'M2 8 20 1 46 7 86 2 128 7 172 1 212 6 236 2 233 28 238 52 232 72 238 88 200 92 158 87 112 92 70 88 30 92 6 87 9 62 2 40Z';
+  await svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 244 98"><path d="${torn}" transform="translate(5 5)" fill="#091416"/><path d="${torn}" fill="#ffeac0"/></svg>`, out('scrap.webp'), 488, 196);
   console.log('готово:', out());
 })();

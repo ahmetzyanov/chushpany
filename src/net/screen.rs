@@ -41,6 +41,10 @@ pub fn plugin(app: &mut App) {
 const H: f32 = 40.0;
 const FONT: f32 = 16.0;
 
+/// Чем отменить, пока стучимся.
+#[derive(Component)]
+struct CancelKey;
+
 /// Рамка поля ввода: выбранное — жёлтым маркером.
 #[derive(Component)]
 struct FieldBox(usize);
@@ -135,6 +139,10 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
             }
             row_button(p, R_BACK, "Назад", SMALL);
             p.spawn((text_center("", SMALL, T_RED), Status));
+            p.spawn((Node { justify_content: JustifyContent::Center, display: Display::None, ..hbox(8.0) }, CancelKey)).with_children(|p| {
+                p.spawn(cue(Press::Back));
+                p.spawn(text("отмена", SMALL, PANEL_DIM));
+            });
         });
     });
 }
@@ -143,7 +151,7 @@ fn enter(mut commands: Commands, settings: Res<Settings>, mut fields: ResMut<Fie
 fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: MessageReader<KeyboardInput>,
-    input: Res<MenuInput>,
+    (input, device): (Res<MenuInput>, Res<Device>),
     cfg: Res<Config>,
     lobby: Res<LobbySettings>,
     mut settings: ResMut<Settings>,
@@ -153,20 +161,22 @@ fn update(
     mut next: ResMut<NextState<AppState>>,
     mut texts: Query<(&mut Text, &mut TextColor, Option<&FieldText>, Option<&Status>)>,
     mut boxes: Query<(&FieldBox, &mut BackgroundColor)>,
+    mut cancel: Query<&mut Node, With<CancelKey>>,
     mut sfx: MessageWriter<Sfx>,
     time: Res<Time>,
 ) {
-    // стрелки и Tab — строки; WASD не трогаем, ими печатают
+    // стрелки и Tab — строки; WASD не трогаем, ими печатают. С геймпада — как в остальных меню
     let k = |c: KeyCode| keys.just_pressed(c);
+    let pad = *device == Device::Pad;
     let skip = |r: usize| fields.invite && r == R_CODE;
-    if k(KeyCode::ArrowUp) {
+    if k(KeyCode::ArrowUp) || (pad && input.up) {
         sel.0 = (sel.0 + ROWS - 1) % ROWS;
         if skip(sel.0) {
             sel.0 -= 1;
         }
         sfx.write(Sfx::Click);
     }
-    if k(KeyCode::ArrowDown) || k(KeyCode::Tab) {
+    if k(KeyCode::ArrowDown) || k(KeyCode::Tab) || (pad && input.down) {
         sel.0 = (sel.0 + 1) % ROWS;
         if skip(sel.0) {
             sel.0 += 1;
@@ -207,8 +217,8 @@ fn update(
             }
         }
     }
-    let enter = k(KeyCode::Enter) || k(KeyCode::NumpadEnter) || input.click;
-    let back = k(KeyCode::Escape);
+    let enter = k(KeyCode::Enter) || k(KeyCode::NumpadEnter) || input.click || (pad && input.confirm);
+    let back = k(KeyCode::Escape) || (pad && input.back);
     if back {
         sfx.write(Sfx::Click);
         if net.busy() {
@@ -245,15 +255,18 @@ fn update(
     let blink = if (time.elapsed_secs() * 2.0) as i32 % 2 == 0 { "_" } else { " " };
     let status = match &net.phase {
         Phase::Off | Phase::Online => String::new(),
-        Phase::Connecting => "Стучимся на сервер…  (Esc — отмена)".into(),
+        Phase::Connecting => "Стучимся на сервер…".into(),
         // снимок подвала даёт игра того, кто уже внутри; свёрнутая — не даст, пока не развернут
         Phase::Loading if net.pings.iter().any(|p| p.0 != net.slot) && net.pings.iter().all(|p| p.0 == net.slot || p.1 == u16::MAX) => {
-            "Пустили! Друзья свернули игру — зайдёшь, как только кто-то вернётся  (Esc — отмена)".into()
+            "Пустили! Друзья свернули игру — зайдёшь, как только кто-то вернётся".into()
         }
-        Phase::Loading => "Пустили! Спускаемся в подвал…  (Esc — отмена)".into(),
-        Phase::Waiting(s) => format!("{s}  (Esc — отмена)"),
+        Phase::Loading => "Пустили! Спускаемся в подвал…".into(),
+        Phase::Waiting(s) => s.clone(),
         Phase::Failed(s) => s.clone(),
     };
+    for mut n in &mut cancel {
+        n.display = if net.busy() { Display::Flex } else { Display::None };
+    }
     for (b, mut bg) in &mut boxes {
         bg.0 = if sel.0 == b.0 && !net.busy() { MARKER } else { PANEL_KEY };
     }

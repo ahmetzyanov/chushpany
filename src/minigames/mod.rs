@@ -334,7 +334,7 @@ impl Game {
                 title: "По крышам",
                 mode: Mode::Ffa,
                 rules: "Перепрыгни провалы и первым доберись живым до флага",
-                controls: &[(Ctl::Left, "влево"), (Ctl::Right, "вправо"), (Ctl::Up, "прыжок"), (Ctl::Action, "прыжок"), (Ctl::Alt, "стрелять")],
+                controls: &[(Ctl::Left, "влево"), (Ctl::Right, "вправо"), (Ctl::Jump, "прыжок"), (Ctl::Alt, "стрелять")],
                 limit: 35.0,
             },
             Game::Zhiguli => GameInfo {
@@ -342,7 +342,7 @@ impl Game {
                 title: "Жигули",
                 mode: Mode::Ffa,
                 rules: "Проедь все круги вокруг двора и приди первым",
-                controls: &[(Ctl::Up, "газ"), (Ctl::Left, "влево"), (Ctl::Down, "тормоз / назад"), (Ctl::Right, "вправо"), (Ctl::Action, "ручник")],
+                controls: &[(Ctl::Move, "газ, тормоз, руль"), (Ctl::Action, "ручник")],
                 // на раунд из настроек, то есть на два круга
                 limit: 75.0,
             },

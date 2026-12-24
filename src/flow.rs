@@ -17,7 +17,7 @@ use crate::net::proto::Cmd;
 use crate::net::{LocalInput, Net, Outbox, TickIn};
 use crate::palette;
 use crate::scenery;
-use crate::settings::{open_settings, settings_update, Bind, Settings, SettingsUi};
+use crate::settings::{open_settings, settings_update, Bind, Ctl, Settings, SettingsUi};
 use crate::ui::*;
 
 // ================================================================= темп ночи
@@ -210,6 +210,7 @@ pub(crate) fn read_input(
     mut prev_stick: Local<Vec2>,
     game: Res<State<Game>>,
     state: Res<State<AppState>>,
+    mut device: ResMut<Device>,
 ) {
     let kj = |b: Bind| settings.just(&keys, b);
     let mut it = keyboard_intent(*game.get(), &settings, &keys);
@@ -243,6 +244,8 @@ pub(crate) fn read_input(
         }
         pad_pause |= pad.just_pressed(GamepadButton::Start);
     }
+    let touched = stick.length() > 0.5 || pads.iter().any(|p| p.get_just_pressed().next().is_some());
+    let mut now = last_device(*device, !pads.is_empty(), touched, keys.get_just_pressed().next().is_some());
     let ps = *prev_stick;
     let edge = |now: f32, before: f32| now > 0.5 && before <= 0.5;
     // стрелки, Enter и Esc в меню работают всегда, как бы ни переназначили клавиши
@@ -270,13 +273,18 @@ pub(crate) fn read_input(
             monkey.0.alt_held = rng.0.chance(0.1);
         }
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
-        // в голосовании и ларьке тоже листает, покупает и голосует: проверка пути человека, в том числе по сети
-        if matches!(*state.get(), AppState::Vote | AppState::Shop) {
+        // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
+        if std::env::var_os("CHUSHPANY_PAD").is_some() {
+            now = Device::Pad;
+        }
+        // в голосовании и ларьке тоже листает, покупает и голосует, на карточке и в итогах жмёт «готов»: проверка пути человека, в том числе по сети
+        if matches!(*state.get(), AppState::Vote | AppState::Shop | AppState::Intro | AppState::Results) {
             m.right |= it.alt;
             m.down |= rng.0.chance(0.01);
             m.confirm |= rng.0.chance(0.02);
         }
     }
+    device.set_if_neq(now);
     // открыто окно поверх игры — чушпан стоит
     if board.open || wardrobe.open || sui.open || paused.0 {
         it = Intent::default();
@@ -284,6 +292,15 @@ pub(crate) fn read_input(
     local.it = Intent { action: local.it.action || it.action, alt: local.it.alt || it.alt, ..it };
     if it.mv != Vec2::ZERO {
         local.moved = it.mv;
+    }
+}
+
+/// Чем управляли последним. Геймпад отключили — снова клавиши.
+fn last_device(was: Device, connected: bool, pad: bool, key: bool) -> Device {
+    match (connected, pad, key) {
+        (false, ..) | (_, false, true) => Device::Keys,
+        (_, true, _) => Device::Pad,
+        _ => was,
     }
 }
 
@@ -405,9 +422,10 @@ impl Plugin for FlowPlugin {
             .init_resource::<ShopUi>()
             .init_resource::<Ready>()
             .init_resource::<Sel>()
+            .init_resource::<Device>()
             .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art))
             .add_systems(PreUpdate, (read_input, mouse_ui).chain().after(bevy::ui::UiSystems::Focus))
-            .add_systems(Update, (pixel_perfect, (crate::ui::dress_brushes, paint_rows).chain().in_set(GameSet::Visual)))
+            .add_systems(Update, (pixel_perfect, (crate::ui::dress_cues, crate::ui::dress_brushes, paint_rows).chain().in_set(GameSet::Visual)))
             .add_systems(First, crate::art::run_loader.run_if(resource_exists::<crate::art::ArtLoader>))
             // заставка ждёт атласы: без них первый экран моргнул бы пустыми спрайтами
             .add_systems(Startup, enter_boot.after(setup_art))
@@ -424,7 +442,7 @@ impl Plugin for FlowPlugin {
                 (vote_logic, walk_voters, paint_cards).chain().after(vote_update).after(shop_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::Shop))),
             )
             .add_systems(Update, prank_icons.run_if(in_state(AppState::Shop).or_else(in_state(AppState::Intro))))
-            .add_systems(Update, paint_ready)
+            .add_systems(Update, (paint_ready.before(crate::ui::dress_cues), crate::ui::slap.in_set(GameSet::Visual)))
             .add_systems(OnEnter(AppState::Intro), (admit_late, enter_intro).chain())
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
@@ -609,12 +627,12 @@ fn place_color(place: usize) -> Color {
     }
 }
 
-/// Управление мини-игры в ряд: [клавиша] что делает. Клавиши — из настроек.
-fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
+/// Управление мини-игры в ряд: [клавиша] что делает.
+fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo) {
     p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(18.0) }).with_children(|p| {
         for (c, what) in info.controls {
             p.spawn(hbox(6.0)).with_children(|p| {
-                control_keys(p, s, *c);
+                p.spawn(cue(Press::Do(*c)));
                 p.spawn(text(*what, SMALL, CHALK));
             });
         }
@@ -624,7 +642,8 @@ fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo, s: &Settings) {
 /// Строка таблицы игроков на плакате: место, мордочка, цвет, имя, печати, справа — что передали в `right`.
 /// Своя строка выделена бирюзовым.
 /// `n` — сколько строк в списке: при 9–10 игроках строки ниже, чтобы влезть на экран.
-fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, right: impl FnOnce(&mut ChildSpawnerCommands)) {
+/// `tick` — чью готовность показывать галочкой на мордочке.
+fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, tick: Option<usize>, right: impl FnOnce(&mut ChildSpawnerCommands)) {
     let ic = if n > 8 { 24.0 } else { 32.0 };
     let bg = if pl.you { Color::srgb(0.12, 0.29, 0.31) } else { Color::NONE };
     p.spawn((
@@ -634,7 +653,11 @@ fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo
     ))
     .with_children(|p| {
         p.spawn((text(format!("{}.", place + 1), SMALL, place_color(place)), Node { width: Val::Px(24.0), ..default() }));
-        p.spawn((art.face(pl.character), Node { width: Val::Px(ic), height: Val::Px(ic), flex_shrink: 0.0, ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+        p.spawn((art.face(pl.character), Node { width: Val::Px(ic), height: Val::Px(ic), flex_shrink: 0.0, ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color))).with_children(|p| {
+            if let Some(i) = tick {
+                p.spawn((face_tick(ic), ReadyTick(i)));
+            }
+        });
         p.spawn(text(pl.name.clone(), SMALL, CHALK));
         if pl.you {
             stamp(p, "ты", CHALK);
@@ -701,22 +724,12 @@ fn set_bar(bars: &mut Query<&mut Node, With<TimerBar>>, frac: f32) {
     }
 }
 
-/// Готовность игрока `.0`: галочка (в полоске, строке итогов) — видна, когда готов.
+/// Готовность игрока `.0`: галочка на мордочке — видна, когда готов.
 #[derive(Component, Clone)]
 struct ReadyTick(usize);
-/// «…» над чушпаном в полоске, пока не готов.
-#[derive(Component, Clone)]
-struct ReadyDots(usize);
-/// Мордочка в полоске: не готов — бледная.
+/// Мордочка в полоске: не готов — тёмная, готов — цветная и приподнята.
 #[derive(Component, Clone)]
 struct ReadyFace(usize);
-/// Галочка над чушпаном на сцене.
-#[derive(Component, Clone)]
-struct ReadyOver(usize);
-
-fn check_icon(i: usize) -> impl Bundle {
-    (Ico(Icon::Check, T_MINT), Node { width: Val::Px(16.0), height: Val::Px(16.0), display: Display::None, flex_shrink: 0.0, ..default() }, ReadyTick(i))
-}
 
 /// Люди, которых ждут: ботов не ждут, в одиночной игре ждать некого — пусто.
 fn waited(roster: &Roster) -> Vec<usize> {
@@ -724,57 +737,53 @@ fn waited(roster: &Roster) -> Vec<usize> {
     if h.len() > 1 { h } else { vec![] }
 }
 
-/// Полоска готовности: чушпаны людей, над готовым галочка, над остальными «…».
+/// Полоска готовности: чушпаны людей, у готового галочка на мордочке.
 fn ready_strip(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster) {
     let humans = waited(roster);
     if humans.is_empty() {
         return;
     }
-    p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..hbox(14.0) }).with_children(|p| {
+    p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), padding: UiRect::top(Val::Px(10.0)), ..hbox(18.0) }).with_children(|p| {
         for i in humans {
             let pl = &roster.players[i];
             p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|p| {
-                p.spawn(Node { height: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|p| {
-                    p.spawn(check_icon(i));
-                    p.spawn((text("…", SMALL, PANEL_DIM), ReadyDots(i)));
-                });
-                p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color), ReadyFace(i)));
+                p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color), ReadyFace(i)))
+                    .with_child((face_tick(40.0), ReadyTick(i)));
                 p.spawn(text(pl.name.clone(), SMALL, if pl.you { CHALK } else { PANEL_DIM }));
             });
         }
     });
 }
 
-/// Галочка над чушпаном на сцене (итоги): спрайт-ребёнок, виден, когда игрок готов.
-fn ready_over(commands: &mut Commands, art: &Art, critter: Entity, i: usize) {
-    commands.entity(critter).with_child((
-        ReadyOver(i),
-        Sprite { image: art.icons.clone(), texture_atlas: Some(TextureAtlas { layout: art.icons_grid.clone(), index: Icon::Check as usize }), color: T_MINT, custom_size: Some(Vec2::splat(12.0)), ..default() },
-        Transform::from_xyz(0.0, 26.0, 0.6),
-        Visibility::Hidden,
-    ));
-}
-
 fn paint_ready(
     ready: Res<Ready>,
-    mut ticks: Query<(&ReadyTick, &mut Node), Without<ReadyDots>>,
-    mut dots: Query<(&ReadyDots, &mut Node), Without<ReadyTick>>,
-    mut faces: Query<(&ReadyFace, &mut ImageNode)>,
-    mut over: Query<(&ReadyOver, &mut Visibility)>,
+    roster: Res<Roster>,
+    state: Res<State<AppState>>,
+    mut ticks: Query<(&ReadyTick, &mut Node)>,
+    mut faces: Query<(&ReadyFace, &mut ImageNode, &mut UiTransform)>,
+    mut cues: Query<&mut Cue>,
+    counting: Query<&IntroReady>,
 ) {
     let on = |i: usize| ready.who.get(i).copied().unwrap_or(false);
-    let show = |b: bool| if b { Display::Flex } else { Display::None };
     for (t, mut n) in &mut ticks {
-        n.display = show(on(t.0));
+        let d = if on(t.0) { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
     }
-    for (d, mut n) in &mut dots {
-        n.display = show(!on(d.0));
+    for (f, mut img, mut tf) in &mut faces {
+        let c = if on(f.0) { Color::WHITE } else { Color::srgb(0.36, 0.36, 0.36) };
+        if img.color != c {
+            img.color = c;
+            tf.translation = Val2::px(0.0, if on(f.0) { -3.0 } else { 0.0 });
+        }
     }
-    for (f, mut img) in &mut faces {
-        img.color = Color::WHITE.with_alpha(if on(f.0) { 1.0 } else { 0.5 });
-    }
-    for (o, mut v) in &mut over {
-        *v = if on(o.0) { Visibility::Inherited } else { Visibility::Hidden };
+    // нажал «Готов!» или «Дальше» (или пошёл отсчёт) — клавиша на кнопке так и осталась утопленной
+    let done = counting.iter().any(|c| c.0) || (matches!(state.get(), AppState::Intro | AppState::Results) && roster.me().is_some_and(on));
+    for mut q in &mut cues {
+        if q.press == Press::Ok && q.down != done {
+            q.down = done;
+        }
     }
 }
 
@@ -824,10 +833,9 @@ fn enter_menu(mut commands: Commands, art: Res<Art>, mut sel: ResMut<Sel>, net: 
     });
     // клавиши внизу слева
     commands.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(51.0), bottom: Val::Px(29.0), ..hbox(7.0) }, scope)).with_children(|p| {
-        keycap(p, "↑");
-        keycap(p, "↓");
+        p.spawn(cue(Press::Nav("↑↓")));
         p.spawn((hud_text("Выбор", 13.0, PAPER), Node { margin: UiRect::right(Val::Px(16.0)), ..default() }));
-        keycap(p, "Enter");
+        p.spawn(cue(Press::Ok));
         p.spawn(hud_text("Подтвердить", 13.0, PAPER));
     });
 }
@@ -900,7 +908,7 @@ fn menu_update(
                 next.set(AppState::Lobby);
             }
             1 => next.set(AppState::Net),
-            2 => spawn_help(&mut commands, &settings),
+            2 => spawn_help(&mut commands),
             3 => open_settings(&mut commands, &mut sui, &mut sel),
             _ => {
                 exit.write(AppExit::Success);
@@ -920,7 +928,7 @@ const HELP_STEPS: &[(&str, &str)] = &[
     ("5. Рассвет", "последнее испытание, крышечки за него двойные.\nОтыграться можно до самого утра."),
 ];
 
-fn spawn_help(commands: &mut Commands, s: &Settings) {
+fn spawn_help(commands: &mut Commands) {
     commands
         .spawn((root_center(), HelpOverlay, Modal(10), DespawnOnExit(AppState::Menu), GlobalZIndex(10), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55))))
         .with_children(|p| {
@@ -938,13 +946,13 @@ fn spawn_help(commands: &mut Commands, s: &Settings) {
                 hints(
                     p,
                     &[
-                        (s.ctl(crate::settings::Ctl::Move), "бегать"),
-                        (s.name(Bind::Action), "действие"),
-                        (s.name(Bind::Alt), "второе действие"),
-                        (s.name(Bind::Pause), "пауза"),
+                        (Press::Do(Ctl::Move), "бегать"),
+                        (Press::Do(Ctl::Action), "действие"),
+                        (Press::Do(Ctl::Alt), "второе действие"),
+                        (Press::Pause, "пауза"),
                     ],
                 );
-                p.spawn(text_center("Геймпад: стик — бегать, A — действие, X или правый курок — второе, Start — пауза.\nКлавиши меняются в настройках. В меню работает и мышь.", SMALL, PANEL_DIM));
+                p.spawn(text_center("Клавиши меняются в настройках. В меню работает и мышь.", SMALL, PANEL_DIM));
                 primary_button(p, "Понятно", ());
             });
         });
@@ -1228,6 +1236,9 @@ struct CardText(usize, bool);
 /// Штамп «Играем!».
 #[derive(Component, Clone)]
 struct CardWin(usize);
+/// Клавиши у афиш, пока выбираешь: «голосовать» на карточке `.0`, `usize::MAX` — «листать» по бокам.
+#[derive(Component, Clone)]
+struct CardKey(usize);
 /// Чушпан игрока `i` на экране голосования: стоит дома (у прилавка), проголосовал — идёт к карточке.
 #[derive(Component, Clone)]
 struct Voter {
@@ -1398,6 +1409,8 @@ fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, o
                         p.spawn((text(mode, 14.0, INK), CardText(k, true)));
                     });
                 });
+                // чем голосовать — на выбранной афише
+                p.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(12.0), bottom: Val::Px(14.0), display: Display::None, ..default() }, CardKey(k))).with_child(cue(Press::Ok));
                 // печать «Играем!» на афише
                 p.spawn((
                     Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(pad + poster_h * 0.4), justify_content: JustifyContent::Center, display: Display::None, ..default() },
@@ -1454,6 +1467,12 @@ fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::
     commands.spawn((root_center(), scope.clone())).with_children(|p| {
         let head = Node { width: Val::Px(width), height: Val::Px(720.0), padding: UiRect::top(Val::Px(16.0)), flex_direction: FlexDirection::Column, ..default() };
         p.spawn(head).with_children(|p| vote_heading(p, &mstate, "Во что играем?", 54.0));
+    });
+    // чем листать — по бокам от афиш
+    let sides = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Px(300.0), width: Val::Px(width + 150.0), justify_content: JustifyContent::SpaceBetween, ..default() };
+    commands.spawn((sides, UiTransform::from_translation(Val2::percent(-50.0, 0.0)), CardKey(usize::MAX), scope.clone())).with_children(|p| {
+        p.spawn(cue_big(Press::Nav("←"), 1.4));
+        p.spawn(cue_big(Press::Nav("→"), 1.4));
     });
     spawn_cards(&mut commands, &art, scope, &ui.options, 0, VOTE_CARDS);
     preload_candidates(&mut ld, &ui.options);
@@ -1621,7 +1640,8 @@ fn paint_cards(
     state: Res<State<AppState>>,
     mut cards: Query<(&Card, &mut UiTransform, &mut ZIndex)>,
     mut texts: Query<(&CardText, &mut TextColor)>,
-    mut wins: Query<(&CardWin, &mut Node)>,
+    mut wins: Query<(&CardWin, &mut Node), Without<CardKey>>,
+    mut hints: Query<(&CardKey, &mut Node)>,
     mut posters: Query<(&CardPoster, &mut ImageNode)>,
     mut paper: Query<(&CardPaper, &mut ImageNode), Without<CardPoster>>,
 ) {
@@ -1657,6 +1677,13 @@ fn paint_cards(
     for (t, mut col) in &mut texts {
         col.set_if_neq(TextColor(if look(t.0).1 { INK_SOFT } else { INK }));
     }
+    // в ларьке клавиши подписаны под полкой
+    for (h, mut n) in &mut hints {
+        let d = if picking && !shop && (h.0 == usize::MAX || chosen == Some(h.0)) { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+    }
     for (w, mut n) in &mut wins {
         let d = if look(w.0).2 { Display::Flex } else { Display::None };
         if n.display != d {
@@ -1690,7 +1717,6 @@ fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effe
 fn enter_intro(
     mut commands: Commands,
     art: Res<Art>,
-    settings: Res<Settings>,
     cfg: Res<Config>,
     mut mstate: ResMut<MatchState>,
     roster: Res<Roster>,
@@ -1732,7 +1758,7 @@ fn enter_intro(
             if first {
                 // правило — одна фраза; клавиши — клавишами; беда — значком
                 p.spawn(text_center(info.rules, 16.0, CHALK));
-                controls_list(p, &info, &settings);
+                controls_list(p, &info);
                 // журнал ларька: кто, что, кому — значками; своё золотом, что в тебя — красным
                 if !mstate.log.is_empty() {
                     let me = roster.me();
@@ -1892,47 +1918,71 @@ fn prank_icons(
 
 // ================================================================= идёт раунд: подлянки на виду
 
-/// Клавиша в подсказке внизу слева. Подлянка её поменяла — показываем ту, что теперь работает, красным.
+/// Подсказка внизу слева. Понажимал — уезжает вниз; подлянка поменяла управление — возвращается красной.
 #[derive(Component, Clone)]
-struct HudKey(Bind);
-
-fn hud_control_keys(p: &mut ChildSpawnerCommands, settings: &Settings, ctl: crate::settings::Ctl) {
-    use crate::settings::Ctl;
-    let binds: &[Bind] = match ctl {
-        Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
-        Ctl::Up => &[Bind::Up],
-        Ctl::Down => &[Bind::Down],
-        Ctl::Left => &[Bind::Left],
-        Ctl::Right => &[Bind::Right],
-        Ctl::Action => &[Bind::Action],
-        Ctl::Alt => &[Bind::Alt],
-    };
-    p.spawn(hbox(2.0)).with_children(|p| {
-        for &b in binds {
-            keycap_with(p, settings.name(b), HudKey(b));
-        }
-    });
+struct HudKey {
+    press: Press,
+    /// Насколько освоена: каждое нажатие и секунда удержания — шаг к `HUD_LEARNED`.
+    used: f32,
+    held: bool,
+    /// 0 — на месте, 1 — уехала.
+    gone: f32,
 }
 
-/// Ведро разворачивает бег, гипноз меняет местами действия: в подсказке клавиши меняются так же.
-fn hud_keys(roster: Res<Roster>, effects: Res<Effects>, settings: Res<Settings>, mut keys: Query<(&HudKey, &mut Text, &mut TextColor)>) {
-    let e = roster.me().and_then(|i| effects.0.get(i));
+const HUD_LEARNED: f32 = 3.0;
+
+/// Что нажимать вместо `press` под подлянкой: ведро разворачивает бег, гипноз меняет местами действия.
+/// Второе — поменялось ли.
+fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
+    let now = match press {
+        Press::Do(Ctl::Left) if flip => Press::Do(Ctl::Right),
+        Press::Do(Ctl::Right) if flip => Press::Do(Ctl::Left),
+        Press::Do(Ctl::Up) if flip => Press::Do(Ctl::Down),
+        Press::Do(Ctl::Down) if flip => Press::Do(Ctl::Up),
+        Press::Do(Ctl::Action | Ctl::Jump) if swap => Press::Do(Ctl::Alt),
+        Press::Do(Ctl::Alt) if swap => Press::Do(if jump { Ctl::Jump } else { Ctl::Action }),
+        p => p,
+    };
+    (now, now != press || (flip && press == Press::Do(Ctl::Move)))
+}
+
+fn hud_keys(
+    time: Res<Time>,
+    roster: Res<Roster>,
+    effects: Res<Effects>,
+    intents: Res<Intents>,
+    game: Res<State<Game>>,
+    mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
+    mut cues: Query<&mut Cue>,
+) {
+    let me = roster.me();
+    let e = me.and_then(|i| effects.0.get(i));
     let (flip, swap) = e.map_or((false, false), |e| (e.bucket > 0.0, e.swap > 0.0));
-    for (k, mut t, mut c) in &mut keys {
-        let shown = match k.0 {
-            Bind::Left if flip => Bind::Right,
-            Bind::Right if flip => Bind::Left,
-            Bind::Up if flip => Bind::Down,
-            Bind::Down if flip => Bind::Up,
-            Bind::Action if swap => Bind::Alt,
-            Bind::Alt if swap => Bind::Action,
-            b => b,
-        };
-        let s = settings.name(shown);
-        if t.0 != s {
-            t.0 = s;
+    let it = me.and_then(|i| intents.0.get(i)).copied().unwrap_or_default();
+    let dt = time.delta_secs();
+    for (mut k, mut tf, kids) in &mut keys {
+        let (press, odd) = pranked(k.press, flip, swap, *game.get() == Game::Raid);
+        for &c in kids {
+            if let Ok(mut q) = cues.get_mut(c) {
+                q.set_if_neq(Cue { press, odd, ..*q });
+            }
         }
-        c.set_if_neq(TextColor(if shown != k.0 { STAMP } else { INK }));
+        let on = match k.press {
+            Press::Do(Ctl::Left) => it.mv.x < -0.3,
+            Press::Do(Ctl::Right) => it.mv.x > 0.3,
+            Press::Do(Ctl::Up) => it.mv.y > 0.3,
+            Press::Do(Ctl::Down) => it.mv.y < -0.3,
+            Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
+            Press::Do(Ctl::Alt) => it.alt || it.alt_held,
+            _ => it.action || it.action_held,
+        };
+        k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };
+        k.held = on;
+        let want = (k.used >= HUD_LEARNED && !odd) as u8 as f32;
+        if k.gone != want {
+            k.gone = if want > k.gone { (k.gone + dt * 4.0).min(1.0) } else { (k.gone - dt * 6.0).max(0.0) };
+            tf.translation = Val2::px(0.0, 110.0 * k.gone * k.gone);
+        }
     }
 }
 
@@ -2100,7 +2150,7 @@ fn effect_badges(
 
 /// HUD: голые надписи по углам, без плашек. Сверху — что за игра, время с полоской, счёт мини-игры;
 /// слева снизу — клавиши этой мини-игры.
-fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res<Settings>) {
+fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>) {
     let scope = DespawnOnExit(AppState::MiniGame);
     let info = mstate.current().info();
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
@@ -2145,16 +2195,13 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>, settings: Res
     // В одну строку: не заслоняем игроков и шкалы у нижнего края арены.
     let keys = Node { bottom: Val::Px(if mstate.current() == Game::Divan { 50.0 } else { 14.0 }), left: Val::Px(16.0), position_type: PositionType::Absolute, ..hbox(20.0) };
     commands.spawn((keys, scope)).with_children(|p| {
-        for (ctl, what) in info.controls {
-            p.spawn(hbox(7.0)).with_children(|p| {
-                hud_control_keys(p, &settings, *ctl);
-                p.spawn(hud_text(*what, 15.0, HUD_TEXT));
+        for &(ctl, what) in info.controls {
+            let press = Press::Do(ctl);
+            p.spawn((hbox(7.0), HudKey { press, used: 0.0, held: false, gone: 0.0 })).with_children(|p| {
+                p.spawn(cue(press));
+                p.spawn(hud_text(what, 15.0, HUD_TEXT));
             });
         }
-        p.spawn(hbox(7.0)).with_children(|p| {
-            keycap(p, settings.name(Bind::Pause));
-            p.spawn(hud_text("пауза", 15.0, HUD_TEXT));
-        });
     });
 }
 
@@ -2283,7 +2330,6 @@ fn pause_update(
     mut commands: Commands,
     cfg: Res<Config>,
     input: Res<MenuInput>,
-    settings: Res<Settings>,
     mut sui: ResMut<SettingsUi>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
     mstate: Res<MatchState>,
@@ -2325,7 +2371,7 @@ fn pause_update(
                     } else {
                         p.spawn(text_center(info.title, 32.0, CHALK));
                         p.spawn(text_center(info.rules, SMALL, PANEL_DIM));
-                        controls_list(p, &info, &settings);
+                        controls_list(p, &info);
                     }
                     if online {
                         p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой чушпан стоит.", SMALL, T_RED));
@@ -2406,9 +2452,6 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
         let y = if loser { -76.0 } else { -64.0 };
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y));
         commands.entity(e).insert(scope.clone());
-        if waited.contains(&i) {
-            ready_over(&mut commands, &art, e, i);
-        }
         let anim = if loser { Anim::Fail } else if sum.places[i] == 0 { Anim::Win } else { Anim::Idle };
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
     }
@@ -2438,21 +2481,17 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                     let (g, caps) = (sum.gained[i], pl.caps);
                     let by_round: Vec<String> = mstate.sub_places.iter().map(|pl| (pl[i] + 1).to_string()).collect();
                     let pts = mstate.points.get(i).copied().unwrap_or(0);
-                    player_row(p, &art, roster.len(), pl, sum.places[i] as usize, |p| {
+                    player_row(p, &art, roster.len(), pl, sum.places[i] as usize, waited.contains(&i).then_some(i), |p| {
                         if series {
                             p.spawn(text(by_round.join(" · "), SMALL, PANEL_DIM));
                             p.spawn((text(pts.to_string(), SMALL, CHALK), TextLayout::justify(Justify::Right), Node { width: Val::Px(32.0), ..default() }));
                         }
                         p.spawn((text(format!("+{g}"), SMALL, if g > 0 { T_MINT } else { PANEL_DIM }), TextLayout::justify(Justify::Right), Node { width: Val::Px(40.0), ..default() }));
                         caps_label(p, caps);
-                        if waited.contains(&i) {
-                            p.spawn(check_icon(i));
-                        }
                     });
                 }
                 primary_button(p, if mstate.is_final() { "К пьедесталу" } else { "Дальше" }, ());
                 timer_bar(p, 240.0);
-                ready_strip(p, &art, &roster);
             });
         });
     commands.spawn((StateTimer(if cfg.autoplay { 0.8 } else { RESULTS_T }), scope));
@@ -2758,14 +2797,14 @@ fn enter_shop(
                 });
                 p.spawn(gap(26.0));
                 p.spawn(hbox(7.0)).with_children(|p| {
-                    keycap(p, "↑ ↓");
-                    p.spawn(text("товар", 15.0, PAPER));
-                    keycap(p, "← →");
+                    p.spawn(cue(Press::Nav("↑↓")));
+                    p.spawn((text("товар", 15.0, PAPER), Node { margin: UiRect::right(Val::Px(14.0)), ..default() }));
+                    p.spawn(cue(Press::Nav("←→")));
                     p.spawn(text("игра", 15.0, PAPER));
                 });
                 p.spawn(gap(8.0));
                 p.spawn(hbox(7.0)).with_children(|p| {
-                    keycap(p, "Enter");
+                    p.spawn(cue(Press::Ok));
                     p.spawn((text("", 16.0, PAPER), ShopBit::Hint));
                 });
             });
@@ -2995,16 +3034,6 @@ fn shop_update(
     }
 }
 
-/// Крупная клавиша для окна покупки.
-fn fat_key(p: &mut ChildSpawnerCommands, key: &str) {
-    let shape = Node {
-        min_width: Val::Px(54.0), height: Val::Px(52.0), padding: UiRect::horizontal(Val::Px(12.0)),
-        border: UiRect { left: Val::Px(3.0), right: Val::Px(3.0), top: Val::Px(3.0), bottom: Val::Px(7.0) },
-        border_radius: BorderRadius::all(Val::Px(9.0)), flex_shrink: 0.0, ..hbox(0.0)
-    };
-    p.spawn((shape, BackgroundColor(KEY), BorderColor::all(INK))).with_child((Text::new(key), TextFont { weight: FontWeight(800), ..font(26.0) }, TextColor(INK)));
-}
-
 /// Окно покупки по центру: товар крупно, у подлянки — ряд соперников с крышками и прицелом.
 fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>, ui: Res<ShopUi>, open: Query<Entity, With<ShopModal>>, mut shown: Local<Option<usize>>) {
     let want = ui.confirm;
@@ -3048,7 +3077,7 @@ fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>
             // кому: соперники по крышкам, стрелки по бокам
             if item.targeted() {
                 p.spawn(hbox(18.0)).with_children(|p| {
-                    fat_key(p, "←");
+                    p.spawn(cue_big(Press::Nav("←"), 1.7));
                     for &i in &rivals {
                         let pl = &roster.players[i];
                         let card = Node {
@@ -3073,17 +3102,14 @@ fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>
                                 }
                             });
                     }
-                    fat_key(p, "→");
+                    p.spawn(cue_big(Press::Nav("→"), 1.7));
                 });
             }
             // купить / назад
             p.spawn(hbox(48.0)).with_children(|p| {
-                p.spawn((hbox(14.0), Hot(usize::MAX, Act::Ok))).with_children(|p| {
-                    fat_key(p, "Enter");
-                    primary_button(p, "Купить", ());
-                });
+                primary_button(p, "Купить", ());
                 p.spawn((hbox(12.0), Hot(usize::MAX, Act::Back))).with_children(|p| {
-                    fat_key(p, "Esc");
+                    p.spawn(cue_big(Press::Back, 1.4));
                     p.spawn(ico(Icon::Close, 30.0, HUD_DIM));
                 });
             });
@@ -3539,6 +3565,28 @@ mod tests {
     }
 
     #[test]
+    fn hints_follow_last_device() {
+        use Device::*;
+        // тронул геймпад — кнопки, тронул клавишу — клавиши, ничего не трогал — как было
+        assert_eq!(last_device(Keys, true, true, false), Pad);
+        assert_eq!(last_device(Pad, true, false, false), Pad);
+        assert_eq!(last_device(Pad, true, false, true), Keys);
+        // геймпад отключили
+        assert_eq!(last_device(Pad, false, false, false), Keys);
+    }
+
+    #[test]
+    fn pranks_change_hints() {
+        let act = |c| Press::Do(c);
+        assert_eq!(pranked(act(Ctl::Left), true, false, false), (act(Ctl::Right), true));
+        assert_eq!(pranked(act(Ctl::Move), true, false, false), (act(Ctl::Move), true));
+        assert_eq!(pranked(act(Ctl::Action), true, false, false), (act(Ctl::Action), false));
+        // под гипнозом «По крышам» стреляют тем, чем прыгали
+        assert_eq!(pranked(act(Ctl::Alt), false, true, true), (act(Ctl::Jump), true));
+        assert_eq!(pranked(act(Ctl::Jump), false, true, true), (act(Ctl::Alt), true));
+    }
+
+    #[test]
     fn shop_effects_and_icons_only_last_one_round() {
         let mut state = MatchState::default();
         let mut pending = PendingPranks(vec![(0, ShopItem::Bucket, 1), (0, ShopItem::Banana, 1), (0, ShopItem::Energy, 0)]);
@@ -3924,12 +3972,11 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<CountNum>();
     r.comp::<TimerBar>();
     r.comp::<ReadyTick>();
-    r.comp::<ReadyDots>();
     r.comp::<ReadyFace>();
-    r.comp::<ReadyOver>();
     r.comp::<Card>();
     r.comp::<CardText>();
     r.comp::<CardWin>();
+    r.comp::<CardKey>();
     r.comp::<Voter>();
     r.comp::<PrankIcon>();
     r.comp::<PrankDone>();
