@@ -202,6 +202,15 @@ impl Wires<'_, '_> {
         self.show(pos, color, scope);
     }
 
+    /// То же готовыми отрезками: кузов машины повёрнут, ящиком его не обвести.
+    pub fn lines(&mut self, lines: impl Iterator<Item = [Vec3; 2]>, scope: impl Bundle) {
+        if self.on() {
+            let pos: Vec<_> = lines.flatten().map(|p| p.to_array()).collect();
+            let color = vec![[1., 0.1, 0.1, 1.]; pos.len()];
+            self.show(pos, color, scope);
+        }
+    }
+
     /// Включены ли; выключили — старые убираем.
     fn on(&mut self) -> bool {
         if !self.view.hitboxes && let Ok((e, _)) = self.old.single() {

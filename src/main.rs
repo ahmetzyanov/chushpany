@@ -36,7 +36,7 @@ use bevy::window::{PresentMode, WindowResolution};
 use flow::{AppState, Config};
 use minigames::Game;
 
-fn parse_args() -> (Config, bool, f32, bool, bool) {
+fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
     let mut cfg = Config {
         autoplay: false,
         only_game: None,
@@ -61,6 +61,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
     let mut speed = 1.0;
     let mut fullscreen = false;
     let mut headless = false;
+    let mut hitboxes = false;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let val = |i: usize| args.get(i + 1).cloned().unwrap_or_default();
@@ -75,6 +76,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
             "--mute" => mute = true,
             "--fullscreen" => fullscreen = true,
             "--headless" => headless = true,
+            "--hitboxes" => hitboxes = true,
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
@@ -138,7 +140,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
-                     --screenshots DIR --screenshot-every SECS\n\
+                     --screenshots DIR --screenshot-every SECS --hitboxes (как в отладочном окне по F1)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
                      Мини-игры: {}",
@@ -150,13 +152,13 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
         }
         i += 1;
     }
-    (cfg, mute, speed, fullscreen, headless)
+    (cfg, mute, speed, fullscreen, headless, hitboxes)
 }
 
 fn main() {
     #[cfg(target_arch = "wasm32")]
     weblog::init();
-    let (cfg, mute, speed, fullscreen, headless) = parse_args();
+    let (cfg, mute, speed, fullscreen, headless, hitboxes) = parse_args();
     let autoplay = cfg.autoplay;
     let mut app = App::new();
     let plugins = DefaultPlugins
@@ -192,6 +194,7 @@ fn main() {
     skip_unused_shaders(&mut app);
     app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
+    .insert_resource(space::Eyes { hitboxes, ..default() })
     .add_plugins((
         common::CommonPlugin,
         audio::SfxPlugin { enabled: !mute && !autoplay && !headless },

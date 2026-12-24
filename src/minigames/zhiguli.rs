@@ -1,7 +1,7 @@
 //! «Жигули». Гонка на заднеприводных «шестёрках» вокруг двора. Физика — в метрах, секундах и килограммах;
 //! объём — только картинка (`view`): место машины в мире — метры, умноженные на `U`.
-use super::{Game, kit::*, playing};
-use crate::{audio::Sfx, common::*, flow::{HudLine, MatchState}};
+use super::{Game, kit::*, on_screen, playing};
+use crate::{audio::Sfx, common::*, flow::{HudLine, MatchState}, space::Wires};
 use bevy::prelude::*;
 use std::{f32::consts::PI, sync::OnceLock};
 
@@ -155,9 +155,10 @@ const POWER: f32 = 80_000.;
 const HAND: f32 = 0.62;
 const SLIDE: f32 = 0.3;
 const HELP: f32 = 0.8;
-/// Машина для столкновений — два круга: где и какие.
-const ENDS: [f32; 2] = [1.2, -1.2];
-const BODY: f32 = 0.86;
+/// Кузов для столкновений — прямоугольник по модели вместе с бамперами: полдлины и полширины.
+const HULL: Vec2 = Vec2::new(2.11, 0.82);
+/// Насколько шершава ограда: какую долю силы удара она отбирает у движения вдоль.
+const RUB: f32 = 0.4;
 
 /// Что нажато: руль (плюс — влево), газ и тормоз, ручник.
 #[derive(Clone, Copy, Default)]
@@ -208,6 +209,15 @@ struct Car {
 /// Боковая сила шины: пик на ~12°, дальше срыв.
 fn tyre(x: f32) -> f32 {
     (1.45 * (8.5 * x).atan2_x(1.)).sin_x()
+}
+/// Насколько точка кузова `at` податлива вдоль `n`: удар в край не только толкает, но и крутит.
+fn give(at: Vec2, n: Vec2) -> f32 {
+    let arm = at.perp_dot(n);
+    1. / MASS + arm * arm / INERTIA
+}
+/// Сила удара, если сближались со скоростью `into`. Отскакивают только от сильного, мелкие гаснут.
+fn knock(into: f32, bounce: f32, give: f32) -> f32 {
+    (into + (into - 1.).max(0.) * bounce).max(0.) / give
 }
 fn max_steer(v: f32) -> f32 {
     (0.135 + 26. / (v * v).max(1.)).min(0.6)
@@ -301,41 +311,49 @@ impl Car {
         self.lean = self.lean.lerp(lean, (h * 8.).min(1.));
     }
 
-    /// Удар в точке `at` от центра по нормали `n`: скорость и раскрутка сразу. Возвращает силу.
-    fn bump(&mut self, at: Vec2, n: Vec2, bounce: f32, other: Option<Vec2>) -> f32 {
-        let v = self.vel + at.perp() * self.spin - other.unwrap_or_default();
-        let into = v.dot(n);
-        if into >= 0. {
-            return 0.;
-        }
-        let arm = at.perp_dot(n);
-        let j = -(1. + bounce) * into / (if other.is_some() { 2. } else { 1. } / MASS + arm * arm / INERTIA * 0.6);
-        self.vel += n * j / MASS;
-        self.spin += arm * j / INERTIA * 0.6;
-        if other.is_none() {
-            // ограда шершавая, но не липкая
-            let along = n.perp();
-            self.vel += along * (-v.dot(along) * 0.3).clamp(-9., 9.);
-        }
-        j
+    fn corners(&self) -> [Vec2; 4] {
+        let (x, y) = (dir(self.yaw) * HULL.x, dir(self.yaw).perp() * HULL.y);
+        [x + y, x - y, -x - y, y - x].map(|c| self.pos + c)
+    }
+
+    /// Скорость точки кузова `at` (от центра масс).
+    fn flow(&self, at: Vec2) -> Vec2 {
+        self.vel + at.perp() * self.spin
+    }
+
+    /// Толчок `j` в точку `at`: скорость и раскрутка сразу.
+    fn push(&mut self, at: Vec2, j: Vec2) {
+        self.vel += j / MASS;
+        self.spin += at.perp_dot(j) / INERTIA;
     }
 
     fn walls(&mut self) -> f32 {
-        let mut big = 0f32;
-        for e in ENDS {
-            let end = dir(self.yaw) * e;
-            let (_, lane, way) = track().locate(self.pos + end, self.d);
-            let over = lane.abs() - (WALL - BODY);
-            if over > 0. {
-                let n = way.perp() * -sign(lane);
-                self.pos += n * over;
-                big = big.max(self.bump(end - n * BODY, n, 0.25, None));
+        // угол глубже — удара на него больше; вровень весь борт — удар в середину и не крутит
+        let (mut over, mut n, mut at, mut sum) = (0f32, Vec2::ZERO, Vec2::ZERO, 0f32);
+        for q in self.corners() {
+            let (_, lane, way) = track().locate(q, self.d);
+            let deep = lane.abs() - WALL;
+            if deep > over {
+                (over, n) = (deep, way.perp() * -sign(lane));
             }
+            at += (q - self.pos) * deep.max(0.);
+            sum += deep.max(0.);
         }
-        if big > 2200. {
-            self.hit = self.hit.max((big / 9000.).min(1.));
+        if over <= 0. {
+            return 0.;
         }
-        big
+        let at = at / sum;
+        self.pos += n * over;
+        let j = knock(-self.flow(at).dot(n), 0.25, give(at, n));
+        self.push(at, n * j);
+        // трение не сильнее, чем прижало: вскользь ограда почти не держит
+        let along = n.perp();
+        let rub = (-self.flow(at).dot(along) / give(at, along)).clamp(-RUB * j, RUB * j);
+        self.push(at, along * rub);
+        if j > 2200. {
+            self.hit = self.hit.max((j / 9000.).min(1.));
+        }
+        j
     }
 
     /// Где машина на трассе теперь.
@@ -379,47 +397,65 @@ impl Car {
     }
 }
 
-/// Концы машин, которые налезли друг на друга.
-fn touching(a: &Car, b: &Car) -> impl Iterator<Item = (Vec2, Vec2)> {
-    let near = a.pos.distance_squared(b.pos) < 4.6 * 4.6;
-    let (p, q, a, b) = (a.pos, b.pos, dir(a.yaw), dir(b.yaw));
-    ENDS.into_iter().flat_map(move |e| ENDS.map(|g| (a * e, b * g))).filter(move |(e, g)| near && (p + *e).distance_squared(q + *g) < 4. * BODY * BODY)
+/// Налезли ли кузова: где, куда выталкивать первую машину и насколько. Расцепляем там, где ближе всего.
+fn touch(a: &Car, b: &Car) -> Option<(Vec2, Vec2, f32)> {
+    let gap = a.pos - b.pos;
+    if gap.length_squared() > 4. * HULL.length_squared() {
+        return None;
+    }
+    let (p, q) = (a.corners(), b.corners());
+    let reach = |s: &[Vec2; 4], n: Vec2| s.iter().map(|v| v.dot(n)).fold(f32::MIN, f32::max);
+    let (mut n, mut over) = (Vec2::ZERO, f32::MAX);
+    for nose in [dir(a.yaw), dir(b.yaw)] {
+        // точно друг в друге — в стороны
+        for axis in [nose, nose.perp()] {
+            let axis = if gap.dot(axis) < 0. { -axis } else { axis };
+            let deep = reach(&q, axis) + reach(&p, -axis);
+            if deep <= 0. {
+                return None;
+            }
+            if deep < over {
+                (n, over) = (axis, deep);
+            }
+        }
+    }
+    // удар — в углы, что сидят в чужом кузове: глубже угол — больше его доля
+    let within = |c: &Car, v: Vec2| {
+        let (d, nose) = (v - c.pos, dir(c.yaw));
+        d.dot(nose).abs() < HULL.x + 0.01 && d.dot(nose.perp()).abs() < HULL.y + 0.01
+    };
+    let (far, near) = (reach(&q, n), -reach(&p, -n));
+    let (mut at, mut sum) = (Vec2::ZERO, 0f32);
+    for (v, deep) in p.into_iter().filter(|&v| within(b, v)).map(|v| (v, far - v.dot(n))).chain(q.into_iter().filter(|&v| within(a, v)).map(|v| (v, v.dot(n) - near))) {
+        at += v * deep.max(0.);
+        sum += deep.max(0.);
+    }
+    Some((if sum > 1e-5 { at / sum } else { (a.pos + b.pos) * 0.5 }, n, over))
 }
 
 /// Плавно развести сидящих друг в друге: без удара, скорости не меняются.
 fn part(a: &mut Car, b: &mut Car, step: f32) {
-    let gaps: Vec<_> = touching(a, b).map(|(e, g)| a.pos + e - b.pos - g).collect();
-    let sum = gaps.iter().fold(Vec2::ZERO, |sum, gap| sum + *gap / gap.length().max(0.2));
-    // точно друг в друге — в стороны
-    let n = if sum.length() > 0.05 { sum / sum.length() } else { dir(a.yaw).perp() };
+    // от середины к середине: вдоль кузова задний тут же догонит. Точно друг в друге — в стороны
+    let gap = a.pos - b.pos;
+    let n = if gap.length() > 0.05 { gap / gap.length() } else { dir(a.yaw).perp() };
     a.pos += n * step * 0.5;
     b.pos -= n * step * 0.5;
 }
 
 fn crash(a: &mut Car, b: &mut Car) -> f32 {
-    let mut big = 0f32;
-    let pairs: Vec<_> = touching(a, b).collect();
-    for (e, g) in pairs {
-        let gap = a.pos + e - b.pos - g;
-        let l = gap.length().max(1e-6);
-        let n = if l > 1e-5 { gap / l } else { Vec2::Y };
-        let over = 2. * BODY - l;
-        if over <= 0. {
-            continue;
-        }
-        a.pos += n * over * 0.5;
-        b.pos -= n * over * 0.5;
-        let j = a.bump(e - n * BODY, n, 0.2, Some(b.vel));
-        b.vel -= n * j / MASS;
-        b.spin -= (g + n * BODY).perp_dot(n) * j / INERTIA * 0.6;
-        big = big.max(j);
-    }
-    if big > 1500. {
+    let Some((at, n, over)) = touch(a, b) else { return 0. };
+    let (p, q) = (at - a.pos, at - b.pos);
+    a.pos += n * over * 0.5;
+    b.pos -= n * over * 0.5;
+    let j = knock((b.flow(q) - a.flow(p)).dot(n), 0.2, give(p, n) + give(q, n));
+    a.push(p, n * j);
+    b.push(q, n * -j);
+    if j > 1500. {
         for c in [a, b] {
-            c.hit = c.hit.max((big / 9000.).min(1.));
+            c.hit = c.hit.max((j / 9000.).min(1.));
         }
     }
-    big
+    j
 }
 
 #[derive(Resource, Clone, Default)]
@@ -469,7 +505,7 @@ impl Race {
                 let (a, b) = self.cars.split_at_mut(j);
                 let (a, b) = (&mut a[i], &mut b[0]);
                 if t < GHOST || self.inside[i] >> j & 1 == 1 {
-                    let sit = touching(a, b).next().is_some();
+                    let sit = touch(a, b).is_some();
                     self.inside[i] = self.inside[i] & !(1 << j) | (sit as u16) << j;
                     if sit && t > GHOST - PART_AT {
                         part(a, b, PART * h);
@@ -501,7 +537,8 @@ pub fn plugin(app: &mut App) {
     view::plugin(app);
     app.add_systems(OnEnter(G), setup.before(view::setup))
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)));
+        .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)))
+        .add_systems(EachFrame, hitboxes.run_if(on_screen(G)));
 }
 
 /// Машина на экране. `Critter` — чтобы сеть знала, чья она: чужие не предсказываются, над машиной висят подлянки.
@@ -519,6 +556,18 @@ fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, m
 /// Место и наклон машины в мире. В правила это не возвращается, поэтому синусы тут обычные.
 fn stand(c: &Car) -> Transform {
     Transform::from_translation((c.pos * U).extend(0.)).with_rotation(Quat::from_rotation_z(c.yaw) * Quat::from_rotation_y(-c.lean.y) * Quat::from_rotation_x(c.lean.x))
+}
+
+/// Отладка: кузова, какими они сталкиваются, — там, где они в правилах, а не на экране.
+fn hitboxes(mut wires: Wires, race: Res<Race>) {
+    let edges = race.cars.iter().flat_map(|c| {
+        let q = c.corners().map(|v| v * U);
+        (0..4).flat_map(move |i| {
+            let [low, top] = [0.5, 1.45 * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
+            [low, top, [low[0], top[0]]]
+        })
+    });
+    wires.lines(edges, DespawnOnExit(G));
 }
 
 fn bots(roster: Res<Roster>, skill: Res<BotSkill>, race: Res<Race>, mut intents: ResMut<Intents>) {
@@ -683,6 +732,50 @@ mod tests {
         // ручник: боком
         drive(0.6, &mut c, Pedals { wheel: 1., hand: true, ..default() });
         assert!(c.beta.abs() > 0.25 && c.beta.abs() < 1.2, "ручник {}", c.beta);
+    }
+
+    /// Удар честный: импульс цел, энергии не прибавилось, номера машин ничего не решают, кузова разошлись.
+    #[test]
+    fn crash_is_fair() {
+        let energy = |a: &Car, b: &Car| [a, b].map(|c| MASS * c.vel.length_squared() + INERTIA * c.spin * c.spin).iter().sum::<f32>();
+        let mut hits = 0;
+        for i in 0..4000 {
+            let r = |k: i32| ((i * 7 + k) as f32 * 12.98).sin_x() * 43758.5 % 1.;
+            let car = |k: i32, pos: Vec2| Car { pos, yaw: r(k) * PI, vel: Vec2::new(r(k + 1), r(k + 2)) * 12., spin: r(k + 3) * 3., ..default() };
+            let (a, b) = (car(0, Vec2::ZERO), car(1, Vec2::new(r(5), r(6)) * 4.));
+            let Some((_, n, over)) = touch(&a, &b) else { continue };
+            let ((mut c, mut d), (mut e, mut f)) = ((a.clone(), b.clone()), (a.clone(), b.clone()));
+            let j = crash(&mut c, &mut d);
+            crash(&mut f, &mut e);
+            hits += (j > 0.) as i32;
+            assert!((c.vel + d.vel).distance(a.vel + b.vel) < 1e-3, "{i}: импульс");
+            assert!(energy(&c, &d) <= energy(&a, &b) * 1.0001, "{i}: энергия {} -> {}", energy(&a, &b), energy(&c, &d));
+            assert!(c.vel.distance(e.vel) < 0.01 && (d.spin - f.spin).abs() < 0.01, "{i}: {} {}", c.vel, e.vel);
+            assert!(touch(&c, &d).is_none_or(|t| t.2 < 0.001), "{i}: сидят, было {over} вдоль {n}");
+        }
+        assert!(hits > 500, "{hits}");
+    }
+
+    /// Вскользь ограда почти не держит, в лоб — останавливает; кузов за неё не заходит.
+    #[test]
+    fn wall_scrapes_but_does_not_grab() {
+        let run = |deg: f32| {
+            let a = deg.to_radians();
+            let lane = WALL - HULL.x * a.sin_x() - HULL.y * a.cos_x() - 0.05;
+            let (pos, way) = track().pose(-28., lane);
+            let mut c = Car { pos, d: -28., lane, yaw: wrap(way.y.atan2_x(way.x) + a), vel: way.rotate(dir(a)) * 25., ..default() };
+            for _ in 0..60 {
+                c.pos += c.vel * H;
+                c.yaw = wrap(c.yaw + c.spin * H);
+                c.walls();
+                c.place();
+                assert!(c.corners().iter().all(|&q| track().locate(q, c.d).1.abs() < WALL + 0.02), "{deg}°: угол за оградой");
+            }
+            c.vel.dot(way)
+        };
+        let v = [5., 20., 45., 90.].map(run);
+        println!("после ограды: {v:?}");
+        assert!(v[0] > 22. && v[1] > 14. && v[2] < 16. && v[3].abs() < 1., "{v:?}");
     }
 
     #[test]
