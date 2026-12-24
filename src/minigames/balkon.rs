@@ -23,7 +23,7 @@ const SPEED: f32 = 47.;
 const JET: f32 = 1860.;
 /// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
 fn reload(runners: usize) -> f32 {
-    0.45 + 1.05 / runners.max(1) as f32
+    0.72 + 1.68 / runners.max(1) as f32
 }
 const BODY: Vec2 = Vec2::new(5.5, 17.5);
 /// Вприсядку: какого роста и во сколько раз медленнее.
@@ -349,7 +349,7 @@ fn think(arena: &mut Arena, i: usize, p: Vec2, now: f32, dt: f32, skill: f32, rn
 fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32, rng: &mut GameRng) -> Intent {
     arena.bot.react -= dt;
     // по толпе бьёт собраннее, одинокого бегуна выцеливает не спеша
-    let ease = arena.reload / 0.75;
+    let ease = arena.reload / 1.2;
     let find = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1).filter(|&p| visible(p, arena.players[i].tall()));
     let mut target = arena.bot.target.and_then(|i| Some((i, find(i)?)));
     if target.is_none() && arena.bot.react < 0. {
