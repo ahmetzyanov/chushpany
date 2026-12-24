@@ -64,6 +64,14 @@ pub enum Ctl {
     Look,
     /// Стрелять туда, куда смотришь: левая кнопка мыши (или действие), на геймпаде A.
     Fire,
+    /// Сменить вид («Жигули»): V, на геймпаде Y.
+    View,
+}
+
+/// Нажата ли смена вида.
+// ponytail: клавиша постоянная, в настройках её нет; понадобится переназначать — завести `Bind`
+pub fn view_held(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> bool {
+    keys.pressed(KeyCode::KeyV) || pads.iter().any(|p| p.pressed(GamepadButton::North))
 }
 
 impl Ctl {
@@ -75,7 +83,7 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action | Ctl::Fire => &[Bind::Action],
-            Ctl::Look => &[],
+            Ctl::Look | Ctl::View => &[],
             Ctl::Alt | Ctl::Duck => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }

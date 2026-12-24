@@ -334,6 +334,8 @@ pub mod mark {
     pub const HOUSE: f32 = 0.95;
     /// Машина: прозрачность листа говорит, где краска (`tools/zhiguli.html`).
     pub const CAR: f32 = 0.965;
+    /// Стекло машины: сквозь него видно салон.
+    pub const PANE: f32 = 0.9675;
     /// Вещь в руках: ночь её не гасит.
     pub const HELD: f32 = 0.98;
 }

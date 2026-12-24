@@ -1,6 +1,6 @@
 // Предметы двора в объёме: рисунок с листа, дырки вырезаны, даль тает в цвет неба за ней.
 // Что за поверхность, говорит прозрачность вершины (`space::mark`): 0 — небо, 0.7 — контур тушью (видна только
-// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина, 0.98 — вещь в руках, 1 — вещь во дворе.
+// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина (0.9675 — её стёкла), 0.98 — вещь в руках, 1 — вещь во дворе.
 // Чушпан (`clay.rs`) — в конце, под `@if(CLAY)`.
 import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
 
@@ -148,7 +148,15 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     let r = reflect(look, n);
     let band = r.z + (noise(p.xy * 0.35 + p.z) - 0.5) * 0.08;
     let sheen = smoothstep(0.1, 0.13, band) * smoothstep(0.34, 0.3, band);
-    c += sheen * mix(vec3<f32>(0.05, 0.08, 0.09), vec3<f32>(0.16, 0.11, 0.05), pool) * step(0.12, dot(t.rgb, vec3<f32>(0.33)) + painted);
+    let lacquer = step(0.12, dot(t.rgb, vec3<f32>(0.33)) + painted);
+    c += sheen * mix(vec3<f32>(0.05, 0.08, 0.09), vec3<f32>(0.16, 0.11, 0.05), pool) * lacquer;
+    // над полосой — горящие окна домов: ползут по капоту и бортам, пока машина едет; вдали не рябят
+    let cell = vec2<f32>(atan2(r.y, r.x) * 24.0, r.z * 26.0);
+    let q = abs(fract(cell) - 0.5);
+    let panes = step(0.66, hash(floor(cell))) * (1.0 - smoothstep(0.26, 0.32, q.x)) * (1.0 - smoothstep(0.3, 0.36, q.y));
+    c += panes * smoothstep(0.05, 0.1, r.z) * smoothstep(0.62, 0.5, r.z) * smoothstep(190.0, 70.0, length(p - view.world_position)) * vec3<f32>(0.13, 0.075, 0.02) * lacquer;
+    // по краю — холодный кант неба
+    c += smoothstep(0.62, 0.8, 1.0 - abs(dot(n, look))) * vec3<f32>(0.02, 0.05, 0.07) * lacquer;
     return c;
 }
 
@@ -187,6 +195,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         discard;
     }
     var c = in.color.rgb;
+    // стекло закрывает одну точку сглаживания из четырёх, блик на нём — две; ровно четвертями, иначе рябит
+    if car && mark > 0.966 {
+        return vec4<f32>(misty(coat(t, c, in.world_normal, p, normalize(away)), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
+    }
     if car {
         c = coat(t, c, in.world_normal, p, normalize(away));
     } else if mark < 0.93 {
@@ -284,7 +296,7 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
     let ink = vec3<f32>(0.011, 0.0075, 0.0065);
     let away = in.world - view.world_position;
     @if(INK) {
-        return vec4<f32>(misty(ink, away), 1.0);
+        return vec4<f32>(misty(ink, away), tint.a);
     }
     @else {
         let n = normalize(in.normal);
@@ -312,6 +324,6 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let shine = max(dot(n, normalize(vec3<f32>(-0.5, 0.05, 0.865) + v)), 0.0);
         c += in.extra.y * smoothstep(0.3, 0.6, ao) * smoothstep(0.965, 0.975, shine) * vec3<f32>(0.95, 0.9, 0.8);
         c = mix(c, in.color.rgb, in.extra.z) * tint.rgb;
-        return vec4<f32>(misty(c, away), 1.0);
+        return vec4<f32>(misty(c, away), tint.a);
     }
 }

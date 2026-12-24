@@ -1952,6 +1952,7 @@ fn hud_keys(
     effects: Res<Effects>,
     intents: Res<Intents>,
     game: Res<State<Game>>,
+    (board, pads): (Res<ButtonInput<KeyCode>>, Query<&Gamepad>),
     mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
     mut cues: Query<&mut Cue>,
     mut aim: Local<Vec2>,
@@ -1977,6 +1978,7 @@ fn hud_keys(
             Press::Do(Ctl::Alt) => it.alt || it.alt_held,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
+            Press::Do(Ctl::View) => crate::settings::view_held(&board, &pads),
             _ => it.action || it.action_held,
         };
         k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };

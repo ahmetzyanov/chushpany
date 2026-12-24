@@ -8,7 +8,7 @@ use bevy::{
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat},
     prelude::*,
     reflect::TypePath,
-    render::render_resource::{AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
     shader::ShaderRef,
     sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline},
 };
@@ -45,6 +45,16 @@ pub struct Hands {
     pub pump: f32,
     pub run: f32,
     pub swing: f32,
+}
+/// Середина рукояти пистолета в его осях: её обхватывает кулак, а за рулём на её месте — обод.
+const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
+/// Чушпан за рулём, всё в его осях (вперёд — y, вверх — z): правая и левая кисть — где обод и как повёрнут кулак (z — вдоль обода,
+/// y — от водителя), наклон туловища, поворот головы, насколько ветер прижал уши (0..1).
+pub struct Drive {
+    pub hands: [(Vec3, Quat); 2],
+    pub lean: Quat,
+    pub look: Quat,
+    pub wind: f32,
 }
 struct Hold {
     /// Доворот кисти и сдвиг запястья от `AIM`, в осях пистолета; скрутка предплечья.
@@ -528,6 +538,78 @@ impl Model {
         }
     }
 
+    /// Макушка стоящего, уши не в счёт; в шапке — её верх. По ней водителя сажают под крышу.
+    pub fn crown(&self, hat: Option<(usize, &Model)>) -> f32 {
+        let on = |v: usize| (0..4).any(|k| self.bone[v][k] as usize == self.head && self.weight[v][k] > 200);
+        let own = (0..self.pos.len()).filter(|&v| on(v)).map(|v| self.pos[v][2] as f32 / self.grain).fold(0., f32::max);
+        hat.map_or(own, |(h, hat)| {
+            let s = &self.seats[h - 1];
+            let up = |p: &[i16; 4]| (s.at + s.q * (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / hat.grain * s.fit)).z;
+            hat.pos.iter().map(up).fold(0., f32::max) + self.bones[self.head].rest.z
+        })
+    }
+
+    /// Поза за рулём: ноги вперёд, кулаки на ободе — сжаты, как правая на рукояти (`AIM`), левый — её отражение.
+    /// До обода лапы дотягиваются растяжкой: у чушпана они короткие. `at` — кадр покоя: водитель дышит.
+    pub fn drive(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, at: f32, d: &Drive) -> Pose {
+        let (mut turn, mut place, _) = self.blend(&[(IDLE, at, 1.)]);
+        let (aim, spot, _) = self.blend(&[(AIM, 0., 1.)]);
+        let (q, p) = (&mut turn[..], &mut place[..]);
+        let bend = |q: &mut [Quat], p: &mut [Vec3], b: usize, r: Quat| {
+            let pin = p[b];
+            self.carry(q, p, b, usize::MAX, pin, pin, r);
+        };
+        for leg in ARMS.map(|a| a + 11) {
+            bend(q, p, leg, Quat::from_rotation_x(1.35));
+            bend(q, p, leg + 1, Quat::from_rotation_x(-1.1));
+        }
+        // крылья и усики — назад: салон узкий, двери рядом
+        for b in (39..q.len()).filter(|&b| self.bones[b].up < 39) {
+            bend(q, p, b, Quat::from_rotation_z(-self.bones[b].rest.x.signum()));
+        }
+        bend(q, p, 1, d.lean);
+        bend(q, p, 3, d.look);
+        if hat.is_none() {
+            let side = q[self.head] * Vec3::X;
+            ARMS.map(|a| a - 1).into_iter().for_each(|ear| bend(q, p, ear, Quat::from_axis_angle(side, d.wind)));
+        }
+        let (back, fist) = (aim[self.gun].inverse(), ARMS[0] + 2);
+        for (k, arm) in ARMS.into_iter().enumerate() {
+            let (fore, hand, left) = (arm + 1, arm + 2, k == 1);
+            let (rim, roll) = d.hands[k];
+            // кость правого кулака относительно обода; у левого — в зеркале
+            let held = |b: usize| {
+                let (r, o) = (back * aim[b], back * (spot[b] - spot[self.gun]) - HANDLE);
+                let (r, o) = if left { (Quat::from_xyzw(r.x, -r.y, -r.z, r.w), o * Vec3::new(-1., 1., 1.)) } else { (r, o) };
+                (roll * r, rim + roll * o)
+            };
+            let (palm, wrist) = held(fist);
+            let own = palm * aim[hand].inverse();
+            for b in (0..q.len()).filter(|&b| self.under(b, hand)) {
+                (q[b], p[b]) = (own * aim[b], wrist + own * (spot[b] - spot[hand]));
+            }
+            for j in 0..9 {
+                (q[hand + j], p[hand + j]) = held(fist + j);
+            }
+            // плечо подаётся вперёд, остальное — локоть
+            let [a, b, c] = [arm, fore, hand].map(|b| self.bones[b].rest);
+            let (up, low) = (a.distance(b), b.distance(c));
+            let gap = wrist - p[arm];
+            let from = p[arm] + gap * 0.4 * (1. - (up + low) * 0.97 / gap.length()).max(0.);
+            let (way, far) = ((wrist - from).normalize(), wrist.distance(from));
+            let k = (far / (up + low) / 0.97).max(1.);
+            let along = ((up * up - low * low) * k * k + far * far) / (2. * far);
+            let out = Vec3::new(if left { -0.8 } else { 0.8 }, -0.3, -0.7).reject_from(way).normalize();
+            let elbow = from + way * along + out * (up * up * k * k - along * along).max(0.).sqrt();
+            let (upper, lower) = (Quat::from_rotation_arc((b - a).normalize(), (elbow - from).normalize()), Quat::from_rotation_arc((c - b).normalize(), (wrist - elbow).normalize()));
+            let (pin, was) = (p[arm], q[arm]);
+            self.carry(q, p, arm, fore, pin, from, upper * was.inverse());
+            let (pin, was) = (p[fore], q[fore]);
+            self.carry(q, p, fore, hand, pin, wrist - (wrist - elbow).normalize() * low, lower * was.inverse());
+        }
+        self.wear(turn, place, Vec3::new(1., 1., 0.), hat, swing)
+    }
+
     /// Поза для `paws` в осях пистолета: пальцы сжаты, как в `AIM` (кадр `at`), кисти лежат по `HOLD`, а на бегу левая машет по `SWING`.
     /// Плечи — под глазом, за краем экрана: у локтя лапа растягивается, зато обрезанного конца не видно при любом обзоре.
     /// `eye` — из осей глаза в оси пистолета.
@@ -608,7 +690,7 @@ const LID: MeshVertexAttribute = MeshVertexAttribute::new("ClayLid", 0xC1A7_0007
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 #[bind_group_data(Ink)]
 pub struct Clay {
-    /// Во что окрашен целиком: мокрый синеет.
+    /// Во что окрашен целиком: мокрый синеет; прозрачность — четвертями, как у `Sheet3d`.
     #[uniform(2)]
     pub tint: LinearRgba,
     #[uniform(3)]
@@ -654,6 +736,10 @@ impl Material2d for Clay {
             }
         }
         d.primitive.cull_mode = Some(if ink { Face::Front } else { Face::Back });
+        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1;
+        for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
+            t.write_mask = ColorWrites::COLOR;
+        }
         Ok(())
     }
 }
@@ -734,6 +820,17 @@ mod tests {
                 let key = HATS[h + 1].key;
                 let pose = |swing: &dyn Fn(f32) -> Quat| m.pose(Some((h + 1, hat)), swing, &[(RUN, 5.5, 0.5), (SNEAK, 9., 0.5)], None);
                 let still = pose(&|_| Quat::IDENTITY);
+                // за рулём: кулаки на ободе, уши, крылья и усики не торчат сквозь двери: от водителя до них полметра
+                let size = (3.42 / (m.crown(Some((h + 1, hat))) - m.crown(None) + 4.5)).min(0.62) / 12.;
+                let rim = [Vec3::new(3., 7., 7.), Vec3::new(-3., 7., 7.)];
+                let drive = m.drive(Some((h + 1, hat)), |_| Quat::IDENTITY, 0., &Drive { hands: rim.map(|r| (r, Quat::IDENTITY)), lean: Quat::IDENTITY, look: Quat::IDENTITY, wind: 1.15 });
+                span(&worn, &drive);
+                for (hand, rim) in ARMS.map(|a| a + 2).into_iter().zip(rim) {
+                    assert!(at(&drive, hand).distance(rim) < 3., "{}: кулак не на руле", c.key);
+                }
+                for (b, v) in m.bone.iter().zip(&m.pos).map(|(b, v)| (b[0] as usize, Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32) / m.grain)) {
+                    assert!((6..21).contains(&b) || (22..39).contains(&b) || drive.spot(b, v).x.abs() * size < 0.5, "{} в {key}: кость {b} торчит из машины", c.key);
+                }
                 let (lo, hi) = span(&worn, &still);
                 let (low, high) = span(&far, &still);
                 assert!((lo - low).abs() < 0.6 && (hi - high).abs() < 0.6, "{} в {key} издали другого роста: {lo} {hi} — {low} {high}", c.key);

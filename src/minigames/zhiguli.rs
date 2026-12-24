@@ -155,6 +155,8 @@ const POWER: f32 = 80_000.;
 const HAND: f32 = 0.62;
 const SLIDE: f32 = 0.3;
 const HELP: f32 = 0.8;
+/// Насколько перед цепляется сильнее обычной шины: больше — круче поворачивает и охотнее пускает корму.
+const BITE: f32 = 1.12;
 /// Кузов для столкновений — прямоугольник по модели вместе с бамперами: полдлины и полширины.
 const HULL: Vec2 = Vec2::new(2.11, 0.82);
 /// Насколько шершава ограда: какую долю силы удара она отбирает у движения вдоль.
@@ -220,7 +222,7 @@ fn knock(into: f32, bounce: f32, give: f32) -> f32 {
     (into + (into - 1.).max(0.) * bounce).max(0.) / give
 }
 fn max_steer(v: f32) -> f32 {
-    (0.135 + 26. / (v * v).max(1.)).min(0.6)
+    (0.15 + 30. / (v * v).max(1.)).min(0.62)
 }
 
 impl Car {
@@ -240,7 +242,7 @@ impl Car {
         let v = self.vel.length();
         self.beta = if v > 2. && f > 0. { l.atan2_x(f) } else { 0. };
         // руки крутят руль не мгновенно, обратно — быстрее; «помощь» доворачивает колёса туда, куда летит машина
-        let hands = if u.wheel * self.wheel <= 0. { 7. } else { 3.6 } * h;
+        let hands = if u.wheel * self.wheel <= 0. { 7.5 } else { 4.2 } * h;
         self.wheel += (u.wheel - self.wheel).clamp(-hands, hands);
         let want = (self.wheel * max_steer(v) + HELP * self.beta).clamp(-0.8, 0.8);
         self.steer += (want - self.steer).clamp(-4.5 * h, 4.5 * h);
@@ -257,7 +259,7 @@ impl Car {
         let fx = -sign(ff) * (brake * WEIGHT * 0.62).min(mu * nf * 0.95).min(ff.abs() * MASS * 0.5 / h);
         let used = fx / (mu * nf);
         let room = (1. - used * used).max(0.05).sqrt();
-        let fy = -tyre(fs.atan2_x(ff.abs().max(1.2))) * mu * nf * room;
+        let fy = -tyre(fs.atan2_x(ff.abs().max(1.2))) * mu * BITE * nf * room;
         let fy = sign(fy) * fy.abs().min(fs.abs() * MASS * 0.4 / h);
         // зад: тяга и бок делят одно сцепление. Много газа — бока не остаётся, и зад едет наружу
         let rl = l - REAR * self.spin;
@@ -729,6 +731,11 @@ mod tests {
         let mut turn = c.clone();
         drive(1., &mut turn, Pedals { wheel: 1., ..gas });
         assert!(turn.yaw > yaw + 0.2 && turn.beta.abs() < 0.2, "занос {}", turn.beta);
+        // руль до упора на ходу: круто, но без разворота
+        let mut bend = Car::new(0., 0.);
+        bend.vel = dir(bend.yaw) * 18.;
+        drive(2., &mut bend, Pedals { wheel: 1., gas: 0.35, hand: false });
+        assert!((1.2..1.7).contains(&wrap(bend.yaw - yaw)) && bend.beta.abs() < 0.3, "поворот {} занос {}", bend.yaw - yaw, bend.beta);
         // ручник: боком
         drive(0.6, &mut c, Pedals { wheel: 1., hand: true, ..default() });
         assert!(c.beta.abs() > 0.25 && c.beta.abs() < 1.2, "ручник {}", c.beta);

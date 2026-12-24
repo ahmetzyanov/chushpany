@@ -1,14 +1,15 @@
-//! Картинка «Жигулей»: вечерний двор вокруг трассы, машины, камера за кормой, приборы и финиш.
+//! Картинка «Жигулей»: вечерний двор вокруг трассы, машины с водителями, камера за кормой или из салона, приборы и финиш.
 //! На игру не влияет: после своего финиша время на этом экране замедляется, а гонка идёт как шла.
 use super::*;
 use crate::{
-    art::{self, Art, ArtLoader, Sheet},
+    art::{self, Art, ArtLoader, CHARACTERS, HATS, Sheet},
     audio::AudioSettings,
+    clay::{self, Clay, Drive},
     flow::{AppState, Paused},
     minigames::{
         balkon::{
             Prop,
-            view::{around, cover, hedge, house, lay, leaf, part, sprite, stamp, tree},
+            view::{self as cast, Cast, Skin, Stage, Troupe, around, cover, hedge, house, lay, leaf, part, sprite, stamp, tree},
         },
         on_screen,
     },
@@ -34,6 +35,36 @@ const STRIPS: usize = 96;
 #[derive(Resource, Clone)]
 pub(super) struct Leaves([Handle<Image>; 5]);
 
+/// Смотрим из салона: переключает V, держится до выхода из игры.
+/// CHUSHPANY_CAB=1 — сразу из салона: посмотреть в автоигре, где нажимать некому.
+#[derive(Resource, Clone)]
+struct Inside(bool);
+impl Default for Inside {
+    fn default() -> Self {
+        Inside(std::env::var_os("CHUSHPANY_CAB").is_some())
+    }
+}
+
+/// Водителей одевает и держит та же труппа, что на «Балконе», а сажает за руль `seat`.
+impl Stage for Race {
+    const GAME: Game = G;
+    fn light(&self) -> Light {
+        light()
+    }
+    fn armed(&self, _: usize) -> bool {
+        false
+    }
+    fn aim(&self, _: usize) -> Option<Vec3> {
+        None
+    }
+    fn vel(&self, i: usize) -> Vec2 {
+        self.cars[i].vel
+    }
+    fn tint(&self, _: usize) -> LinearRgba {
+        LinearRgba::WHITE
+    }
+}
+
 /// Машина, какой она видна в этом кадре.
 #[derive(Clone, Default)]
 struct Look {
@@ -41,6 +72,8 @@ struct Look {
     rot: Quat,
     steer: f32,
     vel: Vec2,
+    /// Ускорение вдоль и влево: водителя мотает.
+    acc: Vec2,
     beta: f32,
     slip: f32,
     skid: f32,
@@ -75,11 +108,22 @@ struct Show {
     fov: f32,
     shake: f32,
     orbit: f32,
+    /// Камера в салоне; куда повёрнута голова.
+    cab: bool,
+    gaze: f32,
+    /// Насколько повёрнуты рули, радианы (плюс — влево), и как раскачалась ёлочка: угол и скорость.
+    helm: Vec<f32>,
+    pine: [Vec2; 2],
+    /// Кто сидит (чушпан, шапка) и где у него макушка.
+    crown: Vec<((usize, usize), f32)>,
     // следы шин: где каждое колесо чертило, вершины, куда писать дальше
     last: Vec<[Option<Vec2>; 4]>,
     ink: Vec<Vec<[f32; 3]>>,
     next: usize,
     puff: f32,
+    /// Осенний лист; какой удар уже отмечен звездой.
+    leaf: Handle<Image>,
+    bump: Vec<f32>,
     needle: f32,
     lap: i32,
     pop: f32,
@@ -91,8 +135,19 @@ struct Bit(usize, What);
 #[derive(Clone, Copy, PartialEq)]
 enum What {
     Shell,
+    /// Стёкла: изнутри своих не видно.
+    Glass,
+    Cabin,
+    /// Руль.
+    Helm,
+    /// Приборы и их стрелки на своей торпеде, ёлочка под зеркалом.
+    Dial(usize),
+    Hand(usize),
+    Pine,
     Wheel(usize),
     Shadow,
+    /// Красный отсвет стоп-сигналов на асфальте.
+    Glow,
     /// Клин света перед чужой машиной (своя светит по-настоящему, в шейдере).
     Beam,
     /// Фара и стоп-сигнал: слева или справа.
@@ -104,15 +159,21 @@ enum What {
 struct Lit;
 #[derive(Component, Clone)]
 struct Marks(usize);
-/// Клуб дыма или пыли: сколько жить, размер.
+/// Клуб дыма или пыли, звезда удара: сколько жить, размер.
 #[derive(Component, Clone)]
 struct Puff(f32, f32);
+/// Осенний лист из-под колёс: сколько жить, как кувыркается.
+#[derive(Component, Clone)]
+struct Flake(f32, Vec3);
 /// Болельщик за оградой.
 #[derive(Component, Clone)]
 struct Fan(usize, Vec2);
 // приборы
 #[derive(Component, Clone)]
 struct Dash(bool);
+/// Спидометр в углу: из салона он не нужен, там свой.
+#[derive(Component, Clone)]
+struct Gauge;
 #[derive(Component, Clone)]
 struct Face(usize);
 #[derive(Component, Clone)]
@@ -150,8 +211,10 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Lit>();
     r.comp::<Marks>();
     r.comp::<Puff>();
+    r.comp::<Flake>();
     r.comp::<Fan>();
     r.comp::<Dash>();
+    r.comp::<Gauge>();
     r.comp::<Face>();
     r.comp::<Pin>();
     r.comp::<Needle>();
@@ -166,10 +229,11 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Show>()
+        .init_resource::<Inside>()
         .add_systems(OnEnter(G), setup)
         .add_systems(OnEnter(AppState::Results), |mut commands: Commands| commands.remove_resource::<Leaves>())
         .add_systems(OnExit(G), space::leave)
-        .add_systems(EachFrame, (watch, camera, dress, trail, smoke, cheer, hum, dash, finish).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (peek, watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, finish).chain().run_if(on_screen(G)));
 }
 
 /// Краска машины — масть чушпана, в порядке `CHARACTERS`.
@@ -513,20 +577,50 @@ fn leaf_uv(side: Side, [x, h, z]: [f32; 3]) -> Vec2 {
 
 const CAR_LEAF: Vec2 = Vec2::new(2048., 1344.);
 
-/// Кирпич: бампер, зеркало, труба.
-fn brick(s: &mut Shape, x: [f32; 2], h: [f32; 2], z: [f32; 2], c: Vec3) {
+/// Свет в салоне и на руле: три ступени по повороту грани.
+fn tone(n: Vec3) -> f32 {
+    let k = n.normalize_or_zero().dot(Vec3::new(-0.62, -0.2, 0.76));
+    if k > 0.45 { 1. } else if k > -0.15 { 0.66 } else { 0.4 }
+}
+
+/// Кирпич: бампер, зеркало, труба; `mark` — `CAR` снаружи, `PLAIN` в салоне.
+fn brick(s: &mut Shape, x: [f32; 2], h: [f32; 2], z: [f32; 2], c: Vec3, mark: f32) {
     let from = s.len();
     let mid = at([(x[0] + x[1]) * 0.5, (h[0] + h[1]) * 0.5, (z[0] + z[1]) * 0.5]);
     let v = |i: usize, j: usize, k: usize| at([x[i], h[j], z[k]]);
     for i in [0, 1] {
         for f in [[v(i, 1, 0), v(i, 1, 1), v(i, 0, 1), v(i, 0, 0)], [v(0, 1, i), v(1, 1, i), v(1, 0, i), v(0, 0, i)], [v(0, i, 0), v(1, i, 0), v(1, i, 1), v(0, i, 1)]] {
-            s.skin(f, [leaf_uv(Side::Bare, [0.; 3]); 4], (f[0] + f[2]) * 0.5 - mid, c, mark::CAR);
+            let out = (f[0] + f[2]) * 0.5 - mid;
+            s.skin(f, [leaf_uv(Side::Bare, [0.; 3]); 4], out, if mark == mark::PLAIN { c * tone(out) } else { c }, mark);
         }
     }
     s.outline(from, 0.16);
 }
 
-fn shell() -> Shape {
+/// Грань с окнами: рама — в `s`, стёкла — в `glass`. `to` — точка грани по месту вдоль неё и высоте, `ends` — края грани
+/// у низа и у верха, `h` — низ грани, низ и верх стёкол, верх грани; у стекла — края внизу и вверху.
+fn window(s: &mut Shape, glass: &mut Shape, side: Side, to: impl Fn(f32, f32) -> [f32; 3], ends: ([f32; 2], [f32; 2]), h: [f32; 4], holes: &[[[f32; 2]; 2]]) {
+    let put = |s: &mut Shape, a: [f32; 2], b: [f32; 2], low: f32, high: f32, mark: f32| {
+        let v = [to(a[1], high), to(b[1], high), to(b[0], low), to(a[0], low)];
+        let mid = v.map(at).iter().sum::<Vec3>() * 0.25;
+        s.skin(v.map(at), v.map(|p| leaf_uv(side, p)), mid - Vec3::new(mid.x.clamp(-0.7 * U, 0.1 * U), 0., 0.9 * U), Vec3::ONE, mark);
+    };
+    // край грани на высотах окна
+    let cut = |e: [f32; 2]| [h[1], h[2]].map(|z| mix(e[0], e[1], (z - h[0]) / (h[3] - h[0])));
+    let (a, b) = (cut(ends.0), cut(ends.1));
+    put(s, [ends.0[0], a[0]], [ends.1[0], b[0]], h[0], h[1], mark::CAR);
+    put(s, [a[1], ends.0[1]], [b[1], ends.1[1]], h[2], h[3], mark::CAR);
+    let mut from = a;
+    for [l, r] in holes {
+        put(s, from, *l, h[1], h[2], mark::CAR);
+        put(glass, *l, *r, h[1], h[2], mark::PANE);
+        from = *r;
+    }
+    put(s, from, b, h[1], h[2], mark::CAR);
+}
+
+/// Кузов и отдельно его стёкла.
+fn shell() -> [Shape; 2] {
     let mut s = Shape::new(CAR_LEAF);
     let face = |s: &mut Shape, side: Side, v: [[f32; 3]; 4]| {
         let w = v.map(at);
@@ -548,11 +642,14 @@ fn shell() -> Shape {
             // скруглённое плечо
             face(&mut s, Side::Top, [[q.0, q.1, k * wide(q.1)], [p.0, p.1, k * wide(p.1)], [p.0, p.1 + 0.015, k * edge], [q.0, q.1 + 0.015, k * edge]]);
         }
-        face(&mut s, Side::Flank, [[rear[1], rail, k * zr], [front[1], rail, k * zr], [front[0], base, k * zb], [rear[0], base, k * zb]]);
         face(&mut s, Side::Top, [[rear[2], roof, k * zt], [front[2], roof, k * zt], [front[1], rail, k * zr], [rear[1], rail, k * zr]]);
     }
     for w in TOPLINE.windows(2) {
         let (p, q) = (w[0], w[1]);
+        // между капотом и багажником — салон
+        if q.0 == rear[0] {
+            continue;
+        }
         face(&mut s, Side::Top, [[q.0, q.1 + 0.015, edge], [p.0, p.1 + 0.015, edge], [p.0, p.1 + 0.015, -edge], [q.0, q.1 + 0.015, -edge]]);
     }
     for (side, x, top) in [(Side::Nose, NOSE, 0.8), (Side::Tail, TAIL, 0.86)] {
@@ -561,12 +658,25 @@ fn shell() -> Shape {
         }
         face(&mut s, Side::Top, [[x, top, -wide(top)], [x, top, wide(top)], [x, top + 0.015, edge], [x, top + 0.015, -edge]]);
     }
-    for (side, x) in [(Side::Nose, front), (Side::Tail, rear)] {
-        face(&mut s, side, [[x[1], rail, -zr], [x[1], rail, zr], [x[0], base, zb], [x[0], base, -zb]]);
+    for x in [front, rear] {
         face(&mut s, Side::Top, [[x[2], roof, -zt], [x[2], roof, zt], [x[1], rail, zr], [x[1], rail, -zr]]);
     }
     face(&mut s, Side::Top, [[rear[2], roof, -zt], [front[2], roof, -zt], [front[2], roof, zt], [rear[2], roof, zt]]);
     s.outline(0, 0.34);
+    // окна — после контура: он закрыл бы их изнутри
+    let mut glass = Shape::new(CAR_LEAF);
+    let up = |h: f32| (h - base) / (rail - base);
+    for k in [1., -1.] {
+        // передняя дверь, задняя дверь
+        let holes = [[[0.61, 0.185], [-0.32, -0.32]], [[-0.4, -0.4], [-1.09, -0.89]]];
+        let to = |x: f32, h: f32| [x, h, k * mix(zb, zr, up(h))];
+        window(&mut s, &mut glass, Side::Flank, to, ([front[0], front[1]], [rear[0], rear[1]]), [base, 1.005, 1.315, rail], &holes);
+    }
+    for (side, x, low, high) in [(Side::Nose, front, 1.0, 1.32), (Side::Tail, rear, 1.012, 1.312)] {
+        let to = |z: f32, h: f32| [mix(x[0], x[1], up(h)), h, z];
+        let z = [low, high].map(|h| mix(zb, zr, up(h)) - 0.075);
+        window(&mut s, &mut glass, side, to, ([zb, zr], [-zb, -zr]), [base, low, high, rail], &[[z, z.map(|z| -z)]]);
+    }
     // колёсные ниши и днище с вырезами под колёса
     let black = |k: f32| Vec3::new(0.012, 0.015, 0.014) * k;
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
@@ -584,8 +694,8 @@ fn shell() -> Shape {
         }
         // зеркала
         let z = |a: f32, b: f32| if k > 0. { [a, b] } else { [-b, -a] };
-        brick(&mut s, [0.56, 0.62], [0.99, 1.08], z(0.8, 0.95), Vec3::splat(0.2));
-        brick(&mut s, [0.57, 0.61], [0.965, 0.995], z(0.74, 0.84), Vec3::splat(0.2));
+        brick(&mut s, [0.56, 0.62], [0.99, 1.08], z(0.8, 0.95), Vec3::splat(0.2), mark::CAR);
+        brick(&mut s, [0.57, 0.61], [0.965, 0.995], z(0.74, 0.84), Vec3::splat(0.2), mark::CAR);
     }
     for (a, b, w) in [(TAIL, NOSE, 0.42), (TAIL, -1.6, 0.76), (-0.82, 0.82, 0.76), (1.6, NOSE, 0.76)] {
         s.skin([at([a, 0.225, w]), at([b, 0.225, w]), at([b, 0.225, -w]), at([a, 0.225, -w])], bare, -Vec3::Z, black(0.8), mark::CAR);
@@ -594,16 +704,167 @@ fn shell() -> Shape {
     let chrome = Vec3::new(0.72, 0.68, 0.55);
     for (x, k) in [(NOSE, 1.), (TAIL, -1.)] {
         let to = |a: f32, b: f32| if k > 0. { [x + a, x + b] } else { [x - b, x - a] };
-        brick(&mut s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome);
-        brick(&mut s, to(0.1, 0.115), [0.41, 0.445], [-0.8, 0.8], black(1.));
+        brick(&mut s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome, mark::CAR);
+        brick(&mut s, to(0.1, 0.115), [0.41, 0.445], [-0.8, 0.8], black(1.), mark::CAR);
         for z in [[0.42, 0.47], [-0.47, -0.42]] {
-            brick(&mut s, to(0.09, 0.135), [0.345, 0.51], z, chrome);
+            brick(&mut s, to(0.09, 0.135), [0.345, 0.51], z, chrome, mark::CAR);
         }
     }
     let plate = [[0.49, -0.27], [0.49, 0.27], [0.365, 0.27], [0.365, -0.27]].map(|[h, z]| at([NOSE + 0.12, h, z]));
     s.skin(plate, [Vec2::new(300., 1088.), Vec2::new(473., 1088.), Vec2::new(473., 1128.), Vec2::new(300., 1128.)], Vec3::X, Vec3::ONE, mark::CAR);
-    brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14));
+    brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14), mark::CAR);
+    [s, glass]
+}
+
+/// Руль: где ступица, радиус обода, завал назад. Глаз водителя и где сидит он сам: вдоль, высота, влево.
+const HELM: [f32; 3] = [0.27, 0.9, 0.36];
+const RING: f32 = 0.165;
+const RAKE: f32 = 0.45;
+const EYE: [f32; 3] = [-0.24, 1.15, 0.36];
+const SEAT: f32 = -0.1;
+/// Приборы: где середина, радиус. Первый — спидометр, второй — тахометр, дальше бензин и вода.
+const DIALS: [([f32; 3], f32); 4] = [([0.452, 0.935, 0.433], 0.062), ([0.452, 0.935, 0.287], 0.062), ([0.452, 0.9, 0.1], 0.034), ([0.452, 0.9, 0.01], 0.034)];
+
+/// Подушка: скруглённый кирпич, `turn` — завал назад; середина светлее, как чехол.
+fn pad(s: &mut Shape, mid: [f32; 3], half: [f32; 3], turn: f32, c: Vec3) {
+    let (from, n, m) = (s.len(), 14, 8);
+    let soft = |x: f32| sign(x) * x.abs().powf(0.45);
+    let p = |i: usize, j: usize| {
+        let (a, b) = (i as f32 / n as f32 * 2. * PI, (j as f32 / m as f32 - 0.5) * PI);
+        Vec3::new(soft(b.cos()) * soft(a.cos()), soft(b.cos()) * soft(a.sin()), soft(b.sin()))
+    };
+    let (size, spin) = (Vec3::new(half[0], half[2], half[1]) * U, Quat::from_rotation_y(-turn));
+    for (i, j) in (0..n).flat_map(|i| (0..m).map(move |j| (i, j))) {
+        let v = [p(i, j + 1), p(i + 1, j + 1), p(i + 1, j), p(i, j)];
+        let out = v.iter().sum::<Vec3>() * 0.25;
+        let trim = if out.y.abs() < 0.62 { 1.5 } else { 1. };
+        s.skin(v.map(|p| at(mid) + spin * (p * size)), [leaf_uv(Side::Bare, [0.; 3]); 4], spin * (out / size), c * trim * tone(spin * (out / size)), mark::PLAIN);
+    }
+    s.outline(from, 0.14);
+}
+
+/// Салон: обшивка, торпеда, сиденья.
+fn cabin() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
+    let (vinyl, soot, cloth, wood) = (Vec3::new(0.10, 0.062, 0.045), Vec3::new(0.022, 0.024, 0.026), Vec3::new(0.23, 0.045, 0.04), Vec3::new(0.30, 0.13, 0.05));
+    let mut wall = |v: [[f32; 3]; 4], out: Vec3, c: Vec3| s.skin(v.map(at), bare, out, c * tone(out), mark::PLAIN);
+    for k in [1., -1.] {
+        let z = 0.715 * k;
+        let door = |a: f32, b: f32| [[-1.36, b, z], [0.8, b, z], [0.8, a, z], [-1.36, a, z]];
+        wall(door(0.3, 0.72), Vec3::Y * -k, vinyl);
+        wall(door(0.72, 0.8), Vec3::Y * -k, cloth);
+        wall(door(0.8, 0.955), Vec3::Y * -k, vinyl * 1.5);
+        // подоконник
+        wall([[-1.42, 0.957, z], [0.8, 0.957, z], [0.8, 0.957, 0.75 * k], [-1.42, 0.957, 0.75 * k]], Vec3::Z, soot);
+    }
+    wall([[-1.36, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [-1.36, 0.3, 0.72]], Vec3::Z, soot);
+    wall([[-1.36, 0.955, -0.72], [-1.36, 0.955, 0.72], [-1.36, 0.3, 0.72], [-1.36, 0.3, -0.72]], Vec3::X, soot);
+    wall([[-1.42, 0.955, -0.73], [-1.1, 0.955, -0.73], [-1.1, 0.955, 0.73], [-1.42, 0.955, 0.73]], Vec3::Z, soot * 1.6);
+    wall([[-0.84, 1.41, -0.5], [0.1, 1.41, -0.5], [0.1, 1.41, 0.5], [-0.84, 1.41, 0.5]], -Vec3::Z, Vec3::splat(0.5));
+    // торпеда: верх, козырёк, доска «под дерево», низ
+    let from = s.len();
+    let shape = [(0.8, 0.945), (0.5, 0.96), (0.455, 0.94), (0.47, 0.86), (0.475, 0.78), (0.56, 0.64), (0.8, 0.64)];
+    for (w, c) in shape.windows(2).zip([soot * 1.5, soot * 2., soot * 1.5, wood, soot, soot]) {
+        let ((a, b), (d, e)) = (w[0], w[1]);
+        let out = Vec3::new(b - e, 0., d - a) * -1.;
+        s.skin([[a, b, -0.71], [a, b, 0.71], [d, e, 0.71], [d, e, -0.71]].map(at), bare, out, c * tone(out), mark::PLAIN);
+    }
+    s.outline(from, 0.14);
+    let p = mark::PLAIN;
+    // щиток приборов с козырьком, рулевая колонка
+    brick(&mut s, [0.46, 0.62], [0.86, 1.005], [0.21, 0.51], soot * 1.4, p);
+    brick(&mut s, [0.425, 0.62], [1.0, 1.016], [0.2, 0.52], soot * 2., p);
+    brick(&mut s, [0.29, 0.5], [0.83, 0.88], [0.335, 0.385], soot * 1.5, p);
+    // приёмник, решётки печки, бардачок
+    brick(&mut s, [0.462, 0.5], [0.79, 0.85], [-0.045, 0.155], soot * 1.4, p);
+    brick(&mut s, [0.459, 0.47], [0.815, 0.838], [-0.015, 0.125], Vec3::new(1.9, 0.8, 0.16), p);
+    for z in [-0.12, -0.24] {
+        brick(&mut s, [0.452, 0.48], [0.875, 0.925], [z - 0.05, z + 0.05], soot, p);
+        for h in [0.888, 0.903] {
+            brick(&mut s, [0.449, 0.46], [h, h + 0.005], [z - 0.045, z + 0.045], Vec3::splat(0.16), p);
+        }
+    }
+    brick(&mut s, [0.468, 0.48], [0.79, 0.855], [-0.62, -0.2], wood * 0.7, p);
+    brick(&mut s, [0.458, 0.47], [0.835, 0.845], [-0.45, -0.37], Vec3::splat(0.5), p);
+    // зеркало: в нём закат
+    brick(&mut s, [0.2, 0.22], [1.245, 1.325], [-0.12, 0.12], soot, p);
+    for (x, z, low, wide, tall) in [(0.199, 0., 1.253, 0.112, 0.064), (0.557, 0.875, 0.997, 0.066, 0.076), (0.557, -0.875, 0.997, 0.066, 0.076)] {
+        for (a, b, c) in [(0., 0.35, Vec3::new(0.06, 0.08, 0.09)), (0.35, 0.5, Vec3::new(0.5, 0.24, 0.1)), (0.5, 1., Vec3::new(0.13, 0.22, 0.28))] {
+            let v = |h: f32, z: f32| at([x, low + h * tall, z]);
+            s.skin([v(b, z - wide), v(b, z + wide), v(a, z + wide), v(a, z - wide)], bare, -Vec3::X, c, p);
+        }
+    }
+    // передние сиденья и диван сзади
+    for z in [0.36, -0.36] {
+        pad(&mut s, [-0.12, 0.5, z], [0.25, 0.09, 0.24], 0., cloth);
+        pad(&mut s, [-0.39, 0.76, z], [0.07, 0.25, 0.23], 0.18, cloth);
+    }
+    pad(&mut s, [-0.95, 0.5, 0.], [0.24, 0.1, 0.66], 0., cloth);
+    pad(&mut s, [-1.2, 0.74, 0.], [0.08, 0.22, 0.66], 0.25, cloth);
     s
+}
+
+/// Руль: ступица в нуле, ось вдоль x, водитель — со стороны минуса.
+fn helm() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
+    let (n, m, fat) = (32, 8, 0.0165);
+    let p = |i: usize, j: usize| {
+        let ((sin, cos), (y, x)) = ((i as f32 / n as f32 * 2. * PI).sin_cos(), (j as f32 / m as f32 * 2. * PI).sin_cos());
+        (at([x * fat, (RING + y * fat) * cos, (RING + y * fat) * sin]), Vec3::new(x, y * sin, y * cos))
+    };
+    for (i, j) in (0..n).flat_map(|i| (0..m).map(move |j| (i, j))) {
+        let v = [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)];
+        let out = v[0].1 + v[2].1;
+        // метка сверху: видно, насколько повёрнут
+        let c = if i == 0 || i == n - 1 { Vec3::new(0.8, 0.16, 0.05) } else { Vec3::new(0.05, 0.05, 0.052) };
+        s.skin(v.map(|v| v.0), bare, out, c * tone(out), mark::PLAIN);
+    }
+    s.outline(0, 0.09);
+    // две спицы вниз наискось и ступица с ладьёй
+    let (steel, soot) = (Vec3::splat(0.32), Vec3::new(0.045, 0.045, 0.048));
+    for k in [1., -1.] {
+        let (from, a): (usize, f32) = (s.len(), 1.95 * k);
+        let along = |r: f32, w: f32| at([0.004, r * a.cos() - w * a.sin(), r * a.sin() + w * a.cos()]);
+        s.skin([along(0.02, 0.017), along(RING, 0.012), along(RING, -0.012), along(0.02, -0.017)], bare, -Vec3::X, steel, mark::PLAIN);
+        s.outline(from, 0.08);
+    }
+    pad(&mut s, [0., -0.006, 0.], [0.022, 0.036, 0.066], 0., soot);
+    brick(&mut s, [-0.0245, -0.02], [-0.016, 0.006], [-0.02, 0.02], Vec3::splat(0.6), mark::PLAIN);
+    s
+}
+
+/// Ёлочка-вонючка: висит вниз от нуля.
+fn pine() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let v = |x: f32, h: f32| at([0., h, x]);
+    s.plain([v(-0.001, 0.), v(0.001, 0.), v(0.001, -0.05), v(-0.001, -0.05)], Vec3::splat(0.7));
+    for (grow, c, x) in [(0.005, DARK, 0.03), (0., Vec3::new(0.24, 0.66, 0.30), 0.)] {
+        for (top, low, w) in [(-0.045, -0.075, 0.02), (-0.06, -0.098, 0.028), (-0.08, -0.125, 0.036)] {
+            let v = |z: f32, h: f32| v(z, h) + Vec3::X * x;
+            s.plain([v(-0.002 - grow, top + grow), v(0.002 + grow, top + grow), v(w + grow * 1.4, low - grow), v(-w - grow * 1.4, low - grow)], c);
+        }
+    }
+    s
+}
+
+/// Прибор без цифр: риски, красная зона справа.
+fn gauge() -> Image {
+    let n = 128;
+    let data = (0..n * n)
+        .flat_map(|k| {
+            let p = (Vec2::new((k % n) as f32 + 0.5, (k / n) as f32 + 0.5) / n as f32 - 0.5) * 2.;
+            // доля шкалы: от левого низа по часовой
+            let (r, a) = (p.length(), (p.to_angle() - PI * 0.75).rem_euclid(2. * PI) / (PI * 1.5));
+            let tick = a < 1.02 && r > 0.6 && ((a * 8.).fract() - 0.5).abs() > 0.43;
+            let c = if r > 0.86 { Vec3::new(217., 207., 174.) } else if r > 0.8 { Vec3::new(12., 20., 18.) } else if tick { Vec3::new(255., 234., 192.) } else if a > 0.8 && a < 1. && r > 0.64 { Vec3::new(192., 67., 47.) } else { Vec3::new(20., 44., 36.) + 26. * (1. - r) };
+            [c.x as u8, c.y as u8, c.z as u8, ((1. - r) * 50.).clamp(0., 1.).mul_add(255., 0.) as u8]
+        })
+        .collect();
+    let mut img = art::rgba_image(n as u32, n as u32, data);
+    img.sampler = bevy::image::ImageSampler::linear();
+    img
 }
 
 /// Колесо: ось вдоль y, середина в нуле.
@@ -640,7 +901,7 @@ pub(super) fn setup(
     mut sheets: ResMut<Assets<Sheet3d>>,
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
-    (settings, mut motors, mut depths): (Res<AudioSettings>, ResMut<Assets<Motors>>, ResMut<Assets<Depth3d>>),
+    (settings, mut motors, mut depths, troupe): (Res<AudioSettings>, ResMut<Assets<Motors>>, ResMut<Assets<Depth3d>>, Option<Res<Cast>>),
 ) {
     let Some(race) = race else { return };
     space::enter(&mut commands, &mut cams);
@@ -654,6 +915,10 @@ pub(super) fn setup(
     let n = roster.len();
     let me = eyes(&roster);
     let light = light();
+    commands.insert_resource(Troupe::new(n));
+    if troupe.is_none() {
+        commands.insert_resource(Cast::default());
+    }
 
     let (yard, shades) = yard();
     let mut ground = Shape::new(Vec2::ONE);
@@ -668,6 +933,8 @@ pub(super) fn setup(
     let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(asphalt) });
     commands.spawn((Lit, Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
     let dot = stamp(&mut images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(0.7));
+    // лист с прожилкой
+    let leaf = stamp(&mut images, 48, 32, 255, |p| ((0.9 * (1. - (p.x / 1.45).powi(2)) - p.y.abs()) * 12.).clamp(0., 1.) * if p.y.abs() < 0.07 { 0.5 } else { 1. });
     for (p, size, k) in shades {
         commands.spawn((sprite(&dot, size, Color::srgba(0.01, 0.02, 0.03, k)), Transform::from_translation(p.extend(0.2)), scope.clone()));
     }
@@ -686,7 +953,7 @@ pub(super) fn setup(
     }
 
     // машины
-    let (body, tire) = (meshes.add(shell().mesh()), meshes.add(wheel().mesh()));
+    let [body, glass, cabin, helm, tire] = shell().into_iter().chain([cabin(), helm(), wheel()]).map(|s| meshes.add(s.mesh())).collect::<Vec<_>>().try_into().unwrap();
     // клин фар: три ступени, край ровный
     let beam = stamp(&mut images, 256, 128, 255, |p| {
         let along = (p.x + 2.) / 4.;
@@ -700,11 +967,23 @@ pub(super) fn setup(
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
             commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(paint.clone()), NoFrustumCulling, hidden()));
         };
-        solid(What::Shell, &body);
+        for (what, mesh) in [(What::Shell, &body), (What::Glass, &glass), (What::Cabin, &cabin), (What::Helm, &helm)] {
+            solid(what, mesh);
+        }
         for k in 0..4 {
             solid(What::Wheel(k), &tire);
         }
+        if i == me {
+            solid(What::Pine, &meshes.add(pine().mesh()));
+            let blank = images.add(gauge());
+            for (k, (_, r)) in DIALS.iter().enumerate() {
+                let size = Vec2::splat(r * 2. * U);
+                commands.spawn((Bit(i, What::Dial(k)), sprite(if k == 0 { &dial } else { &blank }, size, Color::WHITE), hidden()));
+                commands.spawn((Bit(i, What::Hand(k)), sprite(&needle, size, Color::WHITE), hidden()));
+            }
+        }
         commands.spawn((Bit(i, What::Shadow), sprite(&dot, Vec2::new(74., 38.), Color::BLACK), hidden()));
+        commands.spawn((Bit(i, What::Glow), sprite(&dot, Vec2::new(46., 40.), Color::srgb(1., 0.13, 0.05)), hidden()));
         if i != me {
             commands.spawn((Bit(i, What::Beam), sprite(&beam, Vec2::new(190., 95.), Color::srgb(1., 0.86, 0.55)), hidden()));
         }
@@ -724,11 +1003,21 @@ pub(super) fn setup(
     if settings.enabled {
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
-    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], roll: vec![Vec2::ZERO; n], last: vec![[None; 4]; n], ink, orbit: 1., rate: 1., ..default() });
+    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), 0.); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
     panel(&mut commands, &art, &roster, race.laps, &mut images, [dial, needle]);
 }
 
 // ---------------------------------------------------------------- каждый кадр
+
+/// V (на геймпаде Y) — в салон и обратно.
+fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<ui::Modal>>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
+    // кадр экрана может пройти без свежих нажатий или дважды с одними, поэтому край ловим сами
+    let now = crate::settings::view_held(&keys, &pads);
+    if now && !*held && modals.is_empty() {
+        inside.0 = !inside.0;
+    }
+    *held = now;
+}
 
 /// Что показываем: обычно — то, что есть; после своего финиша — прошлое, всё медленнее и потом вдогонку.
 fn watch(
@@ -762,6 +1051,7 @@ fn watch(
             rot,
             steer: car.steer,
             vel: car.vel,
+            acc: car.acc,
             beta: car.beta,
             slip: car.slip,
             skid: car.skid,
@@ -805,11 +1095,22 @@ fn watch(
         }
     }
     show.cars = mix2;
+    // рули, моторы и ёлочка идут с той же скоростью, что и показ
+    let dt = dt * show.rate;
+    for ((c, m), turn) in show.cars.iter().zip(&mut show.motors).zip(&mut show.helm) {
+        m.step(dt, c.along, c.gas, c.free, c.spin);
+        *turn += (c.steer * 3.4 - *turn) * (1. - (-16. * dt).exp());
+    }
+    let [at, speed] = &mut show.pine;
+    let (h, c) = (dt.min(0.03), &show.cars[me]);
+    *speed += ((Vec2::new(-c.acc.x, -c.acc.y) * 0.07 - *at) * 70. - *speed * 2.2) * h;
+    *at = (*at + *speed * h).clamp(Vec2::splat(-1.1), Vec2::splat(1.1));
 }
 
 /// За кормой: смотрим туда, куда машина летит, а не куда повёрнут нос, — занос видно сбоку.
-/// До старта — медленный облёт, после финиша — облёт вокруг своей машины.
-fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, race: Res<Race>, mut show: ResMut<Show>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+/// До старта — медленный облёт, после финиша — облёт вокруг своей машины. Из салона — только сама гонка.
+#[allow(clippy::too_many_arguments)]
+fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, race: Res<Race>, inside: Res<Inside>, mut troupe: ResMut<Troupe>, mut show: ResMut<Show>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
     let Ok((mut tf, mut lens)) = cams.single_mut() else { return };
     let dt = time.delta_secs();
     let ease = |rate: f32| 1. - (-rate * dt).exp();
@@ -840,12 +1141,144 @@ fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, rac
         eye -= way.perp() * sign(lane) * over;
     }
     let ahead = at + Vec2::from_angle(show.yaw) * 5. * (1. - k);
-    let eye = (eye.extend(mix(2.75, 1.3, k)) + jolt) * U;
-    *tf = Transform::from_translation(eye).looking_at(ahead.extend(mix(1.05, 0.85, k)) * U, Vec3::Z);
+    let eye = (eye.extend(mix(2.3, 1.3, k)) + jolt) * U;
+    *tf = Transform::from_translation(eye).looking_at(ahead.extend(mix(1.1, 0.85, k)) * U, Vec3::Z);
     // справа выезжает таблица — машину сдвигаем влево
     let aside = ((show.fin.unwrap_or(0.) - TABLE + 0.4) / 0.9).clamp(0., 1.);
     tf.rotate_local_y(-0.36 * aside * aside * (3. - 2. * aside));
     space::set_fov(&mut lens, mix(show.fov, 0.8, k));
+
+    show.cab = inside.0 && *state.get() == AppState::MiniGame && show.fin.is_none();
+    troupe.hide = show.cab.then_some(me);
+    // голова идёт за рулём и за заносом: смотрим в поворот, а не в капот
+    show.gaze += ((c.steer * 0.5 + c.beta * 0.55).clamp(-0.6, 0.6) - show.gaze) * ease(6.);
+    if show.cab {
+        let body = c.body();
+        let sway = Vec3::new(-c.acc.x * 0.003, -c.acc.y * 0.004, 0.).clamp_length_max(0.06);
+        let buzz = Vec3::Z * ((show.now * 47.).sin() + (show.now * 31.).sin()) * 0.0012 * (v / 12.).min(1.) * if c.off { 4. } else { 1. };
+        let dir = Quat::from_rotation_z(show.gaze) * Vec3::new(1., 0., -0.13);
+        *tf = Transform::from_translation(body.transform_point(self::at(EYE) + (sway + buzz + jolt * 0.35) * U)).looking_to(c.rot * dir, c.rot * Vec3::Z);
+        space::set_fov(&mut lens, 1.02 + v * 0.004);
+    }
+    if let Projection::Perspective(p) = &mut *lens {
+        p.near = if show.cab { 0.7 } else { 1.5 };
+    }
+}
+
+impl Look {
+    fn body(&self) -> Transform {
+        Transform::from_translation(self.at.extend(0.3)).with_rotation(self.rot)
+    }
+}
+
+/// Где руль в машине, без его поворота.
+fn wheel_at() -> Transform {
+    Transform::from_translation(at(HELM)).with_rotation(Quat::from_rotation_y(RAKE))
+}
+
+/// Перехват: пока руль повёрнут меньше `hold`, кулак едет с ободом, дальше отпускает его, возвращается на полтора часа назад и
+/// снова держит. Где кулак относительно своего места и насколько он сейчас в воздухе.
+fn regrip(turn: f32, hold: f32) -> (f32, f32) {
+    let k = ((turn - hold) / 0.5).clamp(0., 1.);
+    (turn - 1.15 * k * k * (3. - 2. * k), (k * PI).sin())
+}
+
+/// Водители: сидят под самой крышей, держат руль, смотрят в поворот, их мотает; у того, чьими глазами смотрим, видны одни лапы.
+#[allow(clippy::too_many_arguments)]
+fn seat(
+    roster: Res<Roster>,
+    cast: Res<Cast>,
+    time: Res<Time>,
+    mut show: ResMut<Show>,
+    mut troupe: ResMut<Troupe>,
+    mut clays: ResMut<Assets<Clay>>,
+    cams: Query<&Transform, (With<Camera2d>, Without<Skin>)>,
+    mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility)>,
+) {
+    let Ok(cam) = cams.single() else { return };
+    let (me, show) = (eyes(&roster), &mut *show);
+    let dt = time.delta_secs() * show.rate;
+    let mut places = vec![None; troupe.gait.len()];
+    let hide = troupe.hide;
+    for (i, (g, c)) in troupe.gait.iter_mut().zip(&show.cars).enumerate() {
+        let Some((who, cap, _)) = g.look else { continue };
+        // за сорок метров водитель — три точки на экране
+        if cam.translation.truncate().distance(c.at) > 40. * U {
+            continue;
+        }
+        let m = &cast.models[CHARACTERS[who].key];
+        let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
+        if show.crown[i].0 != (who, cap) {
+            show.crown[i] = ((who, cap), m.crown(hat));
+        }
+        // макушка под крышей; высокая шапка — чушпан мельче, чтобы глаза остались в окне
+        let (tall, eyes) = (show.crown[i].1, m.crown(None) - 4.5);
+        let (roof, sill) = (1.385 * U, 1.1 * U);
+        let size = ((roof - sill) / (tall - eyes)).min(0.62);
+        // из салона плечи ниже и дальше: край лап не виден, а кулаки всё равно на руле
+        let back = if hide == Some(i) { Vec3::new(-0.12, 0., -0.14) * U } else { Vec3::ZERO };
+        let base = Transform::from_translation(Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size) + back).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
+        let (wheel, turn, back) = (wheel_at(), show.helm[i], base.to_matrix().inverse());
+        let hands = [-1f32, 1.].map(|side| {
+            // со стороны поворота перехватывают раньше
+            let (slip, lift) = regrip(turn.abs(), if side * turn > 0. { 0.75 } else { 1.35 });
+            let a = side * 1.2 + slip * sign(turn);
+            let rim = |r: f32, x: f32| wheel.transform_point(at([x, r * a.cos(), r * a.sin()]));
+            let up = wheel.rotation * Vec3::new(0., a.cos(), -a.sin()) * -side;
+            // кулак заходит снаружи обода
+            let on = wheel.rotation * Vec3::X;
+            let on = Quat::from_axis_angle(up, side * 0.45) * on;
+            let fist = Quat::from_mat3(&Mat3::from_cols(on.cross(up), on, up)) * Quat::from_rotation_x(0.338);
+            (back.transform_point3(rim(RING + 0.03 * lift, -0.05 * lift)), Quat::from_rotation_z(FRAC_PI_2) * fist)
+        });
+        let roll = (c.acc.y * 0.022).clamp(-0.24, 0.24);
+        let drive = Drive {
+            hands,
+            lean: Quat::from_rotation_y(roll) * Quat::from_rotation_x((c.acc.x * 0.014).clamp(-0.12, 0.12) - 0.1),
+            look: Quat::from_rotation_z((c.steer * 0.9 + c.beta * 0.7).clamp(-0.75, 0.75)) * Quat::from_rotation_y(-roll * 0.6),
+            wind: 1.15 + 0.12 * (show.now * 9. + i as f32).sin() * (c.vel.length() / 15.).min(1.),
+        };
+        let key = HATS[cap].key;
+        let t = show.now + i as f32 * 1.7;
+        let mut pose = m.drive(hat, |side| g.sway.swing(key, CHARACTERS[who].key, side), m.frame(clay::IDLE, t), &drive);
+        pose.lid = clay::blink(t);
+        g.sway.step(m.head(&pose), c.acc.y * 0.4, (c.vel.length() / 25.).min(0.6), dt);
+        let body = c.body() * base;
+        g.far = i != me && cam.translation.distance(body.translation) > 7. * U;
+        let veil = show.veil(i, me);
+        for skin in &g.skins {
+            if let Some(mut s) = clays.get_mut(skin) {
+                (s.pose, s.tint.alpha) = (pose.clone(), veil);
+            }
+        }
+        places[i] = (veil > 0.1).then_some(body);
+    }
+    for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
+        let g = &troupe.gait[*i];
+        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&l.0)) } else { Some(&g.meshes[g.far as usize]) };
+        let shown = places[*i].zip(shape);
+        vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
+        if let Some((body, shape)) = shown {
+            *tf = body;
+            mesh.set_if_neq(Mesh2d(shape.clone()));
+        }
+    }
+}
+
+impl Show {
+    /// Насколько видна машина: чужие прозрачные тают, когда сидят в моей, — иначе у нас один салон на всех.
+    fn veil(&self, i: usize, me: usize) -> f32 {
+        let c = &self.cars[i];
+        if i == me {
+            return if self.cab || self.fin.is_some() { 1. } else { c.veil };
+        }
+        if c.veil == 1. {
+            return 1.;
+        }
+        let (near, far) = if self.cab { (2.4, 4.2) } else { (0.5, 1.8) };
+        // четвертями, как точки сглаживания
+        (c.veil * ((c.at.distance(self.cars[me].at) / U - near) / (far - near)).clamp(0., 1.) * 4.).round() / 4.
+    }
 }
 
 /// Расставить машины, колёса, тени и огни; фары своей машины светят на двор.
@@ -869,22 +1302,49 @@ fn dress(
         let flat = Quat::from_rotation_z(nose.to_angle());
         // со старта все стоят в одной точке: чужие на волос меньше, поэтому видна своя, а не рябь
         let size = if *i == me { 1.004 } else { 1. - *i as f32 * 0.0015 };
-        let body = Transform::from_translation(c.at.extend(0.3)).with_rotation(c.rot).with_scale(Vec3::splat(size));
+        let body = c.body().with_scale(Vec3::splat(size));
+        let veil = show.veil(*i, me);
         let fade = |a: f32| {
             if let Some(mut s) = sprite {
-                s.color.set_alpha(a * c.veil);
+                s.color.set_alpha(a * veil);
             }
         };
-        vis.set_if_neq(Visibility::Visible);
+        // своё стекло из салона — лишняя рябь, а приборы не тают вместе с машиной
+        let shut = match what {
+            What::Glass => *i == me && show.cab,
+            What::Dial(_) | What::Hand(_) => veil < 1.,
+            _ => false,
+        };
+        vis.set_if_neq(if veil < 0.1 || shut { Visibility::Hidden } else { Visibility::Visible });
         match what {
             What::Shell => {
                 *tf = body;
                 if let Some(m) = paint
-                    && sheets.get(&m.0).is_some_and(|s| s.tint.alpha != c.veil)
+                    && sheets.get(&m.0).is_some_and(|s| s.tint.alpha != veil)
                     && let Some(mut s) = sheets.get_mut(&m.0)
                 {
-                    s.tint.alpha = c.veil;
+                    s.tint.alpha = veil;
                 }
+            }
+            What::Glass | What::Cabin => *tf = body,
+            What::Helm => *tf = body * wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-show.helm[*i])),
+            What::Pine => {
+                let [swing, _] = show.pine;
+                *tf = body * Transform::from_translation(at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(swing.y) * Quat::from_rotation_y(-swing.x));
+            }
+            What::Dial(k) | What::Hand(k) => {
+                let (p, _) = DIALS[*k];
+                let hand = matches!(what, What::Hand(_));
+                let turn = match k {
+                    0 => show.needle / 120.,
+                    1 => show.motors[me].rpm / 7000.,
+                    2 => 0.62,
+                    _ => 0.5,
+                };
+                let turn = if hand { -PI * 0.75 - PI * 1.5 * turn.clamp(0., 1.03) } else { 0. };
+                // лицом к водителю
+                let face = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X));
+                *tf = body * Transform::from_translation(at(p) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn));
             }
             What::Wheel(k) => {
                 let w = WHEELS[*k];
@@ -895,6 +1355,11 @@ fn dress(
             What::Shadow => {
                 *tf = Transform::from_translation(c.at.extend(0.42)).with_rotation(flat);
                 fade(0.85);
+            }
+            What::Glow => {
+                // выше следов шин, иначе они проступают клочьями
+                *tf = Transform::from_translation((c.at - nose * 2.9 * U).extend(0.56)).with_rotation(flat);
+                fade(if c.stop { 0.4 } else { 0.08 });
             }
             What::Beam => {
                 *tf = Transform::from_translation((c.at + nose * (2. * U + 92.)).extend(0.5)).with_rotation(flat);
@@ -956,6 +1421,16 @@ fn trail(
         show.puff = 0.;
     }
     let mut room = 120usize.saturating_sub(puffs.iter().len());
+    // удар: звезда между машинами, а у ограды — у борта
+    for (i, c) in show.cars.iter().enumerate() {
+        if c.hit > show.bump[i] + 0.12 {
+            let near = show.cars.iter().enumerate().filter(|&(j, o)| j != i && o.veil == 1.).map(|(_, o)| o.at).min_by(|a, b| a.distance(c.at).total_cmp(&b.distance(c.at)));
+            let at = near.filter(|p| p.distance(c.at) < 4.6 * U).map_or(c.at - (c.rot * c.acc.extend(0.)).truncate().normalize_or_zero() * U, |p| p.midpoint(c.at));
+            let size = 9. + 11. * c.hit;
+            commands.spawn((Particle { vel: c.vel * U * 0.6, life: 0.22, gravity: 0. }, Puff(0.22, size), art.prop(Sheet::Fx, 0, size), Transform::from_translation(at.extend(9.)), DespawnOnExit(G)));
+        }
+        show.bump[i] = c.hit;
+    }
     for (c, last) in show.cars.iter().zip(&mut show.last) {
         let nose = (c.rot * Vec3::X).truncate().normalize_or(Vec2::X);
         let v = c.vel.length();
@@ -984,6 +1459,14 @@ fn trail(
                 last[k] = None;
             }
             let dust = c.off && v > 4.;
+            if k > 1 && blow && room > 0 && c.veil == 1. && rng.0.chance((v - 6.) * if c.off { 0.03 } else { 0.012 }) {
+                room -= 1;
+                let life = rng.0.range(0.9, 1.6);
+                let color = rng.0.pick(&[Color::srgb(0.93, 0.62, 0.16), Color::srgb(0.85, 0.38, 0.12), Color::srgb(0.7, 0.62, 0.2)]).unwrap();
+                let vel = c.vel * U * rng.0.range(0.15, 0.4) + Vec2::new(rng.0.range(-22., 22.), rng.0.range(-22., 22.));
+                let spin = Vec3::new(rng.0.range(-9., 9.), rng.0.range(-9., 9.), rng.0.range(-5., 5.));
+                commands.spawn((Particle { vel, life, gravity: 0. }, Flake(life, spin), sprite(&show.leaf, Vec2::new(3.4, 2.2), color), Transform::from_translation(p.extend(1.)), DespawnOnExit(G)));
+            }
             if k > 1 && blow && room > 0 && (dust && rng.0.chance(0.6) || s > 0.3 && rng.0.chance(s)) {
                 room -= 1;
                 let life = rng.0.range(0.35, 0.65);
@@ -1006,7 +1489,8 @@ fn trail(
     }
 }
 
-fn smoke(cams: Query<&Transform, With<Camera2d>>, mut q: Query<(&Particle, &Puff, &mut Transform, &mut Sprite), Without<Camera2d>>) {
+#[allow(clippy::type_complexity)]
+fn smoke(cams: Query<&Transform, With<Camera2d>>, mut q: Query<(&Particle, &Puff, &mut Transform, &mut Sprite), Without<Camera2d>>, mut flakes: Query<(&Particle, &Flake, &mut Transform, &mut Sprite), (Without<Camera2d>, Without<Puff>)>) {
     let Ok(cam) = cams.single() else { return };
     let face = space::face(cam, 1.);
     for (p, Puff(life, size), mut tf, mut s) in &mut q {
@@ -1015,6 +1499,13 @@ fn smoke(cams: Query<&Transform, With<Camera2d>>, mut q: Query<(&Particle, &Puff
         s.color.set_alpha((1.3 * (1. - k)).min(0.7));
         tf.translation.z = 3. + k * 15.;
         tf.rotation = face;
+    }
+    // листья взлетают, кувыркаются и ложатся
+    for (p, Flake(life, spin), mut tf, mut s) in &mut flakes {
+        let k = 1. - (p.life / life).clamp(0., 1.);
+        tf.translation.z = 0.8 + (k * PI).sin() * (5. + spin.x.abs());
+        tf.rotation = Quat::from_scaled_axis(*spin * *life * k * (1.6 - k));
+        s.color.set_alpha(((1. - k) * 6.).min(1.));
     }
 }
 
@@ -1040,7 +1531,6 @@ fn cheer(show: Res<Show>, cams: Query<&Transform, With<Camera2d>>, mut q: Query<
 
 /// Моторы: свой — в полный голос, чужие — по расстоянию, стороне и встречному ходу. В замедлении всё басит.
 fn hum(
-    time: Res<Time>,
     roster: Res<Roster>,
     settings: Res<AudioSettings>,
     paused: Res<Paused>,
@@ -1052,13 +1542,11 @@ fn hum(
     let (Ok((player, mut sink)), Ok(cam)) = (q.single_mut(), cams.single()) else { return };
     let Some(motors) = motors.get(&player.0) else { return };
     let show = &mut *show;
-    let dt = time.delta_secs() * show.rate;
     let me = eyes(&roster);
     let Some(mine) = show.cars.get(me) else { return };
     let tune = 0.45 + 0.55 * show.rate.min(1.);
     let right = (cam.rotation * Vec3::X).truncate();
-    let cars = show.cars.iter().zip(&mut show.motors).enumerate().map(|(i, (c, m))| {
-        m.step(dt, c.along, c.gas, c.free, c.spin);
+    let cars = show.cars.iter().zip(&show.motors).enumerate().map(|(i, (c, m))| {
         let tone = Tone { rpm: m.rpm * tune, load: m.load, vol: 0.62, side: 0. };
         if i == me {
             return tone;
@@ -1173,7 +1661,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images:
     });
     // справа снизу: спидометр
     let size = 178.;
-    commands.spawn((Node { width: Val::Px(size), height: Val::Px(size), ..corner(None, Some(14.), None, Some(12.)) }, ImageNode::new(dial), scope)).with_children(|c| {
+    commands.spawn((Node { width: Val::Px(size), height: Val::Px(size), ..corner(None, Some(14.), None, Some(12.)) }, ImageNode::new(dial), Gauge, scope)).with_children(|c| {
         let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() };
         c.spawn((Needle, ImageNode::new(needle), full(), UiTransform::default()));
         c.spawn(Node { justify_content: JustifyContent::Center, top: Val::Percent(66.), height: Val::Auto, ..full() }).with_child((Speed, ui::hud_title("0", 27., HUD_TEXT)));
@@ -1190,7 +1678,7 @@ fn dash(
     roster: Res<Roster>,
     race: Res<Race>,
     mut show: ResMut<Show>,
-    mut roots: Query<(&Dash, &mut Visibility), Without<Brake>>,
+    mut roots: Query<(&Dash, &mut Visibility, Has<Gauge>), Without<Brake>>,
     mut faces: Query<(&Face, &mut Node), (Without<Pin>, Without<LapBar>)>,
     mut pins: Query<(&Pin, &mut Node), (Without<Face>, Without<LapBar>)>,
     mut bars: Query<(&LapBar, &mut Node), (Without<Face>, Without<Pin>)>,
@@ -1202,9 +1690,9 @@ fn dash(
     let dt = time.delta_secs();
     let me = eyes(&roster);
     let on = *state.get() == AppState::MiniGame && show.fin.is_none_or(|t| t < TABLE - 0.35);
-    for (Dash(early), mut v) in &mut roots {
+    for (Dash(early), mut v, gauge) in &mut roots {
         // карта с числом кругов видна уже рядом с правилами
-        v.set_if_neq(if on || (*early && *state.get() == AppState::Intro) { Visibility::Inherited } else { Visibility::Hidden });
+        v.set_if_neq(if on && !(gauge && show.cab) || (*early && *state.get() == AppState::Intro) { Visibility::Inherited } else { Visibility::Hidden });
     }
     let (Some(car), Some(look)) = (race.cars.get(me), show.cars.get(me).cloned()) else { return };
     let scores = race.scores();
@@ -1386,5 +1874,40 @@ fn finish(
             Cell::Way => node.width = Val::Percent((car.d / (track().lap * race.laps as f32) * 100.).clamp(0., 100.)),
             Cell::Lost => show(car.done.is_none() && late),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Лапа на руле не прыгает: перехват плавный, в начале и в конце кулак на ободе.
+    #[test]
+    fn paws_regrip_smoothly() {
+        for hold in [0.75, 1.35] {
+            let at = |k: i32| regrip(k as f32 * 0.01, hold);
+            assert!(at(0) == (0., 0.) && at(250).1 < 0.01);
+            for k in 1..=250 {
+                let (a, b) = (at(k - 1), at(k));
+                assert!((a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.08 && (-1e-6..=1.).contains(&b.1) && b.0 < 1.6, "{k}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    /// V — в салон, ещё раз — обратно; пока держат, вид один.
+    #[test]
+    fn v_toggles_the_view() {
+        let mut w = World::new();
+        w.insert_resource(Inside(false));
+        w.init_resource::<ButtonInput<KeyCode>>();
+        let id = w.register_system(peek);
+        let mut seen = vec![];
+        for down in [false, true, true, false, false, true] {
+            let mut keys = w.resource_mut::<ButtonInput<KeyCode>>();
+            if down { keys.press(KeyCode::KeyV) } else { keys.release(KeyCode::KeyV) }
+            w.run_system(id).unwrap();
+            seen.push(w.resource::<Inside>().0);
+        }
+        assert_eq!(seen, [false, true, true, true, true, false]);
     }
 }

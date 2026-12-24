@@ -551,6 +551,7 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
         Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
         // в браузере Ctrl вместе с W закроет вкладку
         Press::Do(Ctl::Duck) if !cfg!(target_arch = "wasm32") => vec![key_name(KeyCode::ControlLeft).into()],
+        Press::Do(Ctl::View) => vec!["V".into()],
         Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],
@@ -572,6 +573,7 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
         Press::Do(Ctl::Fire) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Do(Ctl::Alt | Ctl::Duck) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::View) => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Pause => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), ""),
         Press::Do(ctl) => {
