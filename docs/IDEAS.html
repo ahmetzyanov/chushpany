@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Чушпаны! Что подсмотреть у соседей</title>
+<style>
+@font-face{font-family:Russo;src:url(design/fonts/RussoOne.ttf)}
+@font-face{font-family:Golos;src:url(design/fonts/GolosText.ttf);font-weight:100 900}
+:root{--ink:#091416;--card:#11211f;--line:#ffedbb2e;--paper:#ffeac0;--gold:#ffbf42;--orange:#ff6c2e;--chalk:#fff8e8;--mint:#a9deb7;--muted:#bad0cc;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink) url(design/art/noise.svg);color:var(--chalk);font:500 16px/1.5 Golos,sans-serif}
+h1,h2,h3{margin:0;font:400 1em/1.1 Russo,sans-serif;text-transform:uppercase;color:var(--paper)}
+p{margin:0}
+a{color:var(--gold)}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 80px}
+.hero{display:grid;grid-template-columns:1fr 1.1fr;gap:32px;align-items:center;margin-bottom:40px}
+.hero h1{font-size:clamp(34px,5vw,62px);transform:rotate(-2deg);text-shadow:.04em .08em #a0391d}
+.hero p{color:var(--muted);margin-top:16px;max-width:52ch}
+.hero img{width:100%;border-radius:14px;border:1px solid var(--line)}
+h2{font-size:28px;margin:48px 0 8px}
+h2+p{color:var(--muted);margin-bottom:20px;max-width:80ch}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px}
+.chips button{font:inherit;color:var(--muted);background:#ffffff0d;border:1px solid var(--line);border-radius:99px;padding:6px 14px;cursor:pointer}
+.chips button[aria-pressed=true]{background:var(--gold);color:var(--ink);border-color:var(--gold);font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;display:flex;flex-direction:column;gap:10px;position:relative}
+.card.top{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+.card.top:after{content:'★ в первую очередь';position:absolute;top:-11px;right:14px;background:var(--gold);color:var(--ink);font:700 12px Golos;padding:2px 10px;border-radius:99px}
+.head{display:flex;gap:12px;align-items:center}
+.ico{font-size:34px;line-height:1;width:48px;height:48px;display:grid;place-items:center;background:#ffffff0d;border-radius:12px;flex:none}
+.card h3{font-size:21px}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:99px;background:#ffffff14;color:var(--muted)}
+.tag.S{background:#a9deb733;color:var(--mint)}.tag.M{background:#ffbf4233;color:var(--gold)}.tag.L{background:#ff6c2e33;color:var(--orange)}
+.rule{font:400 15px/1.3 Russo,sans-serif;color:var(--gold);background:#00000040;border-left:4px solid var(--orange);padding:8px 10px;border-radius:0 8px 8px 0}
+.row b{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:2px}
+.row{font-size:14.5px}
+.refs{font-size:13px;color:var(--muted)}
+kbd{font:700 12px Golos;background:var(--paper);color:var(--ink);border-radius:5px;padding:1px 6px;box-shadow:0 2px #a08a5c}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td,th{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+th{font:400 13px Russo;text-transform:uppercase;color:var(--muted)}
+td:first-child{white-space:nowrap;color:var(--paper);font-weight:700}
+.legend{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:14px;margin-bottom:12px}
+ol.src{columns:2;font-size:13.5px;color:var(--muted);padding-left:20px}
+@media(max-width:800px){.hero{grid-template-columns:1fr}ol.src{columns:1}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<section class="hero">
+  <div>
+    <h1>Что подсмотреть у соседей</h1>
+    <p>Pummel Party, Machine Party, мини-игры Hypixel, Mineplex и MCC, Fall Guys, Ultimate Chicken Horse, Boomerang Fu, WarioWare: что из них работает и как перенести это во двор дома № 14. Только механики. Названия, персонажей и вид чужих игр не берём.</p>
+    <p>Фильтр: всё должно управляться движением и двумя кнопками <kbd>Пробел</kbd> <kbd>Shift</kbd>, укладываться в 30–35 с, работать на 2–10 игроков с ботами и одинаково считаться по сети.</p>
+  </div>
+  <img src="img/cast.webp" alt="Двенадцать чушпанов">
+</section>
+
+<h2>20 новых мини-игр</h2>
+<p>У каждой есть правило одной фразой (не длиннее 55 знаков), откуда идея и как она будет выглядеть без надписей. Размер — грубая оценка работы: S — пара дней, M — около недели, L — больше недели.</p>
+<div class="legend"><span>⚔️ все против всех</span><span>◐ командами</span><span>🎯 один против всех</span></div>
+<div class="chips" id="chips"></div>
+<div class="grid" id="ideas"></div>
+
+<h2>Твисты для того, что уже есть</h2>
+<p>У нас уже есть аналоги многих чужих игр. Ниже раунды, которые можно добавить в существующие игры. Это дешевле новой игры и повторяемости меньше.</p>
+<table>
+<tr><th>Наша игра</th><th>Похоже на</th><th>Что добавить</th></tr>
+<tr><td>Лужа</td><td>Hypixel Throw Out, Super Smash Mobs, Gang Beasts</td><td>Отброс растёт с каждым полученным толчком, как проценты в Smash: под конец любой толчок отправляет в воду. Второй раунд — захват <kbd>Shift</kbd> и бросок соседа.</td></tr>
+<tr><td>Петарда</td><td>Machine Party Spinebreaker, Pummel Crown Capture</td><td>Петарда сама бежит к ближайшему чушпану и быстрее всего едет по прямой, поэтому от неё уходят за гаражи. Обратный раунд: держать мяч как можно дольше, остальные отбирают его касанием.</td></tr>
+<tr><td>Палыч проснулся</td><td>Machine Party Table Manners, Fall Guys</td><td>Вместо бега к подъезду — таскать семечки из кулька, пока Палыч не смотрит. Кто попался с полными руками, теряет добычу.</td></tr>
+<tr><td>Домофон</td><td>Machine Party Wrong Way, Pummel Mortar Mayhem</td><td>Стрелки ползут над дорожкой каждого, сзади поднимается собака. Ошибся — откатился к ней. После раунда на память получается раунд на скорость.</td></tr>
+<tr><td>Скакалка</td><td>Fall Guys Jump Club, Pummel Laser Leap</td><td>Вторая скакалка выше первой: от нижней прыгаешь <kbd>Пробел</kbd>, под верхней пригибаешься <kbd>Shift</kbd>. Ещё вариант — две скакалки с разной скоростью.</td></tr>
+<tr><td>Мусоровоз</td><td>Machine Party Tunnel Hazard, Hypixel Avalanche</td><td>Укрытия по одному гаснут и обрушиваются, поэтому на одном месте не отсидишься. С каждой волной укрытий меньше, чем чушпанов.</td></tr>
+<tr><td>Вышибалы</td><td>MCC Dodgebolt, Boomerang Fu</td><td>Финал на двоих при ничьей: дуэль до трёх побед, мяч в центре.</td></tr>
+</table>
+
+<h2>Мета: что поменять вокруг мини-игр</h2>
+<table>
+<tr><th>Идея</th><th>Откуда</th><th>Как у нас</th></tr>
+<tr><td>Карта двора</td><td>Pummel Party, Mario Party (доска)</td><td>Отдельный режим «Длинная ночь»: вместо голосования ходим кубиком по карте двора, клетки — ларёк, беда, сундук с ключом. Мини-игра нужна, чтобы получить ход. Работы много, поэтому только после всего остального.</td></tr>
+<tr><td>Ставка в банк</td><td>Mario Party (Battle), Pummel</td><td>Иногда перед игрой каждый кладёт по 2 крышечки в банку на афише. Банку забирает первое место, весь банк видно стопкой крышечек.</td></tr>
+<tr><td>Отсев</td><td>Fall Guys, Machine Party</td><td>Ночь «на вылет»: после каждой игры последний садится на лавку и болеет за остальных, а финал играют двое. Это отдельный режим: в обычном у нас никто не выбывает.</td></tr>
+<tr><td>Ералаш на рассвете</td><td>WarioWare</td><td>Перед пьедесталом идёт 20 секунд микрозаданий из реквизита прошлых игр. Очков дают немного, зато ночь заканчивается кучей-малой.</td></tr>
+<tr><td>Звёзды за игру</td><td>Hypixel (Party Games stars)</td><td>Достижения на афише: «выиграл не двигаясь», «ни разу не упал» — значок на афише и шапка в гардеробе за коллекцию.</td></tr>
+</table>
+
+<h2>Не берём</h2>
+<table>
+<tr><td>Рисуй-угадай</td><td>Draw My Thing, Jackbox — им нужны ввод текста и телефон. Двумя кнопками и ботами это не сыграть.</td></tr>
+<tr><td>Детектив</td><td>Murder Mystery, Inside Job (вариант со скрытой ролью) — дедукция не уложится в 30 секунд, и боты в ней будут глупыми.</td></tr>
+<tr><td>Оружие и сигареты</td><td>Firearm Factory, Smoke Break — тон Machine Party у нас не подходит. Механику «собери, потом дерись» берём, но с рогаткой (см. «Рогатки»).</td></tr>
+<tr><td>Кооп-кухня</td><td>Overcooked — нужны рецепты, заказы и UI с подсказками. Это противоречит правилу «интерфейс объясняет себя сам».</td></tr>
+</table>
+
+<h2>Источники</h2>
+<ol class="src">
+<li><a href="https://allthings.how/machine-party-how-to-win-all-15-minigames/">Machine Party: все 15 мини-игр (allthings.how)</a></li>
+<li><a href="https://store.steampowered.com/app/4108000/Machine_Party/">Machine Party в Steam</a></li>
+<li><a href="https://www.gamedeveloper.com/press-release/machine-party-is-out-now-bringing-violent-party-games-where-failure-is-lethal">Machine Party, пресс-релиз</a></li>
+<li><a href="https://pummel-party.fandom.com/wiki/Minigames">Pummel Party wiki: Minigames</a></li>
+<li><a href="https://steamcommunity.com/app/880940/discussions/0/2646360117223062900/">Pummel Party: список мини-игр (Steam)</a></li>
+<li><a href="https://en.namu.wiki/w/Pummel%20Party">Pummel Party — NamuWiki</a></li>
+<li><a href="https://hypixel.net/threads/a-complete-hypixel-mini-games-list.5433287/">Hypixel: полный список мини-игр</a></li>
+<li><a href="https://hypixel.net/threads/guide-party-games.3407696/">Hypixel: гайд по Party Games</a></li>
+<li><a href="https://hypixel.fandom.com/wiki/Party_Games_3">Hypixel wiki: Party Games 1–3</a></li>
+<li><a href="https://breezewiki.discard.no/youtube/wiki/Mineplex_Games">Mineplex Games (зеркало wiki)</a></li>
+<li><a href="https://www.sportskeeda.com/minecraft/all-minigames-minecraft-championship">MC Championship: все игры</a></li>
+<li><a href="https://apexminecrafthosting.com/blog/top-10-minecraft-minigames/">TNT Run, Spleef, Hole in the Wall</a></li>
+<li><a href="https://www.windowscentral.com/list-all-levels-fall-guys-ultimate-knockout">Fall Guys: список раундов</a></li>
+<li><a href="https://gamerjournalist.com/fall-guys-levels-stages-sources-survival-team-racing-finales/">Fall Guys: survival, hunt, logic</a></li>
+<li><a href="https://www.mariowiki.com/List_of_Super_Mario_Party_Jamboree_minigames">Super Mario Party Jamboree: мини-игры</a></li>
+<li><a href="https://criticalhits.com.br/dicas/super-mario-party-jamboree-os-melhores-minigames-do-jogo/">Jamboree: лучшие по категориям</a></li>
+<li><a href="https://gamerant.com/best-indie-party-games/">Инди пати-игры: Boomerang Fu, UCH</a></li>
+<li><a href="https://gamesradar.com/best-party-games">GamesRadar: 25 лучших пати-игр</a></li>
+</ol>
+</main>
+
+<script>
+// ponytail: данные прямо в странице, отдельный JSON не нужен
+const I=[
+{ico:'🧊',name:'Гололёд',mode:'⚔️',size:'S',top:1,rule:'Лёд трещит под ногами. Последний на льду побеждает',
+ them:'Плитки исчезают через миг после того, как на них наступили; последний выживший побеждает. В Bow Spleef можно ещё и выбивать пол под соседом.',
+ us:'Залитая каточная коробка во дворе. Под чушпаном лёд покрывается трещинами и через 0,6 с становится прорубью с пузырями. <kbd>Пробел</kbd> — прыжок через прорубь, <kbd>Shift</kbd> — бросить камень, от него лёд трескается под соседом.',
+ bots:'Идут к ближайшему целому куску, где больше всего целых соседей. Сетка плиток считается одинаково у всех клиентов.',
+ refs:'Fall Guys Hex-A-Gone · Hypixel Frozen Floor · TNT Run · Mineplex Runner · Bow Spleef'},
+{ico:'🐦‍⬛',name:'Классики',mode:'⚔️',size:'S',top:1,rule:'Встань на картинку, которую держит ворона',
+ them:'Пол из цветных или узорных плиток. Показывают нужную плитку, остальные проваливаются; с каждым кругом быстрее.',
+ us:'Мелом нарисованы классики с картинками: кот, мяч, звезда. Ворона на проводе поднимает карточку, и дворник со шлангом обливает все остальные клетки. Облитый мокнет и выбывает. <kbd>Shift</kbd> — толкнуть соседа с клетки.',
+ bots:'Знают картинку сразу. Уровень бота задаёт задержку и шанс сначала пойти не на ту клетку.',
+ refs:'Fall Guys Perfect Match · Hypixel Pixel Party · Machine Party Stable Footing'},
+{ico:'🎠',name:'Карусель',mode:'⚔️',size:'M',rule:'Держись на карусели. Слетел — проиграл',
+ them:'Вращающийся барабан с дырами: держись на нём и не падай.',
+ us:'Дворовая железная карусель, вид сверху, раскручивается всё быстрее. Центробежная сила тянет к краю, в настиле дырки. <kbd>Пробел</kbd> — рывок к центру (с перезарядкой), <kbd>Shift</kbd> — толчок.',
+ bots:'Держат заданный радиус и обходят дырки, которые подъезжают к ним по кругу.',
+ refs:'Fall Guys Roll Out · Hypixel High Ground'},
+{ico:'🏒',name:'Коробка',mode:'⚔️',size:'S',rule:'Уворачивайся от шайб. Их становится всё больше',
+ them:'Пилы рикошетят от стен и друг от друга. Цели нет, только выжить.',
+ us:'Хоккейная коробка. Каждые 4 с из-за борта вылетает новая шайба. <kbd>Пробел</kbd> — рывок, <kbd>Shift</kbd> — клюшкой отбить шайбу в соседа. Попала — чушпан лежит на льду и выбывает.',
+ bots:'Смотрят на шайбы на полсекунды вперёд и уходят от ближайшего пересечения.',
+ refs:'Machine Party Lethal Rebound'},
+{ico:'👕',name:'Бельё',mode:'⚔️',size:'S',rule:'Встань напротив дырки, когда несёт простыню',
+ them:'На игроков едет стена с вырезом; кто не встал в вырез, того сносит.',
+ us:'Ветер несёт через двор простыни с верёвки, в каждой дырка. Кто стоит не напротив дырки, того заворачивает в простыню и уносит. Дальше дырок две, но одна выше и под неё надо пригнуться <kbd>Shift</kbd>.',
+ bots:'Видят дырку заранее, умение задаёт, насколько поздно они в неё встают.',
+ refs:'Hypixel Hole in the Wall · MCC Hole in the Wall'},
+{ico:'🟢',name:'Зелёнка',mode:'⚔️',size:'S',top:1,rule:'Убегай от зелёнки. Последний чистый побеждает',
+ them:'Один игрок заражён и касанием заражает остальных. Заражённые быстрее, комната темнеет.',
+ us:'Один чушпан с пузырьком зелёнки. Касанием он мажет соседа, и тот зеленеет и сам начинает охотиться. Заражённый сразу виден по цвету. Зелёные бегут на 15% быстрее.',
+ bots:'Чистые убегают от ближайшего зелёного, зелёные гонятся за ближайшим чистым.',
+ refs:'Machine Party Inside Job · Mineplex Death Tag · Hypixel Zombies'},
+{ico:'🥫',name:'Хвостики',mode:'⚔️',size:'S',rule:'Сорви чужую банку. С банкой к звонку — победил',
+ them:'Хвостов меньше, чем игроков. Кто с хвостом в конце, проходит дальше.',
+ us:'К чушпанам привязаны консервные банки, гремят. Банок вдвое меньше, чем чушпанов. <kbd>Пробел</kbd> — сорвать банку у того, кто рядом. Сорвавший 1 с не может потерять её снова.',
+ bots:'Без банки охотятся, с банкой убегают. Уровень бота задаёт реакцию на рывок соперника.',
+ refs:'Fall Guys Tail Tag · Pummel Crown Capture'},
+{ico:'🩴',name:'Тапки',mode:'⚔️',size:'M',rule:'Кидай тапок и сам не попадайся',
+ them:'Бумеранг летит дугой и возвращается. Попал — соперник выбыл, промахнулся — беги за оружием.',
+ us:'Мамин тапок вместо бумеранга. <kbd>Пробел</kbd> — бросок, тапок возвращается по дуге; если его поймали, он остаётся лежать. <kbd>Shift</kbd> — уворот. Попал — +1 крышечка, соперник 2 с лежит. Очки за 30 с.',
+ bots:'Бросают с упреждением и уворачиваются, когда тапок летит в их сторону.',
+ refs:'Boomerang Fu · Machine Party Duck Hunt'},
+{ico:'🐈',name:'Котята',mode:'⚔️',size:'M',rule:'Неси котят в свою коробку. Чужих можно стащить',
+ them:'Собирать овец или ящики к себе на базу и красть с баз соперников.',
+ us:'По двору разбегаются котята и удирают от чушпанов. Поймал <kbd>Пробел</kbd> — несёшь котёнка над головой (готовый <code>carry_prop</code>). У каждого своя коробка, а из соседской котёнка можно стащить. В конце побеждает самая полная коробка.',
+ bots:'Подгоняют ближайшего котёнка к стене или крадут из самой полной коробки.',
+ refs:'Mineplex Sheep Quest · Machine Party Forklift Certified'},
+{ico:'🗑️',name:'Субботник',mode:'⚔️',size:'M',top:1,rule:'Кидай мусор к соседям. Чище всех — победил',
+ them:'Каждый стоит на своей платформе под прессом. Платформу надо держать чистой и подкидывать хлам соседям.',
+ us:'Газон поделен на участки по числу чушпанов, мусор летит с балконов. <kbd>Пробел</kbd> — поднять мусор, ещё раз — швырнуть на чужой участок. На звонок дворничиха с метлой идёт к самому грязному участку.',
+ bots:'Кидают мусор тому, у кого сейчас меньше всех. Это само уравнивает игру.',
+ refs:'Machine Party Debris Platforms'},
+{ico:'🎨',name:'Покраска',mode:'◐',size:'S',rule:'Крась двор своим цветом. Больше всех — победил',
+ them:'Территория: за тобой остаётся твой цвет, чужое можно перекрасить. В конце считают площадь.',
+ us:'Бордюры и асфальт красятся кистью следом за чушпаном. В отличие от «Мелков», на чужой линии ты не погибаешь, а перекрашиваешь её. <kbd>Пробел</kbd> — ведро-плюх: большая клякса, перезарядка 4 с. Командами — цвет команды.',
+ bots:'Идут к ближайшему крупному пятну не своего цвета.',
+ refs:'Hypixel Hoe Hoe Hoe · Hypixel Lawn Moower · Splatoon Turf War'},
+{ico:'🛞',name:'Прятки',mode:'🎯',size:'M',top:1,rule:'Прикинься хламом. Водящий ищет 30 секунд',
+ them:'Игроки превращаются в предметы на карте, охотник ищет. Кто шевелится — выдаёт себя.',
+ us:'Двор завален хламом: покрышки, урны, вёдра. <kbd>Shift</kbd> — превратиться в один из предметов. Движение раскачивает предмет. Водящий тычет палкой <kbd>Пробел</kbd>, за промах — 1 с оглушения. Каждую ночь водящий новый.',
+ bots:'Прячутся рядом с похожим хламом и замирают. Бот-водящий проверяет предметы, которые недавно двигались.',
+ refs:'Hypixel Hide and Seek · Hypixel Farm Hunt · Mineplex Block Hunt'},
+{ico:'🥚',name:'Балкон',mode:'🎯',size:'M',rule:'Перебеги двор. С балкона летят яйца',
+ them:'Один — охотник на высоте, остальные бегут по коридору. Бегуны выигрывают, если добегут.',
+ us:'Один чушпан на балконе водит тенью-прицелом и кидает яйца <kbd>Пробел</kbd>, яйцо долетает за 0,7 с. Остальные бегут к подъезду, прячась за лавками и машинами. Попали — чушпан в желтке и бежит медленнее, два попадания — выбыл.',
+ bots:'Бегуны идут от укрытия к укрытию. Бот-охотник целится с упреждением.',
+ refs:'Machine Party Duck Hunt · Mario Party 1-vs-3'},
+{ico:'🔦',name:'Тёмный подвал',mode:'⚔️',size:'M',rule:'Найди в темноте ключ и выйди первым',
+ them:'Тёмный лабиринт: ищешь выход или предмет в узком конусе света.',
+ us:'Подвал, у каждого фонарик с кругом света. Ключ один, и тот, кто его несёт, светится. Отобрать ключ можно толчком <kbd>Shift</kbd>. Видимость сделать по наработкам из VISIBILITY.html.',
+ bots:'Обходят лабиринт по карте, а увидев свет ключа, гонятся за ним.',
+ refs:'Hypixel Spider Maze · Pummel Mystery Maze'},
+{ico:'🚲',name:'Великодром',mode:'⚔️',size:'S',rule:'Тарань соседей в бок. Упал — выбыл',
+ them:'Рыцарский турнир верхом: бьёшь в уязвимое место, а своё прикрываешь.',
+ us:'Велики с инерцией, быстро не тормозят. Удар передним колесом соседу в бок роняет его, удар в лоб — оба отлетают. <kbd>Пробел</kbd> — рывок педалями. Площадка становится меньше: гаражи сдвигаются.',
+ bots:'Заходят сбоку и уходят от чужого переднего колеса.',
+ refs:'Hypixel Pig Jousting · Pummel Jet Pack Jousting'},
+{ico:'🚧',name:'Полоса препятствий',mode:'⚔️',size:'L',top:1,rule:'Поставь подлянку на трассу и добеги первым',
+ them:'Сначала каждый ставит на уровень по ловушке, потом все бегут. Очки, если ты добежал, а другие нет; если добежали все, очков мало.',
+ us:'Две фазы. 8 с: из трёх случайных предметов (кожура, лужа, собака на цепи — можно взять из ларька) каждый выбирает один и ставит на трассу через двор. Потом забег. Трасса растёт от раунда к раунду в рамках одной ночи.',
+ bots:'Ставят предмет туда, где трасса уже всего. В забеге — обычный поиск пути с обходом ловушек.',
+ refs:'Ultimate Chicken Horse'},
+{ico:'🖌️',name:'Граффити',mode:'⚔️',size:'M',rule:'Запомни узор на гараже и нарисуй такой же',
+ them:'Показывают фигуру, потом прячут, а ты повторяешь её на время.',
+ us:'На воротах гаража на 3 с появляется узор 3×3 и закрашивается. У каждого своя стена-сетка: ходишь по клеткам, <kbd>Пробел</kbd> меняет цвет баллончика. Очки — совпадение плюс скорость. В отличие от «Домофона», здесь пространственная память.',
+ bots:'Помнят узор с ошибками, количество ошибок задаёт уровень.',
+ refs:'Machine Party Chisel Gauntlet · Hypixel Jigsaw Rush · Mineplex Speed Builders'},
+{ico:'🪃',name:'Рогатки',mode:'⚔️',size:'M',rule:'Собери рогатку и выбей всех',
+ them:'Сначала собираешь оружие из деталей, потом стреляешь в соперников.',
+ us:'По двору раскиданы рогатина, резинка и камни. Подобрал всё — получил рогатку над головой и стреляешь <kbd>Пробел</kbd>. Первые 10 с — гонка за деталями, потом перестрелка из-за укрытий. Тон — двор, а не завод.',
+ bots:'Собирают ближайшие детали, потом бой как в «Пейнтболе».',
+ refs:'Machine Party Firearm Factory'},
+{ico:'🚪',name:'Подъезды',mode:'⚔️',size:'S',rule:'Ломись в двери. Часть заперта',
+ them:'Ряды дверей, часть ложные. Ломишься наугад, кто первый — проходит.',
+ us:'Пять рядов подъездных дверей. Запертая дверь отбрасывает назад с искрами, открытая распахивается для всех, кто сзади. Кто ломился первым, тот открывает дорогу остальным.',
+ bots:'Выбирают дверь случайно (через GameRng) или идут за тем, кто уже прошёл.',
+ refs:'Fall Guys Door Dash'},
+{ico:'⚡',name:'Ералаш',mode:'⚔️',size:'L',rule:'Успей за 3 секунды. Каждый раз быстрее',
+ them:'Микроигры по 3–5 секунд подряд, темп растёт.',
+ us:'Цепочка микрозаданий на реквизите других игр: прыгни через скакалку, замри перед Палычем, стукни крота, встань в круг. Задание показано одной иконкой над двором, без текста. Ошибка — минус сердечко.',
+ bots:'Каждая микроигра даёт ботам свой простой ИИ: подойти, нажать, не двигаться.',
+ refs:'WarioWare'}
+];
+const F=[['все',()=>1],['★ первыми',i=>i.top],['⚔️',i=>i.mode=='⚔️'],['◐',i=>i.mode=='◐'],['🎯',i=>i.mode=='🎯'],['S',i=>i.size=='S'],['M',i=>i.size=='M'],['L',i=>i.size=='L']];
+const grid=document.getElementById('ideas'),chips=document.getElementById('chips');
+const draw=f=>grid.innerHTML=I.filter(f).map(i=>`<article class="card${i.top?' top':''}">
+<div class="head"><div class="ico">${i.ico}</div><div><h3>${i.name}</h3><div class="tags"><span class="tag">${i.mode}</span><span class="tag ${i.size}">${i.size}</span></div></div></div>
+<p class="rule">${i.rule}</p>
+<div class="row"><b>Как у них</b>${i.them}</div>
+<div class="row"><b>Как у нас</b>${i.us}</div>
+<div class="row"><b>Боты и сеть</b>${i.bots}</div>
+<p class="refs">${i.refs}</p></article>`).join('');
+F.forEach(([t,f],k)=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-pressed',k==0);b.onclick=()=>{chips.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x==b));draw(f)};chips.append(b)});
+draw(F[0][1]);
+</script>
+</body>
+</html>
