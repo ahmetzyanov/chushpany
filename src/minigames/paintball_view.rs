@@ -122,6 +122,7 @@ enum Hud {
     Home,
     Life(u8),
     Face(usize),
+    Skull(usize),
 }
 
 pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
@@ -342,7 +343,7 @@ pub(super) fn setup(
         top: if bottom { Val::Auto } else { v },
         bottom: if bottom { v } else { Val::Auto },
         justify_content: JustifyContent::Center,
-        column_gap: Val::Px(if bottom { 6. } else { 18. }),
+        column_gap: Val::Px(if bottom { 6. } else { 26. }),
         ..default()
     };
     commands.spawn((row(Val::Px(56.), true), ZIndex(-1), scope.clone())).with_children(|c| {
@@ -350,17 +351,20 @@ pub(super) fn setup(
             c.spawn((Hud::Life(k), ico(Icon::Heart, 40., palette::RED)));
         }
     });
-    // кто ещё в игре: морды в рамках своей команды, своя команда первой
+    // кто ещё в игре: морды в кольцах цвета команды, своя команда первой; я — в светлом ободке
     let mut teams: Vec<u8> = arena.team.clone();
     teams.sort_by_key(|&t| (t != arena.team[me], t));
     teams.dedup();
-    commands.spawn((row(Val::Px(78.), false), scope)).with_children(|c| {
+    commands.spawn((row(Val::Px(84.), false), scope)).with_children(|c| {
         for t in teams {
-            let frame = Node { padding: UiRect::axes(Val::Px(7.), Val::Px(4.)), column_gap: Val::Px(3.), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::MAX, ..default() };
-            c.spawn((frame, BorderColor::all(PAINT[t as usize]), BackgroundColor(palette::INK.with_alpha(0.55)))).with_children(|c| {
+            c.spawn(Node { column_gap: Val::Px(7.), ..default() }).with_children(|c| {
                 for i in roster.ids().filter(|&i| arena.team[i] == t) {
-                    let size = Val::Px(if i == me { 44. } else { 36. });
-                    c.spawn((Hud::Face(i), art.face(roster.players[i].character), Node { width: size, height: size, align_self: AlignSelf::Center, ..default() }));
+                    let ring = Node { width: Val::Px(46.), height: Val::Px(46.), border: UiRect::all(Val::Px(3.5)), border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+                    let mut face = c.spawn((Hud::Face(i), art.face(roster.players[i].character), ring, BorderColor::all(PAINT[t as usize]), BackgroundColor(palette::INK)));
+                    if i == me {
+                        face.insert(Outline::new(Val::Px(2.5), Val::Px(1.), palette::CREAM));
+                    }
+                    face.with_child((Hud::Skull(i), ico(Icon::Skull, 26., palette::CREAM), Visibility::Hidden));
                 }
             });
         }
@@ -680,7 +684,13 @@ fn screen(
                 }
                 continue;
             }
-            Hud::Face(i) => if arena.players[*i].out.is_some() { Color::srgba(0.3, 0.3, 0.36, 0.4) } else { Color::WHITE },
+            Hud::Face(i) => if arena.players[*i].out.is_some() { Color::srgb(0.42, 0.42, 0.48) } else { Color::WHITE },
+            Hud::Skull(i) => {
+                if let Some(mut v) = vis {
+                    v.set_if_neq(show(arena.players[*i].out.is_some()));
+                }
+                continue;
+            }
         };
         if let Some(mut img) = img.filter(|i| i.color != color) {
             img.color = color;
