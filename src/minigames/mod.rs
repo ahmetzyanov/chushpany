@@ -375,7 +375,7 @@ impl Game {
                 title: "Балкон",
                 mode: Mode::Ffa,
                 rules: "Добеги до подъезда сухим. Стрелок — не пусти никого",
-                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Action, "толкнуть, стрелять"), (Ctl::Alt, "прицел")],
+                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Action, "толкнуть, стрелять"), (Ctl::Duck, "присесть"), (Ctl::Alt, "прицел")],
                 limit: 45.0,
             },
             Game::Futbol => GameInfo {

@@ -563,7 +563,18 @@ fn decode(path: &str, mips: bool) -> Image {
     if mips {
         add_mips(&mut img);
     }
+    img.asset_usage = usage(path);
     img
+}
+
+/// Рисунки уходят видеокарте, а в «картинках» clay/ лежат числа (`clay::Model`): их читает сама игра.
+fn usage(path: &str) -> RenderAssetUsages {
+    if path.starts_with("clay/") { RenderAssetUsages::MAIN_WORLD } else { RenderAssetUsages::RENDER_WORLD }
+}
+
+#[cfg(test)]
+pub fn raw(path: &str) -> Vec<u8> {
+    decode(path, false).data.unwrap()
 }
 
 /// Ячейка контура: лист 960×720 на втором мип-уровне.
@@ -801,7 +812,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
         while bytes < PER_FRAME
             && let Some((i, got)) = ld.running.iter().enumerate().find_map(|(i, r)| Some((i, web::take(r.1)?)))
         {
-            let (h, _) = ld.running.remove(i);
+            let (h, path) = ld.running.remove(i);
             let (w, hh, levels, data) = got.unwrap_or_else(|e| panic!("{e}"));
             bytes += data.len();
             // `rgba_image` сверяет длину с размером без мипов
@@ -809,7 +820,7 @@ pub fn run_loader(mut ld: ResMut<ArtLoader>, mut images: ResMut<Assets<Image>>) 
             img.texture_descriptor.size = Extent3d { width: w, height: hh, depth_or_array_layers: 1 };
             img.data = Some(data);
             img.texture_descriptor.mip_level_count = levels;
-            img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            img.asset_usage = usage(path);
             img.sampler = ImageSampler::linear();
             ld.put(&mut images, &h, img);
         }

@@ -58,6 +58,8 @@ pub enum Ctl {
     Alt,
     /// Прыжок «По крышам»: на клавиатуре и вверх, и действие, на геймпаде — только A.
     Jump,
+    /// Присесть («Балкон»): Ctrl или второе действие.
+    Duck,
 }
 
 impl Ctl {
@@ -69,7 +71,7 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action => &[Bind::Action],
-            Ctl::Alt => &[Bind::Alt],
+            Ctl::Alt | Ctl::Duck => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }
     }

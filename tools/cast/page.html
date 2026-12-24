@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Чушпаны в объёме</title>
+<style>
+@font-face{font-family:Russo;src:url(data:font/woff2;base64,/*FONT*/)}
+:root{--ink:#0b1614;--paper:#fff0ce;--gold:#ffb52e;--red:#d8482f;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b2229;font:400 15px Russo,sans-serif;color:var(--paper)}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+h1{position:fixed;left:max(20px,env(safe-area-inset-left));top:14px;margin:0;font:400 clamp(26px,5vw,52px)/1 Russo,sans-serif;text-transform:uppercase;color:var(--paper);-webkit-text-stroke:7px var(--ink);paint-order:stroke fill;transform:rotate(-3deg);pointer-events:none}
+.bar{position:fixed;left:0;right:0;bottom:max(12px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:8px;padding:0 10px;pointer-events:none;flex-wrap:wrap}
+.bar>*{pointer-events:auto}
+button{position:relative;width:82px;height:92px;padding:0;border:3px solid var(--ink);border-radius:12px 9px 13px 8px;background:#1d4a50;color:inherit;font:inherit;cursor:pointer;box-shadow:0 4px 0 var(--ink);transition:transform .12s,background .12s;overflow:visible}
+button:hover{background:#28626a}
+button:active{transform:translateY(3px);box-shadow:0 1px 0 var(--ink)}
+button[aria-pressed=true]{background:#e2701f}
+button:focus-visible{outline:3px solid var(--paper);outline-offset:3px}
+button canvas{position:absolute;left:-6px;top:-16px;width:88px;height:104px;pointer-events:none;clip-path:inset(0 6px 2px round 0 0 9px 6px)}
+kbd{position:absolute;right:-7px;bottom:-7px;min-width:24px;height:24px;padding:0 5px;border:2.5px solid var(--ink);border-radius:6px;background:var(--paper);color:var(--ink);font:400 14px/19px Russo,sans-serif;text-align:center;box-shadow:0 2px 0 var(--ink)}
+i{width:1px;margin:0 3px}
+.side{position:fixed;right:max(16px,env(safe-area-inset-right));top:16px;display:flex;gap:10px}
+.side button{width:48px;height:48px}
+.side svg{width:28px;height:28px;margin:7px auto 0;display:block;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+#swap{position:fixed;right:max(16px,env(safe-area-inset-right));top:80px;width:clamp(150px,26vw,440px);height:auto;aspect-ratio:16/10;background:none;border-width:4px;box-shadow:0 5px 0 var(--ink);border-radius:6px}
+#swap:hover{outline:3px solid var(--gold)}
+@media(max-width:760px){#swap{top:74px;width:40vw;max-width:none;height:auto}button{width:21vw;max-width:82px;height:80px}button canvas{width:calc(100% + 12px);height:92px}.bar{gap:9px 8px}i{display:none}kbd{display:none}}
+.cast{position:fixed;left:max(18px,env(safe-area-inset-left));top:clamp(70px,10vh,96px);display:grid;grid-template-columns:repeat(2,64px);gap:9px}
+.cast[hidden]{display:none}
+.cast button{width:64px;height:58px;overflow:hidden;background:var(--mat)}
+.cast button:hover{background:var(--mat);filter:brightness(1.15)}
+.cast button[aria-pressed=true]{background:var(--mat);border-color:var(--paper);box-shadow:0 0 0 3px var(--ink),0 6px 0 var(--ink)}
+.cast button canvas{left:0;top:0;width:100%;height:100%;object-fit:cover;clip-path:none}
+@media(max-width:760px),(max-height:560px){.cast{right:0;top:62px;left:0;display:flex;overflow-x:auto;padding:2px 12px 8px;gap:7px;scrollbar-width:none}.cast button{flex:none;width:50px;height:46px}#swap{top:128px}}
+@media(min-width:761px) and (max-height:560px){.cast{right:auto;display:grid;grid-template-columns:repeat(4,46px)}.cast button{width:46px;height:42px}#swap{top:76px}}
+.caps{left:auto;right:max(16px,env(safe-area-inset-right));top:calc(94px + clamp(150px,26vw,440px)*.625);grid-template-columns:repeat(4,64px)}
+@media(max-width:760px){.caps{top:116px;left:0;right:0}#swap{top:178px}}
+@media(min-width:761px) and (max-height:560px){.caps{top:62px;right:auto;left:calc(max(12px,env(safe-area-inset-left)) + 218px);grid-template-columns:repeat(2,46px)}}
+p{position:fixed;inset:auto 0 45%;text-align:center}
+</style>
+<canvas id="view" ></canvas>
+<h1></h1>
+<div class="side">
+  <button id="slow" aria-label="Замедлить" title="Замедлить" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 16c0-6 3-9 7-9s7 3 7 9H3m2 0v3m10-3v3m3-6c3 0 4-1 4-3s-2-3-3-2-1 3-1 5M11 7v9M7 9l1 7m7-7-1 7"/></svg></button>
+  <button id="spin" aria-label="Вращать" title="Вращать" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M21 12c0 2.500-4 4.500-9 4.500S3 14.500 3 12s4-4.500 9-4.500c2.600 0 5 .5 6.600 1.400M19.500 5v4h-4M12 3v2.500M12 19v2"/></svg></button>
+</div>
+<button id="swap" aria-label="Его глазами"><kbd aria-hidden="true">V</kbd></button>
+<div class="cast" id="cast"></div>
+<div class="cast caps" id="caps"></div>
+<div class="bar" id="bar"></div>
+<script>
+'use strict';
+const CAST = [/*CAST*/];
+const WARDROBE = [/*HATS*/];
+
+// ================================================================ математика
+const { min, max, abs, sqrt, hypot, sin, cos, exp, atan2, acos, PI, floor, random } = Math;
+const TAU = PI * 2;
+const clamp = (x, a = 0, b = 1) => min(max(x, a), b);
+const mix = (a, b, t) => a + (b - a) * t;
+const step = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const qmul = (a, b) => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+const qrot = (q, v) => { const t = cross(q, v).map((c) => c * 2); return add(add(v, t, q[3]), cross(q, t)); };
+const turn = (axis, a) => { const s = sin(a / 2); return [axis[0] * s, axis[1] * s, axis[2] * s, cos(a / 2)]; };
+/// Наклон вперёд-назад, вбок и поворот: лицом к +y, назад — плюс.
+const euler = (pitch, roll, yaw) => qmul(turn([0, 0, 1], yaw), qmul(turn([1, 0, 0], pitch), turn([0, 1, 0], roll)));
+const slerp = (a, b, t) => { let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; const s = d < 0 ? -1 : 1; const q = a.map((c, i) => c * (1 - t) + b[i] * t * s), l = hypot(...q); return q.map((c) => c / l); };
+/// Поворот, который переводит пару направлений (главное, вспомогательное) в другую.
+const basis = (x, y) => { x = norm(x); y = norm(sub(y, x.map((c) => c * dot(x, y)))); return [x, y, cross(x, y)]; };
+const between = (a, b) => {
+  const m = (r, c) => a[0][c] * b[0][r] + a[1][c] * b[1][r] + a[2][c] * b[2][r];
+  const [m00, m11, m22] = [m(0, 0), m(1, 1), m(2, 2)], t = m00 + m11 + m22;
+  let q;
+  if (t > 0) { const s = sqrt(t + 1) * 2; q = [(m(2, 1) - m(1, 2)) / s, (m(0, 2) - m(2, 0)) / s, (m(1, 0) - m(0, 1)) / s, s / 4]; }
+  else if (m00 > m11 && m00 > m22) { const s = sqrt(1 + m00 - m11 - m22) * 2; q = [s / 4, (m(0, 1) + m(1, 0)) / s, (m(0, 2) + m(2, 0)) / s, (m(2, 1) - m(1, 2)) / s]; }
+  else if (m11 > m22) { const s = sqrt(1 + m11 - m00 - m22) * 2; q = [(m(0, 1) + m(1, 0)) / s, s / 4, (m(1, 2) + m(2, 1)) / s, (m(0, 2) - m(2, 0)) / s]; }
+  else { const s = sqrt(1 + m22 - m00 - m11) * 2; q = [(m(0, 2) + m(2, 0)) / s, (m(1, 2) + m(2, 1)) / s, s / 4, (m(1, 0) - m(0, 1)) / s]; }
+  return q;
+};
+
+// ================================================================ скелет
+const mir = (v, s) => (s === 'L' ? [-v[0], v[1], v[2]] : v);
+
+/// Поза — плоский набор чисел, поэтому любые две смешиваются.
+/// h* — таз, s* — спина, g* — куда смотрит голова (от земли, не от плеч), F* — ступня: где стоит, z — над землёй, a — наклон
+/// (минус — пятка поднята), w — носок наружу. A* — запястье от плеча (x — наружу), p* — куда смотрит локоть, u — кисть задана
+/// сама по себе: f* — пальцы, n* — ладонь. c — сжат ли кулак. t* — хвост.
+const STAND = {
+  hx: 0, hy: 0, hz: -0.35, hp: 0, hr: 0, hw: 0, sp: 0, sr: 0, sw: 0, gp: 0, gr: 0, gw: 0, gs: 0, gk: 0,
+  tp: 0, tc: 0, tu: 0, tw: 1, er: 0, lid: 0, ex: 0, ez: 0, sq: 1, long: 1, up: 0, gx: 1.0, gy: 4.3, gz: 6.3, gt: 0,
+};
+for (const s of 'RL') Object.assign(STAND, {
+  ['F' + s + 'x']: 2.5, ['F' + s + 'y']: 0, ['F' + s + 'z']: 0, ['F' + s + 'a']: 0, ['F' + s + 'w']: 0.3, ['F' + s + 'k']: 0.35,
+  ['A' + s + 'x']: 1.5, ['A' + s + 'y']: 1.9, ['A' + s + 'z']: -3.0, ['p' + s + 'x']: 1, ['p' + s + 'y']: -0.7, ['p' + s + 'z']: -0.2,
+  ['u' + s]: 0, ['f' + s + 'x']: 0, ['f' + s + 'y']: 0.3, ['f' + s + 'z']: 1, ['n' + s + 'x']: 0, ['n' + s + 'y']: 1, ['n' + s + 'z']: -0.2, ['c' + s]: 0.85, ['w' + s]: 0,
+});
+const KEYS = Object.keys(STAND);
+const pose = (p, from = STAND) => ({ ...from, ...p });
+const blend = (a, b, t) => { if (t <= 0) return a; if (t >= 1) return b; const o = {}; for (const k of KEYS) o[k] = a[k] + (b[k] - a[k]) * t; return o; };
+/// Позы по времени: [когда, поза, как к ней идти: 'o' — рывком и мягко в конце, 'i' — с разгоном].
+const frames = (t, list) => {
+  let i = 0;
+  while (i < list.length - 1 && t > list[i + 1][0]) i++;
+  if (i === list.length - 1) return list[i][1];
+  const u = clamp((t - list[i][0]) / (list[i + 1][0] - list[i][0])), e = list[i + 1][2];
+  return blend(list[i][1], list[i + 1][1], e === 'o' ? 1 - (1 - u) ** 3 : e === 'i' ? u * u : u * u * (3 - 2 * u));
+};
+/// Плавная замкнутая кривая через точки [фаза, значения…].
+const loop = (t, pts) => {
+  t -= floor(t);
+  const n = pts.length;
+  let i = pts.findIndex((p, k) => t >= p[0] && t < (k + 1 < n ? pts[k + 1][0] : 1 + pts[0][0]));
+  if (i < 0) { i = n - 1; t += 1; }
+  const at = (d) => { const k = i + d, w = floor(k / n), p = pts[k - w * n]; return [p[0] + w, ...p.slice(1)]; };
+  const [a, b, c, d] = [at(-1), at(0), at(1), at(2)], u = (t - b[0]) / (c[0] - b[0]), h = c[0] - b[0];
+  return b.slice(1).map((v, k) => {
+    const [y0, y1, y2, y3] = [a[k + 1], v, c[k + 1], d[k + 1]], m1 = (y2 - y0) / (c[0] - a[0]) * h, m2 = (y3 - y1) / (d[0] - b[0]) * h;
+    const u2 = u * u, u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * y1 + (u3 - 2 * u2 + u) * m1 + (3 * u2 - 2 * u3) * y2 + (u3 - u2) * m2;
+  });
+};
+
+/// Две кости от `a` к `t`: колено или локоть смотрит в `pole`.
+const reach = (a, t, l1, l2, pole) => {
+  const to = sub(t, a), d = clamp(hypot(...to), 0.6, l1 + l2 - 0.01), dir = norm(to), c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const out = norm(sub(pole, dir.map((k) => k * dot(pole, dir)))), mid = add(add(a, dir, l1 * c), out, l1 * sqrt(1 - c * c));
+  return { mid, end: add(a, dir, d), out };
+};
+/// Как лапа лежит на пистолете: куда пальцы, куда ладонь, где запястье.
+const GRIP = { R: (k) => [[-0.2, 1, 0.12], [-1, -0.2, 0], [1.12 * k, -1.32 * k, -0.5]], L: (k) => [[0.62, 0.78, 0.1], [0.05, 0, 1], [-0.95 * k, 2.05, 0.75 - 0.87 * k]] };
+/// Поза → поворот и место каждой кости. `d` — пружины хвоста, ушей и висячего. Позы писаны под рост енота:
+/// ноги и руки другой длины получают те же движения в своём размахе (`kL`, `kA`).
+function solve(rig, p, d, gunK, actor) {
+  const Q = [], P = [], { B, REST, UP, REL, kL, kA, mesh, page } = rig, hand0 = (s) => ({ F: mir(mesh.hand.F, s), N: mir(mesh.hand.N, s) });
+  const folds = actor.hat ? rig.sit(actor.hat).folds : {};
+  const put = (i, q, at) => {
+    const up = Q[UP[i]], f = folds[i];
+    Q[i] = f ? qmul(qmul(up, f.q), qmul([-up[0], -up[1], -up[2], up[3]], q)) : q; P[i] = at ?? add(P[UP[i]], qrot(up, f ? add(sub(REST[i], REST[UP[i]]), f.at) : sub(REST[i], REST[UP[i]])));
+  };
+  put(B.hips, euler(p.hp, p.hr, p.hw), [p.hx * kL, p.hy * kL, REST[0][2] + p.hz * kL + p.up]);
+  put(B.spine, qmul(Q[B.hips], euler(p.sp * 0.45, p.sr * 0.45, p.sw * 0.45)));
+  put(B.chest, qmul(Q[B.spine], euler(p.sp * 0.55, p.sr * 0.55, p.sw * 0.55)));
+  const look = euler(p.gp + d.nod[0], p.gr, p.gw);
+  put(B.neck, slerp(Q[B.chest], look, 0.45));
+  put(B.head, look);
+  // пистолет висит перед грудью и смотрит вперёд, куда бы ни крутилось тело
+  const gunQ = euler(p.gp * 0.35 + p.gt, p.gk, p.hw * 0.25 + p.gs), gunAt = [p.gx, p.gy * kA, p.gz - 5.6 + rig.lift], gunP = add(add(P[B.hips], qrot(Q[B.chest], gunAt), 0.75), qrot(euler(p.hp * 0.4, 0, 0), gunAt), 0.25);
+  Q[B.gun] = gunQ; P[B.gun] = gunP;
+  for (const s of 'RL') {
+    const m = s === 'R' ? 1 : -1, g = (k) => p[k[0] + s + (k[1] || '')], b = (n) => B[n + s];
+    // под шапкой уши прижаты: качаются слабее и только наружу
+    const worn = clamp((p.er + d.ear[0]) * 0.35, -0.15, 0.4);
+    put(b('ear'), qmul(Q[B.head], folds[b('ear')] ? euler(worn, m * worn * 0.25, m * worn * 0.25) : euler(p.er + d.ear[0], -m * p.er * 0.35, m * p.er * 0.3)));
+    // рука
+    const S0 = REST[b('arm')], E0 = REST[b('fore')], W0 = REST[b('hand')], C = Q[B.chest];
+    const arm = add(P[B.chest], qrot(C, sub(S0, REST[B.chest])));
+    let goal = add(arm, qrot(C, [m * g('Ax') * kA, g('Ay') * kA, g('Az') * kA]));
+    let pole = qrot(C, [m * g('px'), g('py'), g('pz')]);
+    const h0 = hand0(s), rest = basis(h0.F, h0.N);
+    let own = between(rest, basis(qrot(C, [m * g('fx'), g('fy'), g('fz')]), qrot(C, [m * g('nx'), g('ny'), g('nz')])));
+    let set = g('u'), curl = g('c');
+    if (gunK > 0) {
+      // правая — на рукояти, левая снизу держит ствол
+      const [f, n, at] = page.grip?.[s] ?? GRIP[s](mesh.hand.size);
+      goal = add(goal, sub(add(gunP, qrot(gunQ, at)), goal), gunK);
+      const grip = between(rest, basis(qrot(gunQ, f), qrot(gunQ, n)));
+      own = slerp(own, grip, gunK); set = mix(set, 1, gunK); curl = mix(curl, s === 'R' ? 0.8 : 0.55, gunK);
+      pole = add(pole, sub(qrot(C, [m * 1, -0.5, -0.75]), pole), gunK);
+    }
+    const l1 = hypot(...sub(E0, S0)), l2 = hypot(...sub(W0, E0)), r = reach(arm, goal, l1, l2, pole);
+    const link = (i, from, a, z, a0, z0, out) => put(i, between(basis(sub(z0, a0), [0, -1, 0]), basis(sub(z, a), out)), from);
+    link(b('arm'), arm, arm, r.mid, S0, E0, r.out);
+    link(b('fore'), r.mid, r.mid, r.end, E0, W0, r.out);
+    const F0 = h0.F, N0 = h0.N, S1 = cross(F0, N0);
+    put(b('hand'), slerp(qmul(Q[b('fore')], turn(S1, g('w'))), own, set), r.end);
+    for (const [f, k] of [['idx', 0.96], ['mid', 1], ['pin', 1.05]]) {
+      const c = f === 'idx' && s === 'R' ? mix(curl, 0.55, gunK) : curl;
+      put(b(f + '1'), qmul(Q[b('hand')], turn(S1, c * 1.45 * k - 0.1)));
+      put(b(f + '2'), qmul(Q[b(f + '1')], turn(S1, c * 1.75 * k)));
+    }
+    // большой палец ложится поверх сжатых; раскрытая ладонь — отставлен
+    const T = mir(mesh.hand.S, s), way = (f, n, t) => norm(add(add(F0.map((c) => c * f), N0, n), T, t));
+    const lean = (from, to) => { const x = cross(from, to), l = hypot(...x); return turn(norm(x), atan2(l, dot(from, to)) * curl); };
+    put(b('thu1'), qmul(Q[b('hand')], lean(way(0.65, 0.32, 0.7), way(0.55, 0.85, 0.2))));
+    put(b('thu2'), qmul(Q[b('hand')], lean(way(0.65, 0.18, 0.3), way(0.3, 0.35, -0.85))));
+    // нога: наклон ступни — вокруг носка или пятки, поэтому стоящая не скользит
+    const H0 = REST[b('thigh')], K0 = REST[b('shin')], A0 = REST[b('foot')], a = g('Fa'), w = -m * g('Fw');
+    const [oy, oz] = (a < 0 ? mesh.ball : mesh.heel).slice(1).map((c) => -c), dy = oy * cos(a) - oz * sin(a) - oy, dz = oy * sin(a) + oz * cos(a) - oz;
+    const foot = [m * (g('Fx') * kL + abs(H0[0]) - 1.5 * kL) - sin(w) * dy, g('Fy') * kL + cos(w) * dy, A0[2] + g('Fz') * kL + p.up + dz];
+    const hip = add(P[B.hips], qrot(Q[B.hips], sub(H0, REST[B.hips]))), side = g('Fk');
+    const q = reach(hip, foot, hypot(...sub(K0, H0)), hypot(...sub(A0, K0)), qrot(euler(p.hp * 0.3, 0, p.hw), [m * side, mesh.knee, 0.25]));
+    const bone = (i, at, from, to, z0, a0) => put(i, between(basis(sub(z0, a0), [0, mesh.knee, 0]), basis(sub(to, from), q.out)), at);
+    bone(b('thigh'), hip, hip, q.mid, K0, H0);
+    bone(b('shin'), q.mid, q.mid, q.end, A0, K0);
+    put(b('foot'), euler(a, 0, w), q.end);
+    put(b('toe'), qmul(Q[b('foot')], turn([1, 0, 0], clamp(-a, 0, 0.9) * (1 - step(0.3, 1.6, g('Fz'))))));
+  }
+  for (let i = 0; i < REL.length; i++) {
+    const w = sin(d.t * 2.1 - i * 0.62) * 0.085 * p.tw * (0.5 + i * 0.12), lift = i ? -p.tc + REL[i] * p.tu : -p.tp;
+    put(B['tail' + i], qmul(Q[UP[B['tail' + i]]], euler(lift + d.tail[i][0], 0, w + d.tail[i][1])));
+  }
+  for (let i = 0; i < mesh.dangles; i++) {
+    const e = d.ends[i], own = page.hang?.(i, d, actor);
+    if (own) { put(B[`end${i}a`], qmul(Q[UP[B[`end${i}a`]]], euler(own[0], 0, own[1]))); put(B[`end${i}b`], qmul(Q[B[`end${i}a`]], euler(own[2], 0, own[3]))); continue; }
+    put(B[`end${i}a`], qmul(Q[UP[B[`end${i}a`]]], euler(e[0], 0, e[1])));
+    put(B[`end${i}b`], qmul(Q[B[`end${i}a`]], euler(e[0] * 0.9 + e[2] * 0.6, 0, e[1] * 0.6 + e[3])));
+  }
+  page.drive?.(put, { Q, P, B, REST, p, d, actor });
+  return { Q, P };
+}
+
+// ================================================================ движения
+/// Шаг: `ph` 0..1, правая нога начинает стойку. Скорость земли — размах стойки на её долю.
+const PACE = { walk: { cycle: 1.02, reach: 4.0, stance: 0.6 }, run: { cycle: 0.54, reach: 4.6, stance: 0.34 }, sneak: { cycle: 1.35, reach: 3.3, stance: 0.62 } };
+const speedOf = (p) => p.reach / p.stance / p.cycle;
+
+const idle = (t) => {
+  const b = sin(t * 2.3), s = sin(t * 0.8), g = step(0.35, 0.5, sin(t * 0.53)) - step(0.55, 0.7, sin(t * 0.53 + 2.4));
+  return pose({
+    hz: -0.62 + b * 0.05, hx: s * 0.22, hr: s * 0.03, hw: 0.1, hp: -0.05, sp: -0.05 + b * 0.02, sr: -s * 0.05, sw: -0.16, gp: 0.04 + b * 0.015, gr: s * 0.05, gw: g * 0.32 + 0.05,
+    FRx: 2.7, FLx: 2.75, FRy: -0.3, FLy: 0.5, FRw: 0.42, FLw: 0.36, FRk: 0.5, FLk: 0.5,
+    ARx: 2.35, ARy: 1.7, ARz: -2.9 + b * 0.1, ALx: 2.15, ALy: 2.7, ALz: -2.0 + b * 0.12, pRx: 1, pRy: -1, pRz: -0.5, pLx: 1, pLy: -0.9, pLz: -0.6, cR: 0.95, cL: 0.95, wR: 0.1, wL: 0.1,
+    ex: g * 0.3, tw: 1.5, tp: b * 0.02, lid: 0,
+  });
+};
+const legAt = (ph, pts) => { const [y, z, a] = loop(ph, pts); return [y, max(z, 0), a]; };
+const legs = (o, ph, pts, x, w, k) => {
+  for (const [s, d] of [['R', 0], ['L', 0.5]]) {
+    const [y, z, a] = legAt(ph + d, pts);
+    Object.assign(o, { ['F' + s + 'y']: y, ['F' + s + 'z']: z, ['F' + s + 'a']: a, ['F' + s + 'x']: x, ['F' + s + 'w']: w, ['F' + s + 'k']: k });
+  }
+};
+const walk = (ph) => {
+  const a = ph * TAU, c = cos(a), s = sin(a), c2 = cos(2 * a - 0.9), o = {
+    hz: -0.42 - c2 * 0.16, hx: sin(a + 0.15) * 0.34, hr: sin(a + 0.15) * 0.075, hw: c * 0.17, hp: 0.02, sp: -0.05 + c2 * 0.02, sr: -s * 0.14, sw: -c * 0.36,
+    gp: 0.05 + c2 * 0.025, gr: s * 0.05, gw: c * 0.05, tw: 1.1, tp: c2 * 0.05,
+    ARx: 1.75 - c * 0.15, ARy: 0.6 - c * 2.3, ARz: -3.5 + 0.55 * c * c - c * 0.35, ALx: 1.75 + c * 0.15, ALy: 0.6 + c * 2.3, ALz: -3.5 + 0.55 * c * c + c * 0.35,
+    pRy: -1, pLy: -1, cR: 0.62, cL: 0.62, wR: 0.25, wL: 0.25,
+  };
+  legs(o, ph, [[0, 2.0, 0, 0.34], [0.09, 1.4, 0, 0.02], [0.35, -0.33, 0, 0], [0.48, -1.2, 0, -0.3], [0.6, -2.0, 0.05, -0.85], [0.7, -1.75, 0.55, -1.0], [0.82, 0.4, 0.75, -0.35], [0.93, 2.0, 0.42, 0.34]], 1.75, 0.2, 0.2);
+  return pose(o);
+};
+const run = (ph) => {
+  const a = ph * TAU, c = cos(a - 0.25), s = sin(a - 0.25), up = cos(2 * a - 0.34 * TAU + PI), o = {
+    hz: -0.35 + up * 0.62, hp: -0.3, hr: s * 0.05, hw: c * 0.26, sp: -0.17 - up * 0.04, sr: -s * 0.07, sw: -c * 0.58, hx: s * 0.12,
+    gp: -0.04 + up * 0.045, gr: s * 0.05, gw: c * 0.03, er: 0.3 + up * 0.08, tp: 0.18 + up * 0.08, tu: 0.5, tc: 0.02, tw: 0.8,
+    ARx: 0.95 - c * -0.55, ARy: 0.5 - c * 2.75, ARz: -1.75 - c * 0.75 + 0.1, ALx: 0.95 + c * -0.55, ALy: 0.5 + c * 2.75, ALz: -1.75 + c * 0.75 + 0.1,
+    pRx: 0.75, pRy: -1, pRz: -0.35, pLx: 0.75, pLy: -1, pLz: -0.35, cR: 1, cL: 1, wR: 0.12, wL: 0.12,
+  };
+  o.ARx = 1.0 + 0.5 * -c * -1; o.ARx = c > 0 ? 1.0 + 0.7 * c : 1.0 + 0.75 * c; o.ALx = -c > 0 ? 1.0 - 0.7 * c : 1.0 - 0.75 * c;
+  legs(o, ph, [[0, 2.1, 0, 0.12], [0.1, 0.75, 0, 0], [0.2, -0.6, 0, -0.12], [0.34, -2.5, 0.2, -0.95], [0.46, -3.5, 1.9, -1.75], [0.6, -2.2, 2.9, -1.7], [0.74, 1.0, 2.6, -0.65], [0.86, 3.1, 1.75, 0.1], [0.95, 2.9, 0.5, 0.28]], 1.25, 0.08, 0.12);
+  return pose(o);
+};
+const crouch = (t, ph, move) => {
+  const b = sin(t * 2.6), g = sin(t * 1.15), look = step(-0.35, 0.35, g) * 2 - 1, a = ph * TAU, c = cos(a) * move, s = sin(a) * move;
+  const o = {
+    hz: -2.75 + b * 0.05 + abs(s) * 0.14, hy: -1.0, hx: s * 0.3, hp: -0.34, hw: c * 0.2, sp: -0.42 + b * 0.02, sw: -c * 0.35, sr: -s * 0.06, gp: 0.02, gw: look * 0.5 * (1 - move * 0.6), gr: look * 0.07, ex: look * 0.38,
+    er: 0.55, tp: -0.06, tu: 0.62, tc: -0.03, tw: 1.7, lid: 0.18,
+    FRx: 2.55, FLx: 2.55, FRy: -0.35, FLy: 0.6, FRa: -0.42, FLa: -0.12, FRw: 0.5, FLw: 0.45, FRk: 0.75, FLk: 0.75,
+    ARx: 0.7, ARy: 3.9 + c * 0.5, ARz: -0.5 + b * 0.09, ALx: 0.6, ALy: 4.4 - c * 0.5, ALz: 0.1 - b * 0.09, pRx: 1, pRy: -0.5, pRz: -0.7, pLx: 1, pLy: -0.5, pLz: -0.7, cR: 0.3, cL: 0.3, wR: 0.75, wL: 0.75,
+  };
+  if (move > 0) {
+    const w = {};
+    legs(w, ph, [[0, 1.75, 0, 0.12], [0.1, 1.22, 0, 0], [0.4, -0.38, 0, -0.1], [0.62, -1.55, 0.02, -0.75], [0.75, -0.9, 0.75, -0.7], [0.88, 1.2, 0.8, -0.1]], 2.1, 0.32, 0.6);
+    for (const k in w) o[k] = mix(o[k] ?? STAND[k], w[k], move);
+  }
+  return pose(o);
+};
+
+/// Рывок: присел, выстрелил вперёд почти лёжа, затормозил пятками.
+const DASH = 0.86;
+const dash = (t) => {
+  const set = pose({ hz: -1.7, hy: -1.1, hp: 0.05, sp: -0.35, sw: 0.4, gp: -0.05, er: 0.5, FRx: 1.6, FLx: 1.7, FRy: -1.9, FRa: -0.7, FLy: 1.3, FRk: 0.2, FLk: 0.2, FRw: 0.1, FLw: 0.1, ARx: 1.1, ARy: -2.4, ARz: -2.3, ALx: 0.4, ALy: 3.0, ALz: -1.6, pRy: -1, pLy: -1, cR: 1, cL: 1, tp: -0.1, tu: 0.3, sq: 0.95, long: 1, lid: 0.15 });
+  const fly = { hz: -0.9, hy: 1.3, hp: -0.92, sp: -0.32, gp: -0.16, er: 0.95, FRx: 1.15, FRy: -3.6, FRz: 0.7, FRa: -1.35, FRk: 0.1, FRw: 0, FLx: 1.35, FLy: 3.3, FLz: 1.5, FLa: -0.35, FLk: 0.15, FLw: 0, ARx: 2.9, ARy: -3.7, ARz: -0.6, ALx: 2.9, ALy: -3.6, ALz: -0.5, pRx: 1, pRy: 0.2, pRz: 0.4, pLx: 1, pLy: 0.2, pLz: 0.4, cR: 0.25, cL: 0.25, wR: -0.2, wL: -0.2, tp: -0.5, tu: 0.95, tc: 0, tw: 0.5, sq: 0.93, long: 1.1, lid: 0.2 };
+  const stop = pose({ hz: -1.5, hy: 0.6, hp: 0.22, sp: -0.12, gp: 0.02, er: 0.05, FRx: 2.0, FRy: 2.6, FRa: 0.42, FLx: 1.9, FLy: 0.6, FLa: 0, FRk: 0.3, FLk: 0.3, ARx: 2.2, ARy: 2.6, ARz: -0.7, ALx: 2.4, ALy: 2.0, ALz: -0.4, pRy: -0.4, pLy: -0.4, pRz: -1, pLz: -1, cR: 0.3, cL: 0.3, tp: 0.5, tu: 0.1, tc: 0.06, sq: 1.02 });
+  return frames(t, [[0, set], [0.11, set], [0.2, pose(fly), 'o'], [0.46, pose({ ...fly, hy: 1.8, hz: -0.7 })], [0.6, stop, 'o'], [0.72, stop], [DASH, pose({ hz: -0.6 })]]);
+};
+/// Прыжок: сжался, вытянулся, поджал лапы, приземлился в присед.
+const JUMP = 1.24, HOP = [0.2, 0.86];
+const jumpZ = (t) => { const u = clamp((t - HOP[0]) / (HOP[1] - HOP[0])); return 9.2 * 4 * u * (1 - u); };
+const jump = (t) => {
+  const low = pose({ hz: -2.6, hy: -0.7, hp: -0.4, sp: -0.35, gp: 0.12, er: 0.2, FRx: 2.1, FLx: 2.1, FRa: -0.1, FLa: -0.1, FRk: 0.5, FLk: 0.5, ARx: 1.3, ARy: -3.0, ARz: -2.2, ALx: 1.3, ALy: -3.0, ALz: -2.2, pRy: -1, pLy: -1, cR: 0.8, cL: 0.8, sq: 0.92, tu: 0.4, tp: -0.15 });
+  const go = pose({ hz: 0.15, hp: 0.06, sp: 0.1, gp: 0.22, er: 0.6, FRx: 1.6, FLx: 1.6, FRa: -1.1, FLa: -1.1, FRk: 0.2, FLk: 0.2, ARx: 4.4, ARy: 2.0, ARz: 2.4, ALx: 4.4, ALy: 2.0, ALz: 2.4, pRx: 0.3, pRy: -0.4, pRz: -1, pLx: 0.3, pLy: -0.4, pLz: -1, cR: 0.15, cL: 0.15, sq: 1.12, tu: 0.75, tp: -0.4 });
+  const top = pose({ hz: 0.1, hp: -0.12, sp: -0.12, gp: 0.02, er: -0.05, FRx: 2.0, FRy: 1.7, FRz: 2.5, FRa: 0.1, FLx: 1.9, FLy: -1.7, FLz: 2.2, FLa: -1.15, FRk: 0.45, FLk: 0.3, ARx: 4.3, ARy: 1.9, ARz: 0.7, ALx: 4.5, ALy: 0.4, ALz: 1.3, pRx: 0.3, pLx: 0.3, pRy: -0.6, pRz: -1, pLy: -0.6, pLz: -1, cR: 0.05, cL: 0.05, tu: 0.2, tp: 0.35, tc: 0.05, sq: 1 });
+  const down = pose({ hz: 0.0, hp: -0.05, sp: -0.05, gp: -0.14, er: -0.3, FRx: 2.2, FLx: 2.2, FRy: 0.7, FLy: 0.3, FRa: 0.2, FLa: 0.12, FRz: 0.15, FLz: 0.15, ARx: 4.6, ARy: 0.8, ARz: 1.6, ALx: 4.6, ALy: 0.8, ALz: 1.6, pRx: 0.3, pLx: 0.3, pRz: -1, pLz: -1, cR: 0.1, cL: 0.1, tp: 0.65, tc: 0.05, sq: 1.06 });
+  const thud = pose({ hz: -2.2, hy: -0.9, hp: -0.12, sp: -0.42, gp: 0.05, er: 0.45, FRx: 2.8, FLx: 2.8, FRk: 0.75, FLk: 0.75, FRw: 0.45, FLw: 0.45, ARx: 2.5, ARy: 1.9, ARz: -2.4, ALx: 2.5, ALy: 1.9, ALz: -2.4, pRz: 0.3, pLz: 0.3, cR: 0.2, cL: 0.2, tp: -0.2, sq: 0.88, lid: 0.5 });
+  const p = { ...frames(t, [[0, pose({})], [0.12, low, 'o'], [0.17, low], [0.26, go, 'o'], [0.5, top], [0.6, top], [0.83, down], [0.92, thud, 'o'], [1.0, thud], [JUMP, pose({ hz: -0.6 })]]) };
+  const z = jumpZ(t);
+  p.up = z;
+  return p;
+};
+/// Толчок: ладони к груди, шаг и выпад всем телом.
+const PUSH = 0.95;
+const push = (t) => {
+  const palms = (x, y, z) => ({ ARx: x, ARy: y, ARz: z, ALx: x, ALy: y, ALz: z, uR: 1, uL: 1, fRy: 0.15, fLy: 0.15, fRx: 0.12, fLx: 0.12, cR: 0, cL: 0, pRx: 1, pLx: 1, pRy: -0.5, pLy: -0.5, pRz: -0.8, pLz: -0.8 });
+  const back = pose({ hz: -1.25, hy: -1.5, hp: 0.16, sp: 0.02, gp: 0.0, er: 0.45, FRx: 2.1, FRy: -1.7, FRa: 0, FLx: 2.1, FLy: 1.3, FRk: 0.4, FLk: 0.3, ...palms(0.7, 1.7, -0.9), tp: 0.1, sq: 0.97, lid: 0.25 });
+  const hit = pose({ hz: -1.35, hy: 1.9, hp: -0.42, sp: -0.26, gp: 0.04, er: 0.75, FRx: 1.9, FRy: -2.4, FRa: -0.75, FLx: 1.9, FLy: 3.3, FRk: 0.2, FLk: 0.25, FRw: 0.2, FLw: 0.1, ...palms(-0.35, 5.3, 1.5), fRy: -0.6, fLy: -0.6, fRz: 0.8, fLz: 0.8, nRy: 0.78, nLy: 0.78, nRz: 0.63, nLz: 0.63, tp: -0.05, tu: 0.75, sq: 1, long: 1.05, lid: 0.3, gy: 6.1, gz: 6.7, gt: -0.05 });
+  return frames(t, [[0, pose({ hz: -0.6 })], [0.2, back, 'o'], [0.27, back], [0.35, hit, 'o'], [0.6, pose({ ...hit, hy: 1.75 })], [PUSH, pose({ hz: -0.6 })]]);
+};
+const SHOTS = { dash: DASH, jump: JUMP, push: PUSH };
+/// Движения по умолчанию; чушпан может заменить любое своим в `page.moves`.
+const MOVES = { idle, walk, run, crouch, dash, jump, push };
+
+/// Один чушпан: что делает, куда качнулись хвост и уши, сколько прошёл.
+class Actor {
+  constructor(rig) {
+    Object.assign(this, { rig, t: 0, ph: 0, dist: 0, speed: 0, base: 'idle', low: false, armed: false, shot: null, move: 0, fast: 0, sit: 0, gun: 0, over: 0, last: null, wink: 2.4, fx: [], step: 0, hat: null });
+    this.d = { t: 0, tail: rig.REL.map(() => [0, 0, 0, 0]), ear: [0, 0], nod: [0, 0], hat: [0, 0, 0, 0], ends: Array.from({ length: rig.mesh.dangles }, () => [0, 0, 0, 0]), hv: [0, 0, 0], hz: null };
+  }
+  play(name) { this.shot = { name, t: 0 }; this.held = null; }
+  tick(dt) {
+    const { moves, pace, page, kL } = this.rig;
+    this.t += dt;
+    const near = (k, to, rate) => { this[k] += (to - this[k]) * (1 - exp(-rate * dt)); if (abs(this[k] - to) < 0.002) this[k] = to; };
+    near('move', this.base === 'idle' ? 0 : 1, 9); near('fast', this.base === 'run' ? 1 : 0, 8);
+    near('sit', this.low ? 1 : 0, 11); near('gun', this.armed ? 1 : 0, 14);
+    const fast = this.fast * (1 - this.sit), v = mix(mix(speedOf(pace.walk), speedOf(pace.run), fast), speedOf(pace.sneak), this.sit) * this.move * kL;
+    const cyc = mix(mix(1 / pace.walk.cycle, 1 / pace.run.cycle, fast), 1 / pace.sneak.cycle, this.sit);
+    let p = blend(moves.idle(this.t, this), blend(moves.walk(this.ph, this), moves.run(this.ph, this), fast), this.move);
+    p = blend(p, moves.crouch(this.t, this.ph, this.move, this), this.sit);
+    let ground = v;
+    if (this.shot) {
+      const long = SHOTS[this.shot.name], t = this.shot.t += dt;
+      const k = step(0, 0.09, t) * step(long, long - 0.17, t);
+      const q = moves[this.shot.name](t, this);
+      p = blend(p, q, k);
+      if (this.shot.name === 'dash') ground = mix(v, 62 * step(0.11, 0.17, t) * step(0.62, 0.42, t), k);
+      if (this.shot.name === 'push') ground = v * (1 - k);
+      this.cue(this.shot.name, t - dt, t);
+      if (t >= long) this.shot = null;
+    }
+    this.ph += dt * cyc * (this.move > 0.02 ? 1 : 0) * (this.shot && this.shot.name !== 'jump' ? 0.35 : 1);
+    this.speed = ground; this.dist += ground * dt;
+    // моргает
+    if (this.t > this.wink) { p = { ...p, lid: max(p.lid, sin(clamp((this.t - this.wink) / 0.17) * PI)) }; if (this.t > this.wink + 0.17) this.wink = this.t + 1.6 + 2.8 * abs(sin(this.t * 7.7)); }
+    // с пистолетом: корпус вполоборота, ствол чуть дышит
+    if (this.gun > 0) { const g = this.gun; p = { ...p, sw: mix(p.sw, p.sw * 0.3 - 0.42, g), hw: mix(p.hw, p.hw * 0.6 + 0.02, g), gx: p.gx + sin(this.t * 1.3) * 0.05, gz: p.gz + sin(this.t * 2.3) * 0.07 + (this.sit * 0.5) - this.fast * 0.1, gt: p.gt + sin(this.t * 1.7) * 0.015 }; }
+    if (page.tune) p = page.tune(p, this, dt) ?? p;
+    this.sway(p, dt);
+    this.puffs(p, dt);
+    this.p = p;
+    return this;
+  }
+  /// Пружины: хвост, уши и концы косынки отстают от тела.
+  sway(p, dt) {
+    const d = this.d, now = [p.hx, p.hy, p.hz + p.up];
+    d.t = this.t;
+    if (!d.hz) { d.hz = now; d.w = p.hw + p.sw; }
+    const v = now.map((c, i) => (c - d.hz[i]) / dt), acc = v.map((c, i) => clamp((c - d.hv[i]) / dt, -260, 260)), yaw = clamp((p.hw - d.yaw || 0) / dt, -9, 9);
+    d.hz = now; d.hv = v; d.yaw = p.hw;
+    const pull = (s, i, j, to, k, c, f) => { s[j] += ((to - s[i]) * k - s[j] * c + f) * dt; s[i] = clamp(s[i] + s[j] * dt, -0.7, 0.7); };
+    d.tail.forEach((s, i) => { pull(s, 0, 2, 0, 150 - i * 12, 13, acc[2] * 0.045 + acc[1] * 0.03); pull(s, 1, 3, 0, 130 - i * 10, 12, -yaw * 3.2 - acc[0] * 0.05); });
+    pull(d.ear, 0, 1, 0, 420, 17, acc[2] * 0.32 + acc[1] * 0.2);
+    pull(d.nod, 0, 1, 0, 300, 24, acc[2] * 0.05);
+    pull(d.hat, 0, 2, 0, 170, 8, acc[2] * 0.16 + acc[1] * 0.12); pull(d.hat, 1, 3, 0, 150, 8, -yaw * 5 - acc[0] * 0.16);
+    const wind = clamp(this.speed / 24, 0, 1.6);
+    d.ends.forEach((e, i) => {
+      const flap = sin(this.t * (7 + wind * 11) + i * 1.9) * (0.05 + wind * 0.13), fl2 = sin(this.t * (9 + wind * 12) + i * 1.3 - 1.4) * (0.05 + wind * 0.2);
+      const k = 1 - exp(-13 * dt);
+      e[0] += (-(wind * 0.2) + clamp(d.hv[2] * 0.035, -0.8, 0.8) + flap - e[0]) * k; e[1] += (wind * 0.42 + flap * 0.8 - e[1]) * k; e[2] += (fl2 - e[2]) * k; e[3] += (fl2 * 0.8 - e[3]) * k;
+    });
+  }
+  /// Пыль из-под лап, штрихи рывка, звезда толчка.
+  cue(name, a, b) {
+    const at = (t) => a < t && b >= t, dust = (n, x, y, vy, r) => { for (let i = 0; i < n; i++) this.fx.push({ kind: 0, at: [x + (random() - 0.5) * 4, y + (random() - 0.5) * 1.5, 0.5 + random()], v: [(random() - 0.5) * 9, vy + (random() - 0.5) * 7, 2 + random() * 5], r: r * (0.6 + random() * 0.7), t: 0, life: 0.42 + random() * 0.25, s: random() * 9 }); };
+    if (name === 'dash') {
+      if (at(0.12)) dust(9, 0, -2.5, -20, 1.6);
+      if (at(0.52)) dust(6, 0, 4, 9, 1.2);
+      if (b > 0.13 && b < 0.45 && floor(a * 90) !== floor(b * 90)) { const c = random() * TAU, r = 3.6 + random() * 3.2; this.fx.push({ kind: 1, at: [cos(c) * r, 4 + random() * 5, max(7 + sin(c) * r * 1.1, 1)], v: [0, -58, 0], r: 3 + random() * 3.5, t: 0, life: 0.24, s: random() * 9 }); }
+    }
+    if (name === 'jump') { if (at(HOP[0])) dust(6, 0, 0, 0, 1.1); if (at(HOP[1])) for (let i = 0; i < 12; i++) { const c = i / 12 * TAU; this.fx.push({ kind: 0, at: [cos(c) * 3, sin(c) * 3, 0.5], v: [cos(c) * 15, sin(c) * 15, 1.5], r: 1 + random() * 0.5, t: 0, life: 0.45, s: i }); } }
+    if (name === 'push' && at(0.33)) { this.fx.push({ kind: 2, at: [0, 10.8, 9.8], v: [0, 1, 0], r: 4.6, t: 0, life: 0.24, s: random() * 9 }); dust(4, 1.9, -3, -8, 1); }
+  }
+  puffs(p, dt) {
+    // шаг бегом
+    const n = floor(this.ph * 2);
+    if (n !== this.step) { this.step = n; if (this.fast > 0.6 && this.move > 0.6 && !this.shot && this.sit < 0.3) for (let i = 0; i < 2; i++) this.fx.push({ kind: 0, at: [(n % 2 ? -1 : 1) * 1.3, -1.5, 0.4], v: [(random() - 0.5) * 5, -13 - random() * 6, 2 + random() * 2.5], r: 0.95 + random() * 0.7, t: 0, life: 0.36, s: random() * 9 }); }
+    for (const f of this.fx) { f.t += dt; f.at = add(f.at, f.v, dt); if (f.kind === 0) f.v = f.v.map((c) => c * exp(-5 * dt)); }
+    this.fx = this.fx.filter((f) => f.t < f.life);
+  }
+  bones(p) {
+    const { B, REST } = this.rig, { Q, P } = solve(this.rig, p, this.d, step(0, 1, this.gun), this), o = new Float32Array(Q.length * 8);
+    Q.forEach((q, i) => {
+      const t = sub(P[i], qrot(q, REST[i])), u = qmul([...t, 0], q);
+      o.set(q, i * 4); o.set(u.map((c) => c / 2), (Q.length + i) * 4);
+    });
+    return { bones: o, gun: P[B.gun], P, Q };
+  }
+  /// Кости шапки: сама — жёстко на голове, что болтается — на пружинах `d.hat`.
+  hatBones({ P, Q }) {
+    const { hat, rig, d } = this, { q, at, fit } = rig.sit(hat), H = rig.B.head, b = hat.mesh.bones, o = new Float32Array(b.length * 8), base = qmul(Q[H], q), from = add(P[H], qrot(Q[H], at));
+    b.forEach((x, i) => {
+      const rest = x.at.map((c, k) => c * fit[k]), [pitch, roll] = i ? hat.page.swing(x.name, d.hat, this) : [0, 0], own = i ? qmul(base, euler(pitch, roll, 0)) : base;
+      const t = sub(add(from, qrot(base, rest)), qrot(own, rest)), u = qmul([...t, 0], own);
+      o.set(own, i * 4); o.set(u.map((c) => c / 2), (b.length + i) * 4);
+    });
+    return o;
+  }
+}
+
+// ================================================================ рисование
+const canvas = document.getElementById('view');
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'high-performance' });
+if (!gl) document.body.append(Object.assign(document.createElement('p'), { textContent: 'Нужен браузер с WebGL 2' }));
+
+const HEAD = `#version 300 es
+precision highp float;precision highp int;precision highp sampler2DShadow;
+const float PI=3.14159265;const vec3 INK=vec3(.011,.0075,.0065);
+float ss(float a,float b,float x){return smoothstep(a,b,x);}
+float hash(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+ mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}
+vec3 C(int h){return pow(vec3(h>>16&255,h>>8&255,h&255)/255.,vec3(2.2));}
+vec3 show(vec3 c){return pow(max(c,0.),vec3(1./2.2));}
+`;
+/// Кости, что под шапкой отогнуты, вместе с тем, что на них растёт.
+const bentOf = (mesh) => {
+  const bent = Object.values(mesh.seat?.hats ?? {}).flatMap((h) => Object.keys(h.fold ?? {})).flatMap((n) => [n, n.replace(/R$/, 'L').replace('end0', 'end1')]), ears = [];
+  mesh.bones.forEach((b, i) => { if (bent.includes(b.name) || ears.includes(b.parent)) ears.push(i); });
+  return ears;
+};
+/// Кожа одного чушпана: кости, рост ног и его собственная краска. В шапке он рисуется дважды: сам — уши примяты внутрь, —
+/// и отдельно уши (`uEars`), отогнутые из-под края: кожа между ними сквозь шапку не тянется.
+const skinOf = ({ mesh, worn }) => `
+#define N_BONES ${mesh.bones.length}
+layout(location=0) in vec4 aPos;layout(location=1) in vec4 aNor;layout(location=2) in vec4 aFlow;layout(location=3) in vec2 aAux;
+layout(location=4) in uvec4 aBone;layout(location=5) in vec4 aWeight;
+uniform vec4 uBone[N_BONES*2];uniform vec4 uHatQ,uRoom;uniform vec3 uHatAt,uFit;uniform mat4 uProj;uniform mat3 uModel;uniform vec4 uSquash;uniform float uInk,uBody,uEars;
+vec4 qr,qd,W;uvec4 N;float torn,hid;
+const uint HEAD_=${max(mesh.bones.findIndex((b) => b.name === 'head'), 0)}u;
+bool ear(uint b){return ${bentOf(mesh).map((i) => `b==${i}u`).join('||') || 'false'};}
+// место до того, как ноги вытянули: краска знает только его
+vec3 short_(vec3 p){if(aNor.w>25.5)return p;float lo=${mesh.legs.low.toFixed(3)},hi=${mesh.legs.high.toFixed(3)},up=${mesh.legs.lift.toFixed(3)};p.z-=up*clamp((p.z-lo)/(hi+up-lo),0.,1.);return p;}
+vec3 rot(vec4 q,vec3 v){vec3 t=2.*cross(q.xyz,v);return v+q.w*t+cross(q.xyz,t);}
+${worn ? `// шапка: растянута по голове
+vec3 tuck(vec3 p){return p*uFit;}vec3 nor(){return normalize(aNor.xyz/uFit);}` : `vec3 nor(){return aNor.xyz/127.;}
+// что на голове выше края шапки — примято внутрь: uRoom — радиус, высота, крутизна свода и высота обода, если верх открыт
+vec3 tuck(vec3 p){if(uRoom.x<=0.)return p;float w=0.;for(int i=0;i<4;i++)if(N[i]==HEAD_)w+=W[i];
+ vec3 l=rot(vec4(-uHatQ.xyz,uHatQ.w),p-uHatAt)/uFit;float z=max(l.z,0.),k=pow(pow(length(l.xy)/uRoom.x,uRoom.z)+pow(z/uRoom.y,uRoom.z),1./uRoom.z);
+ vec3 g=k>1.?vec3(l.xy,z)/k+vec3(0,0,min(l.z,0.)):l;w=ss(.05,.5,w)*ss(-.7,.05,l.z);if(uRoom.w>0.)w*=ss(uRoom.w+1.4,uRoom.w,l.z);w=max(w,hid);g.xy*=1.-.15*hid;if(uRoom.w>0.)g.z*=1.-.65*hid;
+ return uHatAt+rot(uHatQ,mix(l,g,w)*uFit);}`}
+void skin(){qr=vec4(0);qd=vec4(0);vec4 a=uBone[aBone.x];W=aWeight;N=aBone;torn=1.;hid=0.;
+ float e=0.;for(int i=0;i<4;i++)if(ear(aBone[i]))e+=W[i];
+ if(uEars>.5){torn=ss(.4,.65,e);if(e>0.&&e<.999)for(int i=0;i<4;i++)W[i]*=ear(aBone[i])?torn/e:(1.-torn)/(1.-e);}
+ else if(uRoom.x>0.&&e>0.){hid=ss(.02,.3,e);for(int i=0;i<4;i++)if(ear(N[i]))N[i]=HEAD_;}
+ for(int i=0;i<4;i++){int b=int(N[i]);vec4 q=uBone[b];float w=W[i]*(dot(q,a)<0.?-1.:1.);qr+=q*w;qd+=uBone[N_BONES+b]*w;}
+ float l=length(qr);qr/=l;qd/=l;}
+vec3 place(vec3 p){p=rot(qr,p)+2.*(qr.w*qd.xyz-qd.w*qr.xyz+cross(qr.xyz,qd.xyz));
+ p=(p-vec3(0,0,uSquash.w))*uSquash.xyz+vec3(0,0,uSquash.w);return uModel*p;}
+`;
+const VERT = (r) => HEAD + skinOf(r) + `
+uniform mat4 uSun;uniform vec3 uKey;
+out vec3 vRest,vNor,vFlow,vPos;out vec2 vAux;out float vAo,vDent;out vec4 vSun;flat out int vMat;out float vTorn;
+void main(){skin();vTorn=torn;vRest=aPos.xyz/${r.mesh.grain}.;vec3 n=nor();vPos=place(tuck(vRest));vRest=short_(vRest);vNor=uModel*(rot(qr,n)/uSquash.xyz);
+ vFlow=aFlow.xyz/127.;vDent=aFlow.w/254.;vAux=aAux/3000.;vAo=aPos.w/32767.;vMat=int(aNor.w+.5);
+ vec3 nn=normalize(vNor);vSun=uSun*vec4(vPos+nn*(.14+.34*(1.-abs(dot(nn,uKey)))),1);gl_Position=uProj*vec4(vPos,1);}`;
+// контур: раздутая изнанка, снизу толще, как перо с нажимом
+const VINK = (r) => HEAD + skinOf(r) + r.glsl.common + r.glsl.pen + `
+uniform vec3 uEye;out float vF,vTorn;bool furry(int m){return ${(r.glsl.furry ?? []).map((m) => `m==${m}`).join('||') || 'false'};}
+void main(){skin();vTorn=torn;vec3 r=aPos.xyz/${r.mesh.grain}.,n=normalize(uModel*rot(qr,nor()));int m=int(aNor.w+.5);
+ float w=uInk*(.72+.62*noise(r*.55))*(1.-.28*n.z);if(m==24||m==22)w*=.6;if(m==21)w*=.85;if(m==23)w=uInk*.3;
+ w=pen(short_(r),m,w);vec3 fl=normalize(uModel*rot(qr,aFlow.xyz/127.)+vec3(1e-5));vec3 at=place(tuck(r));float brush=furry(m)?pow(noise(r*4.3),3.)*2.2*min(w/uInk,1.)*ss(.5,.12,abs(dot(n,normalize(uEye-at)))):0.;vec3 p=at+n*w*(1.+brush*.7)+fl*brush*uInk*1.7,e=normalize(uEye-at);
+ vF=dot(n,e);gl_Position=uProj*vec4(p-e*uInk*.75,1);}`; // чуть глубже: мелкие складки контуром не рвутся
+// вывернутые треугольники раздутой изнанки — не контур
+const FINK = HEAD + `in float vF,vTorn;out vec4 o;void main(){if(vF>-.02||vTorn<.98)discard;o=vec4(show(INK),1);}`;
+const VSUN = (r) => HEAD + skinOf(r) + `out float vTorn;void main(){skin();vTorn=torn;gl_Position=uProj*vec4(place(tuck(aPos.xyz/${r.mesh.grain}.)),1);}`;
+const FSUN = HEAD + `in float vTorn;void main(){if(vTorn<.98)discard;}`;
+
+const LIGHT = `
+uniform sampler2DShadow uShade;
+float shade(vec4 s){vec3 p=s.xyz/s.w*.5+.5;if(any(lessThan(p,vec3(0)))||any(greaterThan(p,vec3(1))))return 1.;
+ float a=0.;for(int i=0;i<9;i++)a+=texture(uShade,vec3(p.xy+vec2(i%3-1,i/3-1)*.00062,p.z-.0018));return a/9.;}
+`;
+/// Краска. Общее — здесь; своё чушпан кладёт в `paint()`: по материалу `mat` и месту в покое `q` ставит цвет `c`, тушь `ink`
+/// и остальные ручки ниже; вернул true — покрашено, false — красит `plain()`. `done` — цвет окончательный, без света.
+const BRUSH = `
+in vec3 vRest,vNor,vFlow,vPos;in vec2 vAux;in float vAo,vDent;in vec4 vSun;in float vTorn;flat in int vMat;out vec4 o;
+uniform vec3 uEye,uKey,uRim,uGaze,uGun;uniform float uRimK,uSelf;
+vec3 q,c=vec3(.5),n,v,f; // место в покое, цвет, нормаль, взгляд, шерсть
+vec2 aux; // свои координаты части (aux из файла чушпана)
+float ao,dent,n1,n2,h=.5; // открытость, вмятина (<0) или гребень, шум крупный и мелкий, прядь 0..1
+float ink=0.,gloss=0.,soft=.3,rimK=1.,rimT=0.; // тушь, блеск, рваность границы света, сила и порог контрового света
+vec2 fold=vec2(.1,.3);float foldK=1.,foldH=.06,ridge=.6; // при какой вмятине ложится тушь, её сила, дрожь; свет на гребне
+bool fur=false,done=false;int mat;
+/// Мазки вдоль шерсти: шум, растянутый по её направлению.
+float hair(vec3 p,vec3 f,float k){float s=0.;p+=(noise(p*1.1)-.5)*.35;for(int i=-4;i<=4;i++)s+=noise(p*k+f*float(i)*1.05);return clamp((s/9.-.5)*3.6+.5,0.,1.);}
+/// Это шерсть или перо: заводит прядь h; мелкий и крупный мазок.
+void coat(float fine,float coarse){fur=true;soft=.5;h=mix(hair(q,f,fine),hair(q+7.,f,coarse),.35);}
+/// Прядь светлит и темнит цвет.
+void strands(){c*=mix(.6,1.,ss(.2,.46,h))*mix(1.,1.14,ss(.58,.8,h));}
+/// Черта: 1 у нуля d, полуширина w. И порог: 0 → 1 на нуле. Края сглажены.
+float line(float d,float w){float a=fwidth(d)*.8+1e-4;return 1.-smoothstep(w-a,w+a,abs(d));}
+float cut(float d){float a=fwidth(d)*.7+1e-4;return smoothstep(-a,a,d);}
+/// Глаз на шаре с центром at (правый; левый — зеркало). top — верхний край разреза над центром в этом месте, low — нижний,
+/// iris, pupil — радиусы в радианах, hi, lo — радужка сверху и снизу, lid — цвет века.
+void eye(vec3 at,float top,float low,float iris,float pupil,vec3 hi,vec3 lo,vec3 lid){
+ float sx=sign(q.x);vec3 e=vec3(at.x*sx,at.yz),d=normalize(q-e),g=normalize(vec3(uGaze.x+sx*.1,1.,uGaze.y-.12));
+ float a=acos(clamp(dot(d,g),-1.,1.)),ez=q.z-at.z;
+ c=mix(C(0xfff6e2),C(0xcdb795),ss(top-.42,top-.3,ez));
+ vec3 ir=mix(hi,lo,ss(-.25,.45,(d-g).z*1.6));ir*=.8+.4*noise(vec3(atan((d-g).z,(d-g).x)*7.,1.,2.));
+ c=mix(c,ir,1.-cut(a-iris));c=mix(c,INK,line(a-iris,.05));c=mix(c,INK,1.-cut(a-pupil));
+ vec3 k=normalize(g+vec3(.2,0.,.17));c=mix(c,vec3(1.),1.-cut(acos(clamp(dot(d,k),-1.,1.))-.095));
+ k=normalize(g+vec3(-.2,0.,-.2));c=mix(c,vec3(1.,.9,.7),(1.-cut(acos(clamp(dot(d,k),-1.,1.))-.05))*.8);
+ float l=mix(top+.12,low,uGaze.z);c=mix(c,lid,cut(ez-l));c=mix(c,INK,line(ez-l,.07)*step(.02,uGaze.z));
+ c*=mix(.72,1.,ss(.0,.5,ao))*1.02;done=true;}
+void plain(){
+ if(mat==25){c=C(0x211b1d);gloss=1.;}
+ else if(mat==21){c=C(0xfffaea)*mix(.92,1.,n1);done=true;}
+ else if(mat==22){c=C(0xf2ac2a);gloss=.6;}
+ else if(mat==23){c=C(0xf6ead2);done=true;}
+ else if(mat==24){c=C(0xe9dabb);gloss=.4;}
+ else if(mat==26){c=C(0xdc4a30)*(.92+.14*n1);gloss=.55;}
+ else if(mat==27){ // бак: вода плещется ровно, как его ни наклони
+  float lvl=vPos.z-uGun.z-2.55+.05*sin(vPos.x*3.);c=mix(C(0x9adccb),C(0x3a9c9a),cut(-lvl));c=mix(c,vec3(1.),line(lvl,.045)*.7);gloss=1.;}
+}
+`;
+const FRAG = (r) => HEAD + LIGHT + BRUSH + r.glsl.common + r.glsl.paint + `
+void main(){if(vTorn<.98)discard;
+ q=vRest;n=normalize(vNor);v=normalize(uEye-vPos);f=normalize(vFlow+vec3(1e-5));aux=vAux;ao=vAo;dent=vDent;mat=vMat;n1=noise(q*2.3);n2=noise(q*9.);
+ if(!paint())plain();
+ if(done){o=vec4(show(mix(c,INK,clamp(ink,0.,1.))),1.);return;}
+ // тушь во вмятинах, светлый мазок по гребням
+ ink=max(ink,ss(fold.x,fold.y,-dent+(h-.5)*foldH)*foldK);
+ c*=1.+.3*ss(.06,.3,dent)*ridge;
+ // свет: тёплый ключ, холодная тень, край рвётся по мазкам
+ float d=dot(n,uKey),sh=mix(1.,shade(vSun),uSelf);
+ float jag=(fur?h-.5:(noise(vec3(dot(q,vec3(3.,2.,5.)),dot(q,vec3(-1.,2.,1.))*.8,3.))-.5)*.8)*soft;
+ float lit=ss(-.05,.05,d-.06+jag)*ss(.35,.65,sh);
+ // тень не ровная: сверху синева неба, снизу тепло от площадки, поэтому объём читается и в ней
+ vec3 dark=mix(vec3(.30,.27,.36),vec3(.31,.40,.60),ss(-.7,.7,n.z)),warm=mix(vec3(.96,.86,.74),vec3(1.1,1.01,.87),ss(-.1,.9,d));
+ vec3 r=c*mix(dark,warm,lit);
+ r*=mix(vec3(.30,.25,.36),vec3(1.),ss(.05,.66,ao+jag*.3));
+ r*=1.+.2*ss(.72,.8,d+jag*.5)*lit;
+ // на границе света и тени цвет гуще
+ r=mix(r,r*vec3(1.12,.86,.74),(1.-abs(lit*2.-1.))*.7);
+ // штриховка в полутени
+ if(fur){float w=ss(.5,-.35,d+.06)*(1.-lit*.75)+ss(.5,.1,ao)*.6;r=mix(r,INK,ss(.33,.2,h)*ss(.1,.75,w)*.62);}
+ else{float s=dot(q,vec3(4.6,1.7,6.2))+noise(q*1.7)*2.2,w=ss(.42,-.5,d+.1)*.26*(1.-lit*.6);r=mix(r,INK,(1.-ss(w-.07,w+.07,abs(fract(s)-.5)*2.))*step(.02,w)*.55*ss(.12,.3,w)*ss(.4,.15,fwidth(s)));} // на скользящих боках штрихи слиплись бы в рябь
+ // луна сзади обводит край
+ float fr=1.-max(dot(n,v),0.),rim=ss(.5,.62,fr*fr*(.66+.5*dot(n,uRim))+jag*.08-rimT)*ss(-.35,.15,n.z);
+ r+=rim*vec3(1.,.36,.06)*uRimK*rimK*mix(1.,.35,lit)*ss(.1,.5,ao)*(.35+.9*dot(c,vec3(.4))+.25);
+ float cool=ss(.54,.64,fr*(.62+.5*dot(n,normalize(vec3(uKey.x*-1.,uKey.y*.35,.1))))+jag*.07-rimT*.5)*(1.-lit)*(1.-rim);
+ r+=cool*vec3(.09,.22,.28)*rimK*ss(.4,.8,ao)*(.5+1.2*dot(c,vec3(.33)));
+ float sp=max(dot(n,normalize(uKey+v)),0.);
+ r+=gloss*ss(.3,.6,ao)*ss(.3,.16,dent)*(ss(.965,.975,sp)*vec3(.95,.9,.8)+ss(.86,.9,sp)*.07);
+ r=mix(r,INK,clamp(ink,0.,1.)*.93);
+ o=vec4(show(r),1.);
+}`;
+
+// земля: круглый кусок двора с мелом, бежит под лапами
+const VFLOOR = HEAD + `layout(location=0) in vec3 aPos;uniform mat4 uProj,uSun;uniform mat3 uModel;uniform float uGrow;out vec3 vP,vW;out vec4 vSun;void main(){vP=aPos*vec3(uGrow,uGrow,1.);vW=uModel*vP;vSun=uSun*vec4(vW,1);gl_Position=uProj*vec4(vW,1);}`;
+const FFLOOR = HEAD + LIGHT + `in vec3 vP,vW;in vec4 vSun;out vec4 o;uniform float uDist,uInk,uYard;uniform vec4 uFeet[2];uniform vec3 uEye;
+float line(float d,float w){float a=fwidth(d)*.8+1e-4;return 1.-smoothstep(w-a,w+a,abs(d));}
+void main(){if(uInk>.5){o=vec4(show(INK),1);return;}
+ float R=12.6,r=length(vP.xy);vec3 p=vec3(vP.x,vP.y+uDist,0.);vec3 c;
+ if(vP.z<-.02){c=mix(C(0x6d5a48),C(0x3b332d),step(vP.z,-.55+.25*noise(vec3(atan(vP.x,vP.y)*9.,1.,1.))));c*=.55+.5*noise(vec3(atan(vP.x,vP.y)*22.,vP.z*5.,0.));}
+ else{
+  c=C(0x35565c)*(.8+.35*noise(p*.5))*(.88+.24*noise(p*4.));c*=1.-.3*step(.8,noise(p*7.));c*=1.+.35*step(.84,noise(p*8.+9.));
+  float k=noise(p*.45+3.)-.5;c=mix(c,INK,line(k+.03*noise(p*3.),.006)*.6);
+  // классики мелом
+  float chalk=max(line(abs(vP.x)-4.4,.13),line(fract(p.y/7.2)*7.2-3.6,.14)*step(abs(vP.x),4.4));float cell=floor(p.y/7.2+.5);
+  if(mod(cell,2.)<.5)chalk=max(chalk,line(vP.x,.13));
+  c=mix(c,C(0xf0e6d0),chalk*(.25+.6*smoothstep(.3,.6,noise(p*5.))));
+  if(uYard<.5){c=mix(c,C(0x9c8d78)*(.8+.4*noise(vP*3.)),smoothstep(-.03,.03,r-R+.95));c=mix(c,INK,line(r-R+.95,.07));}
+  float s=smoothstep(.3,.7,shade(vSun));float con=1.;
+  for(int i=0;i<2;i++)con*=mix(1.,smoothstep(.55,1.7,length((vP.xy-uFeet[i].xy)*vec2(1.2,.75))+uFeet[i].z*.5),.62*exp(-uFeet[i].z*.6));
+  if(uYard>.5){
+   // у стен трава и бордюр, под фонарями тёплые круги, вдали синева
+   float e=abs(vP.x)-17.;c=mix(c,C(0x2c4a35)*(.6+.8*noise(p*2.5))*(.7+.6*noise(p*9.)),step(.9,e));c=mix(c,C(0x8d8778),step(0.,e)*step(e,.9));c=mix(c,INK,max(line(e,.09),line(e-.9,.09)));
+   vec2 l=vec2(abs(vP.x)-14.,mod(p.y+21.6,43.2)-21.6);float w=1.-length(l)/19.+.12*(noise(p*.6)-.5);
+   vec3 pool=vec3(.40,.44,.56)+vec3(.42,.32,.14)*(smoothstep(.03,.08,w)*.8+smoothstep(.36,.41,w)*.7+smoothstep(.66,.7,w)*.6);
+   c*=mix(vec3(.62,.66,.74),vec3(1.05,1.,.95),s)*pool*1.7*con;
+   c=mix(c,C(0x24505a),smoothstep(50.,330.,length(vW-uEye)));
+  }else c*=mix(vec3(.36,.40,.52),vec3(1.1,1.,.86),s)*con;
+ }
+ o=vec4(show(c),1.);}`;
+
+// задник: ночь, рыжая луна в растре, панельки
+const VBACK = HEAD + `out vec2 vP;uniform vec2 uView;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;vP=p*uView;gl_Position=vec4(p,.9999,1);}`;
+const FBACK = HEAD + `in vec2 vP;out vec4 o;uniform vec4 uMoon;uniform mat3 uRay;uniform float uYard;
+float house(vec2 p,float seed,float w,out float lit){float i=floor(p.x/w),h=.1+.17*hash(vec3(i,seed,1.));vec2 q=vec2(fract(p.x/w)*w,p.y);
+ float body=step(q.y,h)*step(.012,q.x)*step(q.x,w-.004);vec2 g=vec2(q.x/w*7.,q.y*38.),k=floor(g),u=fract(g);
+ float win=step(.24,u.x)*step(u.x,.76)*step(.22,u.y)*step(u.y,.72)*step(q.y,h-.02)*step(.5,k.x)*step(k.x,5.5);
+ lit=win*body*step(.8,hash(vec3(k,i+seed*7.)));
+ float ant=step(abs(q.x-w*.4),.0016)*step(q.y,h+.05)+step(abs(q.y-h-.035),.0014)*step(abs(q.x-w*.4),.018);return max(body,ant);}
+void main(){vec2 p=vP,m=p-uMoon.xy;if(uYard>.5){vec3 d=normalize(uRay*vec3(vP,-1.));p=vec2(atan(d.x,d.y),asin(d.z));
+  vec2 k=uMoon.xy;vec3 md=vec3(sin(k.x)*cos(k.y),cos(k.x)*cos(k.y),sin(k.y)),r=normalize(cross(md,vec3(0,0,1))),u=cross(r,md);float f=dot(d,md);m=f>.05?vec2(dot(d,r),dot(d,u))/f:vec2(9.);}float n=noise(vec3(p*3.,1.))*.6+noise(vec3(p*9.,2.))*.4,g=noise(vec3(p*160.,5.));
+ vec3 c=mix(C(0x14424b),C(0x0a1f27),smoothstep(-.5,1.1,p.y+(n-.5)*.5));c*=.88+.22*smoothstep(.45,.6,n);
+ float d=length(m)-uMoon.z,aa=fwidth(d);
+ vec3 moon=mix(C(0xf2701c),C(0xffa030),smoothstep(-.6,.7,m.y/uMoon.z+(n-.5)*.6));
+ mat2 R=mat2(.8,.6,-.6,.8);vec2 h=R*m*mix(46.,95.,uYard);float dot_=length(fract(h)-.5),tone=clamp(.5-m.y/uMoon.z*.42+(n-.5)*.9,0.,1.);
+ moon=mix(moon,C(0xc9430f),(1.-smoothstep(tone*.44-.05,tone*.44+.05,dot_))*.62);
+ c=mix(c,moon,1.-smoothstep(-aa,aa,d+(noise(vec3(p*22.,3.))-.5)*.008));c+=C(0xff7a20)*.16*exp(-max(d,0.)*5.)*step(0.,d);
+ float l;float b=house(p-vec2(.03,uMoon.w-.02),3.,.29,l);c=mix(c,mix(C(0x15363d),C(0xffb84a),l*.75),b);
+ b=house(p-vec2(.11,uMoon.w-.12),8.,.37,l);c=mix(c,mix(C(0x0b2027),C(0xffc65a),l),b);
+ c=mix(c,C(0x081a20),step(p.y,uMoon.w-.1));
+ c*=1.-.34*smoothstep(.75,1.9,length(vP*vec2(.8,1.)));c*=.93+.14*g;o=vec4(show(c),1.);}`;
+
+// гаражи, забор, фонари: коробки, тушь по рёбрам
+const VBOX = HEAD + `layout(location=0) in vec3 aPos;layout(location=1) in vec3 aN;layout(location=2) in vec4 aAt;layout(location=3) in vec4 aSize;uniform mat4 uProj;out vec3 vL,vN,vW;flat out vec4 vS;flat out float vSeed;
+void main(){vL=aPos*aSize.xyz;vN=aN;vS=aSize;vSeed=aAt.w;vW=aAt.xyz+vL+vec3(0,0,aSize.z*.5);gl_Position=uProj*vec4(vW,1);}`;
+const FBOX = HEAD + `in vec3 vL,vN,vW;flat in vec4 vS;flat in float vSeed;out vec4 o;uniform vec3 uEye;uniform float uDist;
+float line(float d,float w){float a=fwidth(d)*.8+1e-4;return 1.-smoothstep(w-a,w+a,abs(d));}
+void main(){vec3 h=vS.xyz*.5;vec2 u=abs(vN.x)>.5?vL.yz:abs(vN.y)>.5?vL.xz:vL.xy,m=abs(vN.x)>.5?h.yz:abs(vN.y)>.5?h.xz:h.xy;
+ vec3 q=vec3(vL.x+vSeed*17.,vL.y,vL.z);float n=noise(q*.35),g=noise(q*2.2),k=vS.w,ink=0.;vec3 c;vec2 e=m-abs(u);
+ if(k<.5){ // гараж: ворота с рёбрами, ржавчина
+  vec3 a=vSeed<1.?C(0x8c3f28):vSeed<2.?C(0x2c6a68):vSeed<3.?C(0xa8752c):C(0x4d5f56);c=C(0x5d6660);
+  if(abs(vN.x)>.5){vec2 d=vec2(m.x*.82,m.y*1.55);float in_=step(abs(u.x),d.x)*step(u.y+m.y,d.y);c=mix(C(0x6d6a60),a,in_);
+   ink=max(ink,line(fract(u.x*.42)-.5,.045)*in_*.75);ink=max(ink,line(u.x,.13)*in_);ink=max(ink,max(line(abs(u.x)-d.x,.16)*step(u.y+m.y,d.y),line(u.y+m.y-d.y,.16)*step(abs(u.x),d.x)));
+   float lock=length(vec2(u.x-1.1,u.y+m.y*.25)*vec2(1.,.8));c=mix(c,C(0xe0a93a),step(lock,.75));ink=max(ink,line(lock-.75,.12));}
+  c=mix(c,C(0x6b3a22),smoothstep(.62,.7,n*.7+g*.3+.18*(1.-(u.y+m.y)/(2.*m.y))));}
+ else if(k<1.5){c=C(0x7c8078);vec2 f=abs(fract(u*vec2(.2,.2))-.5);float w=f.x+f.y;c*=mix(.72,1.1,step(w,.5))*(.8+.35*n);ink=max(ink,line(w-.5,.02)*.8);if(mod(vSeed,2.)>.5)ink=max(ink,0.);}
+ else if(k<2.5)c=C(0x37474a);
+ else if(k<3.5){o=vec4(show(vec3(1.5,1.12,.62)),1.);return;}
+ else if(k<4.5){c=C(0x3f7a4a)*(.8+.3*n);ink=max(ink,line(fract(u.x*.35)-.5,.05)*step(abs(vN.z),.5));c=mix(c,C(0x6b3a22),smoothstep(.66,.72,g*.5+n*.5));}
+ else c=C(0x2b3133);
+ float edge=min(e.x,e.y)+.1*(g-.5);ink=max(ink,1.-smoothstep(.12,.2,edge));
+ // тёплый свет ближнего фонаря, остальное — ночь
+ vec3 lamp=vec3(sign(vW.x)*13.,vW.y-(mod(vW.y+uDist+21.6,43.2)-21.6),29.),l=lamp-vW;float w=max(dot(vN,normalize(l)),0.)*(1.-smoothstep(12.,46.,length(l)))+.08*(n-.5);
+ c*=mix(vec3(.44,.52,.66),vec3(1.15,.9,.6),smoothstep(.05,.09,w)*.55+smoothstep(.3,.34,w)*.45)*(vN.z>.5?1.15:abs(vN.y)>.5?.8:1.);
+ // луна впереди красит торцы
+ c+=C(0xff7a20)*.1*step(.5,vN.y);
+ c=mix(c,INK,ink*.92);o=vec4(show(mix(c,C(0x24505a),smoothstep(50.,330.,length(vW-uEye)))),1.);}`;
+
+// пыль, штрихи скорости, звезда удара
+const VFX = HEAD + `layout(location=0) in vec4 aAt;layout(location=1) in vec4 aKind;uniform mat4 uProj;uniform mat3 uModel;uniform vec3 uEye;out vec2 vQ;flat out vec4 vK;
+void main(){vec2 k=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vQ=k;vK=aKind;vec3 w=uModel*aAt.xyz,v=normalize(uEye-w),r=normalize(cross(vec3(0,0,1),v)),u=cross(v,r);
+ if(aKind.x>.5&&aKind.x<1.5){vec3 a=uModel*vec3(0,1,0);r=a;u=normalize(cross(v,a));k*=vec2(1.,aKind.w);}
+ gl_Position=uProj*vec4(w+(r*k.x+u*k.y)*aAt.w,1);}`;
+const FFX = HEAD + `in vec2 vQ;flat in vec4 vK;out vec4 o;void main(){float r=length(vQ),a=atan(vQ.y,vQ.x);vec3 c;
+ if(vK.x<.5){float e=.74+.2*abs(sin(a*2.5+vK.z))-vK.y*vK.y*.45;if(r>e)discard;float s=vQ.x*.4+vQ.y;c=mix(C(0xa79b86),C(0xf0e4c9),step(-.1,s));if(r>e-.11)c=INK;}
+ else if(vK.x<1.5){if(abs(vQ.y)>(1.-vQ.x*vQ.x)*(1.-vK.y))discard;c=C(0xfff0ce);}
+ else{float k=abs(fract(a/6.2832*9.+vK.z)-.5)*2.,e=mix(.42,.98,k*k)*(.55+.45*min(vK.y*4.,1.)),i=vK.y*1.05-.15;if(r>e||r<i*e)discard;float th=1.-vK.y*.8;c=r>e-.09*th||r<i*e+.06*th?INK:mix(C(0xffb52e),C(0xfff0ce),step(r,e*.62));}
+ o=vec4(show(c),1.);}`;
+
+const program = (v, f) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n.replace('[0]', '')] = gl.getUniformLocation(p, n); }
+  return { p, u };
+};
+const PR = { floor: program(VFLOOR, FFLOOR), back: program(VBACK, FBACK), fx: program(VFX, FFX), box: program(VBOX, FBOX) };
+
+const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const vaoOf = (fill) => { const v = gl.createVertexArray(); gl.bindVertexArray(v); fill(); gl.bindVertexArray(null); return v; };
+const buffer = (data, kind = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, gl.STATIC_DRAW); return b; };
+const SIDES = 96, plate = [];
+for (let i = 0; i < SIDES; i++) {
+  const [a, b] = [i, i + 1].map((k) => [cos(k / SIDES * TAU) * 12.6, sin(k / SIDES * TAU) * 12.6]);
+  plate.push(0, 0, 0, ...a, 0, ...b, 0, ...a, -0.021, ...a, -1.5, ...b, -0.021, ...b, -0.021, ...a, -1.5, ...b, -1.5);
+}
+const floorVao = vaoOf(() => { buffer(new Float32Array(plate)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); });
+const fxBuf = gl.createBuffer(), empty = gl.createVertexArray();
+const fxVao = vaoOf(() => { gl.bindBuffer(gl.ARRAY_BUFFER, fxBuf); for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 32, i * 16); gl.vertexAttribDivisor(i, 1); } });
+
+/// Двор повторяется каждые `BLOCK`: слева гаражи, справа забор с баком, вдоль дороги фонари.
+const BLOCK = 86.4, YARD = [];
+for (let k = -1; k < 5; k++) {
+  const put = (x, y, z, sx, sy, sz, kind, seed = 0) => YARD.push([x, y + k * BLOCK, z, seed, sx, sy, sz, kind]);
+  [0, 1, 2].forEach((i) => { put(-33, -30 + i * 23, 0, 24, 21.5, 19, 0, (i + 0.5 + (k + 8) * 2) % 4); put(-33, -30 + i * 23, 19, 26, 22.6, 1.3, 5); });
+  put(-29, 38, 0, 8, 12, 8, 4); put(-29, 38, 8, 8.6, 12.6, 1, 5);
+  for (let i = 0; i < 4; i++) put(27, -33 + i * 21.6, 0, 1.4, 20.4, 13, 1, i);
+  for (let i = 0; i < 4; i++) put(27, -43.6 + i * 21.6, 0, 2, 1.6, 14.5, 2);
+  put(34, 10, 0, 20, 21, 17, 0, 1.5); put(34, 10, 17, 22, 22, 1.3, 5);
+  for (const s of [-1, 1]) for (const y of [0, 43.2]) { put(s * 19.5, y, 0, 1.1, 1.1, 33, 2); put(s * 16.6, y, 32, 6.8, 0.8, 0.8, 2); put(s * 14, y, 30.6, 3.6, 2.2, 1.3, 3); }
+}
+const cube = [];
+for (let axis = 0; axis < 3; axis++) for (const s of [-1, 1]) for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) { const p = [0, 0, 0], n = [0, 0, 0]; p[axis] = s / 2; p[(axis + 1) % 3] = a * s / 2; p[(axis + 2) % 3] = b / 2; n[axis] = s; cube.push(...p, ...n); }
+const boxBuf = gl.createBuffer(), boxVao = vaoOf(() => {
+  buffer(new Float32Array(cube)); for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, i * 12); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, boxBuf); for (const i of [0, 1]) { gl.enableVertexAttribArray(i + 2); gl.vertexAttribPointer(i + 2, 4, gl.FLOAT, false, 32, i * 16); gl.vertexAttribDivisor(i + 2, 1); }
+});
+
+const SUN = 2048, sunTex = gl.createTexture(), sunFbo = gl.createFramebuffer();
+gl.bindTexture(gl.TEXTURE_2D, sunTex);
+gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SUN, SUN);
+for (const [k, v] of [[gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+gl.bindFramebuffer(gl.FRAMEBUFFER, sunFbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, sunTex, 0);
+gl.drawBuffers([gl.NONE]);
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+const mmul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+const lookAt = (eye, to, up = [0, 0, 1]) => { const z = norm(sub(eye, to)), x = norm(cross(up, z)), y = cross(z, x); return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]; };
+const FOV = 0.44;
+const sunAt = (key) => ({ key, cam: mmul([1 / 17, 0, 0, 0, 0, 1 / 17, 0, 0, 0, 0, -1 / 40, 0, 0, 0, -1, 1], lookAt(add([0, 0, 8.5], key, 40), [0, 0, 8.5])) });
+/// Свет и край луны: снаружи луна за спиной чушпана, его глазами — впереди.
+const OUT = { sun: sunAt(norm([0.62, 0.72, 0.8])), rim: norm([-0.55, -0.62, 0.35]) }, OWN = { sun: sunAt(norm([0.5, -0.5, 0.85])), rim: norm([-0.35, 0.8, 0.35]) };
+
+/// Та же поза его глазами: корпус почти прямой, лапы подняты в кадр.
+function ownPose(p, gun, actor) {
+  const q = { ...p, hx: p.hx * 0.5, hy: p.hy * 0.4, hp: p.hp * 0.2, hr: p.hr * 0.4, hw: p.hw * 0.4, sp: p.sp * 0.25, sr: p.sr * 0.4, sw: mix(p.sw * 0.4, -0.62, gun), gp: p.gp * 0.3, gr: 0, gw: 0, sq: 1, long: 1 };
+  const back = turn([1, 0, 0], p.hp + p.sp - q.hp - q.sp);
+  for (const s of 'RL') {
+    const [x, y, z] = ['x', 'y', 'z'].map((k) => p['A' + s + k]), fly = step(-2.4, -3.4, y);
+    q['A' + s + 'x'] = mix(max(1.0 + (x - 2) * 0.42, p['u' + s] > 0.5 ? 0 : 0.75), 1.6, fly);
+    q['A' + s + 'y'] = mix(clamp(4.0 + (y - 1.5) * 0.5, 1.4, 5.4), 5.0, fly);
+    q['A' + s + 'z'] = mix(clamp(1.75 + (z + 2.6) * 0.42, 0.6, 2.7), 1.7, fly);
+    q['p' + s + 'x'] = 1; q['p' + s + 'y'] = -0.3; q['p' + s + 'z'] = -0.9;
+    for (const v of 'fn') ['x', 'y', 'z'].forEach((k, i) => { q[v + s + k] = qrot(back, [p[v + s + 'x'], p[v + s + 'y'], p[v + s + 'z']])[i]; });
+  }
+  q.gx = 1.1 + (p.gx - 1) * 0.5; q.gy = 5.2 + (p.gy - 4.3) * 0.5; q.gz = 9.2 + (p.gz - 6.3) * 0.5; q.gs = 0.18; q.gk = 0.45;
+  return actor.rig.page.own?.(q, p, gun, actor) ?? q;
+}
+
+/// Кадр в прямоугольник `box` (точки холста, снизу слева). `own` — глазами чушпана: `turn`, `tilt` — куда глядит.
+/// Иначе со стороны: `yaw` крутит чушпана, `pitch` — высота камеры, `zoom` — ближе. `scene` — с двором и луной.
+function render(actor, { own = false, turn: side = 0, tilt = 0, yaw = 0, pitch = 0.14, zoom = 1, w, h, box = [0, 0, w, h], scene = true, aim }) {
+  if (own) yaw = 0;
+  const { rig, hat } = actor, { B, page } = rig, crowd = [rig, ...(hat ? [hat] : [])];
+  aim ??= rig.mid;
+  const raw = actor.p, p = own ? ownPose(raw, step(0, 1, actor.gun), actor) : raw, a = w / h;
+  const posed = actor.bones(p), { gun, P, Q } = posed, bones = [posed.bones, hat && actor.hatBones(posed)], seat = hat && rig.sit(hat), set = own ? OWN : OUT, sun = set.sun.cam;
+  let eye, to, tan, near, far, up = [0, 0, 1];
+  if (own) {
+    const rush = step(26, 60, actor.speed);
+    tan = Math.tan(0.62 + 0.13 * rush) * max(1, 1.25 / a);
+    eye = add(add(P[B.head], page.eye ?? [0, 0.35, 2.0]), [0, 0, actor.d.nod[0] * 2.5]); near = 0.25; far = 900;
+    const look = euler(tilt - 0.05 + raw.gp * 0.22 + actor.d.nod[0] * 0.5, clamp(raw.gr * 0.5 + raw.hr * 0.45, -0.07, 0.07), side);
+    to = add(eye, qrot(look, [0, 1, 0])); up = qrot(look, [0, 0, 1]);
+  } else {
+    tan = Math.tan(FOV / 2);
+    const dist = 14.2 / tan / (scene ? min(1, a * 1.02) : 1) / zoom;
+    to = [0, 0, mix(aim, rig.face, clamp((zoom - 1) / 1.6))]; eye = add(to, [0, cos(pitch), sin(pitch)], dist);
+    near = max(dist - 32, 1); far = dist + 40;
+  }
+  const view = lookAt(eye, to, up), proj = mmul([1 / tan / a, 0, 0, 0, 0, 1 / tan, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0], view);
+  const cs = cos(yaw), sn = sin(yaw), model = [cs, sn, 0, -sn, cs, 0, 0, 0, 1], wide = 1 / sqrt(p.sq * p.long), air = max(p.hz * rig.kL + p.up, 0);
+  const draw = (kind, matrix, head) => crowd.forEach((who, i) => {
+    const pr = who.programs()[kind], ink = kind === 'ink';
+    if (i && !head) return; // из глаз шапки не видно: она закрывала бы двор, осталась только тень
+    gl.useProgram(pr.p); gl.bindVertexArray(who.vao);
+    if (seat) { gl.uniform3fv(pr.u.uFit, seat.fit); if (!i) { gl.uniform4fv(pr.u.uHatQ, seat.q); gl.uniform3fv(pr.u.uHatAt, add(rig.REST[B.head], seat.at)); } }
+    if (!i) gl.uniform4fv(pr.u.uRoom, seat?.room ?? [0, 1, 1, 0]);
+    gl.uniform4fv(pr.u.uBone, bones[i]); gl.uniformMatrix4fv(pr.u.uProj, false, matrix); gl.uniformMatrix3fv(pr.u.uModel, false, model);
+    gl.uniform4f(pr.u.uSquash, wide, wide * p.long * p.long, p.sq, air); if (ink) { gl.uniform1f(pr.u.uInk, own ? 0.07 : 0.135); gl.uniform3fv(pr.u.uEye, eye); }
+    for (const ears of !i && seat?.ears ? [0, 1] : [0]) for (const d of (gl.uniform1f(pr.u.uEars, ears), who.mesh.draws)) if ((!ears || d.ears) && (!d.gun || actor.gun > 0.35) && (!ink || d.ink) && (kind !== 'sun' || !d.thin) && (head || !d.head) && (!hat || !d.bare)) gl.drawElements(gl.TRIANGLES, d.count, gl.UNSIGNED_INT, d.first * 4);
+  });
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sunFbo); gl.viewport(0, 0, SUN, SUN); gl.clear(gl.DEPTH_BUFFER_BIT); gl.cullFace(gl.BACK);
+  draw('sun', sun, true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(...box); gl.scissor(...box); gl.enable(gl.SCISSOR_TEST);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sunTex);
+  let pr;
+  for (const who of crowd) { pr = who.programs().body; gl.useProgram(pr.p);
+  gl.uniformMatrix4fv(pr.u.uSun, false, sun); gl.uniform3fv(pr.u.uEye, eye); gl.uniform3fv(pr.u.uKey, set.sun.key); gl.uniform3fv(pr.u.uRim, set.rim); gl.uniform1f(pr.u.uRimK, scene ? 0.95 : 0.25);
+  gl.uniform3f(pr.u.uGaze, p.ex * 0.6, p.ez, clamp(p.lid)); gl.uniform3fv(pr.u.uGun, gun); gl.uniform1i(pr.u.uShade, 0); gl.uniform1f(pr.u.uSelf, own ? 0 : 1); }
+  draw('body', proj, !own);
+  gl.cullFace(gl.FRONT); draw('ink', proj, !own); gl.cullFace(gl.BACK);
+  if (!scene) return;
+  // земля
+  const feet = [...'RL'].flatMap((s) => { const f = add(P[B['foot' + s]], qrot(Q[B['foot' + s]], [0, 0.8, 0])); return [f[0], f[1], max(f[2] - 0.95, 0), 0]; });
+  pr = PR.floor; gl.useProgram(pr.p); gl.bindVertexArray(floorVao); gl.disable(gl.CULL_FACE);
+  gl.uniformMatrix4fv(pr.u.uSun, false, sun); gl.uniform1f(pr.u.uDist, actor.dist % BLOCK); gl.uniform4fv(pr.u.uFeet, feet); gl.uniform1i(pr.u.uShade, 0); gl.uniform3fv(pr.u.uEye, eye);
+  gl.uniformMatrix4fv(pr.u.uProj, false, proj); gl.uniformMatrix3fv(pr.u.uModel, false, model); gl.uniform1f(pr.u.uInk, 0); gl.uniform1f(pr.u.uYard, own ? 1 : 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  gl.uniform1f(pr.u.uGrow, own ? 34 : 1);
+  gl.drawArrays(gl.TRIANGLES, 0, SIDES * 9);
+  if (own) {
+    pr = PR.box; gl.useProgram(pr.p); gl.bindVertexArray(boxVao); gl.bindBuffer(gl.ARRAY_BUFFER, boxBuf); gl.enable(gl.CULL_FACE);
+    const s = actor.dist % BLOCK;
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(YARD.flatMap(([x, y, ...o]) => [x, y - s, ...o])), gl.DYNAMIC_DRAW);
+    gl.uniformMatrix4fv(pr.u.uProj, false, proj); gl.uniform3fv(pr.u.uEye, eye); gl.uniform1f(pr.u.uDist, s);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, YARD.length); gl.disable(gl.CULL_FACE);
+  } else {
+    // обводка плиты
+    gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT);
+    gl.uniform1f(pr.u.uInk, 1); gl.uniformMatrix3fv(pr.u.uModel, false, model.map((c, i) => c * (i < 8 ? 1.018 : 1.12)));
+    gl.drawArrays(gl.TRIANGLES, 0, SIDES * 9); gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE);
+  }
+  const fx = actor.fx.filter((q) => !own || q.kind !== 1 || hypot(q.at[0] - eye[0], q.at[2] - eye[2]) > 3.2);
+  if (fx.length) {
+    pr = PR.fx; gl.useProgram(pr.p); gl.bindVertexArray(fxVao); gl.bindBuffer(gl.ARRAY_BUFFER, fxBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(fx.flatMap((q) => { const u = q.t / q.life; return [...q.at, q.r * (q.kind ? 1 : 0.45 + 0.75 * sqrt(u)), q.kind, u, q.s, own ? 0.012 : 0.045]; })), gl.DYNAMIC_DRAW);
+    gl.uniformMatrix4fv(pr.u.uProj, false, proj); gl.uniformMatrix3fv(pr.u.uModel, false, model); gl.uniform3fv(pr.u.uEye, eye);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, fx.length);
+  }
+  pr = PR.back; gl.useProgram(pr.p); gl.bindVertexArray(empty); gl.depthFunc(gl.LEQUAL);
+  const half = own ? [a * tan, tan] : [max(a, 0.62), max(a, 0.62) / a];
+  gl.uniform2fv(pr.u.uView, half); gl.uniform1f(pr.u.uYard, own ? 1 : 0); gl.uniformMatrix3fv(pr.u.uRay, false, [view[0], view[4], view[8], view[1], view[5], view[9], view[2], view[6], view[10]]);
+  if (own) gl.uniform4f(pr.u.uMoon, 0.06, 0.3, 0.25, 0.05); else gl.uniform4f(pr.u.uMoon, 0, 0.13, 0.74, -0.42 + (pitch - 0.14) * 0.55);
+  gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+}
+
+/// Из сжатых столбцов обратно в точки: см. `squeeze` в tools/cast.mjs.
+async function unpack({ data, count: [verts, tris] }) {
+  const raw = new Uint8Array(await new Response(new Blob([bytes(data)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), o = {};
+  let at = 0;
+  for (const [k, T, n, len] of [['pos', Int16Array, 4, verts], ['nor', Int8Array, 4, verts], ['flow', Int8Array, 4, verts], ['aux', Int16Array, 2, verts], ['bone', Uint8Array, 4, verts], ['weight', Uint8Array, 4, verts], ['index', Uint32Array, 1, tris]]) {
+    const w = T.BYTES_PER_ELEMENT, a = o[k] = new T(n * len);
+    for (let c = 0; c < n; c++, at += w * len) { let was = 0; for (let i = 0; i < len; i++) { let d = 0; for (let b = 0; b < w; b++) d |= raw[at + b * len + i] << (8 * b); was = was + d | 0; a[i * n + c] = was; } }
+  }
+  return o;
+}
+/// Ноги и руки енота: под них писаны все позы.
+const LEG0 = 5.641, ARM0 = 5.929;
+/// Слепленное: сетка на видеокарте и своя краска. Шапка — она и есть; `worn` — надето на чушпана.
+class Clay {
+  constructor(who) { Object.assign(this, who); }
+  async load() {
+    if (this.vao) return this;
+    const m = await unpack(this.mesh), bent = bentOf(this.mesh); delete this.mesh.data;
+    for (const d of this.mesh.draws) for (let i = d.first; i < d.first + d.count && !d.ears; i++) for (let k = 0, v = m.index[i] * 4; k < 4; k++) if (m.weight[v + k] && bent.includes(m.bone[v + k])) d.ears = true;
+    this.vao = vaoOf(() => {
+      const at = (i, name, n, type, unit) => { buffer(m[name]); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type, unit, 0, 0); };
+      at(0, 'pos', 4, gl.SHORT, false); at(1, 'nor', 4, gl.BYTE, false); at(2, 'flow', 4, gl.BYTE, false); at(3, 'aux', 2, gl.SHORT, false); at(5, 'weight', 4, gl.UNSIGNED_BYTE, true);
+      buffer(m.bone); gl.enableVertexAttribArray(4); gl.vertexAttribIPointer(4, 4, gl.UNSIGNED_BYTE, 0, 0);
+      buffer(m.index, gl.ELEMENT_ARRAY_BUFFER);
+    });
+    return this;
+  }
+  programs() { return this.pr ??= { body: program(VERT(this), FRAG(this)), ink: program(VINK(this), FINK), sun: program(VSUN(this), FSUN) }; }
+}
+/// Чушпан, готовый к рисованию: скелет, повадки, сетка, краска. `page` — всё, чем он отличается в движении (см. enot.mjs).
+class Rig extends Clay {
+  constructor(who) {
+    super(who);
+    const { mesh, page } = this, b = mesh.bones, tail = b.filter((x) => /^tail\d/.test(x.name));
+    this.B = Object.fromEntries(b.map((x, i) => [x.name, i])); this.REST = b.map((x) => x.at); this.UP = b.map((x) => x.parent);
+    this.kL = page.size?.leg ?? mesh.leg / LEG0; this.kA = page.size?.arm ?? mesh.arm / ARM0;
+    this.lift = this.REST[this.B.armR][2] - this.REST[this.B.hips][2] - 3.15; // плечи выше енотовых — и пистолет выше
+    this.moves = { ...MOVES, ...page.moves }; this.pace = { ...PACE, ...page.pace };
+    this.mid = page.mid ?? 8.8; this.face = page.face ?? 14.2;
+    // на сколько каждое звено хвоста загнуто против прежнего: `tu` его распрямляет
+    const way = tail.map((x, i) => (i + 1 < tail.length ? sub(tail[i + 1].at, x.at) : null)).map((d) => d && atan2(d[2], -d[1]));
+    this.REL = way.map((a, i) => (i ? (a ?? way[i - 1] + (way[i - 1] - (way[i - 2] ?? way[i - 1]))) - way[i - 1] : 0));
+  }
+  /// Как на нём сидит шапка (tools/cast/hats/seats.mjs): край проходит через точку над бровями `front` и на затылке `back`,
+  /// полуширина головы там `wide`, `tall` — во сколько раз выше обычного; `folds` — уши и усики, отогнутые из-под края.
+  sit(hat) {
+    return (this.seats ??= new Map()).get(hat) ?? this.seats.set(hat, (() => {
+      const { mesh, B } = this, s = { ...mesh.seat, ...mesh.seat.hats?.[hat.key] }, { up = 0, on = 0, tilt = 0, room } = hat.page.sit ?? {};
+      const d = [s.front[0] - s.back[0], s.front[1] - s.back[1]], deep = hypot(...d) / 2, q = qmul(turn([1, 0, 0], atan2(d[1], d[0]) + tilt), turn([0, 1, 0], s.roll ?? 0)), k = (s.wide + deep) / 8;
+      const fit = [s.wide / 4, deep / 4, k * (s.tall ?? 1)], mid = [s.off ?? 0, (s.front[0] + s.back[0]) / 2, (s.front[1] + s.back[1]) / 2], folds = {};
+      for (const [name, { roll = 0, pitch = 0, yaw = 0, at = [0, 0, 0] }] of Object.entries(s.fold ?? {}))
+        for (const m of [1, -1]) folds[B[m > 0 ? name : name.replace(/R$/, 'L').replace('end0', 'end1')]] = { q: euler(pitch, m * roll, m * yaw), at: [m * at[0], at[1], at[2]] };
+      return { q, fit, folds, room, ears: !s.inside && mesh.draws.some((d) => d.ears), at: add(sub(mid, mesh.neck), qrot(q, [0, on * fit[1], up * fit[2]])) };
+    })()).get(hat);
+  }
+}
+
+// ================================================================ управление
+const RIGS = CAST.map((who) => new Rig(who)), CAPS = [null, ...WARDROBE.map((who) => new Clay({ ...who, worn: true }))];
+let hero;
+/// Кнопки: картинка — сам чушпан в этой позе. `at` — в какой миг его снять.
+const ACTS = [
+  { name: 'Стоит', on: () => hero.base === 'idle' && !hero.low, go: () => { hero.base = 'idle'; hero.low = false; }, at: 1.2 },
+  { name: 'Идёт', on: () => hero.base === 'walk', go: () => { hero.base = 'walk'; }, look: { base: 'walk' }, at: 1.62 },
+  { name: 'Бежит', on: () => hero.base === 'run', go: () => { hero.base = 'run'; }, look: { base: 'run' }, at: 1.52 },
+  { name: 'Приседает', on: () => hero.low, go: () => { hero.low = !hero.low; }, look: { low: true }, at: 2.4, gap: true },
+  { name: 'Рывок', shot: 'dash', at: 0.3 },
+  { name: 'Прыжок', shot: 'jump', at: 0.5 },
+  { name: 'Толчок', shot: 'push', at: 0.45 },
+  { name: 'Пистолет', on: () => hero.armed, go: () => { hero.armed = !hero.armed; }, look: { armed: true }, at: 1.2, gap: true },
+];
+const bar = document.getElementById('bar');
+let tour = 0;
+const cam = { yaw: -0.55, pitch: 0.14, zoom: 1, spin: 1, v: 0, slow: 1, own: false, turn: 0, tilt: 0, hat: 0 };
+const refresh = () => ACTS.forEach((a) => a.el.setAttribute('aria-pressed', a.shot ? hero.shot?.name === a.shot : a.on()));
+const act = (a) => { if (a.shot) hero.play(a.shot); else a.go(); refresh(); };
+ACTS.forEach((a, i) => {
+  if (a.gap) bar.append(document.createElement('i'));
+  a.el = document.createElement('button');
+  a.el.setAttribute('aria-label', a.name); a.el.title = a.name;
+  const pic = document.createElement('canvas'), key = document.createElement('kbd');
+  key.textContent = i + 1; key.ariaHidden = true;
+  a.el.append(pic, key);
+  a.el.onclick = () => { tour = -1; act(a); };
+  bar.append(a.el);
+  a.pic = pic;
+});
+addEventListener('keydown', (e) => { const a = ACTS[+e.key - 1]; if (a && !e.repeat && !e.metaKey && !e.ctrlKey) { tour = -1; act(a); } });
+const swap = document.getElementById('swap');
+swap.onclick = () => { cam.own = !cam.own; swap.setAttribute('aria-label', cam.own ? 'Со стороны' : 'Его глазами'); };
+addEventListener('keydown', (e) => { if (e.code === 'KeyV' && !e.repeat && !e.metaKey && !e.ctrlKey) swap.click(); });
+document.getElementById('slow').onclick = (e) => { cam.slow = cam.slow === 1 ? 0.2 : 1; e.currentTarget.setAttribute('aria-pressed', cam.slow < 1); };
+document.getElementById('spin').onclick = (e) => { cam.spin = cam.spin ? 0 : 1; e.currentTarget.setAttribute('aria-pressed', !!cam.spin); };
+
+/// Крутить пальцем или мышью; двумя пальцами и колесом — ближе.
+const fingers = new Map();
+canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); cam.v = 0; };
+canvas.onpointermove = (e) => {
+  const was = fingers.get(e.pointerId);
+  if (!was) return;
+  const [dx, dy] = [e.clientX - was[0], e.clientY - was[1]], other = [...fingers].find(([id]) => id !== e.pointerId)?.[1];
+  if (other) cam.zoom = clamp(cam.zoom * hypot(e.clientX - other[0], e.clientY - other[1]) / max(hypot(was[0] - other[0], was[1] - other[1]), 1), 0.8, 3.4);
+  else if (cam.own) { cam.turn = clamp(cam.turn + dx * 0.004, -1.35, 1.35); cam.tilt = clamp(cam.tilt + dy * 0.004, -1.2, 0.9); }
+  else { cam.yaw += dx * 0.0085; cam.v = dx * 0.0085 * 60; cam.pitch = clamp(cam.pitch + dy * 0.005, -0.06, 1.15); }
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+};
+canvas.onpointerup = canvas.onpointercancel = (e) => fingers.delete(e.pointerId);
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (!cam.own) cam.zoom = clamp(cam.zoom * exp(-e.deltaY * 0.0014), 0.8, 3.4); }, { passive: false });
+
+/// Пока никто не нажал — показывает всё по очереди.
+const TOUR = [[3.2, () => {}], [0, () => { hero.base = 'walk'; }], [3.2, () => {}], [0, () => { hero.base = 'run'; }], [3, () => {}], [1.6, () => hero.play('dash')], [1.8, () => hero.play('jump')], [0, () => { hero.base = 'idle'; }], [1.9, () => hero.play('push')], [0, () => { hero.low = true; }], [2.6, () => {}], [0, () => { hero.base = 'walk'; }], [2.8, () => {}], [0, () => { hero.low = false; hero.base = 'idle'; hero.armed = true; }], [3, () => {}], [0, () => { hero.base = 'run'; }], [3, () => {}], [0, () => { hero.base = 'idle'; hero.armed = false; }]];
+let leg = 0, legT = 0;
+const guide = (dt) => { if (tour < 0) return; legT -= dt; while (legT <= 0) { const [long, go] = TOUR[leg++ % TOUR.length]; go(); legT += long; if (long) break; } };
+
+const STEP = 1 / 120;
+let last = 0, debt = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = min((now - last) / 1000, 0.05);
+  last = now;
+  const dpr = min(devicePixelRatio, 2), w = max(floor(innerWidth * dpr), 1), h = max(floor(innerHeight * dpr), 1);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  guide(dt * cam.slow);
+  debt += dt * cam.slow;
+  // замедление делит шаг, а не пропускает кадры
+  const s = STEP * cam.slow;
+  while (debt >= s) { hero.tick(s); debt -= s; }
+  if (!hero.p) hero.tick(s);
+  if (!fingers.size) { cam.v *= exp(-3 * dt); cam.yaw += (cam.v + cam.spin * 0.55 * (abs(cam.v) < 0.5 ? 1 : 0)) * dt; }
+  refresh();
+  cam.hat += (!!hero.hat - cam.hat) * (1 - exp(-7 * dt)); // шапке нужно место над головой
+  // второй вид — в окошке, тот же миг
+  const short = clamp((560 - innerHeight) / 300), aim = hero.rig.mid - 1.6 * clamp(150 / innerHeight * 1.5) - 2 * short + cam.hat * (innerWidth < 761 ? 2.4 : 1), r = swap.getBoundingClientRect(), e = 3;
+  const inset = [r.left + e, innerHeight - r.bottom + e, r.width - e * 2, r.height - e * 2].map((c) => floor(c * dpr));
+  render(hero, { ...cam, zoom: cam.zoom * (1 - 0.3 * short) * (1 - 0.13 * cam.hat), w, h, aim });
+  render(hero, { ...cam, own: !cam.own, turn: 0, tilt: 0, zoom: 1, w: inset[2], h: inset[3], box: inset });
+}
+/// Снимок действия для кнопки: свой чушпан проживает его с начала до нужного мига.
+function portrait(a) {
+  const it = new Actor(hero.rig), W = 264, H = 312;
+  Object.assign(it, a.look, { hat: hero.hat });
+  const T = a.shot ? 0.5 : a.at;
+  for (let t = 0; t < T; t += STEP) it.tick(STEP);
+  if (a.shot) { it.play(a.shot); for (let t = 0; t < a.at; t += STEP) it.tick(STEP); }
+  it.p = { ...it.p, lid: a.look?.low ? 0.18 : min(it.p.lid, 0.2) };
+  const lift = a.shot === 'jump' ? 7.6 : 0;
+  canvas.width = W; canvas.height = H;
+  render(it, { yaw: -0.95, pitch: 0.12, zoom: it.hat ? 1 : 1.13, w: W, h: H, scene: false, aim: it.rig.mid + (it.hat ? 1.9 : 0.8) + lift });
+  a.pic.width = W; a.pic.height = H; a.pic.getContext('2d').drawImage(canvas, 0, 0);
+}
+/// Лицо для списка: крупно, на своём цвете, в шапке `hat`.
+function headshot(rig, hat, g = rig.el.firstChild) {
+  const S = 144;
+  if (!rig.still) { const it = rig.still = new Actor(rig); for (let t = 0; t < 0.6; t += STEP) it.tick(STEP); it.p = { ...it.p, lid: 0, gw: 0, ex: 0 }; }
+  const it = Object.assign(rig.still, { hat });
+  canvas.width = canvas.height = S;
+  render(it, { yaw: -0.6, pitch: 0.08, zoom: 2.05, w: S, h: S, scene: false, aim: rig.face, ...rig.page.shot, ...(hat || g !== rig.el.firstChild ? { zoom: 1.6, aim: rig.face + 1.7 } : {}) });
+  g.width = g.height = S; g.getContext('2d').drawImage(canvas, 0, 0);
+}
+/// Выйти на площадку: движения и пистолет — как были у прежнего.
+async function choose(rig) {
+  await rig.load();
+  const { base = 'idle', low = false, armed = false, hat = null } = hero ?? {};
+  hero = Object.assign(new Actor(rig), { base, low, armed, hat });
+  hero.tick(STEP);
+  document.querySelector('h1').textContent = rig.name; canvas.ariaLabel = rig.alt + ', вращается мышью';
+  for (const r of RIGS) r.el.setAttribute('aria-pressed', r === rig);
+  rig.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  dressed();
+  for (const c of CAPS) if (!c || c.vao) headshot(rig, c, c ? c.el.firstChild : bare.firstChild);
+}
+/// Надеть шапку: её примеряют и все в списке.
+async function wear(hat) {
+  await hat?.load();
+  hero.hat = hat;
+  dressed();
+  for (const r of RIGS) if (r.vao) headshot(r, hat);
+}
+/// Показать на кнопках, кто вышел и в чём; адрес — как вид в настройках игры: «enot,vos».
+function dressed() {
+  for (const c of CAPS) (c ? c.el : bare).setAttribute('aria-pressed', c === hero.hat);
+  (hero.hat?.el ?? bare).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  history.replaceState(null, '', '#' + hero.rig.key + (hero.hat ? ',' + hero.hat.key : ''));
+  ACTS.forEach(portrait); refresh();
+}
+/// Цвета подложек — с плакатных портретов состава.
+const MATS = ['#c5412c', '#d8a02e', '#3c8f8c', '#d8a02e', '#3c8f8c', '#c5412c'];
+const face = (id, name, go) => {
+  const el = document.createElement('button'), row = document.getElementById(id);
+  el.ariaLabel = el.title = name; el.onclick = go;
+  el.append(document.createElement('canvas'));
+  el.style.setProperty('--mat', MATS[row.children.length % 6]);
+  row.append(el);
+  return el;
+};
+for (const rig of RIGS) rig.el = face('cast', rig.name, () => choose(rig));
+const bare = face('caps', 'Без шапки', () => wear(null));
+for (const c of CAPS) if (c) c.el = face('caps', c.name, () => wear(c));
+document.getElementById('cast').hidden = RIGS.length < 2; document.getElementById('caps').hidden = CAPS.length < 2;
+/// ← → — чушпан, ↑ ↓ — шапка.
+addEventListener('keydown', (e) => {
+  const [list, d, now, go] = { ArrowRight: [RIGS, 1, hero.rig, choose], ArrowLeft: [RIGS, -1, hero.rig, choose], ArrowDown: [CAPS, 1, hero.hat, wear], ArrowUp: [CAPS, -1, hero.hat, wear] }[e.key] ?? [];
+  if (list && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(list[(list.indexOf(now) + d + list.length) % list.length]); }
+});
+/// Первый — сразу, остальные подгружаются по одному, чтобы движение не замирало надолго.
+const ready = (async () => {
+  const [who, cap] = location.hash.slice(1).split(',');
+  await choose(RIGS.find((r) => r.key === who) ?? RIGS[0]);
+  if (cap) await wear(CAPS.find((c) => c?.key === cap) ?? null);
+  requestAnimationFrame(frame);
+  const rest = () => new Promise((ok) => setTimeout(ok, 30));
+  for (const c of CAPS) if (c) { await c.load(); await rest(); headshot(hero.rig, c, c.el.firstChild); }
+  for (const rig of RIGS) { await rig.load(); await rest(); headshot(rig, hero.hat); }
+})();
+</script>
+</html>

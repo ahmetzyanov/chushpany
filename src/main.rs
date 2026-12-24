@@ -11,9 +11,9 @@ extern crate tracing;
 mod art;
 mod art_data;
 mod audio;
+mod clay;
 mod common;
 mod debug;
-mod figure;
 mod flow;
 mod lobby;
 mod minigames;
@@ -56,7 +56,6 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
         quick: false,
         limit: None,
         podium: None,
-        clay: false,
     };
     let mut mute = false;
     let mut speed = 1.0;
@@ -76,7 +75,6 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
             "--mute" => mute = true,
             "--fullscreen" => fullscreen = true,
             "--headless" => headless = true,
-            "--clay" => cfg.clay = true,
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
@@ -141,7 +139,6 @@ fn parse_args() -> (Config, bool, f32, bool, bool) {
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --screenshots DIR --screenshot-every SECS\n\
-                     --clay (в «Балконе» лепные чушпаны вместо рисованных)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
                      Мини-игры: {}",

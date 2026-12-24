@@ -1,8 +1,8 @@
 // Предметы двора в объёме: рисунок с листа, дырки вырезаны, даль тает в цвет неба за ней.
 // Что за поверхность, говорит прозрачность вершины (`space::mark`): 0 — небо, 0.7 — контур тушью (видна только
-// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина, 0.98 — вещь в руках, 1 — вещь во дворе или, если есть нормаль,
-// лепной чушпан (`figure`).
-import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, view_bindings::view};
+// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина, 0.98 — вещь в руках, 1 — вещь во дворе.
+// Чушпан (`clay.rs`) — в конце, под `@if(CLAY)`.
+import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sheet_sampler: sampler;
@@ -159,6 +159,7 @@ fn misty(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     return mix(c, haze, fog);
 }
 
+@if(!CLAY)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
@@ -193,20 +194,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         let sun = dot(normalize(in.world_normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
         let k = 1.0 + 1.3 * smoothstep(0.08, 0.12, sun) + 2.0 * smoothstep(0.62, 0.66, sun);
         c *= k * mix(vec3<f32>(0.31, 0.43, 0.48), vec3<f32>(0.95, 0.68, 0.4), pools(vec3<f32>(p.xy, 0.0)));
-    } else if dot(in.world_normal, in.world_normal) > 0.1 {
-        // чушпан: чистый цвет, тень тёплым тоном и клиньями штриха, по краю блик фонаря
-        let n = normalize(in.world_normal);
-        let light = dot(n, vec3<f32>(-0.5, -0.12, 0.86));
-        let e = fwidth(light) + 0.02;
-        let q = in.uv * vec2<f32>(textureDimensions(sheet));
-        let wide = smoothstep(-0.3, -0.95, light);
-        let s = abs(fract((q.y + noise(q * 0.12) * 4.0) / 7.0) - 0.5) * 2.0;
-        let line = smoothstep(wide * 0.45 + 0.03, wide * 0.45 - 0.05, s) * step(0.02, wide) * step(0.2, fwidth(q.x) + fwidth(q.y));
-        c *= pow(t.rgb, vec3<f32>(0.94)) * (0.94 + 0.12 * noise(q * 0.7)) * tint.rgb;
-        c *= mix(vec3<f32>(0.60, 0.50, 0.52), vec3<f32>(1.12, 1.07, 0.98), smoothstep(-0.12 - e, -0.12 + e, light));
-        c = mix(c, vec3<f32>(0.012, 0.008, 0.007), line * 0.7);
-        let rim = pow(1.0 - abs(dot(n, normalize(away))), 3.0) * smoothstep(0.1, 0.5, n.z + 0.3 * n.x);
-        c += rim * vec3<f32>(0.28, 0.18, 0.07);
     } else if mark > 0.97 && mark < 0.99 {
         // в руках: лист рисован для ночи — света ярче и сочнее, тушь остаётся чёрной
         let lit = t.rgb * 1.55;
@@ -215,4 +202,115 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         c = night(t, c, p, mark);
     }
     return vec4<f32>(misty(c, away), cover * tint.a);
+}
+
+// ---------------------------------------------------------------- лепной чушпан (`clay.rs`)
+
+@if(CLAY)
+struct Pose {
+    // у кости подряд: поворот и вторая половина двойного кватерниона
+    bones: array<vec4<f32>, 128>,
+    squash: vec4<f32>,
+    lid: f32,
+}
+@if(CLAY)
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pose: Pose;
+
+@if(CLAY)
+struct Skin {
+    @builtin(instance_index) instance: u32,
+    @location(0) place: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) extra: vec4<f32>,
+    @location(4) bone: vec4<u32>,
+    @location(5) weight: vec4<f32>,
+    @location(6) lid: vec4<f32>,
+}
+@if(CLAY)
+struct Shown {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    // цвет и прядь шерсти; открытость, блеск, без света, шерсть
+    @location(2) color: vec4<f32>,
+    @location(3) extra: vec4<f32>,
+}
+
+@if(CLAY)
+fn turned(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+@if(CLAY)
+@vertex
+fn vertex(in: Skin) -> Shown {
+    // без цикла: см. `pools`
+    let b = in.bone * 2u;
+    let q0 = pose.bones[b.x];
+    let w1 = in.weight.y * select(1.0, -1.0, dot(pose.bones[b.y], q0) < 0.0);
+    let w2 = in.weight.z * select(1.0, -1.0, dot(pose.bones[b.z], q0) < 0.0);
+    let w3 = in.weight.w * select(1.0, -1.0, dot(pose.bones[b.w], q0) < 0.0);
+    var q = q0 * in.weight.x + pose.bones[b.y] * w1 + pose.bones[b.z] * w2 + pose.bones[b.w] * w3;
+    var u = pose.bones[b.x + 1u] * in.weight.x + pose.bones[b.y + 1u] * w1 + pose.bones[b.z + 1u] * w2 + pose.bones[b.w + 1u] * w3;
+    let long = length(q);
+    q /= long;
+    u /= long;
+    var p = turned(q, in.place.xyz * 32.767) + 2.0 * (q.w * u.xyz - u.w * q.xyz + cross(q.xyz, u.xyz));
+    let foot = vec3<f32>(0.0, 0.0, pose.squash.w);
+    p = (p - foot) * pose.squash.xyz + foot;
+    let model = get_world_from_local(in.instance);
+    var out: Shown;
+    out.normal = normalize((model * vec4<f32>(turned(q, in.normal.xyz) / pose.squash.xyz, 0.0)).xyz);
+    out.world = (model * vec4<f32>(p, 1.0)).xyz;
+    @if(INK) {
+        // издали тушь толще, иначе пропадёт
+        let away = view.world_position - out.world;
+        let far = length(away);
+        let w = 0.125 + 0.001 * far;
+        out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
+    }
+    out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
+    out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
+    out.extra = vec4<f32>(in.place.w, in.extra.yzw);
+    return out;
+}
+
+@if(CLAY)
+@fragment
+fn fragment(in: Shown) -> @location(0) vec4<f32> {
+    let ink = vec3<f32>(0.011, 0.0075, 0.0065);
+    let away = in.world - view.world_position;
+    @if(INK) {
+        return vec4<f32>(misty(ink, away), 1.0);
+    }
+    @else {
+        let n = normalize(in.normal);
+        let v = -normalize(away);
+        let ao = in.extra.x;
+        let fur = in.extra.w;
+        // свет сверху-сбоку, край тени рвётся по прядям
+        let d = dot(n, vec3<f32>(-0.5, 0.05, 0.865));
+        let jag = (in.color.a - 0.5) * mix(0.2, 0.5, fur);
+        let lit = smoothstep(-0.05, 0.05, d - 0.06 + jag);
+        let warm = pools(vec3<f32>(in.world.xy, 0.0));
+        let dark = mix(vec3<f32>(0.36, 0.32, 0.42), vec3<f32>(0.36, 0.45, 0.62), smoothstep(-0.7, 0.7, n.z));
+        let day = mix(vec3<f32>(0.92, 0.88, 0.84), vec3<f32>(1.16, 1.02, 0.84), warm) * mix(0.9, 1.04, smoothstep(-0.1, 0.9, d));
+        var c = in.color.rgb;
+        c *= mix(dark, day, lit);
+        c *= mix(vec3<f32>(0.34, 0.29, 0.40), vec3<f32>(1.0), smoothstep(0.05, 0.66, ao + jag * 0.3));
+        c *= 1.0 + 0.18 * smoothstep(0.72, 0.8, d + jag * 0.5) * lit;
+        c = mix(c, c * vec3<f32>(1.12, 0.86, 0.74), (1.0 - abs(lit * 2.0 - 1.0)) * 0.7);
+        let hatch = smoothstep(0.5, -0.35, d + 0.06) * (1.0 - lit * 0.75) + smoothstep(0.5, 0.1, ao) * 0.6;
+        c = mix(c, ink, fur * smoothstep(0.33, 0.2, in.color.a) * smoothstep(0.1, 0.75, hatch) * 0.62);
+        // фонари сзади обводят край
+        let side = 1.0 - max(dot(n, v), 0.0);
+        let rim = smoothstep(0.5, 0.62, side * side * (0.72 + 0.4 * n.z) + jag * 0.08) * smoothstep(-0.35, 0.15, n.z);
+        c += rim * mix(vec3<f32>(0.10, 0.16, 0.19), vec3<f32>(0.6, 0.3, 0.08), warm) * smoothstep(0.1, 0.5, ao) * (0.25 + 0.9 * dot(c, vec3<f32>(0.4)));
+        let shine = max(dot(n, normalize(vec3<f32>(-0.5, 0.05, 0.865) + v)), 0.0);
+        c += in.extra.y * smoothstep(0.3, 0.6, ao) * smoothstep(0.965, 0.975, shine) * vec3<f32>(0.95, 0.9, 0.8);
+        c = mix(c, in.color.rgb, in.extra.z) * tint.rgb;
+        return vec4<f32>(misty(c, away), 1.0);
+    }
 }

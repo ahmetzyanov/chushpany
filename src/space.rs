@@ -1,5 +1,5 @@
 //! Объём без bevy_pbr: та же `Camera2d`, но с перспективой. Предметы — коробки и «фанерки», оклеенные
-//! готовыми рисунками с листов; чушпаны — лепные фигуры (`figure`).
+//! готовыми рисунками с листов; чушпаны — лепные фигуры (`clay`).
 //!
 //! Вещи в руках — `lathe` (точёное) и `slab` (плоское), с контуром тушью; пример — пистолет «Балкона».
 //!
@@ -139,7 +139,7 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_depth.wesl");
-        app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default()));
+        app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
         }

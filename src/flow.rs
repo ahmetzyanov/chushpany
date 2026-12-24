@@ -89,8 +89,6 @@ pub struct Config {
     pub limit: Option<f32>,
     /// Для проверок: сразу пьедестал, крышечки по игрокам (первый — ты).
     pub podium: Option<Vec<i32>>,
-    /// «Балкон»: лепные чушпаны вместо рисованных.
-    pub clay: bool,
 }
 
 /// Что выбрал этот игрок: вид (меняется у зеркала в подвале) и настройки ночи для нового подвала.
@@ -326,7 +324,8 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
         action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
-        alt_held: k(Bind::Alt),
+        // «Балкон»: присесть можно и на Ctrl
+        alt_held: k(Bind::Alt) || (game == Game::Balkon && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])),
         ..default()
     }
 }
@@ -1940,7 +1939,7 @@ fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
         Press::Do(Ctl::Up) if flip => Press::Do(Ctl::Down),
         Press::Do(Ctl::Down) if flip => Press::Do(Ctl::Up),
         Press::Do(Ctl::Action | Ctl::Jump) if swap => Press::Do(Ctl::Alt),
-        Press::Do(Ctl::Alt) if swap => Press::Do(if jump { Ctl::Jump } else { Ctl::Action }),
+        Press::Do(Ctl::Alt | Ctl::Duck) if swap => Press::Do(if jump { Ctl::Jump } else { Ctl::Action }),
         p => p,
     };
     (now, now != press || (flip && press == Press::Do(Ctl::Move)))
@@ -1974,6 +1973,7 @@ fn hud_keys(
             Press::Do(Ctl::Down) => it.mv.y < -0.3,
             Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
             Press::Do(Ctl::Alt) => it.alt || it.alt_held,
+            Press::Do(Ctl::Duck) => it.alt_held,
             _ => it.action || it.action_held,
         };
         k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };

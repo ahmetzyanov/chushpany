@@ -26,6 +26,9 @@ fn reload(runners: usize) -> f32 {
     0.45 + 1.05 / runners.max(1) as f32
 }
 const BODY: Vec2 = Vec2::new(5.5, 17.5);
+/// Вприсядку: какого роста и во сколько раз медленнее.
+const LOW: f32 = 11.;
+const SNEAK: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Prop {
@@ -129,12 +132,17 @@ struct Runner {
     home: Option<(f32, usize)>,
     /// Скорость за прошлый такт: в какую сторону смотрит и куда упреждать.
     vel: Vec2,
+    /// Присел: за низким укрытием не видно, вода проходит выше.
+    low: bool,
     // для ботов: куда бежит, сколько ещё сидит за укрытием
     goal: Option<Vec2>,
     wait: f32,
 }
 
 impl Runner {
+    fn tall(&self) -> f32 {
+        if self.low { LOW } else { BODY.y }
+    }
     fn done(&self) -> bool {
         self.out.is_some() || self.home.is_some()
     }
@@ -225,17 +233,17 @@ fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, boo
     best
 }
 
-/// Путь луча до чушпана с ногами в `p`. Чуть назад тоже считается: он мог шагнуть навстречу воде между тактами.
-fn touch(from: Vec3, dir: Vec3, p: Vec2) -> Option<f32> {
+/// Путь луча до чушпана ростом `tall` с ногами в `p`. Чуть назад тоже считается: он мог шагнуть навстречу воде между тактами.
+fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
     let flat = dir.truncate();
     let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
     let q = from + dir * t;
-    (t > -BODY.x && q.truncate().distance(p) < BODY.x && q.z > 0. && q.z < BODY.y).then_some(t.max(0.))
+    (t > -BODY.x && q.truncate().distance(p) < BODY.x && q.z > 0. && q.z < tall).then_some(t.max(0.))
 }
 
-/// Видно ли бегуна с балкона.
-fn visible(p: Vec2) -> bool {
-    let v = p.extend(11.5) - EYE;
+/// Видно ли с балкона бегуна такого роста: по грудь.
+fn visible(p: Vec2, tall: f32) -> bool {
+    let v = p.extend(tall * 0.66) - EYE;
     let far = v.length();
     ray(EYE, v / far, far).0 > far - 4.
 }
@@ -342,13 +350,13 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     arena.bot.react -= dt;
     // по толпе бьёт собраннее, одинокого бегуна выцеливает не спеша
     let ease = arena.reload / 0.75;
-    let find = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1).filter(|&p| visible(p));
+    let find = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1).filter(|&p| visible(p, arena.players[i].tall()));
     let mut target = arena.bot.target.and_then(|i| Some((i, find(i)?)));
     if target.is_none() && arena.bot.react < 0. {
         let mut best = f32::MIN;
         for &(i, p) in at {
             let worth = p.y + rng.range(-45., 45.);
-            if p.y > 10. && worth > best && visible(p) {
+            if p.y > 10. && worth > best && visible(p, arena.players[i].tall()) {
                 (best, target) = (worth, Some((i, p)));
             }
         }
@@ -359,7 +367,7 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     let point = match target {
         Some((i, p)) => {
             let lead = p + arena.players[i].vel * (p.distance(EYE.truncate()) / JET);
-            Vec3::new(lead.x + arena.bot.miss.x, lead.y, 9.5 + arena.bot.miss.y)
+            Vec3::new(lead.x + arena.bot.miss.x, lead.y, arena.players[i].tall() * 0.54 + arena.bot.miss.y)
         }
         // никого не видно — водит по двору
         None => Vec3::new((now * 0.7).sin_x() * 80., DEEP - 240. - (now * 0.43).sin_x() * 120., 4.),
@@ -397,8 +405,10 @@ fn bots(
     for &(i, p) in at.iter().filter(|x| roster.players[x.0].is_bot) {
         let mv = think(&mut arena, i, p, now, dt, skill.get(i), &mut rng);
         // сосед под боком на виду у стрелка — подставить
-        let rival = at.iter().any(|&(j, q)| j != i && q.distance(p) < 13. && visible(q));
-        intents.set(i, Intent { mv, action: rival && rng.chance(0.03 * skill.get(i)), ..default() });
+        let rival = at.iter().any(|&(j, q)| j != i && q.distance(p) < 13. && visible(q, arena.players[j].tall()));
+        // добежал до укрытия — пережидает, присев
+        let low = mv == Vec2::ZERO && arena.players[i].goal.is_some();
+        intents.set(i, Intent { mv, action: rival && rng.chance(0.03 * skill.get(i)), alt_held: low, ..default() });
     }
 }
 
@@ -427,7 +437,10 @@ fn logic(
         return;
     }
     let before: Vec<Vec2> = list.iter().map(|b| pos(&b.1)).collect();
-    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |_, _| 1.);
+    for (b, ..) in &list {
+        arena.players[b.i].low = !b.out && !effects.stunned(b.i) && b.stun <= 0. && intents.get(b.i).alt_held;
+    }
+    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| if arena.players[i].low { SNEAK } else { 1. });
     for ((b, t, c), from) in list.iter_mut().zip(before) {
         let r = &mut arena.players[b.i];
         if b.out {
@@ -464,7 +477,7 @@ fn logic(
         let stopped = t < JET * dt - 0.001;
         let mut victim = None;
         for k in 0..list.len() {
-            if let (false, Some(d)) = (list[k].0.out, touch(from, jet.dir, seen(&list, k, jet.lag)))
+            if let (false, Some(d)) = (list[k].0.out, touch(from, jet.dir, seen(&list, k, jet.lag), arena.players[list[k].0.i].tall()))
                 && d <= t
             {
                 (t, victim) = (d, Some(k));
@@ -530,14 +543,27 @@ mod tests {
         // навёл на грудь — вода доходит, а за контейнером того же не достать
         for p in [Vec2::new(110., 20.), Vec2::new(-10., 200.), Vec2::new(0., 330.)] {
             let dir = aim_dir(aim_at(p.extend(9.)));
-            let t = touch(EYE, dir, p).unwrap_or_else(|| panic!("мимо {p}"));
-            assert!(visible(p) && t <= ray(EYE, dir, 2000.).0, "{p}");
-            assert!(touch(EYE + dir * (t + 3.), dir, p).is_some(), "шагнул навстречу между тактами");
+            let t = touch(EYE, dir, p, BODY.y).unwrap_or_else(|| panic!("мимо {p}"));
+            assert!(visible(p, BODY.y) && t <= ray(EYE, dir, 2000.).0, "{p}");
+            assert!(touch(EYE + dir * (t + 3.), dir, p, BODY.y).is_some(), "шагнул навстречу между тактами");
         }
-        assert!(!visible(Vec2::new(-20., 110.)));
+        assert!(!visible(Vec2::new(-20., 110.), BODY.y));
         assert!(COVERS.iter().all(|(_, at)| push_out(*at) != *at));
         // подъезд свободен
         assert_eq!(push_out(Vec2::new(0., DEEP - 7.)), Vec2::new(0., DEEP - 7.));
+    }
+
+    /// За любым укрытием, у самой стенки, присевшего не видно (под самым балконом низкое не спасёт); а в чистом поле
+    /// струя в голову стоящего проходит над присевшим.
+    #[test]
+    fn duck_hides_behind_any_cover() {
+        for (c, at) in COVERS.into_iter().filter(|(c, at)| at.y < 370. || c.size().z > 13.) {
+            let p = at - Vec2::Y * (c.size().y * 0.5 + 3.7);
+            assert!(!visible(p, LOW), "{c:?} {at}");
+        }
+        let p = Vec2::new(-10., 200.);
+        let dir = aim_dir(aim_at(p.extend(15.5)));
+        assert!(touch(EYE, dir, p, BODY.y).is_some() && touch(EYE, dir, p, LOW).is_none());
     }
 
     /// Нарисовано — значит, вода упрётся; нет — пролетит. Лучи с балкона по каждому укрытию и вокруг него.
