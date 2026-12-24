@@ -5,7 +5,13 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # вручную: выкладка на сайт (только с main), по галке — ещё и нативные сборки
   workflow_dispatch:
+    inputs:
+      native:
+        description: Нативные сборки
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -105,7 +111,7 @@ jobs:
           path: target/release/chushpany-server
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [web, server, test]
     environment: production
     runs-on: ubuntu-latest
@@ -167,10 +173,10 @@ jobs:
             -o UserKnownHostsFile="$tmp/hosts" -o LogLevel=QUIET \
             "$DEPLOY_USER@$DEPLOY_HOST" "publish-v2 $digest" < release.tar || { echo 'Publication failed' >&2; exit 1; }
 
-  # Нативные сборки только по тегу v* или вручную (Actions → build → Run workflow):
+  # Нативные сборки только по тегу v* или вручную с галкой «Нативные сборки»:
   # на приватном репо минуты macOS идут ×10, Windows ×2.
   native:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.native
     strategy:
       fail-fast: false
       matrix:

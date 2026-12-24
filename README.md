@@ -167,7 +167,7 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 [NETCODE.md](docs/NETCODE.md) — сеть, [SERVER.md](docs/SERVER.md) — деплой сервера,
 [DESIGN.md](DESIGN.md) — визуальный стиль, [HANDOFF.md](docs/HANDOFF.md) — состояние и планы.
 CI — `.github/workflows/build.yml`: веб и сервер на каждый пуш, нативные сборки по тегу `v*`,
-деплой из `main`.
+деплой из `main` — только вручную (Run workflow).
 
 ## Лицензии
 
