@@ -399,7 +399,7 @@ fn track_for(state: AppState) -> Track {
     match state {
         AppState::Net | AppState::Lobby => Track::Basement,
         AppState::Intro | AppState::MiniGame => Track::Rush,
-        AppState::Boot | AppState::Menu | AppState::Vote | AppState::Results | AppState::Shop | AppState::Podium => Track::Yard,
+        AppState::Boot | AppState::Menu | AppState::Vote | AppState::View | AppState::Results | AppState::Shop | AppState::Podium => Track::Yard,
     }
 }
 

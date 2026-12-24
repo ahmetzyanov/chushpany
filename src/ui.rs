@@ -287,6 +287,9 @@ pub enum Icon {
     Jump,
     Ball,
     Push,
+    /// Вид из глаз и со спины.
+    Eye,
+    Behind,
 }
 
 /// Узел-значок: картинку ставит `dress_brushes` (помощникам интерфейса не нужен `Art`).
@@ -543,7 +546,10 @@ fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, look: bool) {
 }
 
 fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
-    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire)) = it.press {
+    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire | Ctl::Hit)) = it.press {
+        if ctl == Ctl::Hit {
+            key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
+        }
         draw_mouse(p, it, ctl == Ctl::Look);
         return;
     }
@@ -570,8 +576,8 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
     let holder = |w: f32, h: f32, m: f32| Node { width: Val::Px(w * k), height: Val::Px(h * k), margin: UiRect::vertical(Val::Px(m * k)), flex_shrink: 0.0, ..default() };
     let round = |face: Color, side: Color| Cap { width: 31.0, height: 35.0, radius: 16.0, lip: 4.0, face, side };
     let (cap, letter) = match it.press {
-        Press::Do(Ctl::Fire) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
-        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+        Press::Do(Ctl::Fire | Ctl::Hit) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire | Ctl::Hit) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Do(Ctl::Alt | Ctl::Duck) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Do(Ctl::View) => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),

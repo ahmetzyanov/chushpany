@@ -141,6 +141,11 @@ impl Game {
         Game::Balkon,
     ];
 
+    /// Игра в объёме: на афише билет «3D», перед ней выбирают вид.
+    pub fn deep(self) -> bool {
+        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon)
+    }
+
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
     fn team_counts(self) -> &'static [usize] {
         match self {
@@ -326,7 +331,7 @@ impl Game {
                 title: "Пейнтбол",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Raid => GameInfo {
@@ -375,7 +380,7 @@ impl Game {
                 title: "Балкон",
                 mode: Mode::Ffa,
                 rules: "Добеги до подъезда сухим. Стрелок — не пусти никого",
-                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Action, "толкнуть, стрелять"), (Ctl::Duck, "присесть"), (Ctl::Alt, "прицел")],
+                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Hit, "толкнуть, стрелять"), (Ctl::Duck, "присесть"), (Ctl::Alt, "прицел"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Futbol => GameInfo {

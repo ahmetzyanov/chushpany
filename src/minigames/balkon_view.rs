@@ -1,20 +1,20 @@
-//! Картинка «Балкона»: двор в объёме, две камеры (с балкона и из-за спины бегуна), прицел мышью.
+//! Картинка «Балкона»: двор в объёме, три камеры (с балкона, из-за спины бегуна и его глазами), прицел мышью.
 use super::*;
 use crate::{
     art::{self, Art, ArtLoader, CHARACTERS, FOOT, HATS, Sheet},
     clay::{self, Clay, Hands, Model, Sway},
-    flow::{AppState, Paused},
+    flow::AppState,
     minigames::on_screen,
     net::LocalInput,
     palette,
-    settings::SettingsUi,
-    space::{self, Cut, Depth3d, Eyes, Light, Shape, Sheet3d, Wires, mark},
+    space::{self, Cut, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires, mark},
+    ui::Modal,
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
-    input::mouse::MouseWheel,
+    input::mouse::{AccumulatedMouseMotion, MouseWheel},
     sprite::Anchor,
-    window::{CursorOptions, PrimaryWindow},
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use std::{
     collections::HashMap,
@@ -42,7 +42,14 @@ struct Sight {
     cursor: Option<Vec2>,
     /// Где камера сейчас: глаз, точка взгляда, угол.
     cam: Option<(Vec3, Vec3, f32)>,
+    /// Бегун из глаз: поворот (π/2 — к дому) и наклон головы, на какой высоте глаза, чьи они; мышь заперта в окне.
+    look: Vec2,
+    tall: f32,
+    eyes: Option<usize>,
+    held: bool,
 }
+/// Лицом к балкону.
+const AHEAD: Vec2 = Vec2::new(FRAC_PI_2, 0.08);
 
 /// Игра с лепными чушпанами: что о каждом нужно знать, чтобы одеть его (`dress`) и двигать (`act`).
 pub(in crate::minigames) trait Stage: Resource {
@@ -249,7 +256,7 @@ pub(in crate::minigames) fn eyes(roster: &Roster) -> usize {
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     for mut c in &mut cursors {
-        c.visible = true;
+        (c.visible, c.grab_mode) = (true, CursorGrabMode::None);
     }
     commands.remove_resource::<Arena>();
 }
@@ -774,7 +781,7 @@ pub(super) fn setup(
     for mut v in &mut arrow {
         *v = Visibility::Hidden;
     }
-    commands.insert_resource(Sight::default());
+    commands.insert_resource(Sight { look: AHEAD, tall: BODY.y, ..default() });
     commands.insert_resource(Troupe::new(roster.len()));
     if cast.is_none() {
         commands.insert_resource(Cast::default());
@@ -914,33 +921,60 @@ pub(super) fn display(clock: Res<RoundClock>, arena: Res<Arena>, roster: Res<Ros
 
 // ---------------------------------------------------------------- прицел
 
-/// Мышь, стрелки и стик ведут прицел. Дальше он едет как обычное нажатие, в том числе по сети.
+/// Мышь, стрелки и стик ведут прицел, а бегуну из глаз крутят голову. Дальше всё едет как обычное нажатие, в том числе по сети.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
     arena: Option<Res<Arena>>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
-    (paused, settings): (Res<Paused>, Res<SettingsUi>),
+    (modals, inside): (Query<(), With<Modal>>, Res<Inside>),
     time: Res<Time<Real>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
+    pads: Query<&Gamepad>,
     mut wheel: MessageReader<MouseWheel>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut local: ResMut<LocalInput>,
     mut sight: ResMut<Sight>,
 ) {
     let Some(arena) = arena else { return };
-    let mine = Some(eyes(&roster)).filter(|&i| i == arena.shooter);
-    let on = mine.is_some_and(|i| !roster.players[i].is_bot) && *state.get() == AppState::MiniGame && !paused.0 && !settings.open && !arena.end.over();
+    let me = eyes(&roster);
+    let mine = Some(me).filter(|&i| i == arena.shooter);
+    let live = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.end.over();
+    let on = live && mine.is_some();
+    let runner = live && mine.is_none() && !arena.players[me].done();
+    let run = runner && inside.0;
+    if runner {
+        // толчок и мышью; правая — под гипнозом, когда действия поменялись местами
+        local.it.action |= mouse.just_pressed(MouseButton::Left);
+        local.it.alt |= mouse.just_pressed(MouseButton::Right);
+    }
     let window = windows.single_mut().ok();
     let mut cursor = None;
     if let Some((w, mut c)) = window {
-        // курсор прячем: прицел всегда посередине экрана
-        if c.visible == on {
-            c.visible = !on;
+        // курсор прячем: прицел всегда посередине экрана. Бегун крутит головой — мышь ещё и заперта;
+        // в браузере Esc отпускает её сам, поэтому щелчок запирает заново
+        let hold = run && w.focused;
+        if c.visible == (on || hold) || sight.held != hold || hold && mouse.just_pressed(MouseButton::Left) {
+            (c.visible, c.grab_mode) = (!(on || hold), if hold { CursorGrabMode::Locked } else { CursorGrabMode::None });
         }
+        sight.held = hold;
         cursor = w.cursor_position().map(|p| p / w.size());
     }
     let roll: f32 = wheel.read().map(|w| w.y).sum();
+    if run {
+        let raw = local.it.mv;
+        let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+        sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(2. * PI), (sight.look.y + turn.y).clamp(-0.8, 0.6));
+        // W — туда, куда смотришь: по двору ходят, как и раньше, вдоль его осей
+        if raw != Vec2::ZERO {
+            local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
+            local.moved = local.it.mv;
+        }
+        return;
+    }
+    if !inside.0 {
+        sight.look = AHEAD;
+    }
     if !on {
         // бот вместо меня (автоигра): смотрим его глазами
         if mine.is_some_and(|i| roster.players[i].is_bot) {
@@ -971,14 +1005,13 @@ fn take_aim(
 
 // ---------------------------------------------------------------- каждый кадр
 
-/// За кем камера: свой, а когда он выбыл или дома — кто впереди.
-fn follow(arena: &Arena, me: usize, now: f32, at: &[(usize, Vec2)]) -> Option<Vec2> {
-    let place = |i: usize| at.iter().find(|x| x.0 == i).map(|x| x.1);
+/// За кем камера и где он: свой, а когда он выбыл или дома — кто впереди.
+fn follow(arena: &Arena, me: usize, now: f32, at: &[(usize, Vec2)]) -> Option<(usize, Vec2)> {
     if !arena.players[me].gone(now) {
-        return place(me);
+        return at.iter().find(|x| x.0 == me).copied();
     }
     let live = at.iter().filter(|x| x.0 != arena.shooter && !arena.players[x.0].done());
-    live.max_by(|a, b| a.1.y.total_cmp(&b.1.y)).map(|x| x.1)
+    live.max_by(|a, b| a.1.y.total_cmp(&b.1.y)).copied()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -988,7 +1021,7 @@ fn camera(
     roster: Res<Roster>,
     arena: Res<Arena>,
     effects: Res<Effects>,
-    view: Res<Eyes>,
+    (view, inside): (Res<Eyes>, Res<Inside>),
     mut sight: ResMut<Sight>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
@@ -997,6 +1030,7 @@ fn camera(
     let dt = time.delta_secs();
     let ease = |rate: f32| 1. - (-rate * dt).exp();
     let me = eyes(&roster);
+    sight.eyes = None;
     let (goal, k) = if me == arena.shooter {
         let zoom = sight.zoom as u8 as f32;
         sight.near += (zoom - sight.near) * ease(14.);
@@ -1008,19 +1042,32 @@ fn camera(
         ((EYE, EYE + aim_dir(aim) * 100., wide + (0.27 - wide) * sight.near), 1.)
     } else {
         let at: Vec<(usize, Vec2)> = critters.iter().filter(|c| c.0.player < arena.players.len()).map(|(c, t)| (c.player, t.translation.truncate())).collect();
-        let Some(p) = follow(&arena, me, clock.elapsed, &at) else { return };
-        // сверху и сзади, строго вдоль двора: W на экране — прямо вперёд, балкон виден, укрытия не заслоняют
-        let eye = Vec3::new(p.x * 0.9, p.y - 84., 62.);
-        // у дома взгляд поднимается, чтобы стрелок не ушёл за край экрана
-        let up = ((p.y - 220.) / (DEEP - 220.)).clamp(0., 1.);
-        ((eye, Vec3::new(eye.x, p.y + 62., 19. + up * 22.), 0.9), ease(16.))
+        let Some((who, p)) = follow(&arena, me, clock.elapsed, &at) else { return };
+        // промок или добежал — смотрим на него со стороны
+        if inside.0 && !arena.players[who].done() && !arena.end.over() {
+            sight.eyes = Some(who);
+        }
+        if sight.eyes.is_some() {
+            sight.tall += (arena.players[who].tall() - sight.tall) * ease(14.);
+            let eye = p.extend(sight.tall - 2.5);
+            // куда смотрит чужой, не знаем: пусть на балкон
+            let mine = who == me && !roster.players[me].is_bot;
+            let dir = if mine { Vec2::from_angle(sight.look.x).extend(sight.look.y.tan()) } else { Vec3::new(p.x * 0.55, DEEP - 10., 44.) - eye };
+            ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians()), if mine { 1. } else { ease(16.) })
+        } else {
+            // сверху и сзади, строго вдоль двора: W на экране — прямо вперёд, балкон виден, укрытия не заслоняют
+            let eye = Vec3::new(p.x * 0.9, p.y - 84., 62.);
+            // у дома взгляд поднимается, чтобы стрелок не ушёл за край экрана
+            let up = ((p.y - 220.) / (DEEP - 220.)).clamp(0., 1.);
+            ((eye, Vec3::new(eye.x, p.y + 62., 19. + up * 22.), 0.9), ease(16.))
+        }
     };
     let (eye, to, fov) = sight.cam.map_or(goal, |c| (c.0.lerp(goal.0, k), c.1.lerp(goal.1, k), c.2 + (goal.2 - c.2) * k));
     sight.cam = Some((eye, to, fov));
     *tf = Transform::from_translation(eye).looking_at(to, Vec3::Z);
     space::set_fov(&mut lens, fov);
     if let Projection::Perspective(p) = &mut *lens {
-        p.near = if me == arena.shooter { 1.5 } else { 4. };
+        p.near = if me == arena.shooter { 1.5 } else if sight.eyes.is_some() { 1. } else { 4. };
     }
 }
 
@@ -1325,7 +1372,7 @@ fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>
     let pump = (((0.75 - load) / 0.6).clamp(0., 1.) * PI).sin().powi(2);
     let grip = aimed(cam, &view, 0.63, time.elapsed_secs(), Hands { pull: kick, pump, ..default() }, Vec2::new(-0.1, -0.35) * pump, Vec2::ZERO);
     *tf = grip.at;
-    (troupe.hide, troupe.grip) = (nest.then_some(arena.shooter), on.then_some(grip));
+    (troupe.hide, troupe.grip) = (nest.then_some(arena.shooter).or(sight.eyes), on.then_some(grip));
 }
 
 fn hitboxes(mut wires: Wires, arena: Res<Arena>, bodies: Query<(&Body, &Transform)>) {
@@ -1451,4 +1498,30 @@ fn screen(
             img.color = color;
         }
     }
+}
+
+/// Для проверки: щёлкнул левой и держит W, сколько нужно стрелке «влево», чтобы повернуть на четверть. Что уйдёт в игру.
+#[cfg(test)]
+pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
+    let mut time = Time::<Real>::default();
+    time.update_with_duration(default());
+    time.update_with_duration(std::time::Duration::from_secs_f32(FRAC_PI_2 / 2.6));
+    w.insert_resource(time);
+    w.insert_resource(State::new(AppState::MiniGame));
+    w.insert_resource(Inside(inside));
+    w.insert_resource(Sight { look: AHEAD, tall: BODY.y, ..default() });
+    let mut mouse = ButtonInput::default();
+    mouse.press(MouseButton::Left);
+    w.insert_resource(mouse);
+    w.init_resource::<AccumulatedMouseMotion>();
+    w.init_resource::<Messages<MouseWheel>>();
+    let mut keys = ButtonInput::default();
+    keys.press(KeyCode::ArrowLeft);
+    w.insert_resource(keys);
+    let mut local = LocalInput::default();
+    local.it.mv = Vec2::Y;
+    w.insert_resource(local);
+    let id = w.register_system(take_aim);
+    w.run_system(id).unwrap();
+    w.resource::<LocalInput>().it
 }

@@ -35,16 +35,6 @@ const STRIPS: usize = 96;
 #[derive(Resource, Clone)]
 pub(super) struct Leaves([Handle<Image>; 5]);
 
-/// Смотрим из салона: переключает V, держится до выхода из игры.
-/// CHUSHPANY_CAB=1 — сразу из салона: посмотреть в автоигре, где нажимать некому.
-#[derive(Resource, Clone)]
-struct Inside(bool);
-impl Default for Inside {
-    fn default() -> Self {
-        Inside(std::env::var_os("CHUSHPANY_CAB").is_some())
-    }
-}
-
 /// Водителей одевает и держит та же труппа, что на «Балконе», а сажает за руль `seat`.
 impl Stage for Race {
     const GAME: Game = G;
@@ -236,11 +226,10 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Show>()
-        .init_resource::<Inside>()
         .add_systems(OnEnter(G), setup)
         .add_systems(OnEnter(AppState::Results), |mut commands: Commands| commands.remove_resource::<Leaves>())
         .add_systems(OnExit(G), space::leave)
-        .add_systems(EachFrame, (peek, watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G)));
 }
 
 /// Краска машины — масть чушпана, в порядке `CHARACTERS`.
@@ -1016,16 +1005,6 @@ pub(super) fn setup(
 
 // ---------------------------------------------------------------- каждый кадр
 
-/// V (на геймпаде Y) — в салон и обратно.
-fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<ui::Modal>>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
-    // кадр экрана может пройти без свежих нажатий или дважды с одними, поэтому край ловим сами
-    let now = crate::settings::view_held(&keys, &pads);
-    if now && !*held && modals.is_empty() {
-        inside.0 = !inside.0;
-    }
-    *held = now;
-}
-
 /// Что показываем: обычно — то, что есть; после своего финиша — прошлое, всё медленнее и потом вдогонку.
 fn watch(
     time: Res<Time>,
@@ -1117,7 +1096,7 @@ fn watch(
 /// За кормой: смотрим туда, куда машина летит, а не куда повёрнут нос, — занос видно сбоку.
 /// До старта — медленный облёт, после финиша — облёт вокруг своей машины. Из салона — только сама гонка.
 #[allow(clippy::too_many_arguments)]
-fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, race: Res<Race>, inside: Res<Inside>, mut troupe: ResMut<Troupe>, mut show: ResMut<Show>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, race: Res<Race>, inside: Res<space::Inside>, mut troupe: ResMut<Troupe>, mut show: ResMut<Show>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
     let Ok((mut tf, mut lens)) = cams.single_mut() else { return };
     let dt = time.delta_secs();
     let ease = |rate: f32| 1. - (-rate * dt).exp();
@@ -2045,22 +2024,5 @@ mod tests {
                 assert!((a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.08 && (-1e-6..=1.).contains(&b.1) && b.0 < 1.6, "{k}: {a:?} {b:?}");
             }
         }
-    }
-
-    /// V — в салон, ещё раз — обратно; пока держат, вид один.
-    #[test]
-    fn v_toggles_the_view() {
-        let mut w = World::new();
-        w.insert_resource(Inside(false));
-        w.init_resource::<ButtonInput<KeyCode>>();
-        let id = w.register_system(peek);
-        let mut seen = vec![];
-        for down in [false, true, true, false, false, true] {
-            let mut keys = w.resource_mut::<ButtonInput<KeyCode>>();
-            if down { keys.press(KeyCode::KeyV) } else { keys.release(KeyCode::KeyV) }
-            w.run_system(id).unwrap();
-            seen.push(w.resource::<Inside>().0);
-        }
-        assert_eq!(seen, [false, true, true, true, true, false]);
     }
 }

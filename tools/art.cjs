@@ -142,6 +142,10 @@ async function karga() {
       .resize(576, 864, { fit: 'cover' }).webp(webp).toFile(out('posters', key + '.webp'));
   }
 
+  // плакаты выбора вида — как есть
+  fs.mkdirSync(out('views'), { recursive: true });
+  for (const f of fs.readdirSync(src('art/views'))) fs.copyFileSync(src('art/views', f), out('views', f));
+
   // фоны 1672×941 — как есть
   fs.mkdirSync(out('maps'), { recursive: true });
   for (const f of fs.readdirSync(src('art/maps'))) fs.copyFileSync(src('art/maps', f), out('maps', f));
@@ -150,7 +154,7 @@ async function karga() {
   }
 
   // Векторный реквизит с привязками к координатам игровых объектов.
-  for (const name of ['rope', 'hill', 'goal', 'ticket']) {
+  for (const name of ['rope', 'hill', 'goal', 'ticket', 'ticket3d']) {
     await sharp(path.join(__dirname, 'art', name + '.svg')).webp(lossless).toFile(out(name + '.webp'));
   }
 
@@ -172,7 +176,7 @@ async function karga() {
   const defs = html.match(/<defs>([\s\S]*?)<\/defs>/)[1];
   const icons = ['star', 'cap', 'play', 'solo', 'people', 'book', 'gear', 'next', 'back', 'check', 'close', 'audio',
     'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu', 'copy',
-    'stick', 'dpad', 'arrow', 'undo', 'hanger', 'bolt', 'bulb', 'jump', 'ball', 'push'];
+    'stick', 'dpad', 'arrow', 'undo', 'hanger', 'bolt', 'bulb', 'jump', 'ball', 'push', 'eye', 'behind'];
   const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 192 ${Math.ceil(icons.length / 8) * 24}"><defs>${defs}</defs>` +
     icons.map((id, i) => `<use href="#${id}" x="${(i % 8) * 24}" y="${Math.floor(i / 8) * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';
   await svg(strip, out('icons.webp'), 768, Math.ceil(icons.length / 8) * 96);

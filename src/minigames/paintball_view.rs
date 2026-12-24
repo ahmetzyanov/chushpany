@@ -1,4 +1,4 @@
-//! Картинка «Пейнтбола»: квартал в объёме, камера из глаз, мышь, краска на стенах и на очках.
+//! Картинка «Пейнтбола»: квартал в объёме, камера из глаз или со спины, мышь, краска на стенах и на очках.
 //! Лепные чушпаны, предметы и пистолет — общие с «Балконом».
 use super::*;
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     },
     net::LocalInput,
     palette,
-    space::{self, Depth3d, Eyes, Light, Shape, Sheet3d, Wires},
+    space::{self, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires},
     ui::{Ico, Icon, Modal, ico},
 };
 use bevy::{
@@ -43,14 +43,28 @@ fn lamp((at, to): (Vec2, Vec2)) -> Vec2 {
     wall + to * 14.
 }
 
+/// Как стоит камера: кругом выбывшего или победителя, в глазах, за спиной.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Cam {
+    #[default]
+    Round,
+    Eyes,
+    Back,
+}
+
 /// Взгляд этого экрана: на игру не влияет.
 #[derive(Resource, Clone, Default)]
 struct Sight {
     look: Vec2,
+    /// Куда полетит шарик. Из глаз это взгляд, со спины — туда, где перекрестье (`converge`).
+    shot: Vec2,
+    /// Где меня нарисовали и насколько камера за спиной: стена её придвигает.
+    at: Vec2,
+    back: f32,
     /// Мышь у игры: курсор спрятан и заперт в окне.
     held: bool,
-    /// Чьими глазами и от первого ли лица, взгляд, где камера сейчас, откуда и сколько уже переезжает.
-    who: (usize, bool),
+    /// За кем камера и как стоит, взгляд, где камера сейчас, откуда и сколько уже переезжает.
+    who: (usize, Cam),
     soft: Vec2,
     cam: Transform,
     from: Transform,
@@ -64,6 +78,13 @@ struct Sight {
     hits: u32,
     hp: u8,
     stain: [f32; 3],
+}
+
+impl Sight {
+    /// Камера доехала до места: видно перекрестье, а из глаз — и лапы.
+    fn aiming(&self) -> bool {
+        self.who.1 != Cam::Round && self.move_t > 0.8
+    }
 }
 
 impl Stage for Arena {
@@ -263,7 +284,8 @@ pub(super) fn setup(
         *v = Visibility::Hidden;
     }
     let me = eyes(&roster);
-    commands.insert_resource(Sight { look: arena.players[me].look, who: (usize::MAX, false), hp: 3, ..default() });
+    let look = arena.players[me].look;
+    commands.insert_resource(Sight { look, shot: look, who: (usize::MAX, Cam::Round), hp: 3, ..default() });
     commands.insert_resource(Troupe::new(roster.len()));
     if cast.is_none() {
         commands.insert_resource(Cast::default());
@@ -415,6 +437,8 @@ fn take_aim(
     time: Res<Time<Real>>,
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
+    inside: Res<Inside>,
+    bodies: Query<(&Body, &Transform)>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut local: ResMut<LocalInput>,
     mut sight: ResMut<Sight>,
@@ -434,19 +458,9 @@ fn take_aim(
         return;
     }
     let dt = time.delta_secs();
-    let mut turn = if sight.held { motion.delta * -0.0023 } else { Vec2::ZERO };
-    let arrows = keys.pressed(KeyCode::ArrowLeft) as i8 - keys.pressed(KeyCode::ArrowRight) as i8;
     let it = &mut local.it;
-    if arrows != 0 {
-        // без мыши: стрелки поворачивают, а не водят боком
-        turn.x += arrows as f32 * 2.6 * dt;
-        it.mv.x = 0.;
-    }
+    let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt);
     for pad in &pads {
-        let s = pad.right_stick();
-        if s.length() > 0.15 {
-            turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt;
-        }
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
         it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
@@ -458,20 +472,47 @@ fn take_aim(
     it.alt_held |= mouse.pressed(MouseButton::Right);
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
-    (it.aim, it.mv) = (pack(sight.look, it.mv), Vec2::ZERO);
+    sight.shot = if inside.0 {
+        sight.look
+    } else {
+        let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[me]).map(|b| (b.0.i, pos(b.1)));
+        converge(sight.at, behind(sight.at, sight.look, sight.back).translation, sight.look, |from, dir| arena.gaze(from, dir, foes).0)
+    };
+    (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
     local.moved = Vec2::ZERO;
 }
 
 // ---------------------------------------------------------------- каждый кадр
 
-/// Из глаз; выбывший сперва видит себя со стороны, потом смотрит глазами своих; в конце — победитель.
+/// От головы до камеры за спиной: чушпан левее середины и не закрывает перекрестье.
+fn away(look: Vec2) -> (Vec3, f32) {
+    let dir = look_dir(look);
+    let v = dir * -27. + dir.cross(Vec3::Z).normalize_or(Vec3::X) * 8. + Vec3::Z * 5.;
+    (v.normalize(), v.length())
+}
+
+fn behind(p: Vec2, look: Vec2, back: f32) -> Transform {
+    Transform::from_translation(p.extend(EYE + 3.) + away(look).0 * back).looking_to(look_dir(look), Vec3::Z)
+}
+
+/// Куда целиться чушпану в `p`, чтобы шарик попал туда, где перекрестье камеры со спины (`cam`).
+/// `gaze` — сколько от точки до первого на пути. Ближе вытянутой лапы не сводим: пистолет уехал бы вбок.
+fn converge(p: Vec2, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
+    let dir = look_dir(look);
+    // что стоит между камерой и чушпаном, перекрестью не мешает
+    let from = cam + dir * (eye_at(p) - cam).dot(dir).max(0.);
+    let to = (from + dir * gaze(from, dir).max(24.) - eye_at(p)).normalize();
+    Vec2::new(to.y.atan2(to.x), to.z.asin().clamp(-PITCH, PITCH))
+}
+
+/// Из глаз или со спины; выбывший сперва видит себя со стороны, потом смотрит глазами своих; в конце — победитель.
 #[allow(clippy::too_many_arguments)]
 fn camera(
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     arena: Res<Arena>,
-    view: Res<Eyes>,
+    (view, inside): (Res<Eyes>, Res<Inside>),
     mut sight: ResMut<Sight>,
     mut troupe: ResMut<Troupe>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
@@ -482,7 +523,8 @@ fn camera(
     let ease = |rate: f32| 1. - (-rate * dt).exp();
     let me = eyes(&roster);
     let fresh = arena.players[me].out.is_some_and(|t| clock.elapsed < t + WAKE);
-    let who = (if fresh { me } else { arena.eye(me) }, !fresh && !arena.end.over());
+    let how = if fresh || arena.end.over() { Cam::Round } else if inside.0 { Cam::Eyes } else { Cam::Back };
+    let who = (if fresh { me } else { arena.eye(me) }, how);
     let Some(p) = critters.iter().find(|c| c.0.player == who.0).map(|c| c.1.translation.truncate()) else { return };
     let f = &arena.players[who.0];
     let mine = who.0 == me && !roster.players[me].is_bot;
@@ -498,10 +540,20 @@ fn camera(
     // чужой взгляд приходит тактами, свой — сразу
     let turn = Vec2::new(wrap(f.look.x - sight.soft.x), f.look.y - sight.soft.y) * ease(18.);
     sight.soft = if mine { sight.look } else { Vec2::new(wrap(sight.soft.x + turn.x), sight.soft.y + turn.y) };
+    sight.at = p;
+    if !mine {
+        sight.shot = sight.soft;
+    }
+    // стена за спиной придвигает камеру сразу, а отъезжает та плавно
+    let (back, long) = away(sight.soft);
+    let far = strike(&arena.boxes, p.extend(EYE + 3.), back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
+    sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
     let fast = f.vel.length();
     sight.go += ((fast > 6.) as u8 as f32 - sight.go) * ease(10.);
     sight.step += fast * dt * 0.115;
-    let goal = if who.1 {
+    let goal = if who.1 == Cam::Back {
+        behind(p, sight.soft, sight.back)
+    } else if who.1 == Cam::Eyes {
         let dir = look_dir(sight.soft);
         let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + arena.run(who.0) * 0.8);
         let side = dir.cross(Vec3::Z).normalize_or(Vec3::X);
@@ -519,7 +571,9 @@ fn camera(
     let from = sight.from;
     sight.cam = Transform::from_translation(from.translation.lerp(goal.translation, k)).with_rotation(from.rotation.slerp(goal.rotation, k));
     *tf = sight.cam;
-    troupe.hide = (who.1 && k > 0.9).then_some(who.0);
+    // камера у самой головы — фигуру не рисуем: своими глазами себя не видно, а у стены она закрыла бы двор
+    let near = who.1 != Cam::Round && sight.cam.translation.distance(eye_at(p)) < 9.;
+    troupe.hide = near.then_some(who.0);
     space::set_fov(&mut lens, view.fov.to_radians());
     if let Projection::Perspective(p) = &mut *lens {
         p.near = 1.;
@@ -579,7 +633,7 @@ fn hold(
     mut guns: Query<(&mut Transform, &mut Visibility), (With<Gun>, Without<Camera2d>)>,
 ) {
     let (Ok(cam), Ok((mut tf, mut vis))) = (cams.single(), guns.single_mut()) else { return };
-    let on = troupe.hide.is_some_and(|i| arena.players[i].out.is_none());
+    let on = sight.who.1 == Cam::Eyes && sight.aiming() && troupe.hide.is_some_and(|i| arena.players[i].out.is_none());
     vis.set_if_neq(if on { Visibility::Visible } else { Visibility::Hidden });
     let load = troupe.hide.and_then(|i| bodies.iter().find(|b| b.i == i)).map_or(0., |b| (b.cd / RELOAD).min(1.));
     sight.drag *= (-11. * time.delta_secs()).exp();
@@ -635,7 +689,6 @@ fn screen(
     time: Res<Time>,
     arena: Res<Arena>,
     mut sight: ResMut<Sight>,
-    troupe: Res<Troupe>,
     bodies: Query<(&Body, &Transform)>,
     mut hud: Query<(&Hud, &mut Node, Option<&mut ImageNode>, Option<&mut Ico>, Option<&mut UiTransform>, Option<&mut Visibility>)>,
 ) {
@@ -643,7 +696,7 @@ fn screen(
     let i = sight.who.0;
     let Some(f) = arena.players.get(i) else { return };
     let Some((body, tf)) = bodies.iter().find(|b| b.0.i == i) else { return };
-    let playing = troupe.hide == Some(i) && f.out.is_none() && !arena.end.over();
+    let playing = sight.aiming() && f.out.is_none() && !arena.end.over();
     sight.mark = if f.hits > sight.hits { 0.22 } else { sight.mark - dt };
     sight.hits = f.hits;
     for k in f.hp..sight.hp.max(f.hp) {
@@ -653,7 +706,7 @@ fn screen(
     sight.stain = sight.stain.map(|t| (t - dt).max(0.));
     let p = pos(tf);
     let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[i]).map(|b| (b.0.i, pos(b.1)));
-    let on_foe = playing && arena.gaze(eye_at(p), look_dir(sight.soft), foes).1.is_some();
+    let on_foe = playing && arena.gaze(eye_at(p), look_dir(sight.shot), foes).1.is_some();
     let burn = if playing && f.burn > 0. { 0.55 + (time.elapsed_secs() * 9.).sin() * 0.2 } else { 0. };
     let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
     for (h, mut node, img, icon, turn, vis) in &mut hud {
@@ -695,5 +748,28 @@ fn screen(
         if let Some(mut img) = img.filter(|i| i.color != color) {
             img.color = color;
         }
+    }
+}
+
+/// Со спины шарик прилетает туда, где перекрестье: у врага вплотную, вдали и у стены за ним.
+#[cfg(test)]
+#[test]
+fn pellet_meets_the_crosshair() {
+    let p = Vec2::new(40., -30.);
+    for look in [Vec2::new(0.3, 0.), Vec2::new(2.8, 0.25), Vec2::new(-1.4, -0.2)] {
+        let cam = behind(p, look, away(look).1).translation;
+        let dir = look_dir(look);
+        assert!((cam - eye_at(p)).dot(dir) < -20., "камера за спиной");
+        for far in [24., 60., 200., 400.] {
+            let mut hit = Vec3::ZERO;
+            let shot = look_dir(converge(p, cam, look, |from, dir| {
+                hit = from + dir * far;
+                far
+            }));
+            let miss = (hit - eye_at(p)).cross(shot).length();
+            assert!(miss < 0.1 && shot.dot(dir) > 0.9, "{look} {far}: мимо на {miss}");
+        }
+        // вплотную сводим не ближе 24: пистолет не выворачивает вбок
+        assert!(look_dir(converge(p, cam, look, |_, _| 1.)).dot(dir) > 0.9);
     }
 }

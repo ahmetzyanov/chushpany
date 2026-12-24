@@ -281,12 +281,17 @@ fn whose_turn(caps: &[i32], trial: usize, sub: usize) -> usize {
     order[sub % n]
 }
 
+/// Кто в этом раунде на балконе.
+pub fn on_duty(roster: &Roster, turn: &MatchState) -> usize {
+    let caps: Vec<i32> = roster.players.iter().map(|p| p.caps).collect();
+    whose_turn(&caps, turn.matches_played + turn.round, turn.sub)
+}
+
 fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<MatchState>, mut rng: ResMut<GameRng>) {
     // не чаще раза в 1,25 с, сколько бы ни было бегунов
     let reload = reload(roster.len() - 1).max(1.25);
-    let caps: Vec<i32> = roster.players.iter().map(|p| p.caps).collect();
     commands.insert_resource(Arena {
-        shooter: whose_turn(&caps, turn.matches_played + turn.round, turn.sub),
+        shooter: on_duty(&roster, &turn),
         players: roster.ids().map(|_| Runner { wait: rng.range(0.1, 0.9), ..default() }).collect(),
         aim: Vec2::ZERO,
         load: reload * 0.75,
@@ -601,6 +606,24 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Бегун из глаз идёт туда, куда смотрит; со спины и у выбывшего W прежняя. Левая кнопка мыши толкает в обоих видах.
+    #[test]
+    fn runner_walks_where_he_looks() {
+        let run = |inside: bool, out: Option<f32>| {
+            let player = |i: usize| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: Color::NONE, slot: None, you: i == 0 };
+            let mut w = World::new();
+            let players = vec![Runner { out, ..default() }, default()];
+            w.insert_resource(Arena { shooter: 1, players, aim: Vec2::ZERO, load: 0., reload: 1., homes: 0, bot: default(), end: default() });
+            w.insert_resource(Roster { players: vec![player(0), player(1)] });
+            view::walk_once(&mut w, inside)
+        };
+        // стрелкой повернулся на четверть влево: вперёд — это теперь −x
+        let (eyes, back, out) = (run(true, None), run(false, None), run(true, Some(1.)));
+        assert!(eyes.mv.distance(Vec2::NEG_X) < 0.01, "{}", eyes.mv);
+        assert_eq!([back.mv, out.mv], [Vec2::Y; 2]);
+        assert_eq!([eyes.action, back.action, out.action], [true, true, false]);
     }
 
     #[test]

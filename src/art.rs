@@ -80,6 +80,10 @@ pub struct Art {
     pub hill: Handle<Image>,
     pub goal: Handle<Image>,
     pub ticket: Handle<Image>,
+    /// Билет «3D» на углу афиши.
+    pub ticket3d: Handle<Image>,
+    /// Плакаты выбора вида: от третьего лица, от первого.
+    pub views: [Handle<Image>; 2],
     pub wordmark: Handle<Image>,
     /// Мазок кисти (белый) под выбранной строкой и главной кнопкой.
     pub brush: Handle<Image>,
@@ -112,7 +116,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     let badges = ld.load("badges.webp", true);
     let badges_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 4, 5, None, None));
     let icons = ld.load("icons.webp", true);
-    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 8, 4, None, None));
+    let icons_grid = layouts.add(TextureAtlasLayout::from_grid(UVec2::splat(96), 8, 5, None, None));
     let mut posters = HashMap::new();
     for g in crate::minigames::Game::ALL {
         let key = g.info().key;
@@ -147,6 +151,8 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         hill: ld.load("hill.webp", true),
         goal: ld.load("goal.webp", true),
         ticket: ld.load("ticket.webp", true),
+        ticket3d: ld.load("ticket3d.webp", true),
+        views: VIEWS.map(|f| ld.load(f, true)),
         wordmark,
         brush,
         scrap: ld.load("scrap.webp", true),
@@ -163,7 +169,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     for g in crate::minigames::Game::ALL {
         ld.later(&format!("posters/{}.webp", g.info().key));
     }
-    for path in ["goods.webp", "maps/roof.webp"] {
+    for path in ["goods.webp", "maps/roof.webp", "ticket3d.webp"].into_iter().chain(VIEWS) {
         ld.later(path);
     }
     for path in MENU_ART {
@@ -171,6 +177,9 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     }
     art
 }
+
+/// Плакаты выбора вида, в порядке `Art::views`.
+pub const VIEWS: [&str; 2] = ["views/third.webp", "views/first.webp"];
 
 /// Всё, что рисует само меню (с «Как играть» и настройками).
 const MENU_ART: [&str; 5] = ["panel.webp", "icons.webp", "brush.webp", "wordmark.webp", "maps/cover.webp"];

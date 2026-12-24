@@ -30,6 +30,13 @@ use bevy::{
     sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, RenderMesh2dInstances},
 };
 
+use crate::{
+    common::{EachFrame, Roster},
+    flow::{AppState, MatchState},
+    minigames::Game,
+    ui::Modal,
+};
+
 /// Чем освещён двор.
 #[derive(ShaderType, Clone, Copy)]
 pub struct Light {
@@ -151,6 +158,45 @@ impl Default for Eyes {
     }
 }
 
+/// Смотрим из глаз (в «Жигулях» — из салона): V в любой игре в объёме, если за вид выбрали третье лицо.
+/// Держится до следующего голосования за вид. CHUSHPANY_CAB=1 — сразу из глаз: посмотреть в автоигре, где нажимать некому.
+#[derive(Resource, Clone)]
+pub struct Inside(pub bool);
+impl Default for Inside {
+    fn default() -> Self {
+        Inside(std::env::var_os("CHUSHPANY_CAB").is_some())
+    }
+}
+
+/// За вид проголосовали: начинаем с того, что выбрали.
+fn face_as_voted(mstate: Res<MatchState>, mut inside: ResMut<Inside>) {
+    inside.0 = mstate.view == Some(true) || Inside::default().0;
+}
+
+/// V (на геймпаде Y) — в глаза и обратно.
+fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<Modal>>, mstate: Res<MatchState>, roster: Res<Roster>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
+    // кадр экрана может пройти без свежих нажатий или дважды с одними, поэтому край ловим сами
+    let now = crate::settings::view_held(&keys, &pads);
+    if now && !*held && modals.is_empty() && mstate.can_peek(&roster) {
+        inside.0 = !inside.0;
+    }
+    *held = now;
+}
+
+/// Насколько повернули голову за кадр: мышь, стрелки (без мыши: они поворачивают, а не водят боком) и правый стик.
+pub fn turn_head(mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
+    let mut turn = mouse * -0.0023;
+    let arrows = keys.pressed(KeyCode::ArrowLeft) as i8 - keys.pressed(KeyCode::ArrowRight) as i8;
+    if arrows != 0 {
+        turn.x += arrows as f32 * 2.6 * dt;
+        mv.x = 0.;
+    }
+    for s in pads.iter().map(|p| p.right_stick()).filter(|s| s.length() > 0.15) {
+        turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt;
+    }
+    turn
+}
+
 /// Проволочки отладки.
 #[derive(Component)]
 pub struct Wire;
@@ -235,7 +281,8 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_depth.wesl");
-        app.init_resource::<Eyes>();
+        app.init_resource::<Eyes>().init_resource::<Inside>();
+        app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.deep()));
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
@@ -636,5 +683,39 @@ impl Shape {
 
     pub fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, image: Handle<Image>, scope: impl Bundle) {
         commands.spawn((Mesh2d(meshes.add(self.mesh())), MeshMaterial2d(sheets.add(Sheet3d::new(image))), NoFrustumCulling, scope));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::PlayerInfo;
+
+    /// V — в глаза, ещё раз — обратно; пока держат, вид один. Выбрали первое лицо или я стрелок на балконе — V молчит.
+    #[test]
+    fn v_toggles_the_view() {
+        let run = |view: Option<bool>, game: Game, caps: [i32; 2]| {
+            let player = |i: usize| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: i > 0, caps: caps[i], mess: 0, color: Color::NONE, slot: None, you: i == 0 };
+            let mut w = World::new();
+            let mut mstate = MatchState::default();
+            (mstate.schedule, mstate.view) = (vec![game], view);
+            w.insert_resource(mstate);
+            w.insert_resource(Roster { players: vec![player(0), player(1)] });
+            w.insert_resource(Inside(false));
+            w.init_resource::<ButtonInput<KeyCode>>();
+            let id = w.register_system(peek);
+            [false, true, true, false, false, true].map(|down| {
+                let mut keys = w.resource_mut::<ButtonInput<KeyCode>>();
+                if down { keys.press(KeyCode::KeyV) } else { keys.release(KeyCode::KeyV) }
+                w.run_system(id).unwrap();
+                w.resource::<Inside>().0
+            })
+        };
+        for game in [Game::Zhiguli, Game::Paintball] {
+            assert_eq!(run(Some(false), game, [0, 1]), [false, true, true, true, true, false], "{game:?}");
+        }
+        assert_eq!(run(Some(true), Game::Zhiguli, [0, 1]), [false; 6], "выбрали первое лицо");
+        assert_eq!(run(Some(false), Game::Balkon, [0, 1]), [false; 6], "я стрелок");
+        assert!(run(Some(false), Game::Balkon, [1, 0])[1], "я бегу");
     }
 }

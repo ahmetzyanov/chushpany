@@ -116,6 +116,17 @@ A fat burgundy bunch of mulberries and a winged shiny black may beetle falling s
 
 Side view speedy stocky grey pigeon running with wings pumping, tripping over a tall striped concrete curb by the checkered finish flag, petrol turquoise background. | A goofy leaky vivid red PLASTIC WATER PISTOL spraying water from a black paw right beneath a glowing square amber window with a black cat silhouette with expressive angular ears and curly tail, gold orange background. | Bonus dawn victory poster, happy masked grey raccoon with newsboy cap and dark teal tracksuit holding up a yellow serrated bottlecap with black star like an Olympic medal over the roof of a garage, burnt vermilion ground.
 
+### [views/third](art/views/third.webp), [views/first](art/views/first.webp)
+
+Два плаката выбора вида. Образцы — афиши «Мелки» и «Лужа».
+
+Shared art direction for both: Landscape 3:2, 1536x1024, full bleed poster illustration for a cartoon party game. Antique Eastern European mid-century screenprint, exactly like the references: strong near-black carved ink shapes, bold angular silhouettes, limited flat palette (petrol teal, vermilion, ochre gold, cream, near-black), rough paper grain, distressed halftone, energetic cream speed lines radiating from the centre of the picture. No words, no letters, no numerals, no HUD, no icons, no border, no frame. Must read instantly at 400 px wide: few big shapes, strong contrast, uncluttered background.
+Shared scene for both: a courtyard between Soviet panel apartment blocks with a few amber windows, and straight ahead in the middle distance one cocky red fox in a blue tracksuit, facing the viewer, feet planted, beckoning.
+
+1) third.png = THIRD-PERSON VIEW. We stand right behind our hero and see his whole back: grey raccoon in a navy tracksuit with cream stripes and an ochre newsboy cap, big striped bushy tail swinging towards us, ears visible beside the cap, seen strictly FROM BEHIND, no face visible, knees bent, ready to dash toward the fox. The hero is huge, slightly left of centre, from head to feet inside the picture, about 85 percent of its height. The fox is small, to the right of him. Sky and background vermilion and orange.
+
+2) first.png = FIRST-PERSON VIEW of the very same moment, through the raccoon's own eyes. Use third.png as a reference for the same courtyard and the same fox. The raccoon's body is NOT visible; only his own two big dark clawed raccoon paws and navy tracksuit sleeves with cream stripes reach forward from the bottom left and bottom right corners toward the fox, in strong foreshortening. The bill of his ochre cap hangs as a dark curved edge across the very top of the picture. The fox stands exactly in the centre, bigger than in the first picture. Sky and background petrol teal.
+
 ## Чушпаны
 
 Образец [двенадцати фигур](art/actors.webp). Включена прозрачность.

@@ -12,7 +12,7 @@ use crate::art::{Art, CHARACTERS, HATS};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::lobby::{BoardUi, Night, WardrobeUi};
-use crate::minigames::{Game, GameInfo, Mode};
+use crate::minigames::{Game, Mode};
 use crate::net::proto::Cmd;
 use crate::net::{LocalInput, Net, Outbox, TickIn};
 use crate::palette;
@@ -51,6 +51,8 @@ pub enum AppState {
     Lobby,
     /// Голосование: какую из трёх мини-игр играть следующей.
     Vote,
+    /// Выбрали игру в объёме: от какого лица играем.
+    View,
     /// Сцена мини-игры уже на экране, поверх карточка с правилами (или счёт серии между раундами).
     Intro,
     MiniGame,
@@ -129,6 +131,8 @@ pub struct MatchState {
     /// Раундов в испытании и номер текущего раунда (с 0).
     pub repeats: usize,
     pub sub: usize,
+    /// Каким видом решили играть испытание в объёме: `true` — от первого лица. Ещё не выбрали — `None`.
+    pub view: Option<bool>,
     /// Очки серии: за раунд n−1−место.
     pub points: Vec<i32>,
     /// Места по раундам текущей серии.
@@ -155,9 +159,23 @@ impl MatchState {
     pub fn rounds(&self) -> usize {
         if self.current() == Game::Zhiguli { 1 } else { self.repeats }
     }
-    /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу).
+    /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу),
+    /// для игры в объёме — ещё и за вид.
     pub fn next_screen(&self) -> AppState {
-        if self.schedule.len() > self.round { AppState::Intro } else { AppState::Vote }
+        match self.view {
+            _ if self.schedule.len() <= self.round => AppState::Vote,
+            None if self.current().deep() => AppState::View,
+            _ => AppState::Intro,
+        }
+    }
+    /// Можно ли менять вид на V: выбрали третье лицо, а я не стрелок на балконе — тот всегда смотрит из глаз.
+    pub fn can_peek(&self, roster: &Roster) -> bool {
+        self.view != Some(true) && !(self.current() == Game::Balkon && roster.me() == Some(crate::minigames::balkon::on_duty(roster, self)))
+    }
+    /// Клавиши мини-игры для подсказок: V — только тому, у кого она работает.
+    fn keys(&self, roster: &Roster) -> impl Iterator<Item = (Ctl, &'static str)> {
+        let peek = self.can_peek(roster);
+        self.current().info().controls.iter().copied().filter(move |c| peek || c.0 != Ctl::View)
     }
 }
 
@@ -276,7 +294,7 @@ pub(crate) fn read_input(
             now = Device::Pad;
         }
         // в голосовании и ларьке тоже листает, покупает и голосует, на карточке и в итогах жмёт «готов»: проверка пути человека, в том числе по сети
-        if matches!(*state.get(), AppState::Vote | AppState::Shop | AppState::Intro | AppState::Results) {
+        if matches!(*state.get(), AppState::Vote | AppState::View | AppState::Shop | AppState::Intro | AppState::Results) {
             m.right |= it.alt;
             m.down |= rng.0.chance(0.01);
             m.confirm |= rng.0.chance(0.02);
@@ -324,8 +342,11 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
         action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
-        // «Балкон»: присесть можно и на Ctrl
-        alt_held: k(Bind::Alt) || (game == Game::Balkon && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])),
+        // «Балкон»: приседают на Ctrl. В браузере Ctrl вместе с W закроет вкладку, поэтому там годится и второе действие
+        alt_held: match game {
+            Game::Balkon => keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) || cfg!(target_arch = "wasm32") && k(Bind::Alt),
+            _ => k(Bind::Alt),
+        },
         ..default()
     }
 }
@@ -434,11 +455,12 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
             .init_resource::<VoteUi>()
             .add_systems(OnEnter(AppState::Vote), (admit_late, enter_vote).chain())
-            .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote)))
-            // голоса, рулетка и чушпаны у карточек — общие для голосования и ларька
+            .add_systems(OnEnter(AppState::View), (admit_late, enter_view).chain())
+            .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::View))))
+            // голоса, рулетка и чушпаны у карточек — общие для обоих голосований и ларька
             .add_systems(
                 Update,
-                (vote_logic, walk_voters, paint_cards).chain().after(vote_update).after(shop_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::Shop))),
+                (vote_logic, walk_voters, paint_cards).chain().after(vote_update).after(shop_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::View)).or_else(in_state(AppState::Shop))),
             )
             .add_systems(Update, prank_icons.run_if(in_state(AppState::Shop).or_else(in_state(AppState::Intro))))
             .add_systems(Update, (paint_ready.before(crate::ui::dress_cues), crate::ui::slap.in_set(GameSet::Visual)))
@@ -447,7 +469,7 @@ impl Plugin for FlowPlugin {
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
             .add_systems(Update, (hud_keys, effect_badges).after(GameSet::Logic).before(GameSet::Visual).run_if(in_state(AppState::MiniGame)))
-            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby)).or_else(in_state(AppState::Vote))))
+            .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby)).or_else(in_state(AppState::Vote)).or_else(in_state(AppState::View))))
             // окно настроек после экранов: нажатие, что его закрыло, экран под ним уже не увидит
             .add_systems(Update, settings_update.after(menu_update).after(pause_update).before(GameSet::Visual))
             .add_systems(OnExit(AppState::MiniGame), exit_minigame)
@@ -627,12 +649,12 @@ fn place_color(place: usize) -> Color {
 }
 
 /// Управление мини-игры в ряд: [клавиша] что делает.
-fn controls_list(p: &mut ChildSpawnerCommands, info: &GameInfo) {
+fn controls_list(p: &mut ChildSpawnerCommands, keys: impl Iterator<Item = (Ctl, &'static str)>) {
     p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(18.0) }).with_children(|p| {
-        for (c, what) in info.controls {
+        for (c, what) in keys {
             p.spawn(hbox(6.0)).with_children(|p| {
-                p.spawn(cue(Press::Do(*c)));
-                p.spawn(text(*what, SMALL, CHALK));
+                p.spawn(cue(Press::Do(c)));
+                p.spawn(text(what, SMALL, CHALK));
             });
         }
     });
@@ -1066,7 +1088,7 @@ fn admit_late(
         return;
     }
     // командную игру уже выбрали: опоздавшие ждут следующей, если с ними команды не делятся поровну
-    if *state.get() == AppState::Intro {
+    if *state.get() != AppState::Vote {
         let max = crate::net::proto::MAX_PLAYERS;
         let new = sim.players.iter().filter(|p| roster.index_of(p.slot).is_none()).count();
         let n = (roster.len() + new).min(max).max(roster.len());
@@ -1358,30 +1380,76 @@ fn night_bg(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone) {
 
 /// Карточки-афиши игр. `row0` — строка меню первой карточки (мышь выбирает и голосует).
 fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, options: &[Game], row0: usize, lay: CardLayout) {
-    let width = lay.width * options.len() as f32 + lay.gap * options.len().saturating_sub(1) as f32;
+    let pic = |k: usize| art.posters.get(options[k].info().key).cloned().unwrap_or_default();
+    // Показываем всю афишу 2:3. Под ней оставляем место под подпись.
+    deal(commands, art, scope, options.len(), row0, lay, 1.5, 102.0, pic, |p, k| {
+        let info = options[k].info();
+        let mut mode = info.mode.label().chars();
+        let mode: String = mode.next().map(|c| c.to_uppercase().chain(mode).collect()).unwrap_or_default();
+        // билет: название и режим
+        p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|p| {
+            p.spawn((big(info.title, 18.0, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
+            p.spawn(hbox(8.0)).with_children(|p| {
+                p.spawn(ico(mode_icon(info.mode), 16.0, INK));
+                p.spawn((text(mode, 14.0, INK), CardText(k, true)));
+            });
+        });
+        if options[k].deep() {
+            let w = lay.width * 0.33;
+            let corner = Node { position_type: PositionType::Absolute, top: Val::Px(-15.0), right: Val::Px(-20.0), width: Val::Px(w), height: Val::Px(w * 78.0 / 108.0), ..default() };
+            // `CardPoster` — чтобы у выбывшей афиши билет гас вместе с ней
+            p.spawn((ImageNode::new(art.ticket3d.clone()), corner, UiTransform::from_rotation(Rot2::degrees(8.0)), CardPoster(k)));
+        }
+    });
+}
+
+/// Виды на выбор в порядке `Art::views`: слева третье лицо, справа первое.
+const FACES: [u8; 2] = [3, 1];
+const VIEW_CARDS: CardLayout = CardLayout { x: 0.0, top: 116.0, width: 440.0, gap: 36.0, feet: -73.0 };
+
+/// Сколько выбирают вид.
+const VIEW_T: f32 = 5.0;
+/// Сколько при ничьей светятся обе карточки, прежде чем печать ляжет на третье лицо.
+const VIEW_TIE: f32 = 0.7;
+
+/// Две карточки вида: плакат, значок и подпись. Под третьим лицом — клавиша, которой его меняют в игре.
+fn spawn_views(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone) {
+    deal(commands, art, scope, FACES.len(), 0, VIEW_CARDS, 2.0 / 3.0, 102.0, |k| art.views[k].clone(), |p, k| {
+        let third = FACES[k] == 3;
+        let (icon, title, note) = if third { (Icon::Behind, "От третьего лица", "сменить на первое") } else { (Icon::Eye, "От первого лица", "без переключения") };
+        p.spawn(Node { height: Val::Px(73.0), padding: UiRect::left(Val::Px(6.0)), ..hbox(16.0) }).with_children(|p| {
+            p.spawn(ico(icon, 44.0, INK));
+            p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|p| {
+                p.spawn((big(title, 22.0, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
+                p.spawn(Node { height: Val::Px(32.0), ..hbox(8.0) }).with_children(|p| {
+                    if third {
+                        p.spawn(cue(Press::Do(Ctl::View)));
+                    }
+                    p.spawn((text(note, 15.0, INK), CardText(k, true)));
+                });
+            });
+        });
+    });
+}
+
+/// Раскладывает карточки: бумага с тенью, картинка (`tall` — высота к ширине), под ней `foot` пикселей на подпись `sign`.
+#[allow(clippy::too_many_arguments)]
+fn deal(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, n: usize, row0: usize, lay: CardLayout, tall: f32, foot: f32, pic: impl Fn(usize) -> Handle<Image>, sign: impl Fn(&mut ChildSpawnerCommands, usize)) {
     let wrap = Node {
         position_type: PositionType::Absolute,
         top: Val::Percent(50.0),
         left: Val::Percent(50.0),
         margin: UiRect::new(Val::Px(lay.x), Val::ZERO, Val::Px(lay.top - 360.0), Val::ZERO),
         column_gap: Val::Px(lay.gap),
-        width: Val::Px(width),
+        width: Val::Px(lay.width * n as f32 + lay.gap * n.saturating_sub(1) as f32),
         ..default()
     };
-    // В обоих голосованиях показываем всю афишу 2:3. Под ней оставляем место под подпись.
     let pad = 11.0;
-    let poster_h = (lay.width - 2.0 * pad) * 1.5;
+    let high = (lay.width - 2.0 * pad) * tall;
     commands.spawn((wrap, UiTransform::from_translation(Val2::percent(-50.0, 0.0)), scope)).with_children(|p| {
-        for (k, g) in options.iter().enumerate() {
-            let info = g.info();
-            let mut mode = info.mode.label().chars();
-            let mode: String = mode.next().map(|c| c.to_uppercase().chain(mode).collect()).unwrap_or_default();
+        for k in 0..n {
             p.spawn((
-                Node {
-                    width: Val::Px(lay.width), flex_direction: FlexDirection::Column,
-                    padding: UiRect { top: Val::Px(18.0), ..UiRect::all(Val::Px(pad)) },
-                    height: Val::Px(poster_h + 102.0), ..default()
-                },
+                Node { width: Val::Px(lay.width), flex_direction: FlexDirection::Column, padding: UiRect { top: Val::Px(18.0), ..UiRect::all(Val::Px(pad)) }, height: Val::Px(high + foot), ..default() },
                 UiTransform::from_rotation(card_tilt(k)),
                 ZIndex(0),
                 Card(k),
@@ -1398,21 +1466,13 @@ fn spawn_cards(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone, o
                         entity.insert(CardPaper(k));
                     }
                 }
-                let poster = art.posters.get(info.key).cloned().unwrap_or_default();
-                p.spawn((ImageNode::new(poster), Node { width: Val::Percent(100.0), height: Val::Px(poster_h), flex_shrink: 0.0, ..default() }, CardPoster(k)));
-                // билет: название и режим
-                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), padding: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|p| {
-                    p.spawn((big(info.title, 18.0, INK), Node { align_self: AlignSelf::Start, ..default() }, CardText(k, false)));
-                    p.spawn(hbox(8.0)).with_children(|p| {
-                        p.spawn(ico(mode_icon(info.mode), 16.0, INK));
-                        p.spawn((text(mode, 14.0, INK), CardText(k, true)));
-                    });
-                });
+                p.spawn((ImageNode::new(pic(k)), Node { width: Val::Percent(100.0), height: Val::Px(high), flex_shrink: 0.0, ..default() }, CardPoster(k)));
+                sign(p, k);
                 // чем голосовать — на выбранной афише
                 p.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(12.0), bottom: Val::Px(14.0), display: Display::None, ..default() }, CardKey(k))).with_child(cue(Press::Ok));
                 // печать «Играем!» на афише
                 p.spawn((
-                    Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(pad + poster_h * 0.4), justify_content: JustifyContent::Center, display: Display::None, ..default() },
+                    Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(pad + high * 0.4), justify_content: JustifyContent::Center, display: Display::None, ..default() },
                     CardWin(k),
                 ))
                 .with_children(|p| {
@@ -1451,30 +1511,49 @@ fn vote_heading(p: &mut ChildSpawnerCommands, mstate: &MatchState, title: &str, 
 #[allow(clippy::too_many_arguments)]
 fn enter_vote(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::ArtLoader>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut rng: ResMut<GameRng>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
     let scope = DespawnOnExit(AppState::Vote);
-    let n = roster.len();
-    let options = vote_options(&mstate.schedule, n, &mut rng);
+    let options = vote_options(&mstate.schedule, roster.len(), &mut rng);
     vote_start(&mut ui, options, &roster, if cfg.monkey { 3.0 } else if cfg.autoplay { 0.3 } else { VOTE_T }, &mut rng);
     sel.0 = 0;
-    night_bg(&mut commands, &art, scope.clone());
+    vote_screen(&mut commands, &art, &roster, &mstate, scope.clone(), "Во что играем?", VOTE_OPTS, VOTE_CARDS);
+    spawn_cards(&mut commands, &art, scope, &ui.options, 0, VOTE_CARDS);
+    preload_candidates(&mut ld, &ui.options);
+}
+
+/// От какого лица играем: та же игра на обеих карточках, боты своего мнения не имеют.
+#[allow(clippy::too_many_arguments)]
+fn enter_view(mut commands: Commands, art: Res<Art>, mut ld: ResMut<crate::art::ArtLoader>, roster: Res<Roster>, mstate: Res<MatchState>, cfg: Res<Config>, mut ui: ResMut<VoteUi>, mut sel: ResMut<Sel>) {
+    let scope = DespawnOnExit(AppState::View);
+    let (g, n) = (mstate.current(), roster.len());
+    let limit = if cfg.monkey { 3.0 } else if cfg.autoplay { 0.3 } else { VIEW_T };
+    *ui = VoteUi { options: vec![g; FACES.len()], votes: vec![None; n], bot_at: vec![None; n], limit, ..default() };
+    sel.0 = 0;
+    vote_screen(&mut commands, &art, &roster, &mstate, scope.clone(), g.info().title, FACES.len(), VIEW_CARDS);
+    spawn_views(&mut commands, &art, scope);
+    preload_candidates(&mut ld, &[g]);
+}
+
+/// Экран с карточками: ночь, чушпаны рядком, заголовок с часами, по бокам — чем листать.
+#[allow(clippy::too_many_arguments)]
+fn vote_screen(commands: &mut Commands, art: &Art, roster: &Roster, mstate: &MatchState, scope: impl Bundle + Clone, title: &str, cards: usize, lay: CardLayout) {
+    let n = roster.len();
+    night_bg(commands, art, scope.clone());
     for i in 0..n {
-        let home = voter_home(i, n, VOTE_CARDS);
-        let e = spawn_critter(&mut commands, &art, &roster, i, home);
+        let home = voter_home(i, n, lay);
+        let e = spawn_critter(commands, art, roster, i, home);
         commands.entity(e).entry::<Transform>().and_modify(|mut t| t.scale = Vec3::splat(0.85));
         commands.entity(e).insert((scope.clone(), Voter { i, home, pos: home }));
     }
-    let width = 3.0 * VOTE_CARDS.width + 2.0 * VOTE_CARDS.gap;
+    let width = lay.width * cards as f32 + lay.gap * (cards - 1) as f32;
     commands.spawn((root_center(), scope.clone())).with_children(|p| {
         let head = Node { width: Val::Px(width), height: Val::Px(720.0), padding: UiRect::top(Val::Px(16.0)), flex_direction: FlexDirection::Column, ..default() };
-        p.spawn(head).with_children(|p| vote_heading(p, &mstate, "Во что играем?", 54.0));
+        p.spawn(head).with_children(|p| vote_heading(p, mstate, title, 54.0));
     });
     // чем листать — по бокам от афиш
     let sides = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Px(300.0), width: Val::Px(width + 150.0), justify_content: JustifyContent::SpaceBetween, ..default() };
-    commands.spawn((sides, UiTransform::from_translation(Val2::percent(-50.0, 0.0)), CardKey(usize::MAX), scope.clone())).with_children(|p| {
+    commands.spawn((sides, UiTransform::from_translation(Val2::percent(-50.0, 0.0)), CardKey(usize::MAX), scope)).with_children(|p| {
         p.spawn(cue_big(Press::Nav("←"), 1.4));
         p.spawn(cue_big(Press::Nav("→"), 1.4));
     });
-    spawn_cards(&mut commands, &art, scope, &ui.options, 0, VOTE_CARDS);
-    preload_candidates(&mut ld, &ui.options);
 }
 
 /// Грузим кандидатов, пока голосуют, и отпускаем старые карты (по ~6 МБ на каждую).
@@ -1486,11 +1565,14 @@ fn preload_candidates(ld: &mut crate::art::ArtLoader, options: &[Game]) {
         ld.hurry(&format!("maps/{}.webp", game_map(*g)));
         ld.hurry(&format!("posters/{}.webp", g.info().key));
     }
+    if options.iter().any(|g| g.deep()) {
+        crate::art::VIEWS.into_iter().chain(["ticket3d.webp"]).for_each(|f| ld.hurry(f));
+    }
 }
 
 /// Выбор карточки на отдельном экране голосования: ←→ и Enter или клик.
 #[allow(clippy::too_many_arguments)]
-fn vote_update(input: Res<MenuInput>, paused: Res<Paused>, roster: Res<Roster>, mut ui: ResMut<VoteUi>, mut out: ResMut<Outbox>, mut sel: ResMut<Sel>, mut bars: Query<&mut Node, With<TimerBar>>, mut sfx: MessageWriter<Sfx>) {
+fn vote_update(input: Res<MenuInput>, state: Res<State<AppState>>, paused: Res<Paused>, roster: Res<Roster>, mut ui: ResMut<VoteUi>, mut out: ResMut<Outbox>, mut sel: ResMut<Sel>, mut bars: Query<&mut Node, With<TimerBar>>, mut sfx: MessageWriter<Sfx>) {
     set_bar(&mut bars, if ui.winner.is_some() { 0.0 } else { 1.0 - ui.t / ui.limit.max(0.001) });
     let opts = ui.options.len();
     if paused.0 || ui.winner.is_some() || ui.sent || roster.me().is_none() || opts == 0 {
@@ -1507,12 +1589,19 @@ fn vote_update(input: Res<MenuInput>, paused: Res<Paused>, roster: Res<Roster>, 
     }
     if input.confirm {
         ui.sent = true;
-        out.0.push(Cmd::Vote { pick: sel.0 as u8 });
+        let pick = sel.0 as u8;
+        out.0.push(if *state.get() == AppState::View { Cmd::View { pick } } else { Cmd::Vote { pick } });
         sfx.write(Sfx::Go);
     }
 }
 
-/// Голоса из такта, боты, итог и рулетка. Конец — следующая мини-игра в расписание и карточка правил.
+/// Вид выбирают только люди, голос у каждого один. Поровну или все молчат — от третьего лица. Второе — ничья ли.
+fn resolve_view(votes: &[Option<usize>]) -> (usize, bool) {
+    let c = [0, 1].map(|k| votes.iter().filter(|v| **v == Some(k)).count());
+    ((c[1] > c[0]) as usize, c[0] == c[1] && c[0] > 0)
+}
+
+/// Голоса из такта, боты, итог и рулетка. Конец — следующая мини-игра в расписание (или вид) и дальше по `next_screen`.
 #[allow(clippy::too_many_arguments)]
 fn vote_logic(
     (paused, net, cfg, tick, time): (Res<Paused>, Res<Net>, Res<Config>, Res<TickIn>, Res<Time>),
@@ -1521,7 +1610,7 @@ fn vote_logic(
     mut ui: ResMut<VoteUi>,
     mut rng: ResMut<GameRng>,
     mut mstate: ResMut<MatchState>,
-    mut next: ResMut<NextState<AppState>>,
+    (state, mut next): (Res<State<AppState>>, ResMut<NextState<AppState>>),
     mut sfx: MessageWriter<Sfx>,
 ) {
     // без сети пауза замораживает голосование; по сети игра идёт дальше
@@ -1529,10 +1618,17 @@ fn vote_logic(
         return;
     }
     let ui = &mut *ui;
+    let view = *state.get() == AppState::View;
     let opts = ui.options.len();
     let bots: Vec<bool> = roster.players.iter().map(|p| p.is_bot).collect();
     for (s, c) in &tick.cmds {
-        let (&Cmd::Vote { pick }, Some(i)) = (c, roster.index_of(*s)) else { continue };
+        // голос с прошлого экрана мог опоздать: он не за вид
+        let pick = match c {
+            Cmd::Vote { pick } if !view => *pick,
+            Cmd::View { pick } if view => *pick,
+            _ => continue,
+        };
+        let Some(i) = roster.index_of(*s) else { continue };
         // голос можно перекинуть: чушпан перебегает и встаёт в конец очереди у новой афиши
         if ui.winner.is_none() && (pick as usize) < opts && ui.votes.get(i).is_some_and(|v| *v != Some(pick as usize)) {
             ui.votes[i] = Some(pick as usize);
@@ -1555,7 +1651,20 @@ fn vote_logic(
         if all && ui.close_at.is_none() {
             ui.close_at = Some(ui.t + ui.grace);
         }
-        if ui.close_at.is_some_and(|at| ui.t >= at) || ui.t >= ui.limit {
+        let done = ui.close_at.is_some_and(|at| ui.t >= at) || ui.t >= ui.limit;
+        if done && view {
+            let (w, tie) = resolve_view(&ui.votes);
+            ui.win_at = if tie { VIEW_TIE } else { 0.0 };
+            ui.end_at = if cfg.autoplay { 0.3 } else { ui.win_at + SPIN_AFTER };
+            ui.tied = if tie { vec![0, 1] } else { vec![w] };
+            ui.winner = Some(w);
+            if !tie {
+                sfx.write(Sfx::Win);
+            }
+            if !crate::net::shadow::active() {
+                info!("Вид: {:?} голоса {:?} → от {}-го лица", ui.options[w], ui.votes, FACES[w]);
+            }
+        } else if done {
             let (w, tied) = resolve_vote(&pending, &mut ui.votes, &bots, opts, ui.fallback, &mut rng);
             for i in 0..ui.votes.len() {
                 if ui.votes[i].is_some() && !ui.order.contains(&i) {
@@ -1593,18 +1702,33 @@ fn vote_logic(
     if ui.win_at > 0.0 && before < ui.win_at && now >= ui.win_at {
         sfx.write(Sfx::Win);
     }
+    // боты в споре о виде не участвуют: идут туда, где решили
+    if view && now >= ui.win_at {
+        for i in roster.ids().filter(|&i| bots[i]) {
+            if let Some(v @ None) = ui.votes.get_mut(i) {
+                *v = Some(w);
+                ui.order.push(i);
+            }
+        }
+    }
     if now >= ui.end_at {
-        if mstate.schedule.len() <= mstate.round {
+        if view {
+            mstate.view = Some(FACES[w] == 1);
+        } else if mstate.schedule.len() <= mstate.round {
             mstate.schedule.push(ui.options[w]);
         }
-        next.set(AppState::Intro);
+        next.set(mstate.next_screen());
     }
 }
 
 /// Чушпаны идут к карточкам, за которые проголосовали; у победившей — радуются.
 fn walk_voters(time: Res<Time>, ui: Res<VoteUi>, state: Res<State<AppState>>, mut q: Query<(&mut Voter, &mut Transform, &mut Critter)>) {
     let dt = time.delta_secs();
-    let layout = if *state.get() == AppState::Shop { SHOP_CARDS } else { VOTE_CARDS };
+    let layout = match state.get() {
+        AppState::Shop => SHOP_CARDS,
+        AppState::View => VIEW_CARDS,
+        _ => VOTE_CARDS,
+    };
     let opts = ui.options.len();
     let won = |k: usize| ui.winner == Some(k) && ui.since >= ui.win_at;
     for (mut v, mut tf, mut c) in &mut q {
@@ -1657,7 +1781,8 @@ fn paint_cards(
             None => (chosen == Some(k), false, false),
             Some(w) if ui.since >= ui.win_at => (k == w, k != w, k == w),
             Some(_) if !ui.tied.contains(&k) => (false, true, false),
-            Some(_) => (hot == Some(k), false, false),
+            // вид без рулетки: подняты обе
+            Some(_) => (hot == Some(k) || ui.spin.is_empty(), false, false),
         }
     };
     for (c, mut tf, mut z) in &mut cards {
@@ -1757,7 +1882,7 @@ fn enter_intro(
             if first {
                 // правило — одна фраза; клавиши — клавишами; беда — значком
                 p.spawn(text_center(info.rules, 16.0, CHALK));
-                controls_list(p, &info);
+                controls_list(p, mstate.keys(&roster));
                 // журнал ларька: кто, что, кому — значками; своё золотом, что в тебя — красным
                 if !mstate.log.is_empty() {
                     let me = roster.me();
@@ -1943,7 +2068,7 @@ fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
         p => p,
     };
     // стрельба мышью: горит другая кнопка (`ui::draw_mouse`)
-    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && press == Press::Do(Ctl::Fire)))
+    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && matches!(press, Press::Do(Ctl::Fire | Ctl::Hit))))
 }
 
 fn hud_keys(
@@ -2156,7 +2281,7 @@ fn effect_badges(
 
 /// HUD: голые надписи по углам, без плашек. Сверху — что за игра, время с полоской, счёт мини-игры;
 /// слева снизу — клавиши этой мини-игры.
-fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>) {
+fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>) {
     let scope = DespawnOnExit(AppState::MiniGame);
     let info = mstate.current().info();
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
@@ -2201,7 +2326,7 @@ fn enter_minigame(mut commands: Commands, mstate: Res<MatchState>) {
     // В одну строку: не заслоняем игроков и шкалы у нижнего края арены.
     let keys = Node { bottom: Val::Px(if mstate.current() == Game::Divan { 50.0 } else { 14.0 }), left: Val::Px(16.0), position_type: PositionType::Absolute, ..hbox(20.0) };
     commands.spawn((keys, scope)).with_children(|p| {
-        for &(ctl, what) in info.controls {
+        for (ctl, what) in mstate.keys(&roster) {
             let press = Press::Do(ctl);
             p.spawn((hbox(7.0), HudKey { press, used: 0.0, held: false, gone: 0.0 })).with_children(|p| {
                 p.spawn(cue(press));
@@ -2338,7 +2463,7 @@ fn pause_update(
     input: Res<MenuInput>,
     mut sui: ResMut<SettingsUi>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
-    mstate: Res<MatchState>,
+    (mstate, roster): (Res<MatchState>, Res<Roster>),
     state: Res<State<AppState>>,
     mut net: ResMut<Net>,
     mut sel: ResMut<Sel>,
@@ -2377,7 +2502,7 @@ fn pause_update(
                     } else {
                         p.spawn(text_center(info.title, 32.0, CHALK));
                         p.spawn(text_center(info.rules, SMALL, PANEL_DIM));
-                        controls_list(p, &info);
+                        controls_list(p, mstate.keys(&roster));
                     }
                     if online {
                         p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой чушпан стоит.", SMALL, T_RED));
@@ -2532,6 +2657,7 @@ fn results_update(
         next.set(AppState::Podium);
     } else {
         mstate.round += 1;
+        mstate.view = None;
         next.set(AppState::Shop);
     }
 }
@@ -3568,6 +3694,12 @@ mod tests {
         keys.release(KeyCode::KeyW);
         keys.press(KeyCode::Space);
         assert!(keyboard_intent(Game::Raid, &settings, &keys).action);
+        // «Балкон»: приседает Ctrl, а не Shift; в других играх Shift держат по-прежнему
+        for (code, balkon, paintball) in [(KeyCode::ShiftLeft, false, true), (KeyCode::ControlLeft, true, false)] {
+            let mut keys = ButtonInput::default();
+            keys.press(code);
+            assert_eq!([Game::Balkon, Game::Paintball].map(|g| keyboard_intent(g, &settings, &keys).alt_held), [balkon, paintball], "{code:?}");
+        }
     }
 
     #[test]
@@ -3591,6 +3723,7 @@ mod tests {
         assert_eq!(pranked(act(Ctl::Alt), false, true, true), (act(Ctl::Jump), true));
         assert_eq!(pranked(act(Ctl::Jump), false, true, true), (act(Ctl::Alt), true));
         assert_eq!(pranked(act(Ctl::Fire), true, true, false), (act(Ctl::Fire), true));
+        assert_eq!(pranked(act(Ctl::Hit), false, true, false), (act(Ctl::Hit), true));
     }
 
     #[test]
@@ -3953,6 +4086,66 @@ mod tests {
             assert_eq!(o.len(), VOTE_OPTS);
             assert!(o.iter().all(|g| !played.contains(g)));
             played.push(o[0]);
+        }
+    }
+
+    /// Вид выбирают перед игрой в объёме, один раз на испытание; V подсказываем только тому, у кого она работает.
+    #[test]
+    fn view_is_chosen_before_deep_games() {
+        let state = |g, view| MatchState { schedule: vec![g], total: 1, repeats: 3, view, ..default() };
+        assert_eq!(MatchState::default().next_screen(), AppState::Vote);
+        assert_eq!(state(Game::Kucha, None).next_screen(), AppState::Intro);
+        for g in [Game::Zhiguli, Game::Paintball, Game::Balkon] {
+            assert_eq!([None, Some(false), Some(true)].map(|v| state(g, v).next_screen()), [AppState::View, AppState::Intro, AppState::Intro]);
+            let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+            // на балконе — у кого меньше крышечек
+            roster.players[0].caps = 1;
+            let hint = |v, r: &Roster| state(g, v).keys(r).any(|k| k.0 == Ctl::View);
+            assert_eq!([Some(false), Some(true)].map(|v| hint(v, &roster)), [true, false], "{g:?}");
+            roster.players[1].caps = 2;
+            assert_eq!(hint(Some(false), &roster), g != Game::Balkon, "{g:?}");
+        }
+    }
+
+    /// За вид считаются только люди; ничья и молчание — третье лицо; голос с прошлого экрана не в счёт; боты идут за решением.
+    #[test]
+    fn view_vote_counts_people_only() {
+        let run = |cmds: Vec<(u8, Cmd)>| {
+            let player = |i: u8| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: i > 1, caps: 0, mess: 0, color: PAPER, slot: (i < 2).then_some(i), you: i == 0 };
+            let mut w = shop_world();
+            w.insert_resource(Roster { players: (0..4).map(player).collect() });
+            w.insert_resource(VoteUi { options: vec![Game::Balkon; 2], votes: vec![None; 4], bot_at: vec![None; 4], limit: VIEW_T, ..default() });
+            w.insert_resource(MatchState { schedule: vec![Game::Balkon], total: 2, repeats: 1, ..default() });
+            w.insert_resource(State::new(AppState::View));
+            w.init_resource::<NextState<AppState>>();
+            w.init_resource::<Net>();
+            w.init_resource::<Config>();
+            let mut time = Time::<()>::default();
+            time.advance_by(std::time::Duration::from_millis(100));
+            w.insert_resource(time);
+            w.resource_mut::<TickIn>().cmds = cmds;
+            let id = w.register_system(vote_logic);
+            let mut t = 0;
+            while matches!(*w.resource::<NextState<AppState>>(), NextState::Unchanged) {
+                w.run_system(id).unwrap();
+                t += 1;
+                assert!(t < 100, "экран не закрывается");
+            }
+            let m = w.resource::<MatchState>();
+            assert_eq!((m.schedule.len(), m.next_screen()), (1, AppState::Intro));
+            (m.view, w.resource::<VoteUi>().votes.clone(), t)
+        };
+        let (view, votes, t) = run(vec![(0, Cmd::View { pick: 1 }), (1, Cmd::View { pick: 1 })]);
+        assert_eq!((view, votes), (Some(true), vec![Some(1); 4]));
+        assert!(t < 15, "все выбрали — не ждём: {t}");
+        let (view, votes, tie) = run(vec![(0, Cmd::View { pick: 1 }), (1, Cmd::View { pick: 0 })]);
+        assert_eq!((view, votes), (Some(false), vec![Some(1), Some(0), Some(0), Some(0)]));
+        assert!(tie > t, "ничью показываем");
+        assert_eq!(run(vec![(0, Cmd::View { pick: 1 })]).0, Some(true), "второй молчит");
+        for cmds in [vec![], vec![(0, Cmd::Vote { pick: 1 }), (1, Cmd::Vote { pick: 1 })], vec![(0, Cmd::View { pick: 7 })]] {
+            let (view, votes, t) = run(cmds);
+            assert_eq!((view, votes), (Some(false), vec![None, None, Some(0), Some(0)]));
+            assert!(t > 50, "ждём все пять секунд");
         }
     }
 
