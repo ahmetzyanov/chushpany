@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_path},
+    camera::{primitives::Aabb, visibility::NoAutoAabb},
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat},
     prelude::*,
     reflect::TypePath,
@@ -63,6 +64,8 @@ pub struct Model {
     lid: Vec<[u8; 4]>,
     bone: Vec<[u8; 4]>,
     weight: Vec<[u8; 4]>,
+    /// Во что вершина слипается издали.
+    far: Vec<u32>,
     /// Треугольники: тело, то, чего под шапкой нет, пистолет.
     index: [Vec<u32>; 3],
     head: usize,
@@ -83,6 +86,14 @@ pub struct Pose {
     /// Закрыты ли глаза, 0..1.
     pub lid: f32,
 }
+
+/// Рамка, из которой чушпан не вылезает ни в одной позе и шапке: по ней Bevy не рисует тех, кто за кадром
+/// (сам он её не посчитает: места вершин лежат по-своему).
+pub fn bounds() -> impl Bundle {
+    (Aabb::from_min_max(LOW, HIGH), NoAutoAabb)
+}
+const LOW: Vec3 = Vec3::new(-24., -24., -8.);
+const HIGH: Vec3 = Vec3::new(24., 24., 40.);
 
 /// Моргает раз в две-четыре секунды, каждый раз не в такт.
 pub fn blink(t: f32) -> f32 {
@@ -218,19 +229,20 @@ impl Model {
         // разница с открытыми глазами: почти всюду ноль
         let lid = r.columns(verts, 3, 1).chunks_exact(3).zip(&color).map(|(d, c)| [0, 1, 2, 3].map(|k| c[k].wrapping_add(d.get(k).map_or(0, |&d| d as u8)))).collect();
         let [bone, weight] = [(); 2].map(|_| r.four(verts, 1, |x| x as u8));
+        let far = r.columns(verts, 1, 4).into_iter().map(|x| x as u32).collect();
         let mut index: Vec<u32> = r.columns(body + bare + gun, 1, 4).into_iter().map(|x| x as u32).collect();
         let gun = index.split_off(body + bare);
         let bare = index.split_off(body);
         let anim = if first > 0 { r.columns(first, bones.len() * 7 + 3, 2).into_iter().map(|x| x as i16).collect() } else { vec![] };
-        Model { grain, pos, nor, color, extra, lid, bone, weight, index: [index, bare, gun], head, gun: muzzle, stride, bones, clips, seats, anim }
+        Model { grain, pos, nor, color, extra, lid, bone, weight, far, index: [index, bare, gun], head, gun: muzzle, stride, bones, clips, seats, anim }
     }
 
-    /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах пистолет.
-    pub fn mesh(&self, hat: Option<(usize, &Model)>, armed: bool) -> Mesh {
+    /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах пистолет. Вблизи и издали.
+    pub fn mesh(&self, hat: Option<(usize, &Model)>, armed: bool) -> [Mesh; 2] {
         let head = self.bones[self.head].rest;
         let seat = hat.map(|(h, _)| &self.seats[h - 1]);
         let (mut pos, mut nor, mut color, mut extra, mut lid) = (vec![], self.nor.clone(), self.color.clone(), self.extra.clone(), self.lid.clone());
-        let (mut bone, mut weight) = (self.bone.clone(), self.weight.clone());
+        let (mut bone, mut weight, mut far) = (self.bone.clone(), self.weight.clone(), self.far.clone());
         let mut index = self.index[0].clone();
         let put = |p: Vec3, ao: i16| {
             let q = (p * GRAIN).round();
@@ -288,6 +300,11 @@ impl Model {
                         index.push(copy[v]);
                     }
                 }
+                far.extend((self.pos.len() as u32..).take(pos.len() - self.pos.len()));
+                for (v, &c) in copy.iter().enumerate().filter(|c| *c.1 > 0) {
+                    let to = copy[self.far[v] as usize];
+                    far[c as usize] = if to > 0 { to } else { c };
+                }
             }
             let base = pos.len() as u32;
             for v in 0..hat.pos.len() {
@@ -304,21 +321,40 @@ impl Model {
             extra.extend(&hat.extra);
             lid.extend(&hat.lid);
             index.extend(hat.index[0].iter().map(|i| i + base));
+            far.extend(hat.far.iter().map(|i| i + base));
         } else {
             index.extend(&self.index[1]);
         }
         if armed {
             index.extend(&self.index[2]);
         }
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(POS, VertexAttributeValues::Snorm16x4(pos))
-            .with_inserted_attribute(NOR, VertexAttributeValues::Snorm8x4(nor))
-            .with_inserted_attribute(COLOR, VertexAttributeValues::Unorm8x4(color))
-            .with_inserted_attribute(EXTRA, VertexAttributeValues::Unorm8x4(extra))
-            .with_inserted_attribute(BONE, VertexAttributeValues::Uint8x4(bone))
-            .with_inserted_attribute(WEIGHT, VertexAttributeValues::Unorm8x4(weight))
-            .with_inserted_attribute(LID, VertexAttributeValues::Unorm8x4(lid))
-            .with_inserted_indices(Indices::U32(index))
+        // издали: слипшееся выпало, вершин осталось сколько нужно
+        let mut thin: Vec<u32> = index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| far[t[k] as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten().collect();
+        let (mut place, mut keep) = (vec![u32::MAX; pos.len()], vec![]);
+        for i in &mut thin {
+            let at = &mut place[*i as usize];
+            if *at == u32::MAX {
+                *at = keep.len() as u32;
+                keep.push(*i as usize);
+            }
+            *i = *at;
+        }
+        fn pick<T: Copy>(all: &[T], keep: &[usize]) -> Vec<T> {
+            keep.iter().map(|&v| all[v]).collect()
+        }
+        let build = |pos, nor, [color, extra, bone, weight, lid]: [Vec<[u8; 4]>; 5], index| {
+            Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+                .with_inserted_attribute(POS, VertexAttributeValues::Snorm16x4(pos))
+                .with_inserted_attribute(NOR, VertexAttributeValues::Snorm8x4(nor))
+                .with_inserted_attribute(COLOR, VertexAttributeValues::Unorm8x4(color))
+                .with_inserted_attribute(EXTRA, VertexAttributeValues::Unorm8x4(extra))
+                .with_inserted_attribute(BONE, VertexAttributeValues::Uint8x4(bone))
+                .with_inserted_attribute(WEIGHT, VertexAttributeValues::Unorm8x4(weight))
+                .with_inserted_attribute(LID, VertexAttributeValues::Unorm8x4(lid))
+                .with_inserted_indices(Indices::U32(index))
+        };
+        let far = build(pick(&pos, &keep), pick(&nor, &keep), [&color, &extra, &bone, &weight, &lid].map(|a| pick(a, &keep)), thin);
+        [build(pos, nor, [color, extra, bone, weight, lid], index), far]
     }
 
     /// Дуло пистолета в этой позе (сжатие не в счёт: с пистолетом его нет).
@@ -398,10 +434,10 @@ impl Model {
 
 /// Пустышка для прогрева шейдера: одна точка трижды.
 pub fn blank() -> (Mesh, Pose) {
-    let m = Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] };
+    let m = Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] };
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (m.mesh(None, false), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0. })
+    (m.mesh(None, false)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0. })
 }
 
 const POS: MeshVertexAttribute = MeshVertexAttribute::new("ClayPos", 0xC1A7_0001, VertexFormat::Snorm16x4);
@@ -482,24 +518,36 @@ mod tests {
             let span = |mesh: &Mesh, pose: &Pose| {
                 let Some(VertexAttributeValues::Snorm16x4(pos)) = mesh.attribute(POS) else { panic!() };
                 let Some(VertexAttributeValues::Uint8x4(bone)) = mesh.attribute(BONE) else { panic!() };
-                pos.iter().zip(bone).step_by(7).fold((f32::MAX, f32::MIN), |(lo, hi), (p, b)| {
+                pos.iter().zip(bone).fold((f32::MAX, f32::MIN), |(lo, hi), (p, b)| {
                     let p = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / GRAIN;
-                    let z = pose.spot(b[0] as usize, p).z;
-                    assert!(z.is_finite());
-                    (lo.min(z), hi.max(z))
+                    let p = pose.spot(b[0] as usize, p);
+                    // единица — запас на контур и сжатие
+                    assert!(p.cmpgt(LOW + 1.).all() && p.cmplt(HIGH - 1.).all(), "{} за рамкой: {p}", c.key);
+                    (lo.min(p.z), hi.max(p.z))
                 })
             };
             assert!(m.lid.iter().zip(&m.color).filter(|(a, b)| a != b).count() > 100, "{} не моргает", c.key);
-            let bare = m.mesh(None, true);
+            let [bare, far] = m.mesh(None, true);
+            let size = |m: &Mesh| (m.indices().unwrap().len() / 3, m.count_vertices());
+            assert!(size(&far).0 <= 16_000 && size(&far).1 < size(&bare).1 / 3, "{} издали не проще: {:?}", c.key, size(&far));
+            for clip in 0..m.clips.len() {
+                for k in 0..6 {
+                    let pose = m.pose(None, |_| Quat::IDENTITY, &[(clip, m.len(clip) * k as f32 / 6., 1.)]);
+                    span(&bare, &pose);
+                    span(&far, &pose);
+                }
+            }
             let (lo, tall) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 3., 1.)]));
             let (_, low) = span(&bare, &m.pose(None, |_| Quat::IDENTITY, &[(SIT, 3., 1.)]));
             assert!(lo.abs() < 1.2 && tall > 13. && tall < 24. && low < tall - 1.5, "{}: {lo} {tall} {low}", c.key);
             for (h, hat) in hats.iter().enumerate() {
-                let worn = m.mesh(Some((h + 1, hat)), false);
+                let [worn, far] = m.mesh(Some((h + 1, hat)), false);
                 let key = HATS[h + 1].key;
                 let pose = |swing: &dyn Fn(f32) -> Quat| m.pose(Some((h + 1, hat)), swing, &[(RUN, 5.5, 0.5), (SNEAK, 9., 0.5)]);
                 let still = pose(&|_| Quat::IDENTITY);
                 let (lo, hi) = span(&worn, &still);
+                let (low, high) = span(&far, &still);
+                assert!((lo - low).abs() < 0.6 && (hi - high).abs() < 0.6, "{} в {key} издали другого роста: {lo} {hi} — {low} {high}", c.key);
                 assert!(lo > -2. && hi < 30., "{} в {key}: {lo} {hi}", c.key);
                 // неподвижное висячее едет с головой, на бегу с разворотом — отстаёт, но не отрывается
                 let mut sway = Sway::default();

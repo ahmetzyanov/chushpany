@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), dir = path.join(root, 'target/cast/game'), out = path.join(root, 'assets/art/clay');
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
+/// Сколько треугольников остаётся издали: у чушпана с пистолетом, у шапки.
+const FAR = [16000, 4500];
+
 /// Работает на странице: там и краска (GLSL), и повадки.
 async function bake(i, isHat) {
   const who = isHat ? CAPS[i + 1] : RIGS[i];
@@ -73,6 +76,7 @@ void main(){q=vRest;n=normalize(vNor);v=n;f=normalize(vFlow+vec3(1e-5));aux=vAux
   // ---- треугольники: тело, что прячется под шапкой, пистолет
   const groups = [[], [], []];
   for (const d of mesh.draws) for (let k = d.first; k < d.first + d.count; k++) { groups[d.gun ? 2 : d.bare ? 1 : 0].push(m.index[k]); if (!d.ink) extra[m.index[k] * 4] = 0; }
+  const far = thin(m, mesh.grain, color, extra, (v) => lid[v * 3] || lid[v * 3 + 1] || lid[v * 3 + 2], Uint32Array.from(groups.flat()), FAR[+isHat]);
   // ---- движения
   const bones = mesh.bones, clips = [], frames = [];
   const shot = (a) => { const { P, Q } = a.bones(a.p), p = a.p; return { P, Q, s: [p.sq, p.long, max(p.hz * who.kL + p.up, 0)] }; };
@@ -120,11 +124,99 @@ void main(){q=vRest;n=normalize(vNor);v=n;f=normalize(vFlow+vec3(1e-5));aux=vAux
     for (let c = 0; c < w; c++) { let was = 0; for (let k = 0; k < len; k++) { const v = a[k * w + c], d = (v - was) | 0; was = v; for (let j = 0; j < size; j++) b[(c * size + j) * len + k] = d >> (8 * j) & 255; } }
     parts.push(b);
   };
-  squeeze(m.pos, 4); squeeze(m.nor, 4); squeeze(color, 4); squeeze(extra, 4); squeeze(lid, 3); squeeze(m.bone, 4); squeeze(m.weight, 4); squeeze(Uint32Array.from(groups.flat()), 1); squeeze(anim, wide);
+  squeeze(m.pos, 4); squeeze(m.nor, 4); squeeze(color, 4); squeeze(extra, 4); squeeze(lid, 3); squeeze(m.bone, 4); squeeze(m.weight, 4); squeeze(far.to, 1); squeeze(Uint32Array.from(groups.flat()), 1); squeeze(anim, wide);
   const all = new Uint8Array(await new Blob(parts).arrayBuffer());
   let s = ''; for (let k = 0; k < all.length; k += 32768) s += String.fromCharCode(...all.subarray(k, k + 32768));
   window.baked = btoa(s);
-  return { key: who.key, size: baked.length };
+  return { key: who.key, size: baked.length, full: groups.flat().length / 3, far: far.left };
+}
+
+/// Сетка для дали: вершины по одной сливаются с соседними там, где меньше страдают форма, цвет и сгиб, пока не останется `goal`
+/// треугольников. Возвращает, во что слилась каждая. `eye` — глаз ли вершина. Работает на странице.
+function thin(m, grain, color, extra, eye, index, goal) {
+  const n = m.pos.length / 4, to = Uint32Array.from({ length: n }, (_, v) => v), near = Array.from({ length: n }, () => []), alive = new Uint8Array(index.length / 3).fill(1);
+  // швы и полюса (дно ведра) — вершины в одном месте: сшиваем, иначе по ним расползутся дыры
+  const spots = new Map();
+  for (let v = 0; v < n; v++) {
+    const key = [0, 1, 2].map((c) => m.pos[v * 4 + c]).join() + ',' + [0, 1, 2, 3].map((c) => m.bone[v * 4 + c]).join(), same = spots.get(key) ?? spots.set(key, []).get(key);
+    const mate = same.find((x) => m.nor[x * 4] * m.nor[v * 4] + m.nor[x * 4 + 1] * m.nor[v * 4 + 1] + m.nor[x * 4 + 2] * m.nor[v * 4 + 2] > 0.7 * 127 * 127);
+    if (mate === undefined) same.push(v); else to[v] = mate;
+  }
+  index = index.map((v) => to[v]);
+  const P = (v) => [m.pos[v * 4] / grain, m.pos[v * 4 + 1] / grain, m.pos[v * 4 + 2] / grain];
+  const normal = (a, b, c) => { const u = b.map((x, k) => x - a[k]), w = c.map((x, k) => x - a[k]); return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
+  // у вершины: сумма квадратов расстояний до плоскостей вокруг (как у Гарланда и Хекберта) и площадь
+  const Q = new Float64Array(n * 10), area = new Float64Array(n), at = (v, p) => {
+    const q = Q.subarray(v * 10, v * 10 + 10), [x, y, z] = p;
+    return q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z + 2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y + q[7] * z * z + 2 * q[8] * z + q[9];
+  };
+  let left = alive.length;
+  for (let t = 0; t < alive.length; t++) {
+    const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]];
+    if (v[0] === v[1] || v[1] === v[2] || v[2] === v[0]) { alive[t] = 0; left--; continue; }
+    const a = P(v[0]), c = normal(a, P(v[1]), P(v[2])), l = Math.hypot(...c);
+    v.forEach((x) => near[x].push(t));
+    if (!l) continue;
+    const [x, y, z] = c.map((k) => k / l), d = -(x * a[0] + y * a[1] + z * a[2]), s = l / 6;
+    for (const k of v) { area[k] += s; [x * x, x * y, x * z, x * d, y * y, y * z, y * d, z * z, z * d, d * d].forEach((q, j) => { Q[k * 10 + j] += q * s; }); }
+  }
+  // краска: цвет, свечение, тень в складке, толщина контура; у вершины — сумма и сумма квадратов по всему, что в неё слилось
+  const PAINT = 6, tone = new Float32Array(n * PAINT), sum = new Float64Array(n * PAINT), sq = new Float64Array(n);
+  for (let v = 0; v < n; v++) {
+    const c = [color[v * 4] / 255, color[v * 4 + 1] / 255, color[v * 4 + 2] / 255, extra[v * 4 + 2] / 255, m.pos[v * 4 + 3] / 32767 * 0.7, extra[v * 4] / 255];
+    c.forEach((x, k) => { tone[v * PAINT + k] = x; sum[v * PAINT + k] = x * area[v]; sq[v] += x * x * area[v]; });
+  }
+  const paint = (v, b) => { let e = sq[v]; for (let k = 0; k < PAINT; k++) { const x = tone[b * PAINT + k]; e += area[v] * x * x - 2 * x * sum[v * PAINT + k]; } return Math.max(e, 0); };
+  // нормаль и кости
+  const unlike = (a, b) => {
+    let d = 0, w = 0;
+    for (let c = 0; c < 3; c++) d += 0.1 * ((m.nor[a * 4 + c] - m.nor[b * 4 + c]) / 127) ** 2;
+    for (let j = 0; j < 4; j++) { w += m.weight[a * 4 + j]; for (let k = 0; k < 4; k++) if (m.bone[a * 4 + j] === m.bone[b * 4 + k] && m.weight[b * 4 + k]) { w -= Math.min(m.weight[a * 4 + j], m.weight[b * 4 + k]); break; } }
+    return d + (w / 255) ** 2;
+  };
+  const around = (v) => { const s = new Map(); for (const t of near[v]) if (alive[t]) for (let k = 0; k < 3; k++) { const x = index[t * 3 + k]; if (x !== v) s.set(x, (s.get(x) ?? 0) + 1); } return s; };
+  // зрачок и блик в глазу: где цвет меняется резко, вершины стоят как стояли, иначе взгляд мутнеет
+  const stay = to.map((_, v) => eye(v) && [...around(v).keys()].some((x) => [0, 1, 2, 3].some((k) => Math.abs(tone[v * PAINT + k] - tone[x * PAINT + k]) > 0.1)));
+  // куча: [цена, кто, в кого, поколения обоих]
+  const heap = [], age = new Uint32Array(n);
+  const push = (e) => { let i = heap.push(e) - 1; while (i) { const u = (i - 1) >> 1; if (heap[u][0] <= e[0]) break; heap[i] = heap[u]; i = u; } heap[i] = e; };
+  const pop = () => { const top = heap[0], e = heap.pop(); if (heap.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[c][0] >= e[0]) break; heap[i] = heap[c]; i = c; } heap[i] = e; } return top; };
+  const offer = (a, b) => { if (stay[a]) return; const p = P(b); push([at(a, p) + at(b, p) + 0.02 * (area[a] * unlike(a, b) + paint(a, b) + paint(b, b)), a, b, age[a], age[b]]); };
+  // длина краёв: дыра её увеличит. Край ещё и держит форму: у него своя плоскость, поперёк поверхности
+  const hem = (hold) => {
+    let long = 0;
+    for (let v = 0; v < n; v++) for (const [x, k] of around(v)) if (k === 1 && v < x) {
+      const a = P(v), b = P(x), e = b.map((c, j) => c - a[j]), l = Math.hypot(...e);
+      long += l;
+      if (!hold || !l) continue;
+      const t = near[v].find((q) => alive[q] && [0, 1, 2].some((j) => index[q * 3 + j] === x)), f = normal(...[0, 1, 2].map((j) => P(index[t * 3 + j]))), w = normal([0, 0, 0], e, f), s = Math.hypot(...w);
+      if (!s) continue;
+      const [i, j, o] = w.map((c) => c / s), d = -(i * a[0] + j * a[1] + o * a[2]);
+      for (const k of [v, x]) [i * i, i * j, i * o, i * d, j * j, j * o, j * d, o * o, o * d, d * d].forEach((q, u) => { Q[k * 10 + u] += q * l * l; });
+    }
+    return long;
+  };
+  const edge = hem(true);
+  for (let v = 0; v < n; v++) for (const x of around(v).keys()) offer(v, x);
+  while (left > goal && heap.length) {
+    const [, a, b, x, y] = pop();
+    if (x !== age[a] || y !== age[b] || to[a] !== a || to[b] !== b) continue;
+    const A = around(a), B = around(b), rim = (s) => [...s.values()].includes(1), common = [...A.keys()].filter((v) => B.has(v)).length;
+    // край держится края, поверхность не слипается и не выворачивается
+    if (!A.has(b) || common !== A.get(b) || (rim(A) && A.get(b) !== 1)) continue;
+    const p = P(b), turned = near[a].some((t) => { if (!alive[t]) return false; const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]]; if (v.includes(b)) return false; const o = normal(...v.map(P)), w = normal(...v.map((k) => (k === a ? p : P(k)))); return o[0] * w[0] + o[1] * w[1] + o[2] * w[2] < 0.3 * Math.hypot(...o) * Math.hypot(...w); });
+    if (turned) continue;
+    for (const t of near[a]) if (alive[t]) { const k = t * 3; if (index[k] === b || index[k + 1] === b || index[k + 2] === b) { alive[t] = 0; left--; } else { for (let j = 0; j < 3; j++) if (index[k + j] === a) index[k + j] = b; near[b].push(t); } }
+    near[b] = near[b].filter((t) => alive[t]); near[a] = [];
+    for (let j = 0; j < 10; j++) Q[b * 10 + j] += Q[a * 10 + j];
+    for (let j = 0; j < PAINT; j++) sum[b * PAINT + j] += sum[a * PAINT + j];
+    sq[b] += sq[a]; area[b] += area[a]; to[a] = b; age[b]++;
+    for (const v of around(b).keys()) { offer(b, v); offer(v, b); }
+  }
+  const torn = hem(false);
+  if (torn > edge * 1.02 + 0.5) throw new Error(`издали дыра: края было ${edge.toFixed(1)}, стало ${torn.toFixed(1)}`);
+  for (let v = 0; v < n; v++) { let k = v; while (to[k] !== k) k = to[k]; to[v] = k; }
+  return { to, left };
 }
 
 /// PNG без прозрачности: холст браузера портит цвет прозрачных точек.
@@ -153,7 +245,7 @@ try {
   await send('Page.navigate', { url: 'file://' + page });
   for (let k = 0; k < 100 && !(await js('typeof ready !== "undefined"')); k++) await new Promise((r) => setTimeout(r, 100));
   await js('ready.then(() => { window.requestAnimationFrame = () => 0; })');
-  await js('window.bake = ' + bake);
+  await js(`window.FAR = ${JSON.stringify(FAR)}; window.thin = ${thin}; window.bake = ${bake}`);
   fs.mkdirSync(out, { recursive: true });
   const [people, hats] = await js('[RIGS.length, WARDROBE.length]');
   for (let k = 0; k < people + hats; k++) {
@@ -162,7 +254,7 @@ try {
     let data = ''; while (data.length < r.size) data += await js(`baked.substr(${data.length}, 1e6)`);
     const file = png(Buffer.from(data, 'base64'));
     fs.writeFileSync(path.join(out, r.key + '.png'), file);
-    console.log(r.key.padEnd(8), Math.round(r.size * 0.75 / 1024), '→', Math.round(file.length / 1024), 'КБ');
+    console.log(r.key.padEnd(8), Math.round(r.size * 0.75 / 1024), '→', Math.round(file.length / 1024), 'КБ, издали', r.far, 'треугольников из', r.full);
   }
 } finally {
   done = true; ws.close(); chrome.kill();

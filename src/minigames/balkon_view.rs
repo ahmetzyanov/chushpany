@@ -56,6 +56,9 @@ struct Gait {
     look: Option<Look>,
     /// Сам и его контур.
     skins: [Handle<Clay>; 2],
+    /// Вблизи и издали; что из них сейчас.
+    meshes: [Handle<Mesh>; 2],
+    far: bool,
     yaw: Option<f32>,
     at: Vec2,
     anim: Anim,
@@ -74,7 +77,7 @@ struct Gait {
 pub(super) struct Cast {
     wait: HashMap<&'static str, Handle<Image>>,
     models: HashMap<&'static str, Arc<Model>>,
-    meshes: HashMap<Look, Handle<Mesh>>,
+    meshes: HashMap<Look, [Handle<Mesh>; 2]>,
 }
 /// Сетка чушпана: чей.
 #[derive(Component, Clone)]
@@ -932,7 +935,8 @@ fn flat_off(mut e: EntityWorldMut) {
     });
 }
 
-/// Одеваем: чушпан и шапка из картинок с числами, вместе одной сеткой. За кадр — одно дело: сразу все — запинка в браузере.
+/// Одеваем: чушпан и шапка из картинок с числами, вместе одной сеткой. Качаем по нескольку сразу,
+/// а разбираем за кадр что-то одно: сразу все — запинка в браузере.
 #[allow(clippy::too_many_arguments)]
 fn dress(
     mut commands: Commands,
@@ -946,60 +950,63 @@ fn dress(
     old: Query<(Entity, &Skin)>,
 ) {
     let (me, over) = (eyes(&roster), arena.end.over());
-    for (i, g) in troupe.gait.iter_mut().enumerate() {
+    let look = |i: usize| {
         let shooter = i == arena.shooter;
-        if shooter && me == i {
-            continue;
-        }
         // ведро-подлянка — на голову поверх своей шапки
         let bucket = effects.0.get(i).is_some_and(|e| e.bucket > 0.);
         let hat = if bucket { HATS.iter().position(|h| h.key == "bucket").unwrap_or(0) } else { roster.players[i].hat };
-        let look = (roster.players[i].character, hat, shooter && !over);
-        if g.look == Some(look) {
-            continue;
+        (!shooter || me != i).then_some((roster.players[i].character, hat, shooter && !over))
+    };
+    let keys = |(who, hat, _): Look| std::iter::once(CHARACTERS[who].key).chain((hat > 0).then(|| HATS[hat].key));
+    // больше четырёх разом не ждём: каждая картинка — до пяти мегабайт памяти, пока не разобрана
+    for key in (0..troupe.gait.len()).filter_map(look).flat_map(keys) {
+        if cast.wait.len() < 4 && !cast.models.contains_key(key) {
+            cast.wait.entry(key).or_insert_with(|| ld.load(&format!("clay/{key}.png"), false));
         }
+    }
+    let ready = cast.wait.iter().find(|(_, h)| images.get(*h).is_some_and(|i| i.data.is_some())).map(|(k, h)| (*k, h.clone()));
+    if let Some((key, h)) = ready {
+        let px = images.remove(&h).and_then(|i| i.data).unwrap_or_default();
+        cast.models.insert(key, Arc::new(Model::new(&px)));
+        cast.wait.remove(key);
+        return;
+    }
+    for (i, g) in troupe.gait.iter_mut().enumerate() {
+        let Some(look) = look(i).filter(|l| g.look != Some(*l) && keys(*l).all(|k| cast.models.contains_key(k))) else { continue };
+        let hat = look.1;
         let keys = [CHARACTERS[look.0].key, HATS[hat].key];
-        for key in &keys[..1 + (hat > 0) as usize] {
-            if cast.models.contains_key(key) {
-                continue;
-            }
-            let h = cast.wait.entry(key).or_insert_with(|| ld.load(&format!("clay/{key}.png"), false)).clone();
-            if let Some(px) = images.get(&h).and_then(|i| i.data.as_ref()) {
-                let m = Arc::new(Model::new(px));
-                cast.models.insert(key, m);
-                cast.wait.remove(key);
-                images.remove(&h);
-            }
-            return;
-        }
         let body = cast.models[keys[0]].clone();
         let worn = (hat > 0).then(|| cast.models[keys[1]].clone());
-        let mesh = cast.meshes.entry(look).or_insert_with(|| meshes.add(body.mesh(worn.as_ref().map(|w| (hat, &**w)), look.2))).clone();
+        g.meshes = cast.meshes.entry(look).or_insert_with(|| body.mesh(worn.as_ref().map(|w| (hat, &**w)), look.2).map(|m| meshes.add(m))).clone();
         for (e, _) in old.iter().filter(|o| o.1.0 == i) {
             commands.entity(e).despawn();
         }
         let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)]);
         g.skins = [false, true].map(|ink| clays.add(Clay { tint: LinearRgba::WHITE, light: default(), pose: pose.clone(), ink }));
         for skin in &g.skins {
-            commands.spawn((Skin(i), Mesh2d(mesh.clone()), MeshMaterial2d(skin.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, DespawnOnExit(G)));
+            commands.spawn((Skin(i), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, DespawnOnExit(G)));
         }
         g.look = Some(look);
         return;
     }
 }
 
+/// Чушпан ниже этой доли экрана — сетка попроще: разницы уже не видно, а рисовать впятеро меньше.
+const FAR: f32 = 0.16;
+
 /// Походка: куда повёрнут, как переставляет лапы.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn act(
     time: Res<Time>,
     arena: Res<Arena>,
     cast: Res<Cast>,
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
-    cams: Query<&Transform, With<Camera2d>>,
+    cams: Query<(&Transform, &Projection), With<Camera2d>>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
-    mut skins: Query<(&Skin, &mut Transform, &mut Visibility), (Without<Critter>, Without<Camera2d>)>,
+    mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility), (Without<Critter>, Without<Camera2d>)>,
 ) {
-    let Ok(cam) = cams.single() else { return };
+    let Ok((cam, Projection::Perspective(lens))) = cams.single() else { return };
     let dt = time.delta_secs();
     let mut places = vec![None; troupe.gait.len()];
     let mut nose = None;
@@ -1086,10 +1093,15 @@ fn act(
                 (s.pose, s.tint) = (pose.clone(), tint);
             }
         }
+        // рост на экране; у самой границы сетка туда-сюда не скачет
+        let tall = 10. / (cam.translation.distance(base.translation) * (lens.fov * 0.5).tan());
+        g.far = tall < if g.far { FAR * 1.1 } else { FAR };
         places[i] = (c.anim != Anim::Hidden).then_some(base);
     }
     troupe.nose = nose;
-    for (Skin(i), mut tf, mut vis) in &mut skins {
+    for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
+        let g = &troupe.gait[*i];
+        mesh.set_if_neq(Mesh2d(g.meshes[g.far as usize].clone()));
         vis.set_if_neq(if places[*i].is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some(base) = places[*i] {
             *tf = base;
