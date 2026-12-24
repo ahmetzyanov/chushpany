@@ -26,7 +26,7 @@ use crate::ui::*;
 /// Голосование отдельным экраном — только перед первым испытанием, дальше голосуют в ларьке.
 const VOTE_T: f32 = 12.0;
 /// Карточка правил перед первым раундом испытания; все нажали «Готов!» — сразу отсчёт.
-const RULES_T: f32 = 12.0;
+const RULES_T: f32 = 10.0;
 /// Отсчёт 3·2·1 перед каждым раундом (между раундами — только он).
 const COUNT_T: f32 = 3.0;
 const RESULTS_T: f32 = 10.0;
@@ -1738,7 +1738,7 @@ fn enter_intro(
     let n = roster.len();
     game.set(g);
     hud.0.clear();
-    *clock = RoundClock { elapsed: 0.0, limit: info.limit, round: mstate.round, total_rounds: mstate.total, is_final: mstate.is_final() };
+    *clock = RoundClock { elapsed: 0.0, limit: info.limit, round: mstate.round, total_rounds: mstate.total, is_final: mstate.is_final(), more: mstate.sub + 1 < mstate.rounds() };
     if mstate.sub == 0 {
         // новое испытание: очки серии с нуля
         mstate.points = vec![0; n];
@@ -1790,7 +1790,7 @@ fn enter_intro(
             }
         });
     });
-    // правила — 12 с, все готовы — сразу отсчёт; между раундами сразу отсчёт
+    // правила — RULES_T, все готовы — сразу отсчёт; между раундами сразу отсчёт
     let (wait, counting) = if cfg.autoplay { (1.0, true) } else if first { (RULES_T, false) } else { (COUNT_T, true) };
     commands.spawn((StateTimer(wait), IntroReady(counting), scope));
 }

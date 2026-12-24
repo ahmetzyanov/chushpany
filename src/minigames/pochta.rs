@@ -550,7 +550,7 @@ fn logic(
 
 fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<Pochta>, mut out: MessageWriter<RoundOver>) {
     let Some(at) = st.done_at else { return };
-    if st.sent || clock.elapsed < at + END_PAUSE {
+    if st.sent || clock.elapsed < at + clock.pause(END_PAUSE) {
         return;
     }
     st.sent = true;

@@ -834,7 +834,7 @@ fn end_check(
                 c.anim = Anim::Win;
             }
         }
-        if now - t0 >= END_PAUSE {
+        if now - t0 >= clock.pause(END_PAUSE) {
             st.sent = true;
             let survivors = players.iter().filter(|(m, _)| m.alive).count();
             let note = if survivors == 0 {

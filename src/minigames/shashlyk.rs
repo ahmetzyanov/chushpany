@@ -693,7 +693,7 @@ fn logic(
             }
         }
         sh.dog.anim_t += dt;
-        if el > 1.5 && !sh.sent {
+        if el > clock.pause(1.5) && !sh.sent {
             sh.sent = true;
             let scores: Vec<f32> = (0..n).map(|i| {
                 let p = &sh.ps[i];

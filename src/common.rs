@@ -283,9 +283,15 @@ pub struct RoundClock {
     pub round: usize,
     pub total_rounds: usize,
     pub is_final: bool,
+    /// В серии есть ещё раунд: после решающего события сразу 3·2·1.
+    pub more: bool,
 }
 
 impl RoundClock {
+    /// Пауза после решающего события: `full` секунд перед итогами испытания, между раундами её нет.
+    pub fn pause(&self, full: f32) -> f32 {
+        if self.more { 0.0 } else { full }
+    }
     pub fn left(&self) -> f32 {
         (self.limit - self.elapsed).max(0.0)
     }

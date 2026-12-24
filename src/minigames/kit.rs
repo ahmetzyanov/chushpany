@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use crate::common::*;
 
-/// Пауза после решающего события: видно, что случилось, потом итоги.
+/// Пауза после решающего события последнего раунда: видно, что случилось, потом итоги (`RoundClock::pause`).
 pub(super) const END_PAUSE: f32 = 1.3;
 const DASH_T: f32 = 0.18;
 const DASH_V: f32 = 165.0;
@@ -35,7 +35,7 @@ impl End {
     }
     /// true ровно один раз: пауза после конца прошла, пора писать `RoundOver`.
     pub fn due(&mut self, clock: &RoundClock) -> bool {
-        let due = !self.sent && self.at.is_some_and(|t| clock.elapsed >= t + END_PAUSE);
+        let due = !self.sent && self.at.is_some_and(|t| clock.elapsed >= t + clock.pause(END_PAUSE));
         self.sent |= due;
         due
     }
@@ -349,6 +349,9 @@ mod tests {
         let clock = RoundClock { elapsed: 5.0, limit: 10.0, ..default() };
         e.mark(&clock);
         assert!(!e.due(&clock));
+        // между раундами серии паузы нет
+        let mut mid = e;
+        assert!(mid.due(&RoundClock { more: true, ..clock.clone() }));
         let later = RoundClock { elapsed: 5.0 + END_PAUSE, ..clock };
         assert!(e.due(&later) && !e.due(&later));
         let t = split_teams(5, &mut GameRng(rand::SeedableRng::seed_from_u64(1)));

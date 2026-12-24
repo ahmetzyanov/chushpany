@@ -517,7 +517,7 @@ fn end_check(
                 c.anim = Anim::Idle;
             }
         }
-        if now - t0 >= END_PAUSE {
+        if now - t0 >= clock.pause(END_PAUSE) {
             st.sent = true;
             let note = st.finished.first().and_then(|&w| roster.players.get(w)).map(|p| format!("{} первым юркнул в подъезд", p.name));
             out.write(RoundOver { places: st.places.clone(), note });

@@ -659,7 +659,7 @@ fn logic(
             // при равных очках выше тот, кто чаще лез в пирамиду
             let scores: Vec<f32> = st.ps.iter().take(n).map(|p| p.score as f32 + p.climbs.min(9) as f32 * 0.01).collect();
             st.places = RoundOver::from_scores(&scores).places;
-            st.end_at = Some(t + if all_done { 1.6 } else { 1.2 });
+            st.end_at = Some(t + clock.pause(if all_done { 1.6 } else { 1.2 }));
             sfx.write(Sfx::Win);
         }
     }
