@@ -1,3 +1,6 @@
 target
 .DS_Store
 dist
+.claude/
+.codex-attachments/
+chushpany.db*
