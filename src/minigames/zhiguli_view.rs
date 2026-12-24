@@ -17,7 +17,7 @@ use crate::{
     space::{self, Depth3d, Light, Shape, Sheet3d, mark},
     ui::{self, HUD_TEXT, Icon, T_GOLD, T_INK, T_ORANGE, T_RED},
 };
-use bevy::{audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, Volume}, asset::RenderAssetUsages, camera::visibility::NoFrustumCulling, mesh::Mesh2d, ui::UiTransform};
+use bevy::{audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, Volume}, asset::RenderAssetUsages, camera::visibility::NoFrustumCulling, color::Mix as _, mesh::Mesh2d, ui::{UiTransform, Val2}};
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 
@@ -174,6 +174,11 @@ struct Dash(bool);
 /// Спидометр в углу: из салона он не нужен, там свой.
 #[derive(Component, Clone)]
 struct Gauge;
+/// Радар соседей и машина на нём.
+#[derive(Component, Clone)]
+struct Radar;
+#[derive(Component, Clone)]
+struct Blip(usize);
 #[derive(Component, Clone)]
 struct Face(usize);
 #[derive(Component, Clone)]
@@ -215,6 +220,8 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Fan>();
     r.comp::<Dash>();
     r.comp::<Gauge>();
+    r.comp::<Radar>();
+    r.comp::<Blip>();
     r.comp::<Face>();
     r.comp::<Pin>();
     r.comp::<Needle>();
@@ -233,7 +240,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(G), setup)
         .add_systems(OnEnter(AppState::Results), |mut commands: Commands| commands.remove_resource::<Leaves>())
         .add_systems(OnExit(G), space::leave)
-        .add_systems(EachFrame, (peek, watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, finish).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (peek, watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G)));
 }
 
 /// Краска машины — масть чушпана, в порядке `CHARACTERS`.
@@ -1659,6 +1666,29 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images:
             });
         });
     });
+    // под часами: кто сбоку и сзади, если смотрим из салона. Своя машина у верхнего края: вперёд и так видно
+    let (wide, tall, me_at) = (150., 150., 50.);
+    let plate = Node { width: Val::Px(wide), height: Val::Px(tall), left: Val::Percent(50.), top: Val::Px(84.), margin: UiRect::left(Val::Px(-wide * 0.5)), border_radius: BorderRadius::all(Val::Px(24.)), position_type: PositionType::Absolute, ..default() };
+    commands.spawn((Radar, plate, BackgroundColor(Color::NONE), DespawnOnExit(G), Visibility::Hidden)).with_children(|c| {
+        // картинка вдвое длиннее ширины, вокруг неё — место под свечение
+        let (car, glow) = (Vec2::new(4.35, 2.18) * SCAN, Vec2::new(4., 1.));
+        let (full, half) = (car + glow * 2., car * 0.5 + glow);
+        for i in roster.ids() {
+            let place = Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.),
+                top: Val::Px(me_at),
+                width: Val::Px(full.x),
+                height: Val::Px(full.y),
+                margin: UiRect { left: Val::Px(-half.x), top: Val::Px(-half.y), ..default() },
+                padding: UiRect::axes(Val::Px(glow.x), Val::Px(glow.y)),
+                border_radius: BorderRadius::all(Val::Px(6.)),
+                ..default()
+            };
+            c.spawn((Blip(i), place, BackgroundColor(Color::NONE), UiTransform::default(), ZIndex((i == me) as i32)))
+                .with_child((ImageNode::new(art.sedan.clone()), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }));
+        }
+    });
     // справа снизу: спидометр
     let size = 178.;
     commands.spawn((Node { width: Val::Px(size), height: Val::Px(size), ..corner(None, Some(14.), None, Some(12.)) }, ImageNode::new(dial), Gauge, scope)).with_children(|c| {
@@ -1740,6 +1770,58 @@ fn dash(
     }
     if let Ok(mut v) = brake.single_mut() {
         v.set_if_neq(if car.pedals.hand { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Пикселей радара в метре.
+const SCAN: f32 = 10.;
+
+/// Сосед на радаре, где вверх — это вперёд: место в пикселях от середины, поворот картинки и зазор между кузовами, м.
+/// ponytail: зазор считаем, будто машины стоят вровень, — на радаре разницы не видно.
+fn scan(my: &Look, c: &Look) -> (Vec2, f32, f32) {
+    let [nose, other] = [my, c].map(|l| (l.rot * Vec3::X).truncate().normalize_or(Vec2::X));
+    let d = (c.at - my.at) / U;
+    let (ahead, left) = (d.dot(nose), nose.perp_dot(d));
+    let gap = (Vec2::new(ahead, left).abs() - HULL * 2.).max(Vec2::ZERO).length();
+    (Vec2::new(-left, -ahead) * SCAN, -FRAC_PI_2 - nose.angle_to(other), gap)
+}
+
+/// Насколько сосед проступил: ближе 4,5 м — всё ярче, а кто уходит вперёд — гаснет, его видно в лобовое.
+fn seen((at, _, gap): (Vec2, f32, f32)) -> f32 {
+    let ahead = -at.y / SCAN;
+    ((4.5 - gap) / 2.5).clamp(0., 1.) * ((3.2 - ahead) / 1.6).clamp(0., 1.)
+}
+
+/// Из салона не видно, кто сбоку и сзади. Ближе полутора метров сосед светится: от жёлтого к красному.
+/// Пока машины прозрачные, толкнуть никого нельзя, поэтому радар включается, когда они замигают.
+fn radar(
+    clock: Res<RoundClock>,
+    roster: Res<Roster>,
+    show: Res<Show>,
+    mut disc: Query<(&mut Visibility, &mut BackgroundColor), (With<Radar>, Without<Blip>)>,
+    mut blips: Query<(&Blip, &mut UiTransform, &mut BackgroundColor, &Children)>,
+    mut icons: Query<&mut ImageNode>,
+) {
+    let Ok((mut vis, mut back)) = disc.single_mut() else { return };
+    let me = eyes(&roster);
+    let most = match show.cars.get(me) {
+        Some(my) if show.cab && clock.elapsed > GHOST - BLINK => show.cars.iter().enumerate().filter(|c| c.0 != me).map(|(_, c)| seen(scan(my, c))).fold(0., f32::max),
+        _ => 0.,
+    };
+    vis.set_if_neq(if most > 0. { Visibility::Inherited } else { Visibility::Hidden });
+    if most <= 0. {
+        return;
+    }
+    back.0 = T_INK.with_alpha(0.6 * most);
+    for (Blip(i), mut tf, mut glow, kids) in &mut blips {
+        let Some(c) = show.cars.get(*i) else { continue };
+        let spot @ (at, turn, gap) = scan(&show.cars[me], c);
+        let (alpha, hot) = if *i == me { (most, 0.) } else { (seen(spot), (1. - gap / 1.5).max(0.)) };
+        *tf = UiTransform { translation: Val2::px(at.x, at.y), rotation: Rot2::radians(turn), ..default() };
+        glow.0 = T_GOLD.mix(&T_RED, hot).with_alpha((hot * 4.).min(1.) * alpha);
+        if let Some(mut icon) = kids.first().and_then(|&k| icons.get_mut(k).ok()) {
+            icon.color = paint(&roster, *i).with_alpha(alpha);
+        }
     }
 }
 
@@ -1880,6 +1962,28 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Радар повёрнут по своей машине: кто слева — слева, кто впереди — сверху, где бы ни был север.
+    #[test]
+    fn radar_turns_with_the_car() {
+        for yaw in [0f32, 1., 2.5, -2.] {
+            let (nose, me) = (Vec2::from_angle(yaw), Vec2::new(300., -90.));
+            let car = |ahead: f32, left: f32, turn: f32| Look { at: me + (nose * ahead + nose.perp() * left) * U, rot: Quat::from_rotation_z(yaw + turn), ..default() };
+            let my = car(0., 0., 0.);
+            assert!((scan(&my, &my).1 + FRAC_PI_2).abs() < 1e-3, "своя носом вверх");
+            let (at, _, gap) = scan(&my, &car(0., 2.64, 0.));
+            assert!(at.x < -20. && at.y.abs() < 0.1 && (gap - 1.).abs() < 0.01, "слева: {at} {gap}");
+            let (at, turn, gap) = scan(&my, &car(6.22, 0., 0.3));
+            assert!(at.y < -50. && at.x.abs() < 0.1 && (gap - 2.).abs() < 0.01, "спереди: {at} {gap}");
+            // повёрнут влево — на экране против часовой
+            assert!((turn + FRAC_PI_2 + 0.3).abs() < 1e-3, "{turn}");
+            // сбоку и сзади виден целиком, перед носом — нет, обогнавший гаснет плавно
+            let see = |ahead: f32, left: f32| seen(scan(&my, &car(ahead, left, 0.)));
+            assert!(see(0., 1.7) == 1. && see(-4.5, 0.) == 1. && see(-1., -2.) == 1.);
+            assert!(see(4.3, 0.) == 0. && see(3.3, 1.7) == 0. && (0.2..0.8).contains(&see(2.4, 1.7)));
+        }
+    }
+
 
     /// Лапа на руле не прыгает: перехват плавный, в начале и в конце кулак на ободе.
     #[test]
