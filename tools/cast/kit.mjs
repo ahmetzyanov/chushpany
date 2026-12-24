@@ -4,6 +4,8 @@
 // Лепка — поле расстояний: шары, конусы и клочья сплавлены вместе, сетка снята с поверхности (surface nets),
 // нормали — из самого поля, поэтому гладкие и на грубой сетке. Краску, мех и тушь кладёт шейдер в page.html
 // по месту на теле в покое. Единицы и оси — как у `src/figure.rs`: ноги в нуле, лицом к +y, право +x, верх z.
+import zlib from 'node:zlib';
+
 export const { min, max, abs, sqrt, hypot, sin, cos, exp, atan2, PI } = Math;
 export const clamp = (x, a = 0, b = 1) => min(max(x, a), b);
 export const mix = (a, b, t) => a + (b - a) * t;
@@ -284,7 +286,8 @@ function firearm(draw) {
 
 // Материалы 26–28 неподвижны, 29–31 уходят назад с затвором (space.wesl).
 const piece = (mat, name, draw) => ({ name, mat, mesh: () => firearm(draw), bones: only('gun'), gun: true, ink: false });
-export const PISTOL = [
+/// Только для страницы: в игре стволы — отдельная модель (tools/guns.mjs).
+export const PISTOL = process.env.GAME ? [] : [
   piece(26, 'рамка', (block) => {
     block(0, -1.08, 0.29, 1.02, 4.03, 0.54, 0.11);
     block(0, 2.75, 0.35, 0.93, 2.38, 0.4, 0.08);
@@ -331,139 +334,6 @@ export const PISTOL = [
     round(0, 4.998, 1.69, 0.059, 0.03);
   }),
 ];
-
-
-// Общая ось +y. Номер материала в четвёртом байте нормали выбирает ствол в clay.rs.
-// 32–35 — АК, 36–39 — винтовка: сталь, чернение, ложа, подвижный затвор.
-function longGun(rifle) {
-  const material = rifle ? 36 : 32, name = rifle ? 'винтовка' : 'АКМ';
-  const part = (n, tag, draw) => piece(material + n, name + ' ' + tag, draw);
-  return [
-    part(0, 'сталь', (block, round, loft, pin, face) => {
-      const width = rifle ? 1.23 : 1.04;
-      block(0, -1.15, 0.69, width, 5.45, 1.25, 0.06);
-      if (rifle) {
-        round(0, -0.99, 1.33, 0.57, 4.95);
-        block(0, -1.28, 1.02, 1.32, 0.23, 1.15, 0.11);
-      } else {
-        // Скат у кнопки, рёбра штампованной крышки и завальцованный нижний край.
-        loft([[-1.29,1.18,1.06,0.32,0.12],[-0.76,1.41,1.09,0.86,0.33],[3.64,1.41,1.09,0.86,0.33],[3.81,1.37,1.06,0.75,0.29]]);
-        for (const y of [-0.03, 1.18, 2.4]) block(0, y, 1.42, 1.17, 0.097, 0.94, 0.35);
-        block(0, -1.16, 1.07, 1.14, 5, 0.1, 0.03);
-        for (const [y, z] of [[-0.94,0.8],[-0.63,0.33],[0.36,0.75],[1.08,0.58],[2.03,0.7],[3.59,0.39],[3.86,0.82]]) pin(y, z, 0.105, 1.15);
-        for (const s of [-1, 1]) block(s * 0.52, 2.46, 0.61, 0.1, 0.96, 0.31, 0.045);
-        block(0.57, -0.45, 0.84, 0.085, 3.94, 0.19, 0.04);
-        block(0.65, 3.07, 0.79, 0.21, 0.4, 0.28, 0.04);
-      }
-      round(0, 3.9, 1.12, rifle ? 0.29 : 0.208, rifle ? 11.2 : 10.44);
-      // Спусковая скоба и рычаг защёлки магазина
-      block(0, 0.25, -0.94, 0.38, 1.75, 0.15, 0.04);
-      block(0, 1.9, -0.41, 0.38, 0.16, 1.13, 0.04, 0.1);
-      block(0, 2.2, -0.43, 0.42, 0.2, 1.1, 0.07, 0.27);
-      if (rifle) for (const s of [-1, 1]) {
-        for (const y of [-0.82, -0.38, 3.36, 3.82]) block(s * 0.62, y, 0.89, 0.075, 0.17, 0.18, 0.03);
-        block(s * 0.63, 0.25, 0.66, 0.05, 1.65, 0.28, 0.02);
-      }
-      if (rifle) {
-        // Оптический прицел: окуляр, труба на двух кольцах, объектив, барабаны поправок
-        round(0, -1.84, 2.79, 0.53, 6.55);
-        for (const y of [-1.91, 3.93]) round(0, y, 2.79, 0.76, 1.23);
-        for (const y of [-0.32, 3.06]) {
-          block(0, y, 2.02, 1.01, 0.47, 0.93, 0.1);
-          round(0, y, 2.79, 0.64, 0.47);
-        }
-        block(0, 1.15, 3.39, 0.86, 0.84, 0.69, 0.18);
-        block(-0.59, 1.18, 2.79, 0.68, 0.77, 0.83, 0.15);
-        round(0, 13.75, 1.12, 0.43, 1.4);
-      } else {
-        // Колодка с прорезью, ползунок и планка.
-        loft([[3.42,1.53,1.01,0.64,0.12],[4.01,1.62,1.02,0.97,0.14],[4.96,1.56,0.91,0.86,0.1]]);
-        block(0, 2.98, 2.07, 0.63, 1.55, 0.11, 0.03);
-        for (const s of [-1, 1]) block(s * 0.234, 2.97, 2.2, 0.32, 0.16, 0.23, 0.04);
-        block(0, 3.91, 2.11, 0.92, 0.27, 0.22, 0.06);
-        pin(4.57, 1.83, 0.11, 1.12);
-        // Кольца газовой трубки, наклонная стойка и шомпол под стволом.
-        round(0, 4.74, 1.79, 0.242, 5.42);
-        for (const y of [4.88,5.14,8.74,9.07,9.55]) round(0, y, 1.79, 0.302, 0.13);
-        round(0, 8.89, 0.7, 0.053, 4.99);
-        round(0, 13.73, 0.7, 0.09, 0.27);
-        round(0, 10.02, 1.12, 0.33, 0.83);
-        block(0, 11.2, 1.46, 0.54, 0.47, 1.16, 0.08, -0.84);
-        pin(10.21, 1.12, 0.074, 0.7);
-        // Мушка с окном в основании, тонкой стойкой и загнутыми щёчками.
-        round(0, 12.89, 1.12, 0.309, 1.05);
-        block(0, 13.33, 1.51, 0.45, 0.18, 1.12, 0.04, -0.21);
-        block(0, 14.05, 1.51, 0.47, 0.27, 1.14, 0.04, -0.26);
-        block(0, 12.86, 1.96, 0.67, 0.8, 0.31, 0.08);
-        pin(13.26, 1.99, 0.18, 0.85);
-        block(0, 13.14, 2.27, 0.076, 0.15, 0.47, 0.014);
-        for (const s of [-1,1]) {
-          const arc = (a, y) => [s * 0.37 * cos(a), y, 2.35 + 0.44 * sin(a)];
-          for (let j = 0; j < 6; j++) {
-            const a = -0.83 + j * 0.29, b = a + 0.29;
-            const wall = [arc(a,13.09),arc(a,13.44),arc(b,13.44),arc(b,13.09)];
-            face(wall); face(wall.reverse());
-            block(s * 0.37 * cos(a), 13.06, 2.35 + 0.44 * sin(a), 0.085, 0.1, 0.154, 0.03);
-          }
-        }
-        round(0, 14.08, 1.12, 0.295, 0.67);
-        round(0, 14.68, 1.12, 0.315, 0.08);
-      }
-    }),
-    part(1, 'чернение', (block, round) => {
-      block(0, -0.83, -1.16, 1.06, 1.42, 2.68, 0.16, 0.25);
-      block(0, 1.03, -0.36, 0.16, 0.24, 0.83, 0.045, -0.4);
-      block(0, -5.83, 0.3, 1.19, 0.33, 2.79, 0.14, 0.1);
-      round(0, rifle ? 15.15 : 14.76, 1.12, 0.21, 0.015);
-      if (rifle) {
-        block(0, 2.43, -1.04, 1.04, 1.82, 2.51, 0.1);
-        block(0, 2.37, -2.26, 1.12, 1.95, 0.24, 0.05);
-        for (const y of [-2.02, -1.66, -1.35, 4.22, 5.08]) round(0, y, 2.79, 0.81, 0.14);
-        round(0, -2.025, 2.79, 0.68, 0.055);
-        for (const y of [14, 14.46, 14.92]) block(0, y, 1.12, 0.89, 0.16, 0.25);
-      } else {
-        // Магазин с изгибом и продольными рёбрами
-        for (let j = 0; j < 5; j++) {
-          const z = -0.31 - 0.82 * j, slope = -0.09 - j * 0.17;
-          const y = 2.46 + 0.07 * j * j - z * slope;
-          block(0, y, z, 1.02, 1.84, 0.89, 0.04, slope);
-          for (const s of [-1, 1]) for (const rib of [0.31, 0.86, 1.41])
-            block(s * 0.52, y + rib, z, 0.11, 0.16, 0.86, 0.04, slope);
-        }
-        block(0, 1.06, -4.08, 1.19, 2.17, 0.29, 0.05, -0.78);
-        block(0, -1.38, 1.36, 0.45, 0.42, 0.32, 0.06);
-        for (const y of [4.31, 8.72]) block(0, y, 0.88, 1.35, 0.18, 1.19, 0.24);
-        for (const y of [5.21, 8.54]) round(0, y, 1.74, 0.49, 0.18);
-        for (const y of [9.23, 12.85, 13.84, 14.15]) round(0, y, 1.12, 0.236, 0.1);
-        for (let k = 0; k < 5; k++) block(0, 3.18 + k * 0.145, 2.131, 0.42, 0.044, 0.024);
-      }
-    }),
-    part(2, 'ложа', (block, round, loft) => {
-      if (rifle) {
-        block(0, -5.57, 0.32, 1.12, 2.72, 2.44, 0.21, 0.1);
-        block(0, -3.36, 0.74, 1.06, 2.38, 1.52, 0.2);
-        block(0, 4.16, 0.69, 1.3, 5, 1.42, 0.21);
-        block(0, -5.1, 1.49, 1.24, 3.22, 0.59, 0.17);
-      } else {
-        loft([[-5.8,0.3,1.12,2.61,0.22],[-3.4,0.46,1.11,2.09,0.28],[-2.56,0.65,1,1.21,0.23],[-1.13,0.69,1.03,1.16,0.17]]);
-        loft([[4.24,0.81,1.08,1.05,0.19],[4.62,0.78,1.22,1.22,0.21],[5.53,0.77,1.35,1.23,0.26],[7.54,0.82,1.26,1.14,0.28],[8.82,0.9,1.15,0.96,0.21]]);
-        // Накладка с тёмным просветом над цевьём.
-        loft([[5.3,1.83,0.94,0.68,0.16],[5.54,1.85,1.06,0.77,0.2],[8.37,1.85,1.04,0.77,0.21],[8.61,1.82,0.93,0.65,0.18]]);
-        for (const y of [5.38, 6.37, 7.37, 8.36]) block(0, y, 1.39, 1.01, 0.23, 0.27, 0.055);
-      }
-    }),
-    part(3, 'затвор', (block, round) => {
-      if (rifle) {
-        round(0, -1.42, 1.32, 0.41, 0.43);
-        block(0.79, -0.61, 0.86, 1.3, 0.26, 0.29, 0.08);
-        block(1.46, -0.75, 0.86, 0.6, 0.56, 0.56, 0.14);
-      } else {
-        block(0.88, 1.61, 1.24, 1.07, 0.35, 0.24, 0.07);
-      }
-    }),
-  ];
-}
-if (process.env.GAME) PISTOL.push(...longGun(false), ...longGun(true));
 
 /// Снять поверхность `sdf` внутри коробки: клетки размера `cell`, вершина в каждой клетке, где меняется знак.
 export function skin(sdf, lo, hi, cell) {
@@ -519,3 +389,99 @@ export function skin(sdf, lo, hi, cell) {
   return { pos, nor, index };
 }
 
+/// PNG без прозрачности: холст браузера портит цвет прозрачных точек.
+export function png(data) {
+  const w = 1024, h = Math.ceil(data.length / 3 / w), raw = Buffer.alloc(h * (w * 3 + 1));
+  for (let y = 0; y < h; y++) data.copy(raw, y * (w * 3 + 1) + 1, y * w * 3, Math.min((y + 1) * w * 3, data.length));
+  const chunk = (type, body) => { const b = Buffer.concat([Buffer.from(type), body]), o = Buffer.alloc(b.length + 8); o.writeUInt32BE(body.length); b.copy(o, 4); o.writeUInt32BE(zlib.crc32(b), b.length + 4); return o; };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw, { level: 9, memLevel: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/// Сетка для дали: вершины по одной сливаются с соседними там, где меньше страдают форма, цвет и сгиб, пока не останется `goal`
+/// треугольников. Возвращает, во что слилась каждая. `eye` — глаз ли вершина. Работает на странице.
+export function thin(m, grain, color, extra, eye, index, goal) {
+  const n = m.pos.length / 4, to = Uint32Array.from({ length: n }, (_, v) => v), near = Array.from({ length: n }, () => []), alive = new Uint8Array(index.length / 3).fill(1);
+  // швы и полюса (дно ведра) — вершины в одном месте: сшиваем, иначе по ним расползутся дыры
+  const spots = new Map();
+  for (let v = 0; v < n; v++) {
+    const key = [0, 1, 2].map((c) => m.pos[v * 4 + c]).join() + ',' + [0, 1, 2, 3].map((c) => m.bone[v * 4 + c]).join(), same = spots.get(key) ?? spots.set(key, []).get(key);
+    const mate = same.find((x) => m.nor[x * 4] * m.nor[v * 4] + m.nor[x * 4 + 1] * m.nor[v * 4 + 1] + m.nor[x * 4 + 2] * m.nor[v * 4 + 2] > 0.7 * 127 * 127);
+    if (mate === undefined) same.push(v); else to[v] = mate;
+  }
+  index = index.map((v) => to[v]);
+  const P = (v) => [m.pos[v * 4] / grain, m.pos[v * 4 + 1] / grain, m.pos[v * 4 + 2] / grain];
+  const normal = (a, b, c) => { const u = b.map((x, k) => x - a[k]), w = c.map((x, k) => x - a[k]); return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
+  // у вершины: сумма квадратов расстояний до плоскостей вокруг (как у Гарланда и Хекберта) и площадь
+  const Q = new Float64Array(n * 10), area = new Float64Array(n), at = (v, p) => {
+    const q = Q.subarray(v * 10, v * 10 + 10), [x, y, z] = p;
+    return q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z + 2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y + q[7] * z * z + 2 * q[8] * z + q[9];
+  };
+  let left = alive.length;
+  for (let t = 0; t < alive.length; t++) {
+    const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]];
+    if (v[0] === v[1] || v[1] === v[2] || v[2] === v[0]) { alive[t] = 0; left--; continue; }
+    const a = P(v[0]), c = normal(a, P(v[1]), P(v[2])), l = Math.hypot(...c);
+    v.forEach((x) => near[x].push(t));
+    if (!l) continue;
+    const [x, y, z] = c.map((k) => k / l), d = -(x * a[0] + y * a[1] + z * a[2]), s = l / 6;
+    for (const k of v) { area[k] += s; [x * x, x * y, x * z, x * d, y * y, y * z, y * d, z * z, z * d, d * d].forEach((q, j) => { Q[k * 10 + j] += q * s; }); }
+  }
+  // краска: цвет, свечение, тень в складке, толщина контура; у вершины — сумма и сумма квадратов по всему, что в неё слилось
+  const PAINT = 6, tone = new Float32Array(n * PAINT), sum = new Float64Array(n * PAINT), sq = new Float64Array(n);
+  for (let v = 0; v < n; v++) {
+    const c = [color[v * 4] / 255, color[v * 4 + 1] / 255, color[v * 4 + 2] / 255, extra[v * 4 + 2] / 255, m.pos[v * 4 + 3] / 32767 * 0.7, extra[v * 4] / 255];
+    c.forEach((x, k) => { tone[v * PAINT + k] = x; sum[v * PAINT + k] = x * area[v]; sq[v] += x * x * area[v]; });
+  }
+  const paint = (v, b) => { let e = sq[v]; for (let k = 0; k < PAINT; k++) { const x = tone[b * PAINT + k]; e += area[v] * x * x - 2 * x * sum[v * PAINT + k]; } return Math.max(e, 0); };
+  // нормаль и кости
+  const unlike = (a, b) => {
+    let d = 0, w = 0;
+    for (let c = 0; c < 3; c++) d += 0.1 * ((m.nor[a * 4 + c] - m.nor[b * 4 + c]) / 127) ** 2;
+    for (let j = 0; j < 4; j++) { w += m.weight[a * 4 + j]; for (let k = 0; k < 4; k++) if (m.bone[a * 4 + j] === m.bone[b * 4 + k] && m.weight[b * 4 + k]) { w -= Math.min(m.weight[a * 4 + j], m.weight[b * 4 + k]); break; } }
+    return d + (w / 255) ** 2;
+  };
+  const around = (v) => { const s = new Map(); for (const t of near[v]) if (alive[t]) for (let k = 0; k < 3; k++) { const x = index[t * 3 + k]; if (x !== v) s.set(x, (s.get(x) ?? 0) + 1); } return s; };
+  // зрачок и блик в глазу: где цвет меняется резко, вершины стоят как стояли, иначе взгляд мутнеет
+  const stay = to.map((_, v) => eye(v) && [...around(v).keys()].some((x) => [0, 1, 2, 3].some((k) => Math.abs(tone[v * PAINT + k] - tone[x * PAINT + k]) > 0.1)));
+  // куча: [цена, кто, в кого, поколения обоих]
+  const heap = [], age = new Uint32Array(n);
+  const push = (e) => { let i = heap.push(e) - 1; while (i) { const u = (i - 1) >> 1; if (heap[u][0] <= e[0]) break; heap[i] = heap[u]; i = u; } heap[i] = e; };
+  const pop = () => { const top = heap[0], e = heap.pop(); if (heap.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[c][0] >= e[0]) break; heap[i] = heap[c]; i = c; } heap[i] = e; } return top; };
+  const offer = (a, b) => { if (stay[a]) return; const p = P(b); push([at(a, p) + at(b, p) + 0.02 * (area[a] * unlike(a, b) + paint(a, b) + paint(b, b)), a, b, age[a], age[b]]); };
+  // длина краёв: дыра её увеличит. Край ещё и держит форму: у него своя плоскость, поперёк поверхности
+  const hem = (hold) => {
+    let long = 0;
+    for (let v = 0; v < n; v++) for (const [x, k] of around(v)) if (k === 1 && v < x) {
+      const a = P(v), b = P(x), e = b.map((c, j) => c - a[j]), l = Math.hypot(...e);
+      long += l;
+      if (!hold || !l) continue;
+      const t = near[v].find((q) => alive[q] && [0, 1, 2].some((j) => index[q * 3 + j] === x)), f = normal(...[0, 1, 2].map((j) => P(index[t * 3 + j]))), w = normal([0, 0, 0], e, f), s = Math.hypot(...w);
+      if (!s) continue;
+      const [i, j, o] = w.map((c) => c / s), d = -(i * a[0] + j * a[1] + o * a[2]);
+      for (const k of [v, x]) [i * i, i * j, i * o, i * d, j * j, j * o, j * d, o * o, o * d, d * d].forEach((q, u) => { Q[k * 10 + u] += q * l * l; });
+    }
+    return long;
+  };
+  const edge = hem(true);
+  for (let v = 0; v < n; v++) for (const x of around(v).keys()) offer(v, x);
+  while (left > goal && heap.length) {
+    const [, a, b, x, y] = pop();
+    if (x !== age[a] || y !== age[b] || to[a] !== a || to[b] !== b) continue;
+    const A = around(a), B = around(b), rim = (s) => [...s.values()].includes(1), common = [...A.keys()].filter((v) => B.has(v)).length;
+    // край держится края, поверхность не слипается и не выворачивается
+    if (!A.has(b) || common !== A.get(b) || (rim(A) && A.get(b) !== 1)) continue;
+    const p = P(b), turned = near[a].some((t) => { if (!alive[t]) return false; const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]]; if (v.includes(b)) return false; const o = normal(...v.map(P)), w = normal(...v.map((k) => (k === a ? p : P(k)))); return o[0] * w[0] + o[1] * w[1] + o[2] * w[2] < 0.3 * Math.hypot(...o) * Math.hypot(...w); });
+    if (turned) continue;
+    for (const t of near[a]) if (alive[t]) { const k = t * 3; if (index[k] === b || index[k + 1] === b || index[k + 2] === b) { alive[t] = 0; left--; } else { for (let j = 0; j < 3; j++) if (index[k + j] === a) index[k + j] = b; near[b].push(t); } }
+    near[b] = near[b].filter((t) => alive[t]); near[a] = [];
+    for (let j = 0; j < 10; j++) Q[b * 10 + j] += Q[a * 10 + j];
+    for (let j = 0; j < PAINT; j++) sum[b * PAINT + j] += sum[a * PAINT + j];
+    sq[b] += sq[a]; area[b] += area[a]; to[a] = b; age[b]++;
+    for (const v of around(b).keys()) { offer(b, v); offer(v, b); }
+  }
+  const torn = hem(false);
+  if (torn > edge * 1.02 + 0.5) throw new Error(`издали дыра: края было ${edge.toFixed(1)}, стало ${torn.toFixed(1)}`);
+  for (let v = 0; v < n; v++) { let k = v; while (to[k] !== k) k = to[k]; to[v] = k; }
+  return { to, left };
+}

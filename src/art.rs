@@ -93,6 +93,8 @@ pub struct Art {
     /// Мягкая тень под ногами и кольцо игрока (белое, красится цветом игрока).
     pub soft_shadow: Handle<Image>,
     pub ring_hd: Handle<Image>,
+    /// Стволы сбоку для интерфейса, по строке на каждый: `Art::gun`.
+    pub guns: Handle<Image>,
     /// «z» над спящим чушпаном.
     pub zzz: Handle<Image>,
 }
@@ -156,6 +158,7 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
         wordmark,
         brush,
         scrap: ld.load("scrap.webp", true),
+        guns: ld.load("guns.webp", true),
         panel: ld.load("panel.webp", true),
         soft_shadow,
         ring_hd,
@@ -169,13 +172,19 @@ pub fn build_art(images: &mut Assets<Image>, layouts: &mut Assets<TextureAtlasLa
     for g in crate::minigames::Game::ALL {
         ld.later(&format!("posters/{}.webp", g.info().key));
     }
-    for path in ["goods.webp", "maps/roof.webp", "ticket3d.webp"].into_iter().chain(VIEWS) {
+    for path in ["goods.webp", "maps/roof.webp", "ticket3d.webp", "guns.webp"].into_iter().chain(VIEWS) {
         ld.later(path);
     }
     for path in MENU_ART {
         ld.first(path);
     }
     art
+}
+
+/// Где ствол на `Art::guns`; у пистолета поля по бокам срезаны.
+pub fn gun_rect(gun: crate::common::Weapon) -> Rect {
+    let (x, y) = (if gun == crate::common::Weapon::Pistol { 112.0 } else { 0.0 }, gun as usize as f32 * 192.0);
+    Rect::new(x, y, 512.0 - x, y + 192.0)
 }
 
 /// Плакаты выбора вида, в порядке `Art::views`.

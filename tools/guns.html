@@ -1,0 +1,100 @@
+<!doctype html><meta charset="utf-8"><title>Стволы</title>
+<style>body{margin:0;background:#26343a}canvas{display:block}</style><canvas id="c"></canvas>
+<script>
+// Все стволы с нескольких сторон. `gun` — та же краска, что в src/space.wesl: правишь там — поправь и здесь.
+const D = /*DATA*/, W = 1800, H = 1500, bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
+const cv = document.getElementById('c'); cv.width = W; cv.height = H;
+const gl = cv.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+const VS = `#version 300 es
+layout(location=0) in vec4 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;layout(location=3) in vec4 aX;
+uniform mat4 uM;uniform mat4 uV;out vec3 vW,vN,vP,vC;out vec3 vX;flat out int vS;
+void main(){vec3 p=aP.xyz/${D.grain}.;vP=p;vec4 w=uM*vec4(p,1.);vW=w.xyz;vN=mat3(uM)*aN.xyz;vC=pow(aC.rgb,vec3(2.2));int m=int(aN.w+.5)-32;vS=m%9;if(vS==6||vS==7||vS==8)vC=aC.rgb;vX=vec3(aP.w/32767.,aX.yz);gl_Position=uV*w;}`;
+const FS = `#version 300 es
+precision highp float;in vec3 vW,vN,vP,vC,vX;flat in int vS;uniform vec3 uEye;out vec4 o;
+float hash(vec2 p){return fract(sin(dot(p,vec2(12.98,78.23)))*43758.5);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x),u.y);}
+/*GUN*/
+void main(){vec3 n=normalize(vN),v=normalize(uEye-vW);vec4 c=gun(n,v,vP,vC,vX,vS);if(c.a<.01)discard;o=vec4(pow(c.rgb,vec3(1./2.2)),1.);}`;
+const GUN = `
+float skull(vec2 p){
+ p=(p-.5)*2.;p.x=abs(p.x);float a=.012;
+ float d=length((p-vec2(0.,.22))/vec2(.78,.68))-1.;d*=.68;
+ vec2 j=abs(p-vec2(0.,-.42))-vec2(.40-.10*smoothstep(-.3,-.75,p.y),.36);d=min(d,length(max(j,0.))+min(max(j.x,j.y),0.)-.06);
+ vec2 e=p-vec2(.33,.08);e=mat2(.94,.34,-.34,.94)*e;d=max(d,-(length(e/vec2(.27,.21))-1.)*.21);
+ d=max(d,-(max(p.x-.11*smoothstep(-.06,-.30,p.y),abs(p.y+.19)-.12)));
+ for(int i=0;i<3;i++)d=max(d,-(max(abs(p.x-.12*float(i)-(i==0?0.:.02))-.018,abs(p.y+.62)-.17)));
+ d=max(d,-(max(abs(p.x-.42),abs(p.y+.30))-.05));
+ return 1.-smoothstep(-a,a,d);}
+vec4 gun(vec3 n,vec3 v,vec3 p,vec3 base,vec3 x,int s){
+ float ao=x.x,gloss=x.y,edge=x.z;
+ vec3 r=reflect(-v,n);float up=r.z,turn=atan(r.y,r.x);
+ if(s==5)return vec4(base*1.6,1.);
+ if(s==7){float k=skull(base.rg)*smoothstep(.2,.42,noise(p.yz*5.+p.x*5.)+.42*noise(p.yz*23.));
+  return vec4(mix(vec3(.009,.0095,.011),vec3(.50,.49,.45),k)*(.35+.65*max(n.z*.5+.6,0.))*(.5+.5*ao),1.);}
+ if(s==8){float g=dot(n,v);g=abs(g);float k=fract((base.r*.9+base.g*.55)*1.1+.3*r.x);float band=step(.34,k)*step(k,.46)+step(.52,k)*step(k,.56);
+  if(band*step(g,.965)<.5)return vec4(0.);return vec4(.10,.17,.21,1.);}
+ // двор вечером: синее небо, тёплая полоса окон только вскользь, внизу асфальт
+ vec3 sky=mix(vec3(.010,.011,.012),vec3(.050,.082,.110),smoothstep(-.1,.8,up));
+ vec3 warm=vec3(.60,.27,.07)*(.5+.5*sin(turn*3.+.6))*exp(-pow((up-.08)*6.,2.));
+ // длинный холодный отсвет сверху: по нему читается форма
+ float strip=smoothstep(.55,.63,up)*smoothstep(.95,.84,up);
+ float fres=pow(1.-clamp(dot(n,v),0.,1.),4.);
+ float grain=noise(p.xy*vec2(38.,38.)+p.z*31.);
+ if(s==6){vec2 q=(base.rg-.5)*2.;float l=length(q);float w=smoothstep(-.5,.7,q.y-.4*q.x+v.z);
+  float glint=pow(max(0.,1.-distance(q,vec2(-.36,.4)+v.xz*.25)),6.);float arc=smoothstep(.10,.0,abs(length(q-vec2(.25,-.3))-1.02));
+  vec3 c=mix(vec3(.004,.005,.012),vec3(.05,.13,.20),w)+vec3(.35,.10,.03)*arc*.5*(1.-l)+vec3(.8,.9,1.)*glint*.8;
+  return vec4(c*(1.-.75*l*l),1.);}
+ vec3 c=base*(.30+.60*max(n.z*.6+.5,0.));float shine=gloss;
+ if(s==0){c*=.85+.3*grain;shine*=.8+.35*grain;}
+ if(s==1){c*=.8+.4*grain;}
+ if(s==2){shine*=.75+.5*noise(vec2(p.y*3.,(p.x+p.z)*40.));}
+ if(s==3){c*=.7+.4*grain;}
+ if(s==4){vec2 q=vec2(p.y-.28*p.z,p.z)*7.5;q=vec2(q.x+q.y,q.x-q.y);vec2 f=abs(fract(q)-.5);float t=smoothstep(.46,.2,max(f.x,f.y));c*=.35+1.5*t;shine*=.4+1.6*t;}
+ float hard=smoothstep(.25,.85,gloss);
+ vec3 env=sky*(.5+.9*gloss)*(shine+.5*fres)+warm*(.05*shine+.55*fres*gloss)+vec3(.26,.34,.41)*strip*shine*(.30+.75*hard);
+ c=(c+env)*mix(.10,1.,smoothstep(.05,.9,ao));
+ // кромка: тонкая холодная нитка сверху, местами вытерта до металла
+ float worn=smoothstep(.5,.85,noise(p.yz*4.+p.x*3.))*(s==0||s==2?1.:.2);
+ c+=edge*vec3(.052,.064,.075)*(.10+1.1*max(n.z*.75+.25,0.))*(.45+.5*gloss+1.1*worn)*smoothstep(.2,.7,ao);
+ return vec4(c,1.);}
+`;
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw document.body.textContent = gl.getShaderInfoLog(x); return x; };
+const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS.replace('/*GUN*/', GUN))); gl.linkProgram(pr); gl.useProgram(pr);
+const buf = (i, a, n, t) => { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, t, false, 0, 0); };
+const u8 = (k) => { const a = new Uint8Array(bytes(D[k])); return Float32Array.from(a, (x) => x / 255); };
+buf(0, new Int16Array(bytes(D.pos)), 4, gl.SHORT); const nor = new Int8Array(bytes(D.nor)); buf(1, nor, 4, gl.BYTE); buf(2, u8('color'), 4, gl.FLOAT); buf(3, u8('extra'), 4, gl.FLOAT);
+const all = new Uint32Array(bytes(D.index)), list = [0, 1, 2].map((g) => { const o = []; for (let i = 0; i < all.length; i += 3) if (Math.floor((nor[all[i] * 4 + 3] - 32) / 27) === g) o.push(all[i], all[i + 1], all[i + 2]); return Uint32Array.from(o); });
+const ib = list.map((l) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, l, gl.STATIC_DRAW); return b; });
+const V = { sub: (a, b) => a.map((x, i) => x - b[i]), dot: (a, b) => a.reduce((s, x, i) => s + x * b[i], 0), cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], norm: (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); } };
+const mul = (a, b) => { const o = Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+const look = (e, t, up = [0, 0, 1]) => { const f = V.norm(V.sub(t, e)), s = V.norm(V.cross(f, up)), u = V.cross(s, f); return [s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -V.dot(s, e), -V.dot(u, e), V.dot(f, e), 1]; };
+const persp = (fov, a, n = 2.4, f = 200) => { const t = 1 / Math.tan(fov / 2); return [t / a, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]; };
+const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.enable(gl.SCISSOR_TEST);
+// ?art — картинки для интерфейса, assets/art/guns.webp: сбоку, дулом влево, без фона, по строке 512×192 на ствол
+const art = new URLSearchParams(location.search).has('art');
+if (art) document.body.style.background = 'none';
+function shot(g, [x, y, w, h], eye, to, fov, M = I, up) {
+  gl.viewport(x, H - y - h, w, h); gl.scissor(x, H - y - h, w, h); gl.clearColor(...(art ? [0, 0, 0, 0] : [0.17, 0.235, 0.26, 1])); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(gl.getUniformLocation(pr, 'uM'), false, M); gl.uniformMatrix4fv(gl.getUniformLocation(pr, 'uV'), false, mul(persp(fov, w / h), look(eye, to, up))); gl.uniform3f(gl.getUniformLocation(pr, 'uEye'), ...eye);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib[g]); gl.drawElements(gl.TRIANGLES, list[g].length, gl.UNSIGNED_INT, 0);
+}
+// стойка от первого лица, как в `aimed`: оси чушпана → камера → мир
+const hip = (g) => { const [yaw, pitch, roll] = g !== 1 ? [0.065, 0.12, -0.06] : [-0.06, 0.05, 0], at = g !== 1 ? [5.15, -5.35, -10.7] : [4.9, -4.6, -10.5]; const c = Math.cos, s = Math.sin; const T = (p) => { let [x, y, z] = [p[0], p[2], -p[1]]; [x, y] = [x * c(roll) - y * s(roll), x * s(roll) + y * c(roll)]; [y, z] = [y * c(pitch) - z * s(pitch), y * s(pitch) + z * c(pitch)]; [x, z] = [x * c(yaw) + z * s(yaw), z * c(yaw) - x * s(yaw)]; return [x, -z, y]; }; const X = T([1, 0, 0]), Y = T([0, 1, 0]), Z = T([0, 0, 1]); return [...X, 0, ...Y, 0, ...Z, 0, at[0], -at[2], at[1], 1]; };
+const only = new URLSearchParams(location.search).get('g');
+const eyes = [[-4.2, 3.18], [-9.5, 2.04], [-4.66, 2.98]];
+if (art) list.forEach((l, g) => {
+  // ствол целиком и посередине своей строки, с полями в 8 точек
+  const pos = new Int16Array(bytes(D.pos)), side = (k) => { let lo = 1e9, hi = -1e9; for (const i of l) { const v = pos[i * 4 + k] / D.grain; lo = Math.min(lo, v); hi = Math.max(hi, v); } return [(lo + hi) / 2, hi - lo]; };
+  const [y, long] = side(1), [z, tall] = side(2), h = Math.max(long * 192 / 496, tall * 192 / 176);
+  shot(g, [0, g * 192, 512, 192], [-190, y, z], [0, y, z], 2 * Math.atan(h / 2 / 190));
+});
+else (only === null ? [0, 1, 2] : [+only]).forEach((g, row) => {
+  const mid = [[0, 5, 0.6], [0, 2.4, -0.3], [0, 6, 0.6]][g], far = [31, 14, 36][g], big = only !== null, h = big ? 500 : 500, y = row * 500;
+  if (big) {
+    shot(g, [0, 0, 1200, 675], [0, 0, 0], [0, 10, 0], 1.047, hip(g)); shot(g, [1200, 0, 600, 338], [0, eyes[g][0], eyes[g][1]], [0, 50, eyes[g][1]], 0.68); shot(g, [1200, 338, 600, 337], [far * 0.42, mid[1] - far * 0.5, mid[2] + far * 0.28], mid, 0.5);
+    shot(g, [0, 675, 900, 412], [-far, mid[1], mid[2] + 1.5], mid, 0.36); shot(g, [900, 675, 900, 412], [far, mid[1], mid[2] + 1.5], mid, 0.36);
+    shot(g, [0, 1087, 900, 413], [-far * 0.6, mid[1] + far * 0.55, mid[2] + far * 0.25], mid, 0.4); shot(g, [900, 1087, 900, 413], [-far * 0.5, mid[1] - far * 0.45, mid[2] + far * 0.4], mid, 0.4);
+  } else { shot(g, [0, y, 890, h], [0, 0, 0], [0, 10, 0], 1.047, hip(g)); shot(g, [900, y, 900, h], [-far, mid[1] - far * 0.2, mid[2] + far * 0.18], mid, 0.42); }
+});
+</script>

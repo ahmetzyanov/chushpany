@@ -107,6 +107,11 @@ pub struct Intent {
     /// «Пейнтбол»: прыжок (с разбега — нырок) нажат; присед (с разбега — подкат) зажат.
     pub jump: bool,
     pub duck: bool,
+    /// Там же: перезарядка нажата; взять основной ствол или пистолет (оба сразу — тот, что не в лапах); прицел у глаза удерживается.
+    pub reload: bool,
+    pub main: bool,
+    pub side: bool,
+    pub ads: bool,
     /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
     pub aim: Vec2,
     /// Чужих игрок видел столько тактов назад (по сети; без сети и у ботов 0). См. `Trail`.
@@ -116,11 +121,23 @@ pub struct Intent {
 impl Intent {
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
-        Self { action: false, alt: false, jump: false, ..self }
+        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, ..self }
     }
     /// Новый кадр поверх прошлого: зажатое — из нового, а нажатия копятся, пока их не заберёт такт.
     pub fn after(self, was: Self) -> Self {
-        Self { action: self.action || was.action, alt: self.alt || was.alt, jump: self.jump || was.jump, ..self }
+        Self {
+            action: self.action || was.action,
+            alt: self.alt || was.alt,
+            jump: self.jump || was.jump,
+            reload: self.reload || was.reload,
+            main: self.main || was.main,
+            side: self.side || was.side,
+            ..self
+        }
+    }
+    /// Нажато ли или зажато хоть что-то, кроме хода.
+    pub fn any(&self) -> bool {
+        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.ads
     }
 }
 
@@ -184,6 +201,17 @@ impl Exact for f32 {
 #[derive(Component, Clone)]
 pub struct Shot(pub usize);
 
+/// Полигон — «Пейнтбол» для проверок: ни часов, ни зоны, все боты — мишени и встают снова.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Range {
+    #[default]
+    Off,
+    /// Мишени стоят, бегают без стрельбы или дерутся как в раунде.
+    Still,
+    Moving,
+    Armed,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum Weapon {
     #[default]
@@ -193,16 +221,7 @@ pub enum Weapon {
 }
 
 impl Weapon {
-    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Ak, Self::Pistol, Self::Rifle];
-
-    pub fn reload(self) -> f32 {
-        match self {
-            Self::Ak => 0.115,
-            Self::Pistol => 0.3,
-            Self::Rifle => 0.9,
-        }
-    }
 }
 
 #[derive(Resource, Default, Clone)]

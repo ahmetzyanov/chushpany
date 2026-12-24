@@ -32,6 +32,8 @@ const HOLD: [Hold; 2] = [
     Hold { turn: [-0.35, 0.5, 0.5], shift: Vec3::new(-0.44, -1.56, -1.26), twist: -0.6, shoulder: [Vec3::new(-6., -11., 1.), Vec3::new(-5., -12., 2.)] },
 ];
 const BEND: f32 = 0.35;
+/// Дальше от ствола левая со стороны не тянется: за новым магазином — к животу, а не за край экрана.
+const REACH: f32 = 4.5;
 /// Сдвиг от позы AIM в осях оружия. Левой обхватываем рукоять снизу или держим цевьё перед магазином.
 fn seat(gun: Weapon, arm: usize, wrist: Vec3) -> (Vec3, Quat) {
     if arm == ARMS[0] {
@@ -50,14 +52,48 @@ const SWING: [[Vec3; 3]; 2] = [
     [Vec3::new(-5.2, -5.6, -7.), Vec3::new(0.15, 0., -0.97), Vec3::new(0.1, 1., 0.1)],
     [Vec3::new(-3.6, -3.6, -9.), Vec3::new(0.3, 0.6, -0.7), Vec3::new(0.3, 0.7, 0.6)],
 ];
+/// Трюк со стволом (`minigames::tricks`): чем лапы и ствол отличаются от обычной стойки.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Trick {
+    /// Всё вместе в осях глаза: вправо, вверх, назад; рыскание, задир, завал.
+    pub at: Vec3,
+    pub turn: Vec3,
+    /// Левая в осях ствола: сдвиг кисти, доворот ладони к стволу сбоку, 0..1 — отпустила.
+    pub palm: Vec3,
+    pub curl: f32,
+    pub free: f32,
+    /// Ствол сам по себе, без лап: сдвиг и обороты (вокруг верха, на пальце, вокруг себя).
+    pub air: Vec3,
+    pub spin: Vec3,
+    /// Затвор назад; магазин — сдвиг и наклон.
+    pub bolt: f32,
+    pub mag: Vec4,
+}
+impl Trick {
+    pub fn lerp(self, b: Self, k: f32) -> Self {
+        Trick {
+            at: self.at.lerp(b.at, k),
+            turn: self.turn.lerp(b.turn, k),
+            palm: self.palm.lerp(b.palm, k),
+            curl: self.curl.lerp(b.curl, k),
+            free: self.free.lerp(b.free, k),
+            air: self.air.lerp(b.air, k),
+            spin: self.spin.lerp(b.spin, k),
+            bolt: self.bolt.lerp(b.bolt, k),
+            mag: self.mag.lerp(b.mag, k),
+        }
+    }
+}
 /// Что делают лапы на пистолете, 0..1: нажат ли спуск, бежит ли — тогда пистолет в одной правой,
-/// а левая машет; `swing` — мах: −1 сзади, 1 спереди.
+/// а левая машет; `swing` — мах: −1 сзади, 1 спереди; `ads` — насколько вскинут к глазу.
 #[derive(Clone, Copy, Default)]
 pub struct Hands {
     pub weapon: Option<Weapon>,
     pub pull: f32,
     pub run: f32,
     pub swing: f32,
+    pub ads: f32,
+    pub trick: Trick,
 }
 /// Середина рукояти пистолета в его осях: её обхватывает кулак, а за рулём на её месте — обод.
 const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
@@ -120,7 +156,7 @@ pub struct Model {
     weight: Vec<[u8; 4]>,
     /// Во что вершина слипается издали.
     far: Vec<u32>,
-    /// Треугольники: тело, то, чего под шапкой нет, пистолет.
+    /// Треугольники: тело, то, чего под шапкой нет, стволы (они только в `guns.png`).
     index: [Vec<u32>; 3],
     head: usize,
     gun: usize,
@@ -143,6 +179,10 @@ pub struct Pose {
     pub slide: f32,
     /// Индекс кватерниона оружия для посадки пальцев. У пистолета отрицательный, без оружия ноль.
     pub gun: i32,
+    /// Левая лапа отпустила ствол, 0..1.
+    pub free: f32,
+    /// Магазин: сдвиг в осях ствола и наклон.
+    pub mag: Vec4,
 }
 
 /// Рамка, из которой чушпан не вылезает ни в одной позе и шапке: по ней Bevy не рисует тех, кто за кадром
@@ -150,8 +190,8 @@ pub struct Pose {
 pub fn bounds() -> impl Bundle {
     (Aabb::from_min_max(LOW, HIGH), NoAutoAabb)
 }
-const LOW: Vec3 = Vec3::new(-24., -24., -8.);
-const HIGH: Vec3 = Vec3::new(24., 24., 40.);
+const LOW: Vec3 = Vec3::new(-30., -30., -8.);
+const HIGH: Vec3 = Vec3::new(30., 30., 40.);
 
 /// Моргает раз в две-четыре секунды, каждый раз не в такт.
 pub fn blink(t: f32) -> f32 {
@@ -295,8 +335,8 @@ impl Model {
         Model { grain, pos, nor, color, extra, lid, bone, weight, far, index: [index, bare, gun], head, gun: muzzle, stride, bones, clips, seats, anim }
     }
 
-    /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах оружие. Вблизи и издали.
-    pub fn mesh(&self, hat: Option<(usize, &Model)>, weapon: Option<Weapon>) -> [Mesh; 2] {
+    /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах оружие (`guns.png`). Вблизи и издали.
+    pub fn mesh(&self, hat: Option<(usize, &Model)>, weapon: Option<(Weapon, &Model)>) -> [Mesh; 2] {
         let head = self.bones[self.head].rest;
         let seat = hat.map(|(h, _)| &self.seats[h - 1]);
         let (mut pos, mut nor, mut color, mut extra, mut lid) = (vec![], self.nor.clone(), self.color.clone(), self.extra.clone(), self.lid.clone());
@@ -401,8 +441,28 @@ impl Model {
         } else {
             index.extend(&self.index[1]);
         }
-        if let Some(gun) = weapon {
-            index.extend(self.gun_indices(gun));
+        if let Some((gun, guns)) = weapon {
+            // стволы у всех одни; берём вершины только своего
+            let base = pos.len() as u32;
+            let mut own = vec![u32::MAX; guns.pos.len()];
+            for v in guns.gun_indices(gun) {
+                let at = &mut own[v as usize];
+                let v = v as usize;
+                if *at == u32::MAX {
+                    *at = pos.len() as u32;
+                    let [x, y, z, ao] = guns.pos[v];
+                    // мелочь издали стягивается в одну точку и пропадает
+                    far.push(if guns.far[v] == v as u32 { *at } else { base });
+                    pos.push(put(Vec3::new(x as f32, y as f32, z as f32) / guns.grain, ao));
+                    nor.push(guns.nor[v]);
+                    color.push(guns.color[v]);
+                    extra.push(guns.extra[v]);
+                    lid.push(guns.color[v]);
+                    bone.push([self.gun as u8; 4]);
+                    weight.push(guns.weight[v]);
+                }
+                index.push(*at);
+            }
         }
         // издали: слипшееся выпало, вершин осталось сколько нужно
         let mut thin: Vec<u32> = index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| far[t[k] as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten().collect();
@@ -433,27 +493,22 @@ impl Model {
         [build(pos, nor, [color, extra, bone, weight, lid], index), far]
     }
 
-    // Материалы из tools/cast/kit.mjs. У всех трёх моделей одна кость рукоятки.
+    /// Треугольники одного ствола: номер в четвёртом байте нормали — из `tools/guns.mjs`.
     fn gun_indices(&self, gun: Weapon) -> impl Iterator<Item = u32> + '_ {
-        let parts = match gun {
-            Weapon::Pistol => 26..=31,
-            Weapon::Ak => 32..=35,
-            Weapon::Rifle => 36..=39,
-        };
-        self.index[2].chunks_exact(3).filter(move |t| parts.contains(&self.nor[t[0] as usize][3])).flatten().copied()
+        self.index[2].chunks_exact(3).filter(move |t| (self.nor[t[0] as usize][3] as usize - 32) / 27 == gun as usize).flatten().copied()
     }
 
     /// Лапы перед глазами. За рулём и с петардой пистолет не нужен.
-    pub fn paws(&self, weapon: Option<Weapon>) -> Mesh {
+    pub fn paws(&self, weapon: Option<(Weapon, &Model)>) -> Mesh {
         let arm = |v: &u32| {
             let v = *v as usize;
             (0..4).filter(|&k| ARMS.iter().any(|&a| self.under(self.bone[v][k] as usize, a))).map(|k| self.weight[v][k] as u32).sum::<u32>() > 250
         };
         let mut index: Vec<_> = self.index[0].chunks_exact(3).filter(|t| t.iter().all(arm)).flatten().copied().collect();
-        if let Some(gun) = weapon {
-            index.extend(self.gun_indices(gun));
-        }
         let [mut mesh, _] = self.mesh(None, weapon);
+        if let (Some((gun, guns)), Some(Indices::U32(all))) = (weapon, mesh.indices()) {
+            index.extend(&all[all.len() - guns.gun_indices(gun).count()..]);
+        }
         mesh.insert_indices(Indices::U32(index));
         mesh
     }
@@ -464,9 +519,9 @@ impl Model {
 
     pub fn nose(&self, pose: &Pose, gun: Weapon) -> Vec3 {
         let muzzle = match gun {
-            Weapon::Pistol => Vec3::new(0., 5.7, 1.02),
-            Weapon::Ak => Vec3::new(0., 14.77, 1.12),
-            Weapon::Rifle => Vec3::new(0., 15.16, 1.12),
+            Weapon::Pistol => Vec3::new(0., 7., 1.04),
+            Weapon::Ak => Vec3::new(0., 17.15, 1.12),
+            Weapon::Rifle => Vec3::new(0., 18.85, 1.12),
         };
         pose.spot(self.gun, muzzle)
     }
@@ -525,11 +580,12 @@ impl Model {
     /// Поза из смеси движений: какое, на каком кадре, с каким весом. `arms` — выше пояса держит оружие (кадр `AIM`),
     /// что бы ни делали ноги; второе число — насколько вскинул его на бегу, 0..1, третье — что держит. `swing` — как повёрнуто висячее на шапке (слева −1, справа 1).
     pub fn pose(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>) -> Pose {
-        self.posed(hat, swing, mix, arms, [Vec2::ZERO; 2])
+        self.posed(hat, swing, mix, arms, [Vec2::ZERO; 2], default())
     }
 
-    /// То же, а ноги согнуты ещё на `legs`: бедро и голень, правая и левая (подкат, нырок, прыжок).
-    pub fn posed(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>, legs: [Vec2; 2]) -> Pose {
+    /// То же, а ноги согнуты ещё на `legs`: бедро и голень, правая и левая (подкат, нырок, прыжок); `trick` — что лапы делают
+    /// со стволом: те же движения, что от первого лица, но мельче — лапы короткие.
+    pub fn posed(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, mix: &[(usize, f32, f32)], arms: Option<((usize, f32), f32, Option<Weapon>)>, legs: [Vec2; 2], trick: Trick) -> Pose {
         let (mut raw, mut p, s) = self.blend(mix);
         for (arm, leg) in ARMS.into_iter().zip(legs).filter(|l| l.1 != Vec2::ZERO) {
             // колено гнётся следом за бедром
@@ -545,16 +601,23 @@ impl Model {
             if let Some(gun) = weapon {
                 // Оставляем место между прикладом и корпусом.
                 let offset = if gun == Weapon::Pistol { Vec3::ZERO } else { q[self.gun] * Vec3::new(0.46, 2.25, 0.93) };
+                // трюк — в осях глаза: вправо, вверх, назад
+                let eye = Quat::from_rotation_x(PI * 0.5);
+                let (axis, grip) = (q[self.gun], up[self.gun]);
+                let own = eye * Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z) * eye.inverse() * axis;
+                let at = grip + offset + eye * trick.at * 0.5;
                 for arm in ARMS {
                     let (fore, hand) = (arm + 1, arm + 2);
-                    let (pin, was, axis) = (up[fore], up[hand], q[self.gun]);
-                    let (shift, turn) = seat(gun, arm, axis.inverse() * (was - up[self.gun]));
-                    let wrist = was + axis * shift + offset;
+                    let (pin, was) = (up[fore], up[hand]);
+                    let place = axis.inverse() * (was - grip);
+                    let (shift, turn) = seat(gun, arm, place);
+                    let palm = if arm == ARMS[1] { trick.palm.clamp_length_max(REACH) } else { Vec3::ZERO };
+                    let wrist = at + own * (place + shift + palm);
                     let pivot = Quat::from_rotation_arc((was - pin).normalize(), (wrist - pin).normalize());
                     self.carry(&mut q, &mut up, fore, hand, pin, pin.lerp(wrist - pivot * (was - pin), 0.6), pivot);
-                    self.carry(&mut q, &mut up, hand, usize::MAX, was, wrist, axis * turn * axis.inverse());
+                    self.carry(&mut q, &mut up, hand, usize::MAX, was, wrist, own * turn * axis.inverse());
                 }
-                up[self.gun] += offset;
+                (q[self.gun], up[self.gun]) = (own, at);
             }
             let lift = p[1] - up[1];
             if run > 0. {
@@ -564,7 +627,7 @@ impl Model {
                 (raw[b], p[b]) = (q[b].slerp(raw[b], run), (up[b] + lift).lerp(p[b], run));
             }
         }
-        self.wear(raw, p, s, hat, swing)
+        Pose { slide: trick.bolt, free: trick.free, mag: trick.mag, ..self.wear(raw, p, s, hat, swing) }
     }
 
     /// Бежит с пистолетом в одной правой, стволом вверх; остальное тело бежит, как бежало. `aim`, `spot` — поза `AIM`: из неё кулак.
@@ -721,6 +784,9 @@ impl Model {
                 let free = Quat::from_mat4(&eye) * axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse();
                 (palm, wrist) = (palm.slerp(free, h.run), wrist.lerp(eye.transform_point3(place), h.run));
             }
+            if !right {
+                (palm, wrist) = (Quat::from_rotation_y(h.trick.curl) * palm, wrist + h.trick.palm);
+            }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
             if right {
                 // указательный растёт из кисти первым
@@ -739,7 +805,14 @@ impl Model {
             let (pin, was) = (p[arm], q[arm]);
             self.carry(q, p, arm, fore, pin, to, upper * was.inverse());
         }
-        pack(q, p, self.bones.iter().map(|b| b.rest), Vec4::new(1., 1., 1., 0.))
+        if h.trick.spin != Vec3::ZERO || h.trick.air != Vec3::ZERO {
+            // на пальце крутится у спуска, длинный — у середины
+            let pin = if h.weapon == Some(Weapon::Pistol) { Vec3::new(0., 1.75, -0.45) } else { Vec3::new(0., 3.5, 0.5) };
+            let r = Quat::from_euler(EulerRot::ZXY, h.trick.spin.x, h.trick.spin.y, -h.trick.spin.z);
+            (q[self.gun], p[self.gun]) = (r, pin - r * pin + h.trick.air);
+        }
+        let pose = pack(q, p, self.bones.iter().map(|b| b.rest), Vec4::new(1., 1., 1., 0.));
+        Pose { slide: h.trick.bolt, free: h.trick.free, mag: h.trick.mag, ..pose }
     }
 }
 
@@ -751,7 +824,7 @@ fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Ve
         bones[b * 2] = q[b].into();
         bones[b * 2 + 1] = Vec4::from(Quat::from_vec4(t.extend(0.)) * q[b]) * 0.5;
     }
-    Pose { bones, squash, lid: 0., slide: 0., gun: 0 }
+    Pose { bones, squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO }
 }
 
 /// Пустышка для прогрева шейдера: одна точка трижды.
@@ -759,7 +832,7 @@ pub fn blank() -> (Mesh, Pose) {
     let m = Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] };
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (m.mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0 })
+    (m.mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO })
 }
 
 const POS: MeshVertexAttribute = MeshVertexAttribute::new("ClayPos", 0xC1A7_0001, VertexFormat::Snorm16x4);
@@ -836,6 +909,7 @@ mod tests {
     /// Все движения на всех и под каждой шапкой: числа целы, стоит на земле, приседает заметно, шапка едет с головой.
     #[test]
     fn everyone_moves_in_every_hat() {
+        let guns = Model::new(&crate::art::raw("clay/guns.png"));
         let hats: Vec<Model> = HATS[1..].iter().map(|h| Model::new(&crate::art::raw(&format!("clay/{}.png", h.key)))).collect();
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
@@ -853,9 +927,9 @@ mod tests {
                 })
             };
             assert!(m.lid.iter().zip(&m.color).filter(|(a, b)| a != b).count() > 100, "{} не моргает", c.key);
-            let [bare, far] = m.mesh(None, Some(Weapon::Pistol));
+            let [bare, far] = m.mesh(None, Some((Weapon::Rifle, &guns)));
             let size = |m: &Mesh| (m.indices().unwrap().len() / 3, m.count_vertices());
-            assert!(size(&far).0 <= 16_000 && size(&far).1 < size(&bare).1 / 3, "{} издали не проще: {:?}", c.key, size(&far));
+            assert!(size(&far).0 <= 18_400 && size(&far).1 < size(&bare).1 / 3, "{} издали не проще: {:?}", c.key, size(&far));
             for clip in 0..m.clips.len() {
                 for k in 0..6 {
                     let pose = m.pose(None, |_| Quat::IDENTITY, &[(clip, m.len(clip) * k as f32 / 6., 1.)], None);
@@ -900,7 +974,7 @@ mod tests {
             }
             let hands = m.paws(None).indices().unwrap().len();
             assert!(hands > 3000, "{} без лап", c.key);
-            assert!(!m.index[2].is_empty());
+            assert!(m.index[2].is_empty(), "{}: ствол живёт в guns.png", c.key);
             let mut total = 0;
             for gun in Weapon::ALL {
                 let long = gun != Weapon::Pistol;
@@ -910,7 +984,7 @@ mod tests {
                     rot.inverse() * (at(pose, hand) - at(pose, m.gun))
                 };
                 for run in [0., 0.5, 1.] {
-                    let grip = m.grip(0., eye, Hands { weapon: Some(gun), run, pull: 1., swing: -1. });
+                    let grip = m.grip(0., eye, Hands { weapon: Some(gun), run, pull: 1., swing: -1., ..default() });
                     for hand in ARMS.map(|b| b + 2) {
                         if hand == 24 && !long { continue; }
                         let wrist = local(&grip, hand);
@@ -919,12 +993,11 @@ mod tests {
                         assert!(on_grip && wrist.z < 0., "{} {gun:?}: {wrist}", c.key);
                     }
                 }
-                let count = m.paws(Some(gun)).indices().unwrap().len() - hands;
+                let count = m.paws(Some((gun, &guns))).indices().unwrap().len() - hands;
                 assert!(count > 0, "{} без {gun:?}", c.key);
                 total += count;
             }
-            assert_eq!(total, m.index[2].len());
-            assert!(m.index[2].iter().any(|&v| m.nor[v as usize][3] == 29), "{} без затвора", c.key);
+            assert_eq!(total, guns.index[2].len());
             for (h, hat) in hats.iter().enumerate() {
                 let [worn, far] = m.mesh(Some((h + 1, hat)), None);
                 let key = HATS[h + 1].key;

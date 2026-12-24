@@ -69,6 +69,15 @@ pub enum Ctl {
     /// «Пейнтбол»: прыжок и присед с подкатом.
     Hop,
     Slide,
+    /// Целиться («Пейнтбол»): правая кнопка мыши, на геймпаде левый курок.
+    Scope,
+    /// «Пейнтбол»: бег, магазин, ствол: основной или пистолет.
+    Run,
+    Reload,
+    Swap,
+    /// То же порознь — на карточках стволов.
+    Main,
+    Side,
     /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
 }
@@ -77,6 +86,11 @@ pub enum Ctl {
 // ponytail: клавиша постоянная, в настройках её нет; понадобится переназначать — завести `Bind`
 pub fn view_held(keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> bool {
     keys.pressed(KeyCode::KeyV) || pads.iter().any(|p| p.pressed(GamepadButton::North))
+}
+
+/// Держит ли прицел. `swap` — под гипнозом кнопки мыши меняются местами.
+pub fn scope_held(mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool) -> bool {
+    mouse.pressed(if swap { MouseButton::Left } else { MouseButton::Right }) || pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger2))
 }
 
 impl Ctl {
@@ -88,8 +102,8 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action | Ctl::Fire | Ctl::Hit | Ctl::Hop => &[Bind::Action],
-            Ctl::Look | Ctl::View | Ctl::Slide => &[],
-            Ctl::Alt | Ctl::Duck => &[Bind::Alt],
+            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side => &[],
+            Ctl::Alt | Ctl::Duck | Ctl::Run => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }
     }

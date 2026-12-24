@@ -158,7 +158,7 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 | `src/lobby.rs` | подвал |
 | `src/minigames/` | по файлу на мини-игру, реестр в `mod.rs` |
 | `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками |
-| `src/clay.rs`, `assets/art/clay/` | объёмные чушпаны и шапки; лепятся в `tools/cast/`, в игру — `GAME=1 node tools/cast.mjs all && node tools/cast-game.mjs` |
+| `src/clay.rs`, `assets/art/clay/` | объёмные чушпаны и шапки; лепятся в `tools/cast/`, в игру — `GAME=1 node tools/cast.mjs all && node tools/cast-game.mjs`; стволы — `node tools/guns.mjs` |
 | `src/net/` | игра по сети и протокол |
 | `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs`, машина «Жигулей» — `node tools/zhiguli.cjs` |
 | `server/` | сервер подвалов |

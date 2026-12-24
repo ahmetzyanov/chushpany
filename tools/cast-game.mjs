@@ -5,13 +5,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { png, thin } from './cast/kit.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), dir = path.join(root, 'target/cast/game'), out = path.join(root, 'assets/art/clay');
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-/// Сколько треугольников остаётся издали: у чушпана с пистолетом, у шапки.
+/// Сколько треугольников остаётся издали: у чушпана, у шапки.
 const FAR = [16000, 4500];
 
 /// Работает на странице: там и краска (GLSL), и повадки.
@@ -129,103 +129,6 @@ void main(){q=vRest;n=normalize(vNor);v=n;f=normalize(vFlow+vec3(1e-5));aux=vAux
   let s = ''; for (let k = 0; k < all.length; k += 32768) s += String.fromCharCode(...all.subarray(k, k + 32768));
   window.baked = btoa(s);
   return { key: who.key, size: baked.length, full: groups.flat().length / 3, far: far.left };
-}
-
-/// Сетка для дали: вершины по одной сливаются с соседними там, где меньше страдают форма, цвет и сгиб, пока не останется `goal`
-/// треугольников. Возвращает, во что слилась каждая. `eye` — глаз ли вершина. Работает на странице.
-function thin(m, grain, color, extra, eye, index, goal) {
-  const n = m.pos.length / 4, to = Uint32Array.from({ length: n }, (_, v) => v), near = Array.from({ length: n }, () => []), alive = new Uint8Array(index.length / 3).fill(1);
-  // швы и полюса (дно ведра) — вершины в одном месте: сшиваем, иначе по ним расползутся дыры
-  const spots = new Map();
-  for (let v = 0; v < n; v++) {
-    const key = [0, 1, 2].map((c) => m.pos[v * 4 + c]).join() + ',' + [0, 1, 2, 3].map((c) => m.bone[v * 4 + c]).join(), same = spots.get(key) ?? spots.set(key, []).get(key);
-    const mate = same.find((x) => m.nor[x * 4] * m.nor[v * 4] + m.nor[x * 4 + 1] * m.nor[v * 4 + 1] + m.nor[x * 4 + 2] * m.nor[v * 4 + 2] > 0.7 * 127 * 127);
-    if (mate === undefined) same.push(v); else to[v] = mate;
-  }
-  index = index.map((v) => to[v]);
-  const P = (v) => [m.pos[v * 4] / grain, m.pos[v * 4 + 1] / grain, m.pos[v * 4 + 2] / grain];
-  const normal = (a, b, c) => { const u = b.map((x, k) => x - a[k]), w = c.map((x, k) => x - a[k]); return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
-  // у вершины: сумма квадратов расстояний до плоскостей вокруг (как у Гарланда и Хекберта) и площадь
-  const Q = new Float64Array(n * 10), area = new Float64Array(n), at = (v, p) => {
-    const q = Q.subarray(v * 10, v * 10 + 10), [x, y, z] = p;
-    return q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z + 2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y + q[7] * z * z + 2 * q[8] * z + q[9];
-  };
-  let left = alive.length;
-  for (let t = 0; t < alive.length; t++) {
-    const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]];
-    if (v[0] === v[1] || v[1] === v[2] || v[2] === v[0]) { alive[t] = 0; left--; continue; }
-    const a = P(v[0]), c = normal(a, P(v[1]), P(v[2])), l = Math.hypot(...c);
-    v.forEach((x) => near[x].push(t));
-    if (!l) continue;
-    const [x, y, z] = c.map((k) => k / l), d = -(x * a[0] + y * a[1] + z * a[2]), s = l / 6;
-    for (const k of v) { area[k] += s; [x * x, x * y, x * z, x * d, y * y, y * z, y * d, z * z, z * d, d * d].forEach((q, j) => { Q[k * 10 + j] += q * s; }); }
-  }
-  // краска: цвет, свечение, тень в складке, толщина контура; у вершины — сумма и сумма квадратов по всему, что в неё слилось
-  const PAINT = 6, tone = new Float32Array(n * PAINT), sum = new Float64Array(n * PAINT), sq = new Float64Array(n);
-  for (let v = 0; v < n; v++) {
-    const c = [color[v * 4] / 255, color[v * 4 + 1] / 255, color[v * 4 + 2] / 255, extra[v * 4 + 2] / 255, m.pos[v * 4 + 3] / 32767 * 0.7, extra[v * 4] / 255];
-    c.forEach((x, k) => { tone[v * PAINT + k] = x; sum[v * PAINT + k] = x * area[v]; sq[v] += x * x * area[v]; });
-  }
-  const paint = (v, b) => { let e = sq[v]; for (let k = 0; k < PAINT; k++) { const x = tone[b * PAINT + k]; e += area[v] * x * x - 2 * x * sum[v * PAINT + k]; } return Math.max(e, 0); };
-  // нормаль и кости
-  const unlike = (a, b) => {
-    let d = 0, w = 0;
-    for (let c = 0; c < 3; c++) d += 0.1 * ((m.nor[a * 4 + c] - m.nor[b * 4 + c]) / 127) ** 2;
-    for (let j = 0; j < 4; j++) { w += m.weight[a * 4 + j]; for (let k = 0; k < 4; k++) if (m.bone[a * 4 + j] === m.bone[b * 4 + k] && m.weight[b * 4 + k]) { w -= Math.min(m.weight[a * 4 + j], m.weight[b * 4 + k]); break; } }
-    return d + (w / 255) ** 2;
-  };
-  const around = (v) => { const s = new Map(); for (const t of near[v]) if (alive[t]) for (let k = 0; k < 3; k++) { const x = index[t * 3 + k]; if (x !== v) s.set(x, (s.get(x) ?? 0) + 1); } return s; };
-  // зрачок и блик в глазу: где цвет меняется резко, вершины стоят как стояли, иначе взгляд мутнеет
-  const stay = to.map((_, v) => eye(v) && [...around(v).keys()].some((x) => [0, 1, 2, 3].some((k) => Math.abs(tone[v * PAINT + k] - tone[x * PAINT + k]) > 0.1)));
-  // куча: [цена, кто, в кого, поколения обоих]
-  const heap = [], age = new Uint32Array(n);
-  const push = (e) => { let i = heap.push(e) - 1; while (i) { const u = (i - 1) >> 1; if (heap[u][0] <= e[0]) break; heap[i] = heap[u]; i = u; } heap[i] = e; };
-  const pop = () => { const top = heap[0], e = heap.pop(); if (heap.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[c][0] >= e[0]) break; heap[i] = heap[c]; i = c; } heap[i] = e; } return top; };
-  const offer = (a, b) => { if (stay[a]) return; const p = P(b); push([at(a, p) + at(b, p) + 0.02 * (area[a] * unlike(a, b) + paint(a, b) + paint(b, b)), a, b, age[a], age[b]]); };
-  // длина краёв: дыра её увеличит. Край ещё и держит форму: у него своя плоскость, поперёк поверхности
-  const hem = (hold) => {
-    let long = 0;
-    for (let v = 0; v < n; v++) for (const [x, k] of around(v)) if (k === 1 && v < x) {
-      const a = P(v), b = P(x), e = b.map((c, j) => c - a[j]), l = Math.hypot(...e);
-      long += l;
-      if (!hold || !l) continue;
-      const t = near[v].find((q) => alive[q] && [0, 1, 2].some((j) => index[q * 3 + j] === x)), f = normal(...[0, 1, 2].map((j) => P(index[t * 3 + j]))), w = normal([0, 0, 0], e, f), s = Math.hypot(...w);
-      if (!s) continue;
-      const [i, j, o] = w.map((c) => c / s), d = -(i * a[0] + j * a[1] + o * a[2]);
-      for (const k of [v, x]) [i * i, i * j, i * o, i * d, j * j, j * o, j * d, o * o, o * d, d * d].forEach((q, u) => { Q[k * 10 + u] += q * l * l; });
-    }
-    return long;
-  };
-  const edge = hem(true);
-  for (let v = 0; v < n; v++) for (const x of around(v).keys()) offer(v, x);
-  while (left > goal && heap.length) {
-    const [, a, b, x, y] = pop();
-    if (x !== age[a] || y !== age[b] || to[a] !== a || to[b] !== b) continue;
-    const A = around(a), B = around(b), rim = (s) => [...s.values()].includes(1), common = [...A.keys()].filter((v) => B.has(v)).length;
-    // край держится края, поверхность не слипается и не выворачивается
-    if (!A.has(b) || common !== A.get(b) || (rim(A) && A.get(b) !== 1)) continue;
-    const p = P(b), turned = near[a].some((t) => { if (!alive[t]) return false; const v = [index[t * 3], index[t * 3 + 1], index[t * 3 + 2]]; if (v.includes(b)) return false; const o = normal(...v.map(P)), w = normal(...v.map((k) => (k === a ? p : P(k)))); return o[0] * w[0] + o[1] * w[1] + o[2] * w[2] < 0.3 * Math.hypot(...o) * Math.hypot(...w); });
-    if (turned) continue;
-    for (const t of near[a]) if (alive[t]) { const k = t * 3; if (index[k] === b || index[k + 1] === b || index[k + 2] === b) { alive[t] = 0; left--; } else { for (let j = 0; j < 3; j++) if (index[k + j] === a) index[k + j] = b; near[b].push(t); } }
-    near[b] = near[b].filter((t) => alive[t]); near[a] = [];
-    for (let j = 0; j < 10; j++) Q[b * 10 + j] += Q[a * 10 + j];
-    for (let j = 0; j < PAINT; j++) sum[b * PAINT + j] += sum[a * PAINT + j];
-    sq[b] += sq[a]; area[b] += area[a]; to[a] = b; age[b]++;
-    for (const v of around(b).keys()) { offer(b, v); offer(v, b); }
-  }
-  const torn = hem(false);
-  if (torn > edge * 1.02 + 0.5) throw new Error(`издали дыра: края было ${edge.toFixed(1)}, стало ${torn.toFixed(1)}`);
-  for (let v = 0; v < n; v++) { let k = v; while (to[k] !== k) k = to[k]; to[v] = k; }
-  return { to, left };
-}
-
-/// PNG без прозрачности: холст браузера портит цвет прозрачных точек.
-function png(data) {
-  const w = 1024, h = Math.ceil(data.length / 3 / w), raw = Buffer.alloc(h * (w * 3 + 1));
-  for (let y = 0; y < h; y++) data.copy(raw, y * (w * 3 + 1) + 1, y * w * 3, Math.min((y + 1) * w * 3, data.length));
-  const chunk = (type, body) => { const b = Buffer.concat([Buffer.from(type), body]), o = Buffer.alloc(b.length + 8); o.writeUInt32BE(body.length); b.copy(o, 4); o.writeUInt32BE(zlib.crc32(b), b.length + 4); return o; };
-  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw, { level: 9, memLevel: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
 const page = path.join(dir, 'bake.html');

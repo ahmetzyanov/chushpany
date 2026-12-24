@@ -41,6 +41,8 @@ pub enum Sfx {
     Screech,
     Boom,
     Pant,
+    /// Затвор или магазин встал на место.
+    Clack,
 }
 
 /// Звук со стороны: `pan` −1 слева, 1 справа. Только для экрана, на игру не влияет.
@@ -51,11 +53,11 @@ pub struct SfxAt {
     pub gain: f32,
 }
 
-const ALL: [Sfx; 28] = [
+const ALL: [Sfx; 29] = [
     Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
     Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
-    Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant,
+    Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant, Sfx::Clack,
 ];
 
 #[derive(Resource)]
@@ -276,6 +278,16 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
             let mut o = Osc::default();
             v = voice(0.04, |t| o.sine(1500.0 - 4000.0 * t) * env(t, 0.04, 0.001, 0.008, 0.01));
             (v, 0.07)
+        }
+        // железо о железо: два щелчка подряд, второй звонче
+        Sfx::Clack => {
+            for (at, tone, gain) in [(0., 1500., 0.8), (0.045, 2100., 1.)] {
+                add(&mut v, &thump(260., 120., 0.014, 0.6, 3200.), at, 0.5 * gain);
+                let mut o = [Osc::default(), Osc::default(), Osc::default()];
+                let ring = voice(0.09, |t| o.iter_mut().zip([1., 1.63, 2.41]).map(|(o, k)| o.sine(tone * k)).sum::<f32>() * 0.25 * (-t * 70.).exp());
+                add(&mut v, &ring, at, gain);
+            }
+            (v, 0.11)
         }
         // поскользнулся: свисток вниз с дрожью
         Sfx::Slip => {

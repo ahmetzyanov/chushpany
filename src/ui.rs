@@ -516,8 +516,9 @@ pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Set
     }
 }
 
-/// Мышь: водить (стрелки по бокам) или щёлкать (горит кнопка; под гипнозом — другая).
-fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, look: bool) {
+/// Мышь: водить (стрелки по бокам) или щёлкать (горит кнопка, у прицела правая; под гипнозом — другая).
+fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, ctl: Ctl) {
+    let look = ctl == Ctl::Look;
     let k = it.scale;
     let lit = if it.odd { T_RED } else { T_ORANGE };
     let side = |p: &mut ChildSpawnerCommands, turn: f32| {
@@ -538,7 +539,7 @@ fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, look: bool) {
                 border_radius: if right { BorderRadius::top_right(r) } else { BorderRadius::top_left(r) },
                 ..default()
             };
-            let on = !look && right == it.odd;
+            let on = !look && right == (it.odd != (ctl == Ctl::Scope));
             p.spawn((button, BorderColor::all(INK), BackgroundColor(if on && it.down { T_GOLD } else if on { lit } else { Color::NONE })));
         }
     });
@@ -546,11 +547,11 @@ fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, look: bool) {
 }
 
 fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
-    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire | Ctl::Hit)) = it.press {
+    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire | Ctl::Hit | Ctl::Scope)) = it.press {
         if ctl == Ctl::Hit {
             key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
         }
-        draw_mouse(p, it, ctl == Ctl::Look);
+        draw_mouse(p, it, ctl);
         return;
     }
     let names: Vec<String> = match it.press {
@@ -558,6 +559,10 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
         // в браузере Ctrl вместе с W закроет вкладку
         Press::Do(Ctl::Duck) if !cfg!(target_arch = "wasm32") => vec![key_name(KeyCode::ControlLeft).into()],
         Press::Do(Ctl::View) => vec!["V".into()],
+        Press::Do(Ctl::Reload) => vec!["R".into()],
+        Press::Do(Ctl::Swap) => vec!["1".into(), "2".into()],
+        Press::Do(Ctl::Main) => vec!["1".into()],
+        Press::Do(Ctl::Side) => vec!["2".into()],
         Press::Do(Ctl::Slide) => vec![if cfg!(target_arch = "wasm32") { "C" } else { "Ctrl" }.into()],
         Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
         Press::Pause => vec![s.name(Bind::Pause)],
@@ -580,7 +585,11 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
         Press::Do(Ctl::Fire | Ctl::Hit) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Do(Ctl::Slide) => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire | Ctl::Hit | Ctl::Hop) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
-        Press::Do(Ctl::Alt | Ctl::Duck) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Alt | Ctl::Duck | Ctl::Reload) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Scope) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
+        Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),
+        // левый стик нажать
+        Press::Do(Ctl::Run) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "L"),
         Press::Do(Ctl::View) => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Pause => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), ""),
@@ -612,7 +621,8 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
             return;
         }
     };
-    let ring = Outline::new(Val::Px(2.5 * k), Val::Px(k), if it.odd { T_RED } else { Color::NONE });
+    // курок прицела гипноз не трогает: меняются только кнопки мыши
+    let ring = Outline::new(Val::Px(2.5 * k), Val::Px(k), if it.odd && it.press != Press::Do(Ctl::Scope) { T_RED } else { Color::NONE });
     p.spawn((cap.side(k, it.down), ring)).with_children(|p| {
         p.spawn(cap.face(k)).with_children(|p| match letter {
             "" => {

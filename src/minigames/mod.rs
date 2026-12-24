@@ -38,6 +38,8 @@ pub mod paintball;
 pub mod raid;
 pub mod zhiguli;
 pub mod stub;
+mod tricks;
+mod weapons;
 pub mod taburetki;
 pub mod tarzanka;
 pub mod vyshibaly;
@@ -345,7 +347,7 @@ impl Game {
                 title: "Пейнтбол",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "стрелять"), (Ctl::Alt, "бежать: держи"), (Ctl::Hop, "прыжок · рыбка"), (Ctl::Slide, "присесть · подкат"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "огонь"), (Ctl::Scope, "прицел"), (Ctl::Reload, "магазин"), (Ctl::Swap, "ствол"), (Ctl::Run, "бег"), (Ctl::Hop, "прыжок"), (Ctl::Slide, "подкат"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Raid => GameInfo {

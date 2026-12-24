@@ -2,17 +2,20 @@
 //! Лепные чушпаны, предметы и оружие — общие с «Балконом».
 use super::*;
 use crate::{
-    art::{Art, ArtLoader},
-    clay::Hands,
+    art::{Art, ArtLoader, gun_rect},
+    clay::{Hands, Trick},
     flow::AppState,
     minigames::{
-        balkon::view::{Cast, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, part, recoil, shades, sprite, stamp, tree},
+        tricks,
+        weapons::SWAP,
+        balkon::view::{Cast, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, lift, narrow, part, recoil, shades, smooth, sprite, stamp, tree, tube, LENS, Scope},
         on_screen,
     },
     net::LocalInput,
     palette,
+    settings::{Ctl, scope_held},
     space::{self, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires},
-    ui::{Ico, Icon, Modal, ico},
+    ui::{self, Ico, Icon, Modal, Press, ico},
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -62,6 +65,10 @@ struct Sight {
     back: f32,
     /// Мышь у игры: курсор спрятан и заперт в окне.
     held: bool,
+    /// Держит прицел; насколько ствол уже у глаза; во сколько раз из-за этого медленнее мышь.
+    zoom: bool,
+    ads: f32,
+    slow: f32,
     /// За кем камера и как стоит, взгляд, где камера сейчас, откуда и сколько уже переезжает.
     who: (usize, Cam),
     soft: Vec2,
@@ -75,12 +82,21 @@ struct Sight {
     /// Сколько ещё видна метка попадания; сколько попаданий было.
     mark: f32,
     hits: u32,
+    heads: u32,
+    /// Последнее попадание — в голову.
+    head: bool,
+    /// По каждому: какой выстрел уже дымил, что делали ноги — для гильз и пыли.
+    seen: Vec<(f32, Act, bool)>,
 }
 
 impl Sight {
     /// Камера доехала до места: видно перекрестье, а из глаз — и лапы.
     fn aiming(&self) -> bool {
         self.who.1 != Cam::Round && self.move_t > 0.8
+    }
+    /// Глаз в трубе драгуновки.
+    fn scoped(&self, gun: Weapon) -> bool {
+        gun == Weapon::Rifle && self.who.1 == Cam::Eyes && self.ads >= LENS
     }
 }
 
@@ -93,18 +109,28 @@ impl Stage for Arena {
         self.players[i].out.is_none() && !self.end.over()
     }
     fn weapon(&self, i: usize) -> Option<Weapon> {
-        self.armed(i).then_some(self.weapon)
+        self.armed(i).then(|| self.players[i].arms.gun())
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         let f = &self.players[i];
         self.armed(i).then(|| look_dir(f.look))
     }
+    fn trick(&self, i: usize) -> Trick {
+        let a = &self.players[i].arms;
+        match a.loading() {
+            Some((l, k)) => tricks::reload(a.gun(), l.dry, l.n, k),
+            None if a.swap > 0. => tricks::stow(1. - (a.swap / SWAP * 2. - 1.).abs()),
+            None => default(),
+        }
+    }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].vel
     }
+    /// Насколько ствол опущен на бегу. Перезаряжает и на бегу перед собой.
     fn run(&self, i: usize) -> f32 {
-        let k = self.players[i].m.run / RAISE;
-        k * k * (3. - 2. * k)
+        let f = &self.players[i];
+        let load = f.arms.loading().map_or(0., |(_, k)| smooth((0.5 - (k - 0.5).abs()) * 8.));
+        smooth(f.m.run / RAISE) * (1. - load)
     }
     fn moves(&self, i: usize) -> Option<&Moves> {
         Some(&self.players[i].m)
@@ -128,14 +154,34 @@ struct Mate(usize);
 /// Стена зоны.
 #[derive(Component, Clone)]
 struct Edge(Vec2);
-/// Экран: перекрестье, метка попадания, край зоны, стрелка к середине, жизни, морды.
+/// Мелочь в воздухе: пыль, дым из ствола, гильзы. Летит, растёт, тает.
+#[derive(Component, Clone)]
+struct Bit {
+    vel: Vec3,
+    /// Тянет вниз; гильза от земли отскакивает.
+    fall: f32,
+    size: [f32; 2],
+    age: f32,
+    life: f32,
+    alpha: f32,
+    spin: f32,
+}
+/// Экран: перекрестье, метка попадания, край зоны, стрелка к середине, жизни, патроны, морды.
 #[derive(Component, Clone, PartialEq)]
 enum Hud {
     Cross,
+    /// Красная точка в коллиматоре.
+    Dot,
     Mark,
     Burn,
     Home,
     Life(u8),
+    /// Патроны в магазине: сколько — числом и каждый по отдельности.
+    Ammo,
+    Round(u8),
+    /// Карточка ствола и он на ней: основной и пистолет (`true`). Который в лапах — светлая и крупнее.
+    Slot(bool),
+    Gun(bool),
     Face(usize),
     Skull(usize),
 }
@@ -145,6 +191,7 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Tag>();
     r.comp::<Edge>();
     r.comp::<Mate>();
+    r.comp::<Bit>();
     r.comp::<Hud>();
 }
 
@@ -152,7 +199,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(OnExit(G), (space::leave, cleanup))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)))
-        .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, fly, screen, mates, hitboxes).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, sparks, bits, fly, screen, mates, hitboxes).chain().run_if(on_screen(G)));
 }
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
@@ -277,7 +324,7 @@ pub(super) fn setup(
     }
     let me = eyes(&roster);
     let look = arena.players[me].look;
-    commands.insert_resource(Sight { look, shot: look, who: (usize::MAX, Cam::Round), ..default() });
+    commands.insert_resource(Sight { look, shot: look, slow: 1., who: (usize::MAX, Cam::Round), ..default() });
     commands.insert_resource(Troupe::new(roster.len()));
     if cast.is_none() {
         commands.insert_resource(Cast::default());
@@ -313,7 +360,7 @@ pub(super) fn setup(
 
     let arrow = stamp(&mut images, 64, 64, 255, |p| ((0.5 - p.y * 0.5 - p.x.abs()) * 14.).min((p.y + 0.9) * 14.));
     for i in roster.ids() {
-        let at = camp(&arena.team, i);
+        let at = arena.home[i];
         let e = spawn_critter(&mut commands, &art, &roster, i, at);
         commands.entity(e).queue(flat_off);
         commands.entity(e).remove::<YSort>().insert((Body::new(i), Transform::from_translation(at.extend(0.)), scope.clone()));
@@ -329,6 +376,7 @@ pub(super) fn setup(
     flashes(&mut commands, &mut images, G, roster.ids());
 
     // ---- экран
+    tube(&mut commands, &mut images, G);
     let ticks = stamp(&mut images, 128, 128, 255, |p| {
         let (r, a) = (p.length(), p.abs());
         let bar = |w: f32| if r > 0.42 { ((w - a.min_element()) * 40.).min((0.95 - r) * 20.) } else { 0. };
@@ -343,6 +391,8 @@ pub(super) fn setup(
     let none = Color::NONE;
     commands.spawn((Hud::Burn, ImageNode::new(rim).with_color(none), full(), ZIndex(-3), scope.clone()));
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Cross, ImageNode::new(ticks), Node::default()));
+    let dot = stamp(&mut images, 32, 32, 255, |p| (0.9 - p.length()) * 8.);
+    commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Dot, ImageNode::new(dot).with_color(none), Node { width: Val::Px(6.5), height: Val::Px(6.5), ..default() }));
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Mark, ImageNode::new(cross).with_color(none), Node { width: Val::Px(62.), height: Val::Px(62.), ..default() }));
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Home, ico(Icon::Arrow, 54., palette::RED), UiTransform::default(), Visibility::Hidden));
     let row = |v: Val, bottom: bool| Node {
@@ -358,6 +408,39 @@ pub(super) fn setup(
         for k in 0..3 {
             c.spawn((Hud::Life(k), ico(Icon::Heart, 40., palette::RED)));
         }
+    });
+    // магазин справа внизу: патроны стоят в ряд, пустые места темнеют
+    let shell = stamp(&mut images, 24, 64, 255, |p| {
+        // p.y вниз: сверху пуля, ниже гильза с проточкой
+        let half = if p.y < -0.25 { 0.29 * (1. - ((-0.25 - p.y) / 0.7).powi(2)).max(0.).sqrt() } else if (0.7..0.78).contains(&p.y) { 0.24 } else { 0.33 };
+        ((half - p.x.abs()) * 20.).min((0.95 - p.y.abs()) * 20.).min(((p.y + 0.25).abs() - 0.03) * 30.)
+    });
+    let corner = Node { position_type: PositionType::Absolute, right: Val::Px(26.), bottom: Val::Px(60.), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(2.), ..default() };
+    commands.spawn((corner, ZIndex(-1), scope.clone())).with_children(|c| {
+        c.spawn(Node { column_gap: Val::Px(8.), align_items: AlignItems::FlexEnd, ..default() }).with_children(|c| {
+            if arena.range != Range::Off {
+                // на полигоне основной ствол меняют (`debug::buy`)
+                c.spawn(Node { align_self: AlignSelf::Center, ..ui::hbox(3.) }).with_children(|c| {
+                    ui::key(c, "B".into(), 0.8, false, false);
+                    c.spawn(ico(Icon::Undo, 20., palette::CREAM));
+                });
+            }
+            for (side, key, gun) in [(false, Ctl::Main, arena.players[me].arms.main), (true, Ctl::Side, Weapon::Pistol)] {
+                let r = gun_rect(gun);
+                let card = Node { padding: UiRect::new(Val::Px(8.), Val::Px(8.), Val::Px(5.), Val::Px(5.)), border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() };
+                c.spawn((Hud::Slot(side), card, BackgroundColor(ui::PAPER), BorderColor::all(palette::INK), UiTransform::default())).with_children(|c| {
+                    let pic = Node { width: Val::Px(46. * r.width() / r.height()), height: Val::Px(46.), ..default() };
+                    c.spawn((Hud::Gun(side), ImageNode { rect: Some(r), ..ImageNode::new(art.guns.clone()) }, pic));
+                    c.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(-7.), top: Val::Px(-12.), ..default() }).with_child(ui::cue_big(Press::Do(key), 0.8));
+                });
+            }
+        });
+        c.spawn((Hud::Ammo, ui::big("", 46., palette::CREAM), ui::shadow(32., palette::INK)));
+        c.spawn(Node { column_gap: Val::Px(1.), ..default() }).with_children(|c| {
+            for k in 0..30 {
+                c.spawn((Hud::Round(k), ImageNode::new(shell.clone()), Node { width: Val::Px(8.), height: Val::Px(21.), ..default() }));
+            }
+        });
     });
     // кто ещё в игре: морды в кольцах цвета команды, своя команда первой; я — в светлом ободке
     let mut teams: Vec<u8> = arena.team.clone();
@@ -381,7 +464,7 @@ pub(super) fn setup(
 
 // ---------------------------------------------------------------- управление
 
-/// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет. Дальше взгляд и ход едут вместе (`pack`).
+/// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет, правая вскидывает ствол к глазу. Дальше взгляд и ход едут вместе (`pack`).
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
     arena: Option<Res<Arena>>,
@@ -391,7 +474,7 @@ fn take_aim(
     time: Res<Time<Real>>,
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
-    inside: Res<Inside>,
+    (inside, effects): (Res<Inside>, Res<Effects>),
     bodies: Query<(&Body, &Transform)>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut local: ResMut<LocalInput>,
@@ -408,21 +491,30 @@ fn take_aim(
         }
         sight.held = hold;
     }
+    // под гипнозом кнопки мыши меняются местами: стреляет правая — она же второе действие, целится левая
+    let swap = effects.0.get(me).is_some_and(|e| e.swap > 0.);
+    sight.zoom = on && scope_held(&mouse, &pads, swap);
     if !on {
         return;
     }
     let dt = time.delta_secs();
     let it = &mut local.it;
-    let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt);
+    let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt) * sight.slow;
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
         it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
     }
-    // правая — второе действие: под гипнозом кнопки мыши меняются местами
-    it.action |= mouse.just_pressed(MouseButton::Left);
-    it.action_held |= mouse.pressed(MouseButton::Left);
-    it.alt_held |= mouse.pressed(MouseButton::Right);
+    it.ads = sight.zoom;
+    // целится — не бежит
+    it.alt_held &= !sight.zoom || swap;
+    if swap {
+        it.alt |= mouse.just_pressed(MouseButton::Right);
+        it.alt_held |= mouse.pressed(MouseButton::Right);
+    } else {
+        it.action |= mouse.just_pressed(MouseButton::Left);
+        it.action_held |= mouse.pressed(MouseButton::Left);
+    }
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if inside.0 {
@@ -497,7 +589,8 @@ fn camera(
     if who != sight.who {
         if who.0 != sight.who.0 {
             sight.soft = f.look;
-            sight.hits = f.hits;
+            (sight.hits, sight.heads) = (f.hits, f.heads);
+            sight.ads = 0.;
         }
         // первый кадр раунда — сразу на месте
         sight.move_t = if sight.who.0 == usize::MAX { 1. } else { 0. };
@@ -533,7 +626,7 @@ fn camera(
         chase(eye, sight.soft, sight.back)
     } else if who.1 == Cam::Eyes {
         let dir = look_dir(sight.soft);
-        let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + arena.run(who.0) * 0.8);
+        let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + arena.run(who.0) * 0.8 - sight.ads * 0.6);
         let side = dir.cross(Vec3::Z).normalize_or(Vec3::X);
         let mut at = Transform::from_translation(eye + side * sway.x + Vec3::Z * sway.y).looking_to(dir, Vec3::Z);
         at.rotation *= Quat::from_rotation_z(-sight.roll);
@@ -554,7 +647,22 @@ fn camera(
     // камера у самой головы — фигуру не рисуем: своими глазами себя не видно, а у стены она закрыла бы двор
     let near = who.1 != Cam::Round && sight.cam.translation.distance(eye) < 9.;
     troupe.hide = near.then_some(who.0);
-    space::set_fov(&mut lens, view.fov.to_radians());
+    // вскидывает, когда ствол опущен после бега; в нырке и на пузе не до прицела
+    let gun = f.arms.gun();
+    let up = sight.zoom && how != Cam::Round && f.m.run <= 0. && matches!(f.m.act, Act::Walk | Act::Slide) && f.arms.idle();
+    if mine {
+        lift(&mut sight.ads, up, gun, dt);
+    } else {
+        sight.ads = f.arms.ads;
+    }
+    let wide = view.fov.to_radians();
+    let fov = match how {
+        Cam::Eyes => narrow(wide, gun, sight.ads, troupe.gait[who.0].kick),
+        // со спины ствола у глаза нет: камера просто ближе
+        _ => narrow(wide, Weapon::Ak, sight.ads, 0.),
+    };
+    sight.slow = (fov * 0.5).tan() / (wide * 0.5).tan();
+    space::set_fov(&mut lens, fov);
     if let Projection::Perspective(p) = &mut *lens {
         p.near = 1.;
     }
@@ -588,7 +696,7 @@ fn stand(
             Part::Ring => Transform::from_translation(at[*i] + Vec3::Z * 0.7),
         };
     }
-    let safe = bounds(arena.end.at.unwrap_or(clock.elapsed));
+    let safe = arena.zone(arena.end.at.unwrap_or(clock.elapsed));
     const TALL: f32 = 84.;
     for (Edge(d), mut tf, mut s, mut vis) in &mut edges {
         vis.set_if_neq(if safe.x < EDGE.x - 2. { Visibility::Visible } else { Visibility::Hidden });
@@ -625,7 +733,7 @@ fn mates(
     }
 }
 
-/// Пистолет в лапах у того, чьими глазами смотрим.
+/// Ствол в лапах у того, чьими глазами смотрим.
 #[allow(clippy::too_many_arguments)]
 fn hold(
     arena: Res<Arena>,
@@ -635,10 +743,10 @@ fn hold(
     mut troupe: ResMut<Troupe>,
     bodies: Query<&Body>,
     cams: Query<&Transform, With<Camera2d>>,
-    clock: Res<RoundClock>,
+    (clock, keys, mut sfx): (Res<RoundClock>, Res<ButtonInput<KeyCode>>, MessageWriter<Sfx>),
 ) {
     let Ok(cam) = cams.single() else { return };
-    let on = sight.who.1 == Cam::Eyes && sight.aiming() && troupe.hide.is_some_and(|i| arena.players[i].out.is_none());
+    let on = sight.who.1 == Cam::Eyes && sight.aiming() && !sight.scoped(arena.players[sight.who.0].arms.gun()) && troupe.hide.is_some_and(|i| arena.players[i].out.is_none());
     for b in &bodies {
         let shot = arena.players[b.i].last_shot;
         troupe.gait[b.i].kick = if b.out || arena.end.over() { 0. } else { shot.map_or(0., |t| recoil(clock.elapsed - t)) };
@@ -648,13 +756,115 @@ fn hold(
     // шаг качает оружие, рывок мышью его заносит
     let step = Vec2::new(sight.step.sin() * 0.36, -(sight.step * 2.).cos().abs() * 0.27) * sight.go;
     let run = troupe.hide.map_or(0., |i| arena.run(i));
-    let hands = Hands { weapon: troupe.hide.and_then(|i| arena.weapon(i)), pull, run, swing: sight.step.sin() * sight.go };
+    let weapon = troupe.hide.and_then(|i| arena.weapon(i));
+    // трюк начинается, когда лапы уже видно, а не пока грузится модель
+    let seen = on && troupe.hide.is_some_and(|i| troupe.gait[i].look.is_some());
+    let (trick, clack) = match (seen, troupe.hide, weapon) {
+        (true, Some(i), Some(gun)) => {
+            let f = &arena.players[i];
+            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || f.arms.swap > 0. || arena.end.over();
+            // от скуки не перезаряжает: патроны настоящие
+            troupe.flair.shots = 0;
+            let (mut k, clack) = match f.arms.loading() {
+                Some((l, k)) => troupe.flair.reload(i, gun, (l.dry, l.n, k)),
+                None => troupe.flair.step(time.delta_secs(), i, gun, pull, busy, keys.just_pressed(KeyCode::KeyF), rand::random()),
+            };
+            // при смене один ствол уходит вниз, а другой достаёт уже трюк
+            let down = tricks::stow((2. - f.arms.swap / SWAP * 2.) * (f.arms.swap > SWAP * 0.5) as u8 as f32);
+            (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
+            (k, clack)
+        }
+        _ => default(),
+    };
+    if clack {
+        sfx.write(Sfx::Clack);
+    }
+    let hands = Hands { weapon, pull, run, swing: sight.step.sin() * sight.go, ads: sight.ads, trick };
     let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step * (1. + run), sight.drag);
     troupe.grip = on.then_some(grip);
 }
 
+/// Чего нет в игре, а видно: дымок у дула, гильза из окна, пыль из-под лап.
+#[allow(clippy::too_many_arguments)]
+fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Arena>, troupe: Res<Troupe>, mut sight: ResMut<Sight>, mut rng: ResMut<FxRng>, bodies: Query<(&Body, &Transform)>) {
+    let mut spray = |at: Vec3, look: Sprite, bit: Bit| {
+        commands.spawn((bit, look, Transform::from_translation(at), DespawnOnExit(G)));
+    };
+    let soft = |color: Color| sprite(&art.soft_shadow, Vec2::ZERO, color);
+    let r = &mut rng.0;
+    sight.seen.resize(arena.players.len(), (-1., Act::Walk, true));
+    for (b, tf) in &bodies {
+        let (f, was) = (&arena.players[b.i], sight.seen[b.i]);
+        // по сети такт могут переиграть: тот же выстрел второй раз не дымит
+        let shot = f.last_shot.filter(|t| (t - was.0).abs() > 0.03);
+        sight.seen[b.i] = (shot.unwrap_or(was.0), f.m.act, f.m.ground);
+        if let (Some(_), Some(nose), Some(dir), Some(gun)) = (shot, troupe.nose(b.i), arena.aim(b.i), arena.weapon(b.i)) {
+            // перед глазами ствол мельче: и дым, и гильза тоже
+            let k = troupe.grip.filter(|_| troupe.hide == Some(b.i)).map_or(1., |g| g.at.scale.x);
+            let (right, big) = (dir.cross(Vec3::Z).normalize_or(Vec3::X), if gun == Weapon::Rifle { 1.6 } else { 1. });
+            for _ in 0..3 {
+                let v = dir * r.range(8., 26.) + Vec3::new(r.range(-5., 5.), r.range(-5., 5.), r.range(1., 8.));
+                let puff = Bit { vel: v * k, fall: 0., size: [1.6 * big * k, 6.5 * big * k], age: 0., life: r.range(0.25, 0.5) * big, alpha: 0.24, spin: r.range(0., TAU) };
+                spray(nose, soft(Color::srgb(0.78, 0.76, 0.74)), puff);
+            }
+            // от дула до окна гильзы
+            let port = nose - dir * k * match gun {
+                Weapon::Pistol => 4.6,
+                Weapon::Ak => 13.4,
+                Weapon::Rifle => 14.8,
+            };
+            let v = right * r.range(20., 34.) + Vec3::Z * r.range(16., 28.) - dir * r.range(0., 9.);
+            let shell = Bit { vel: v * k.max(0.6), fall: 110., size: [0.24 * big * k; 2], age: 0., life: 0.8, alpha: 1., spin: 18. };
+            spray(port + right * 0.5 * k, Sprite::from_color(Color::srgb(0.86, 0.6, 0.22), Vec2::ZERO), shell);
+        }
+        // оттолкнулся, приземлился, едет
+        let (m, land) = (&f.m, f.m.ground && !was.2);
+        let start = m.act != was.1 && m.act != Act::Walk;
+        let n = if land || start { 9 } else { (matches!(m.act, Act::Slide | Act::Belly) && r.chance(time.delta_secs() * 45.)) as u8 };
+        for _ in 0..if b.out { 0 } else { n } {
+            let a = Vec2::from_angle(r.range(0., TAU)) * r.range(6., 24.) - if land { Vec2::ZERO } else { m.dir * 16. };
+            let dust = Bit { vel: a.extend(r.range(2., 11.)), fall: 0., size: [3., r.range(8., 14.)], age: 0., life: r.range(0.35, 0.7), alpha: 0.2, spin: 0. };
+            spray(tf.translation + (a * 0.12).extend(1.2), soft(Color::srgb(0.62, 0.56, 0.52)), dust);
+        }
+    }
+}
+
+fn bits(mut commands: Commands, time: Res<Time>, cams: Query<&Transform, With<Camera2d>>, mut list: Query<(Entity, &mut Bit, &mut Transform, &mut Sprite), Without<Camera2d>>) {
+    let Ok(cam) = cams.single() else { return };
+    let dt = time.delta_secs();
+    for (e, mut b, mut tf, mut s) in &mut list {
+        b.age += dt;
+        if b.age >= b.life {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let (k, shell) = (b.age / b.life, b.fall > 0.);
+        b.vel.z -= b.fall * dt;
+        // пыль и дым вязнут в воздухе
+        if !shell {
+            b.vel *= (-3.5 * dt).exp();
+        }
+        tf.translation += b.vel * dt;
+        if shell && tf.translation.z < 0.5 {
+            tf.translation.z = 0.5;
+            b.vel *= Vec3::new(0.5, 0.5, -0.45);
+        }
+        tf.rotation = cam.rotation * Quat::from_rotation_z((1. + b.age) * b.spin);
+        let size = b.size[0] + (b.size[1] - b.size[0]) * (1. - (1. - k) * (1. - k));
+        // гильза — палочкой
+        s.custom_size = Some(Vec2::new(size, if shell { size * 3.4 } else { size }));
+        // сквозь облако проходят, а не смотрят в него
+        let near = if shell { 1. } else { ((tf.translation.distance(cam.translation) - 1.5) / 12.).clamp(0.12, 1.) };
+        s.color.set_alpha(b.alpha * near * if shell { ((1. - k) * 5.).min(1.) } else { 1. - k });
+    }
+}
+
 fn hitboxes(mut wires: Wires, arena: Res<Arena>, troupe: Res<Troupe>, bodies: Query<(&Body, &Transform)>) {
-    let live = bodies.iter().filter(|b| !b.0.out && troupe.hide != Some(b.0.i)).map(|b| (pos(b.1), BODY));
+    // во что попадают на самом деле: выглянул — сдвинулось, присел — ниже; верхнее кольцо — голова
+    let live = bodies.iter().filter(|b| !b.0.out && troupe.hide != Some(b.0.i)).flat_map(|b| {
+        let (feet, tall) = arena.players[b.0.i].body(pos(b.1));
+        [HEAD, 1.].map(|k| (feet.truncate(), Vec2::new(BODY.x, feet.z + tall * k)))
+    });
     wires.draw(arena.boxes.iter().copied(), live, DespawnOnExit(G));
 }
 
@@ -663,33 +873,93 @@ fn hitboxes(mut wires: Wires, arena: Res<Arena>, troupe: Res<Troupe>, bodies: Qu
 fn screen(
     time: Res<Time>,
     arena: Res<Arena>,
+    troupe: Res<Troupe>,
     mut sight: ResMut<Sight>,
     bodies: Query<(&Body, &Transform)>,
-    mut hud: Query<(&Hud, &mut Node, Option<&mut ImageNode>, Option<&mut Ico>, Option<&mut UiTransform>, Option<&mut Visibility>)>,
+    mut hud: Query<(&Hud, &mut Node, Option<&mut ImageNode>, Option<&mut Ico>, Option<&mut UiTransform>, Option<&mut Visibility>, Option<&mut BackgroundColor>)>,
+    mut scope: Query<&mut Visibility, (With<Scope>, Without<Hud>)>,
+    mut ammo: Query<(&Hud, &mut Text, &mut TextColor)>,
 ) {
     let dt = time.delta_secs();
     let i = sight.who.0;
     let Some(f) = arena.players.get(i) else { return };
-    let Some((body, tf)) = bodies.iter().find(|b| b.0.i == i) else { return };
+    let Some((_, tf)) = bodies.iter().find(|b| b.0.i == i) else { return };
     let playing = sight.aiming() && f.out.is_none() && !arena.end.over();
     sight.mark = if f.hits > sight.hits { 0.22 } else { sight.mark - dt };
-    sight.hits = f.hits;
+    if f.hits > sight.hits {
+        sight.head = f.heads > sight.heads;
+    }
+    (sight.hits, sight.heads) = (f.hits, f.heads);
+    let (arms, gun) = (&f.arms, f.arms.gun());
+    let mag = make(gun).mag;
+    // новые патроны видны, когда магазин уже встал
+    let left = arms.loading().filter(|l| l.1 > 0.7).map_or(arms.left(), |l| (mag as f32 * ((l.1 - 0.7) / 0.2).min(1.)) as u8).max(arms.left());
+    for (_, mut t, mut c) in &mut ammo {
+        let s = if playing { left.to_string() } else { String::new() };
+        if t.0 != s {
+            t.0 = s;
+        }
+        // последняя четверть — пора менять
+        c.set_if_neq(TextColor(if left * 4 <= mag { palette::RED } else { palette::CREAM }));
+    }
     let p = pos(tf);
     let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[i]).map(|b| (b.0.i, pos(b.1)));
     let on_foe = playing && arena.gaze(head(tf, sight.soft.x), look_dir(sight.shot), foes).1.is_some();
     let burn = if playing && f.burn > 0. { 0.55 + (time.elapsed_secs() * 9.).sin() * 0.2 } else { 0. };
     let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
-    for (h, mut node, img, icon, turn, vis) in &mut hud {
+    for mut v in &mut scope {
+        v.set_if_neq(show(playing && sight.scoped(gun)));
+    }
+    let paint = if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM };
+    // с калашом и пистолетом у глаза целятся точкой в стекле, а не перекрестьем
+    let irons = if sight.who.1 == Cam::Eyes && gun != Weapon::Rifle { sight.ads } else { 0. };
+    for (h, mut node, mut img, icon, turn, vis, back) in &mut hud {
         let color = match h {
             Hud::Cross => {
-                // перезарядка: перекрестье сходится
-                let size = Val::Px(38. + (body.cd / arena.weapon.reload()).min(1.) * 26.);
+                // раскрыто настолько, насколько сейчас разлетается
+                let size = Val::Px(30. + arms.wide(f.shaky()) * 900.);
                 (node.width, node.height) = (size, size);
-                // на бегу не прицелиться: перекрестья нет
-                if !playing || f.m.run > 0. { Color::NONE } else if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM }
+                // на бегу и с занятыми лапами не выстрелить: перекрестья нет
+                if !playing || f.m.run > 0. || !arms.idle() { Color::NONE } else { paint.with_alpha(1. - irons) }
             }
-            Hud::Mark => Color::WHITE.with_alpha(if playing { (sight.mark / 0.12).clamp(0., 1.) } else { 0. }),
-            Hud::Burn => palette::RED.with_alpha(burn.max(f.immune / SAFE * 0.55)),
+            // отдача подбросила ствол — точка гаснет, пока тот не вернётся
+            Hud::Dot => {
+                // красная точка коллиматора; на чужом разгорается
+                let size = Val::Px(if on_foe { 11. } else { 7. });
+                (node.width, node.height) = (size, size);
+                Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - troupe.gait[i].kick * 4.).max(0.) } else { 0. })
+            }
+            Hud::Mark => {
+                // в голову — крупнее и жёлтым
+                let size = Val::Px(if sight.head { 88. } else { 62. });
+                (node.width, node.height) = (size, size);
+                if sight.head { Color::srgb(1., 0.8, 0.15) } else { Color::WHITE }.with_alpha(if playing { (sight.mark / 0.12).clamp(0., 1.) } else { 0. })
+            }
+            Hud::Ammo => continue,
+            Hud::Slot(side) => {
+                // меняет — светлеет сразу та, что достаёт
+                let on = *side == (arms.side() != (arms.swap > SWAP * 0.5));
+                if let (Some(mut t), Some(mut b)) = (turn, back) {
+                    t.set_if_neq(UiTransform::from_scale(Vec2::splat(if on { 1. } else { 0.86 })));
+                    b.set_if_neq(BackgroundColor(if on { ui::PAPER } else { Color::srgb(0.42, 0.42, 0.4) }));
+                }
+                continue;
+            }
+            Hud::Gun(side) => {
+                let rect = Some(gun_rect(if *side { Weapon::Pistol } else { arms.main }));
+                if let Some(img) = img.as_mut().filter(|i| i.rect != rect) {
+                    img.rect = rect;
+                }
+                continue;
+            }
+            Hud::Round(k) => {
+                let on = if playing && *k < mag { Display::Flex } else { Display::None };
+                if node.display != on {
+                    node.display = on;
+                }
+                if *k < left { Color::srgb(0.95, 0.72, 0.3) } else { palette::INK.with_alpha(0.55) }
+            }
+            Hud::Burn => palette::RED.with_alpha(burn.max(f.sore / SORE * 0.55)),
             Hud::Home => {
                 // за краем зоны: куда бежать, если смотреть перед собой
                 if let (Some(mut t), Some(mut v)) = (turn, vis) {
@@ -741,4 +1011,43 @@ fn bullet_meets_the_crosshair() {
         // вплотную сводим не ближе 24: пистолет не выворачивает вбок
         assert!(look_dir(converge(eye_at(p), cam, look, |_, _| 1.)).dot(dir) > 0.9);
     }
+}
+
+/// Правая кнопка целится и не даёт бежать; под гипнозом кнопки меняются местами: стреляет правая, целится левая.
+#[cfg(test)]
+#[test]
+fn right_button_aims() {
+    use super::super::moves::Ground;
+    let run = |button: MouseButton, swap: f32| {
+        let player = PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: Color::NONE, slot: None, you: true };
+        let mut w = World::new();
+        w.insert_resource(Arena {
+            weapon: Weapon::Ak, walls: default(), things: default(), boxes: default(), roads: Roads::new(&[]), players: vec![Fighter::default()], team: vec![0], home: default(),
+            range: Range::Off,
+            end: default(),
+            on: Ground::new(vec![], |_| 0., vec![], EDGE),
+        });
+        w.insert_resource(Roster { players: vec![player] });
+        w.insert_resource(State::new(AppState::MiniGame));
+        w.insert_resource(Time::<Real>::default());
+        w.insert_resource(Inside(true));
+        w.insert_resource(Effects(vec![PlayerEffects { swap, ..default() }]));
+        w.insert_resource(Sight { slow: 1., ..default() });
+        w.init_resource::<AccumulatedMouseMotion>();
+        w.init_resource::<ButtonInput<KeyCode>>();
+        let mut mouse = ButtonInput::default();
+        mouse.press(button);
+        w.insert_resource(mouse);
+        // Shift зажат
+        w.insert_resource(LocalInput { it: Intent { alt_held: swap == 0., ..default() }, ..default() });
+        let id = w.register_system(take_aim);
+        w.run_system(id).unwrap();
+        let it = w.resource::<LocalInput>().it;
+        (w.resource::<Sight>().zoom, it.action_held, it.alt_held)
+    };
+    assert_eq!(run(MouseButton::Right, 0.), (true, false, false));
+    assert_eq!(run(MouseButton::Left, 0.), (false, true, true));
+    // дальше гипноз сам поменяет второе действие на первое
+    assert_eq!(run(MouseButton::Right, 1.), (false, false, true));
+    assert_eq!(run(MouseButton::Left, 1.), (true, false, false));
 }

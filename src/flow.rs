@@ -247,15 +247,14 @@ pub(crate) fn read_input(
             // стреляют курком (`paintball_view::take_aim`)
             it.jump |= pad.just_pressed(GamepadButton::South);
             it.duck |= pad.pressed(GamepadButton::East);
+            it.reload |= pad.just_pressed(GamepadButton::West);
+            let other = pad.just_pressed(GamepadButton::RightTrigger);
+            (it.main, it.side) = (it.main | other, it.side | other);
         } else {
             it.action |= pad.just_pressed(GamepadButton::South);
             it.action_held |= pad.pressed(GamepadButton::South);
-        }
-        if pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger) {
-            it.alt = true;
-        }
-        if pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger) {
-            it.alt_held = true;
+            it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
+            it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
         }
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
@@ -290,11 +289,13 @@ pub(crate) fn read_input(
             monkey.0.action_held = rng.0.chance(0.3);
             monkey.0.alt_held = rng.0.chance(0.1);
             if *game.get() == Game::Paintball {
-                monkey.0.duck = rng.0.chance(0.3);
+                (monkey.0.duck, monkey.0.ads) = (rng.0.chance(0.3), rng.0.chance(0.2));
             }
         }
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
-        it.jump = *game.get() == Game::Paintball && rng.0.chance(0.02);
+        if *game.get() == Game::Paintball {
+            (it.jump, it.reload, it.main, it.side) = (rng.0.chance(0.02), rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
+        }
         // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
         if std::env::var_os("CHUSHPANY_PAD").is_some() {
             now = Device::Pad;
@@ -351,6 +352,10 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
             alt_held: k(Bind::Alt),
             jump: kj(Bind::Action),
             duck: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC]),
+            reload: keys.just_pressed(KeyCode::KeyR),
+            // Q — тот, что не в лапах
+            main: keys.any_just_pressed([KeyCode::Digit1, KeyCode::KeyQ]),
+            side: keys.any_just_pressed([KeyCode::Digit2, KeyCode::KeyQ]),
             ..default()
         };
     }
@@ -469,11 +474,11 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu))))
             .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>, cfg: Res<Config>| boot_part(&ld, &cfg) >= 1.0))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
-            .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)))
+            .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)).run_if(crate::debug::closed))
             .init_resource::<VoteUi>()
             .add_systems(OnEnter(AppState::Vote), (admit_late, enter_vote).chain())
             .add_systems(OnEnter(AppState::View), (admit_late, enter_view).chain())
-            .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::View))))
+            .add_systems(Update, vote_update.after(after_input()).before(pause_update).run_if(in_state(AppState::Vote).or_else(in_state(AppState::View))).run_if(crate::debug::closed))
             // голоса, рулетка и чушпаны у карточек — общие для обоих голосований и ларька
             .add_systems(
                 Update,
@@ -1081,7 +1086,9 @@ impl StartMatch<'_> {
         // мини-игры выбирают голосованием перед каждым испытанием; `--game` — для проверок, без голосования
         let schedule: Vec<Game> = self.cfg.only_game.map(|g| vec![g; total]).unwrap_or_default();
         let played = self.mstate.matches_played;
-        *self.mstate = MatchState { schedule, total, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
+        // на полигоне (времени без конца) ни голосования за вид, ни правил: сразу 3·2·1 и во двор, вид — на V
+        let view = self.cfg.limit.is_some_and(f32::is_infinite).then_some(false);
+        *self.mstate = MatchState { schedule, total, view, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
         info!("Новый матч: {} игроков ({} людей), {} испытаний по {} раунда", n, humans.len(), total, self.mstate.repeats);
         self.next.set(self.mstate.next_screen());
     }
@@ -1888,7 +1895,7 @@ fn enter_intro(
     }
     apply_round_pranks(&mut mstate, &mut pending, &mut effects, &mut rng, info.limit);
     let scope = DespawnOnExit(AppState::Intro);
-    let first = mstate.sub == 0;
+    let first = mstate.sub == 0 && info.limit.is_finite();
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {
         p.spawn(panel(if first { 640.0 } else { 520.0 })).with_children(|p| {
             p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
@@ -1916,7 +1923,7 @@ fn enter_intro(
             } else {
                 // между раундами только 3·2·1 и счёт серии полосой: чушпаны по местам, над головой «+N»
                 p.spawn((title(COUNT_T.to_string(), 96.0), CountNum));
-                let mut order: Vec<usize> = (0..n).collect();
+                let mut order: Vec<usize> = (0..if mstate.sub > 0 { n } else { 0 }).collect();
                 order.sort_by_key(|&i| -mstate.points[i]);
                 let last = mstate.sub_places.last().cloned().unwrap_or_default();
                 p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..hbox(12.0) }).with_children(|p| {
@@ -2085,7 +2092,7 @@ fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
         p => p,
     };
     // стрельба мышью: горит другая кнопка (`ui::draw_mouse`)
-    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && matches!(press, Press::Do(Ctl::Fire | Ctl::Hit))))
+    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && matches!(press, Press::Do(Ctl::Fire | Ctl::Hit | Ctl::Scope))))
 }
 
 fn hud_keys(
@@ -2094,7 +2101,7 @@ fn hud_keys(
     effects: Res<Effects>,
     intents: Res<Intents>,
     game: Res<State<Game>>,
-    (board, pads): (Res<ButtonInput<KeyCode>>, Query<&Gamepad>),
+    (board, mouse, pads): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Query<&Gamepad>),
     mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
     mut cues: Query<&mut Cue>,
     mut aim: Local<Vec2>,
@@ -2117,11 +2124,14 @@ fn hud_keys(
             Press::Do(Ctl::Up) => it.mv.y > 0.3,
             Press::Do(Ctl::Down) => it.mv.y < -0.3,
             Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
-            Press::Do(Ctl::Alt) => it.alt || it.alt_held,
+            Press::Do(Ctl::Alt | Ctl::Run) => it.alt || it.alt_held,
             Press::Do(Ctl::Hop) => it.jump,
             Press::Do(Ctl::Slide) => it.duck,
+            Press::Do(Ctl::Reload) => it.reload,
+            Press::Do(Ctl::Swap) => it.main || it.side,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
+            Press::Do(Ctl::Scope) => crate::settings::scope_held(&mouse, &pads, swap),
             Press::Do(Ctl::View) => crate::settings::view_held(&board, &pads),
             _ => it.action || it.action_held,
         };
@@ -2380,14 +2390,15 @@ fn hud_update(
     let hurry = left <= 5;
     // текст меняем, только когда сменилась секунда: иначе раскладка шрифта каждый кадр
     if let Ok((mut t, mut c)) = timer.single_mut() {
-        let s = format!("{}:{:02}", left / 60, left % 60);
+        // на полигоне часов нет
+        let s = if clock.limit.is_finite() { format!("{}:{:02}", left / 60, left % 60) } else { String::new() };
         if t.0 != s {
             t.0 = s;
         }
         c.set_if_neq(TextColor(if hurry { HUD_BAD } else { HUD_TEXT }));
     }
     if let Ok((mut n, mut bg)) = bar.single_mut() {
-        n.width = Val::Percent(100.0 * clock.left() / clock.limit.max(0.001));
+        n.width = Val::Percent(if clock.limit.is_finite() { 100.0 * clock.left() / clock.limit.max(0.001) } else { 0.0 });
         bg.set_if_neq(BackgroundColor(if hurry { HUD_BAD } else { HUD_ACCENT }));
     }
     if let Ok(mut t) = right.single_mut() {

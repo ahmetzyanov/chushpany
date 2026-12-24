@@ -1,5 +1,5 @@
 // Сколько видеокарта тратит на кадр в браузере:
-//   node tools/gpu3d.mjs URL_ДО [URL_ПОСЛЕ] [zhiguli|balkon|nozhichki|futbol] [3840x2160] [повторов]
+//   node tools/gpu3d.mjs URL_ДО [URL_ПОСЛЕ] [zhiguli|balkon|nozhichki|futbol|paintball] [3840x2160] [повторов]
 // Обе версии открыты разом, каждая в своём Chrome без окна, на паузе сразу после старта (место на нём
 // случайное), и меряются через одну: чужая нагрузка бьёт по обеим поровну. Пока меряется одна, вторая не рисует.
 // Разрешение нарочно большое: когда кадр влезает в 1/60 с, видеокарта сбрасывает частоту и время врёт.
@@ -9,7 +9,7 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 const args = process.argv.slice(2);
 const urls = args.filter((a) => a.startsWith('http'));
 // сколько раз нажать «назад» от голосования в окне отладки: место игры с конца `Game::ALL`
-const games = { balkon: 1, nozhichki: 2, futbol: 4, zhiguli: 7 };
+const games = { balkon: 1, nozhichki: 2, futbol: 4, zhiguli: 7, paintball: 9 };
 const game = args.find((a) => games[a]) || 'zhiguli';
 const [W, H] = (args.find((a) => /^\d+x\d+$/.test(a)) || '3840x2160').split('x').map(Number);
 const runs = +(args.find((a) => /^\d+$/.test(a)) || 4);
@@ -61,10 +61,10 @@ async function open(url) {
   await sleep(1500); await js(`document.querySelector('#play').click()`); await sleep(1000);
   // окно отладки (F1): игра, семь ботов, «Играть»; места кнопок — для окна 1920×1080
   await key('F1', 112); await sleep(300);
-  await click(893, 364, games[game]);
-  await click(1313, 406, 4);
-  if (process.env.FPS) await click(1313, 658); // за человека тоже бот
-  await click(960, 728);
+  await click(898, 168, games[game]);
+  await click(1314, 252, 4);
+  if (process.env.FPS) await click(1314, 504); // за человека тоже бот
+  await click(960, 926);
   // часть настоящих точек кадра посередине экрана, 1:1 — файл PPM
   const grab = async (f) => { await js('__f.px=null,__f.grab=true,0'); await frames(3); const [w, h] = [900, 500];
     const b = Buffer.from(await js(`(()=>{const o=new Uint8Array(${w * h * 3});for(let y=0;y<${h};y++)for(let x=0;x<${w};x++){const i=(((__f.h+${h}>>1)-1-y)*__f.w+x+(__f.w-${w}>>1))*4;o.set(__f.px.subarray(i,i+3),(y*${w}+x)*3)}return new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);f.readAsDataURL(new Blob([o]))})})()`), 'base64');

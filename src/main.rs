@@ -36,7 +36,7 @@ use bevy::window::{PresentMode, WindowResolution};
 use flow::{AppState, Config};
 use minigames::Game;
 
-fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
+fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
     let mut cfg = Config {
         autoplay: false,
         only_game: None,
@@ -62,6 +62,8 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
     let mut fullscreen = false;
     let mut headless = false;
     let mut hitboxes = false;
+    let mut range = false;
+    let mut gun = common::Weapon::Ak;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let val = |i: usize| args.get(i + 1).cloned().unwrap_or_default();
@@ -83,6 +85,21 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
                     eprintln!("Неизвестная мини-игра {:?}. Есть: {:?}", val(i), Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>());
                     std::process::exit(2);
                 }
+                i += 1;
+            }
+            // полигон, как в отладочном окне: мишени бегают, часов нет
+            "--range" => {
+                range = true;
+                cfg.only_game = Some(Game::Paintball);
+                cfg.limit = Some(f32::INFINITY);
+                (cfg.rounds, cfg.repeats) = (Some(1), Some(1));
+            }
+            "--gun" => {
+                gun = match val(i).as_str() {
+                    "pistol" => common::Weapon::Pistol,
+                    "rifle" => common::Weapon::Rifle,
+                    _ => common::Weapon::Ak,
+                };
                 i += 1;
             }
             "--rounds" => {
@@ -140,6 +157,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
+                     --range (полигон: «Пейнтбол» без часов, мишени встают снова) --gun ak|pistol|rifle (с чем)\n\
                      --screenshots DIR --screenshot-every SECS --hitboxes (как в отладочном окне по F1)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
@@ -152,13 +170,13 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool) {
         }
         i += 1;
     }
-    (cfg, mute, speed, fullscreen, headless, hitboxes)
+    (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun)
 }
 
 fn main() {
     #[cfg(target_arch = "wasm32")]
     weblog::init();
-    let (cfg, mute, speed, fullscreen, headless, hitboxes) = parse_args();
+    let (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun) = parse_args();
     let autoplay = cfg.autoplay;
     let mut app = App::new();
     let plugins = DefaultPlugins
@@ -194,7 +212,8 @@ fn main() {
     skip_unused_shaders(&mut app);
     app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
-    .insert_resource(space::Eyes { hitboxes, ..default() })
+    .insert_resource(space::Eyes { hitboxes, gun, range: if range { common::Range::Moving } else { default() }, ..default() })
+    .insert_resource(space::Inside(space::Inside::default().0 || range))
     .add_plugins((
         common::CommonPlugin,
         audio::SfxPlugin { enabled: !mute && !autoplay && !headless },

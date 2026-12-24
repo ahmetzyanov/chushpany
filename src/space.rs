@@ -29,7 +29,7 @@ use bevy::{
 };
 
 use crate::{
-    common::{EachFrame, Roster},
+    common::{EachFrame, Range, Roster, Weapon},
     flow::{AppState, MatchState},
     minigames::Game,
     ui::Modal,
@@ -148,11 +148,14 @@ pub struct Eyes {
     pub fov: f32,
     /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
     pub hands: Vec3,
+    /// Чем стреляют в «Пейнтболе»: меняется прямо в лапах.
+    pub gun: Weapon,
+    pub range: Range,
 }
 
 impl Default for Eyes {
     fn default() -> Self {
-        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO }
+        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, gun: Weapon::Ak, range: Range::Off }
     }
 }
 

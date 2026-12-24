@@ -4,7 +4,8 @@
 use std::{env, fs, path::Path};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/art");
+    // путь берём при запуске, а не через `env!`: кэш сборки общий на все копии репозитория, и `env!` вшил бы картинки чужой
+    let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/art");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = vec![];
     let mut dirs = vec![root.clone()];
