@@ -1157,8 +1157,7 @@ fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, rac
 
     show.cab = inside.0 && *state.get() == AppState::MiniGame && show.fin.is_none();
     troupe.hide = show.cab.then_some(me);
-    // голова идёт за рулём и за заносом: смотрим в поворот, а не в капот
-    show.gaze += ((c.steer * 0.5 + c.beta * 0.55).clamp(-0.6, 0.6) - show.gaze) * ease(6.);
+    show.gaze += (c.glance() - show.gaze) * ease(6.);
     if show.cab {
         let body = c.body();
         let sway = Vec3::new(-c.acc.x * 0.003, -c.acc.y * 0.004, 0.).clamp_length_max(0.06);
@@ -1175,6 +1174,22 @@ fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, rac
 impl Look {
     fn body(&self) -> Transform {
         Transform::from_translation(self.at.extend(0.3)).with_rotation(self.rot)
+    }
+
+    /// Куда из салона повернуть голову относительно носа: на ходу — в поворот, в заносе — туда, куда машина летит.
+    /// Считаем по пути машины, а не по рулю: на малой скорости колёса вывернуты сильно, а едет она почти прямо,
+    /// и голова моталась бы от каждой поправки. Поэтому медленно — смотрим ровно по носу.
+    fn glance(&self) -> f32 {
+        let v = self.along.max(1.);
+        let brisk = ((v - 5.) / 7.).clamp(0., 1.);
+        // как быстро загибается путь, рад/с; удары сюда не входят
+        let bend = self.acc.y / v;
+        // занос — только то, на что сорвало зад: в повороте без заноса середина машины и так идёт чуть боком
+        let slide = self.beta - REAR * bend / v;
+        let to = bend * 0.3 + slide * 0.95;
+        // мелкие поправки почти не видны, большие проходят целиком
+        let to = to * to.abs() / (to.abs() + 0.03);
+        (to * brisk * brisk * (3. - 2. * brisk)).clamp(-0.6, 0.6)
     }
 }
 
@@ -1984,6 +1999,40 @@ mod tests {
         }
     }
 
+    /// Из салона вид не мотает: медленно он поворачивает вместе с машиной, на ходу голова чуть ведёт в поворот,
+    /// а в заносе держится за путь, а не за нос.
+    #[test]
+    fn head_follows_the_road_not_the_wheel() {
+        // руль влево на `hold` секунд; самый большой поворот головы, насколько вид забежал за итоговый курс, быстрота вида и машины
+        let run = |v: f32, hold: f32, hand: bool| {
+            let (mut c, h) = (Car::new(0., 0.), 1. / 120.);
+            c.vel = dir(c.yaw) * v;
+            let (from, mut gaze) = (c.yaw, 0f32);
+            let (mut peak, mut top, mut fast) = (0f32, 0f32, Vec2::ZERO);
+            for k in 0..300 {
+                let on = (k as f32) * h < hold;
+                let (yaw, was) = (c.yaw, gaze);
+                c.step(Pedals { wheel: on as i32 as f32, gas: if c.vel.length() < v { 0.5 } else { 0. }, hand: hand && on }, h);
+                let l = Look { along: c.vel.dot(dir(c.yaw)), acc: c.acc, beta: c.beta, ..default() };
+                gaze += (l.glance() - gaze) * (1. - (-6. * h).exp());
+                peak = if gaze.abs() > peak.abs() { gaze } else { peak };
+                top = top.max(wrap(c.yaw + gaze - from));
+                let turn = wrap(c.yaw - yaw);
+                fast = fast.max(Vec2::new(turn + gaze - was, turn).abs() / h);
+            }
+            [peak, top - wrap(c.yaw - from), fast.x, fast.y].map(f32::to_degrees)
+        };
+        for (v, hold) in [(2., 0.12), (4., 0.12), (6., 0.12), (2., 0.3), (4., 0.3), (6., 0.3), (4., 1.5), (6., 1.5)] {
+            let r @ [peak, over, view, car] = run(v, hold, false);
+            assert!(peak.abs() < 3. && over < 1.5 && view < car * 1.15, "{v} м/с, руль {hold} с: {r:?}");
+        }
+        for v in [13., 18.] {
+            let r @ [peak, over, ..] = run(v, 1.5, false);
+            assert!((3. ..9.).contains(&peak) && over < 6., "{v} м/с, поворот: {r:?}");
+            let r @ [peak, over, view, car] = run(v, 0.6, true);
+            assert!(peak < -7. && over < 3. && view < car, "{v} м/с, ручник: {r:?}");
+        }
+    }
 
     /// Лапа на руле не прыгает: перехват плавный, в начале и в конце кулак на ободе.
     #[test]
