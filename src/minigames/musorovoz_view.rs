@@ -16,8 +16,8 @@ use crate::{
     space::{Cut, Light, Shape, Sheet3d, mark},
 };
 
-/// Забор вокруг двора и асфальт за ним: четыре дороги крестом.
-const YARD: [Vec2; 2] = [Vec2::new(-172., -108.), Vec2::new(172., 88.)];
+/// Забор вокруг двора — вплотную к тому месту, где чушпан упирается (`clamp_yard`), — и асфальт за ним: четыре дороги крестом.
+const YARD: [Vec2; 2] = [Vec2::new(YX0 - 9., YY0 - 11.), Vec2::new(YX1 + 9., YY1 + 9.)];
 const ROADS: Vec2 = Vec2::new(350., 260.);
 /// Фонари — в углах: по полосам туда не доехать.
 const LAMPS: [Vec2; 4] = [Vec2::new(-165., 80.), Vec2::new(165., 80.), Vec2::new(-165., -101.), Vec2::new(165., -101.)];
@@ -99,7 +99,8 @@ impl Scene for St {
     /// Полосы — во весь двор, поэтому и он виден почти весь.
     fn shot(&self, p: Vec2) -> (Vec3, Vec3) {
         let p = clamp_yard(p);
-        let to = Vec3::new(p.x * 0.42, p.y * 0.3 + 2., 4.);
+        // к ближнему краю едем охотнее: иначе бордюр прячется под нижней кромкой экрана
+        let to = Vec3::new(p.x * 0.42, p.y * if p.y < 0. { 0.44 } else { 0.3 } + 2., 4.);
         (to + Vec3::new(0., -0.82, 0.57) * 158., to)
     }
     fn over(&self) -> bool {
@@ -231,7 +232,7 @@ fn scenery() -> Shape {
 fn panels() -> Vec<Panel> {
     let [a, b] = YARD;
     let mut v = vec![];
-    for (from, to, n) in [(Vec2::new(a.x, b.y), b, 11), (Vec2::new(b.x, a.y), a, 11), (b, Vec2::new(b.x, a.y), 6), (a, Vec2::new(a.x, b.y), 6)] {
+    for (from, to, n) in [(Vec2::new(a.x, b.y), b, 10), (Vec2::new(b.x, a.y), a, 10), (b, Vec2::new(b.x, a.y), 5), (a, Vec2::new(a.x, b.y), 5)] {
         for i in 0..n {
             v.push(Panel(from.lerp(to, (i as f32 + 0.5) / n as f32), (to - from).to_angle(), None));
         }
@@ -239,11 +240,31 @@ fn panels() -> Vec<Panel> {
     v
 }
 
+/// Жёлто-белый бордюр под забором: забор снесут, а он останется — дальше него не выйти.
+fn kerb() -> Shape {
+    let mut s = canvas();
+    let [a, b] = [YARD[0] + 3.2, YARD[1] - 3.2];
+    for (from, to) in [(a, Vec2::new(b.x, a.y)), (Vec2::new(b.x, a.y), b), (b, Vec2::new(a.x, b.y)), (Vec2::new(a.x, b.y), a)] {
+        let n = (from.distance(to) / 11.).round() as usize;
+        for i in 0..n {
+            let at = from.lerp(to, (i as f32 + 0.5) / n as f32);
+            let tf = Transform::from_translation(at.extend(1.1)).with_rotation(Quat::from_rotation_z((to - from).to_angle()));
+            s.bar(&tf, Vec3::new(from.distance(to) / n as f32, 3.4, 2.2), if i % 2 == 0 { GOLD } else { CREAM }, mark::SOLID, 0.3);
+        }
+    }
+    s
+}
+
 /// Секция забора: стоит или упала вперёд по ходу машины и подпрыгнула разок.
 fn slab(s: &mut Shape, Panel(at, yaw, fell): &Panel, now: f32, k: usize) {
     let from = s.len();
-    let cut = part(leaf::FENCE, (0., 0.67), (0., 1.));
-    s.solid(Vec3::ZERO, Vec3::new(32., 3., FENCE), 0., around(cut, part(leaf::FENCE, (0., 0.06), (0., 1.))), Some(part(leaf::FENCE, (0.03, 0.97), (0., 0.06))), 1.);
+    if at.y == YARD[0].y {
+        // ближний край — низкие блоки: забор закрыл бы того, кто стоит у него
+        s.solid(Vec3::ZERO, Vec3::new(32., 4., 8.), 0., around(leaf::BLOCK_SIDE, leaf::BLOCK_END), Some(leaf::BLOCK_TOP), 1.);
+    } else {
+        let cut = part(leaf::FENCE, (0., 0.67), (0., 1.));
+        s.solid(Vec3::ZERO, Vec3::new(32., 3., FENCE), 0., around(cut, part(leaf::FENCE, (0., 0.06), (0., 1.))), Some(part(leaf::FENCE, (0.03, 0.97), (0., 0.06))), 1.);
+    }
     let mut tf = Transform::from_translation(at.extend(0.)).with_rotation(Quat::from_rotation_z(*yaw));
     if let Some((t0, dir)) = fell {
         let (t, seed) = (now - t0, chance(k, 3, 1.) - 0.5);
@@ -457,7 +478,7 @@ pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>) {
     sheets.push(y.build(G, ground, &leaves.1, light, false).1);
     let glows = LAMPS.map(|l| (l * 0.96, 0.42));
     y.shade(G, YARD, [], &glows);
-    sheets.push(y.paint(G, canvas(), light));
+    sheets.push(y.paint(G, kerb(), light));
     let mut look = Look { panels: panels(), thud: -9., ..default() };
     let (junk, sheet) = y.build(G, heap(&look.panels, &st.covers, 0.), &leaves.0, light, true);
     sheets.push(sheet);
@@ -648,6 +669,16 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Чушпан упирается в сам забор: не в воздух перед ним и не внутрь него.
+    #[test]
+    fn yard_ends_at_the_fence() {
+        for far in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+            let stop = clamp_yard(far * 1e3).dot(far);
+            let wall = panels().iter().map(|p| p.0.dot(far)).fold(f32::MIN, f32::max);
+            assert!((R + 3. ..14.).contains(&(wall - stop)), "{far}: встал на {stop}, забор на {wall}");
+        }
+    }
 
     /// Над тем, кто в тени укрытия, машина пролетает не задев: днище нигде не ниже присевшего.
     #[test]
