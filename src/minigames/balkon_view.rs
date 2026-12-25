@@ -255,8 +255,6 @@ enum Part {
     Ring,
     Shadow,
     Danger,
-    /// Стрелка «это ты».
-    You,
 }
 /// Куда смотрит стрелок: видно всем, кроме него.
 #[derive(Component, Clone)]
@@ -1025,8 +1023,6 @@ pub(super) fn setup(
         commands.spawn((Tag(i, Part::Shadow), shadow, FOOT, hidden()));
         if mine {
             commands.spawn((Tag(i, Part::Danger), art.prop(Sheet::Signals, 7, 10.), hidden()));
-            // золотая: светлая висит над подъездом
-            commands.spawn((Tag(i, Part::You), Sprite { color: palette::LAMP, ..art.prop(Sheet::Signals, 8, 11.) }, hidden()));
         }
     }
     flashes(&mut commands, &mut images, G, [arena.shooter]);
@@ -1551,7 +1547,7 @@ fn stand(
     time: Res<Time>,
     roster: Res<Roster>,
     arena: Res<Arena>,
-    (troupe, sight): (Res<Troupe>, Res<Sight>),
+    troupe: Res<Troupe>,
     cams: Query<&Transform, With<Camera2d>>,
     mut critters: Query<(&Critter, &mut Transform, &Children), Without<Camera2d>>,
     parts: Query<(&Sprite, Has<CritterBody>), With<ChildOf>>,
@@ -1594,12 +1590,10 @@ fn stand(
             (tf.translation, tf.rotation) = (p, cast);
             continue;
         }
-        let danger = !r.done() && !arena.end.over() && hit.truncate().distance(critters_at(&seen, *i)) < 21.;
         let place = seen[*i].filter(|_| match part {
             Part::Shadow => true,
             Part::Ring => !r.done(),
-            Part::Danger => danger,
-            Part::You => sight.eyes.is_none(),
+            Part::Danger => !r.done() && !arena.end.over() && hit.truncate().distance(critters_at(&seen, *i)) < 21.,
         });
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((p, (frame, flip))) = place else { continue };
@@ -1614,8 +1608,6 @@ fn stand(
                 }
             }
             Part::Danger => (tf.translation, tf.rotation) = (p + Vec3::Z * (27.5 + (t * 16.).sin() * 0.6), turn),
-            // под прицелом — над красной меткой
-            Part::You => (tf.translation, tf.rotation) = (p + Vec3::Z * (if danger { 38. } else if r.out.is_some() { 16. } else { 28. } + (t * 4.).sin()), turn * Quat::from_rotation_z(-FRAC_PI_2)),
         }
     }
     for (mut tf, mut s, mut vis) in &mut spot {
