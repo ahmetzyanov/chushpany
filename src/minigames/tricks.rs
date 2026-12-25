@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
 
-use crate::{clay::Trick, common::Weapon};
+use crate::{audio::Sfx, clay::Trick, common::Weapon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -29,19 +29,29 @@ fn clip(gun: Weapon) -> (u32, f32) {
 }
 
 /// Плёнка: каждый кадр помнит прошлый, пишем только то, что сдвинулось.
-struct Reel(Vec<(f32, Trick)>);
+struct Reel(Vec<(f32, Trick, Option<Sfx>)>);
 impl Reel {
     /// С чего начинается.
     fn from(f: impl FnOnce(&mut Trick)) -> Self {
         let mut k = Trick::default();
         f(&mut k);
-        Reel(vec![(0., k)])
+        Reel(vec![(0., k, None)])
     }
     fn to(mut self, dt: f32, f: impl FnOnce(&mut Trick)) -> Self {
-        let (t, mut k) = *self.0.last().unwrap();
+        let (t, mut k, _) = *self.0.last().unwrap();
         f(&mut k);
-        self.0.push((t + dt, k));
+        self.0.push((t + dt, k, None));
         self
+    }
+    fn cue(mut self, sound: Sfx) -> Self {
+        self.0.last_mut().unwrap().2 = Some(sound);
+        self
+    }
+    // Если кадр затянулся, играем последний пройденный удар.
+    fn sound(&self, prev: f32, t: f32) -> Option<Sfx> {
+        self.0.iter().rev().find_map(|&(at, _, sound)| {
+            sound.filter(|_| at <= t && (at > prev || at == 0. && prev == 0. && t > 0.))
+        })
     }
     fn home(self, dt: f32) -> Self {
         self.to(dt, |k| *k = Trick { spin: k.spin, ..default() })
@@ -85,166 +95,224 @@ fn reel(gun: Weapon, act: Act, kind: usize) -> Reel {
     match (act, gun == Weapon::Pistol, kind) {
         // из-под полы, завалил набок, дёрнул затвор
         (Act::Draw, false, 0) => Reel::from(|k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(1.5, -9., 3.), v(0.5, -0.7, 0.9), r.bolt, 1., -0.5))
+            .cue(Sfx::HandleGun)
             .to(0.32, |k| (k.at, k.turn) = (v(-1.6, 1.3, 0.6), v(0.3, 0.2, 0.75)))
+            .cue(Sfx::Pull(gun))
             .to(0.1, |k| (k.bolt, k.palm.y) = (0.92, r.bolt.y - 0.92))
             .to(0.14, |k| k.turn.z = 0.82)
             .to(0.05, |k| (k.bolt, k.at.y, k.turn.y) = (0., 1.5, 0.26))
+            .cue(Sfx::Lock(gun))
             .to(0.08, |k| (k.at.y, k.turn.y) = (1.2, 0.18))
             .home(0.3),
         // с плеча одной лапой, второй хлопнул снизу по цевью
         (Act::Draw, false, 1) => Reel::from(|k| (k.at, k.turn, k.palm, k.free) = (v(1., -3., 5.), v(-0.3, 1.5, -0.5), v(-3., -2., -7.), 1.))
+            .cue(Sfx::HandleGun)
             .to(0.24, |k| (k.at, k.turn) = (v(-0.5, 1.6, 0.4), v(0.12, 0.42, 0.25)))
             .to(0.12, |k| (k.at.y, k.turn.y) = (0.4, -0.1))
             .to(0.1, |k| (k.palm, k.free, k.at.y, k.turn.y) = (Vec3::ZERO, 0., 0.9, 0.14))
+            .cue(Sfx::CatchGun)
             .home(0.22),
         // крутанул вокруг ладони и поймал
         (Act::Draw, false, _) => Reel::from(|k| (k.at, k.turn, k.palm, k.free, k.spin) = (v(0., -10., 1.), v(0.2, 0.2, 0.), v(-3., -2., -7.), 1., v(0., -TAU, 0.)))
+            .cue(Sfx::HandleGun)
             .to(0.42, |k| (k.at, k.turn, k.spin.y) = (v(-1., 1.8, -0.4), v(0.15, 0.15, 0.2), -0.35))
             .to(0.08, |k| (k.spin.y, k.at.y) = (0., 0.9))
+            .cue(Sfx::CatchGun)
             .to(0.1, |k| (k.palm, k.free, k.at.y) = (Vec3::ZERO, 0., 0.5))
             .to(0.08, |k| (k.at.y, k.turn) = (0.8, v(0.05, 0.05, -0.2)))
             .home(0.2),
         // по уставу: вынул, унёс, вставил, пристукнул снизу
         (Act::Reload, false, 0) => Reel::from(|_| {})
+            .cue(Sfx::HandleGun)
             .to(0.24, |k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(-1.8, 1.5, 0.4), v(0.16, 0.3, -0.55), r.mag, 1., -0.5))
+            .cue(Sfx::MagOut(gun))
             .to(0.09, |k| carry(k, v(0., 0.25, -0.5), 0.12))
             .to(0.22, |k| { carry(k, r.away, 0.5); k.turn.z = -0.62; })
             .to(0.12, |k| k.at.y = 1.3)
             .to(0.24, |k| { carry(k, v(-0.1, 0.3, -1.5), 0.2); k.turn.z = -0.55; })
             .to(0.09, |k| { carry(k, Vec3::ZERO, 0.); (k.at.y, k.turn.y) = (1.85, 0.36); })
+            .cue(Sfx::MagIn(gun))
             .to(0.1, |k| { (k.at.y, k.turn.y) = (1.4, 0.28); k.palm = r.mag + v(0.4, 0.4, -2.6); })
             .to(0.06, |k| { (k.at.y, k.turn.y) = (1.95, 0.38); k.palm = r.mag + v(0.4, 0.4, -1.2); })
+            .cue(Sfx::CatchGun)
             .to(0.08, |k| k.at.y = 1.4)
             .home(0.28),
         // выбил старый новым, хлопнул по затворной задержке
         (Act::Reload, false, 1) => Reel::from(|k| k.bolt = 0.92)
+            .cue(Sfx::HandleGun)
             .to(0.24, |k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(-2., 1.7, 0.2), v(0.3, 0.42, -0.75), r.away, 1., -0.5))
             .to(0.16, |k| k.palm = r.mag + v(0., -1.2, -1.4))
             .to(0.05, |k| (k.palm, k.mag, k.turn.y) = (r.mag + v(0., 0.4, -0.8), Vec4::new(0., 0.6, -0.4, 0.5), 0.5))
+            .cue(Sfx::MagOut(gun))
             .to(0.2, |k| (k.palm, k.mag, k.turn.y) = (r.mag + v(-1.5, -1., -5.), Vec4::new(-2., 9., -7., 3.4), 0.42))
             .to(0.1, |k| (k.palm, k.mag) = (r.mag + r.away, Vec4::new(-3., 13., -14., 5.)))
             .to(0., |k| carry(k, r.away, 0.3))
             .to(0.2, |k| carry(k, v(-0.1, 0.35, -1.4), 0.22))
             .to(0.08, |k| { carry(k, Vec3::ZERO, 0.); (k.at.y, k.turn.y) = (2.1, 0.5); })
+            .cue(Sfx::MagIn(gun))
             .to(0.13, |k| (k.at.y, k.turn, k.palm, k.curl) = (1.6, v(0.3, 0.3, -0.35), v(-1.6, -3.4, 0.8), 0.))
             .to(0.06, |k| (k.bolt, k.palm.x, k.at.x, k.turn.x) = (0., -0.1, -1.7, 0.24))
+            .cue(Sfx::Lock(gun))
             .to(0.08, |k| (k.palm.x, k.at.x) = (-0.8, -2.))
             .home(0.26),
         // стряхнул магазин рывком, вогнал новый сбоку, передёрнул
         (Act::Reload, false, _) => Reel::from(|k| k.bolt = 0.)
+            .cue(Sfx::HandleGun)
             .to(0.16, |k| (k.at, k.turn, k.palm, k.free) = (v(-0.8, 1., 0.), v(0.1, 0.25, 0.5), r.away, 1.))
+            .cue(Sfx::MagOut(gun))
             .to(0.1, |k| (k.at, k.turn, k.mag) = (v(-2.2, 2.2, 0.4), v(0.2, 0.45, -1.15), Vec4::new(0., 0.2, -0.8, 0.2)))
             .to(0.24, |k| (k.at, k.mag, k.curl) = (v(-2., 1.9, 0.4), Vec4::new(-3., 1., -16., 2.), -0.5))
             .to(0., |k| carry(k, r.away, 0.3))
             .to(0.2, |k| carry(k, v(-0.1, 0.35, -1.3), 0.2))
             .to(0.07, |k| { carry(k, Vec3::ZERO, 0.); k.at.x = -1.6; })
+            .cue(Sfx::MagIn(gun))
             .to(0.2, |k| (k.at, k.turn, k.palm) = (v(-1.7, 1.5, 0.6), v(0.3, 0.2, 0.75), r.bolt))
+            .cue(Sfx::Pull(gun))
             .to(0.09, |k| (k.bolt, k.palm.y) = (0.92, r.bolt.y - 0.92))
             .to(0.05, |k| (k.bolt, k.at.y, k.turn.y) = (0., 1.8, 0.28))
+            .cue(Sfx::Lock(gun))
             .to(0.07, |k| k.at.y = 1.4)
             .home(0.26),
         // показал один бок, другой, заглянул в патронник
         (Act::Show, false, 0) => Reel::from(|_| {})
+            .cue(Sfx::HandleGun)
             .to(0.4, |k| (k.at, k.turn) = (v(-2., 2.2, -0.2), v(-0.15, 0.5, -0.8)))
             .to(0.7, |k| k.turn = v(-0.2, 0.58, -1.))
+            .cue(Sfx::HandleGun)
             .to(0.45, |k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(-2.6, 2., 0.4), v(0.75, 0.25, 0.8), r.bolt, 1., -0.5))
+            .cue(Sfx::Pull(gun))
             .to(0.3, |k| (k.bolt, k.palm.y) = (0.55, r.bolt.y - 0.55))
             .to(0.45, |k| k.turn = v(0.82, 0.28, 0.92))
             .to(0.06, |k| (k.bolt, k.at.y) = (0., 2.2))
+            .cue(Sfx::Lock(gun))
             .home(0.4),
         // подбросил, ствол провернулся вокруг себя, поймал
         (Act::Show, false, 1) => Reel::from(|_| {})
             .to(0.16, |k| (k.at, k.turn) = (v(-1.5, -0.4, 0.), v(0.1, 0.1, 0.)))
+            .cue(Sfx::HandleGun)
             .to(0.26, |k| (k.at, k.palm, k.free, k.air, k.spin.z) = (v(-1.8, 1.2, 0.), v(-0.8, 0., -0.9), 1., v(0., 0., 2.6), PI))
             .to(0.24, |k| (k.at, k.palm, k.air, k.spin.z) = (v(-1.7, 0.8, 0.), v(-0.2, 0., -0.2), Vec3::ZERO, TAU))
+            .cue(Sfx::CatchGun)
             .to(0.08, |k| (k.at, k.palm, k.free, k.turn.y) = (v(-1.4, -0.3, 0.1), Vec3::ZERO, 0., -0.02))
             .to(0.12, |k| k.at.y = 0.3)
             .home(0.24),
         // стволом в небо, дважды хлопнул по магазину
         (Act::Show, false, _) => Reel::from(|_| {})
+            .cue(Sfx::HandleGun)
             .to(0.35, |k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(-1.2, 1., 0.8), v(0.35, 0.85, -0.5), r.mag + v(0., 0., -2.8), 1., -0.5))
             .to(0.07, |k| (k.palm.z, k.at.y) = (r.mag.z - 1.1, 1.4))
+            .cue(Sfx::CatchGun)
             .to(0.13, |k| (k.palm.z, k.at.y) = (r.mag.z - 3., 1.))
             .to(0.07, |k| (k.palm.z, k.at.y) = (r.mag.z - 1.1, 1.45))
+            .cue(Sfx::CatchGun)
             .to(0.2, |k| (k.palm, k.at.y) = (r.mag, 1.1))
             .to(0.5, |k| k.turn = v(-0.2, 0.7, -0.8))
             .home(0.35),
         // пистолет: передёрнул затвор сверху
         (Act::Draw, true, 0) => Reel::from(|k| (k.at, k.turn, k.palm, k.free, k.curl) = (v(0.5, -8., 2.), v(0., -0.7, 0.4), r.bolt, 1., 1.3))
+            .cue(Sfx::HandleGun)
             .to(0.26, |k| (k.at, k.turn) = (v(-2.2, 1.4, 0.8), v(0.15, 0.12, 0.45)))
+            .cue(Sfx::Pull(gun))
             .to(0.08, |k| (k.bolt, k.palm.y) = (0.92, r.bolt.y - 0.92))
             .to(0.1, |k| k.turn.z = 0.5)
             .to(0.04, |k| (k.bolt, k.at.y, k.turn.y) = (0., 1.65, 0.2))
+            .cue(Sfx::Lock(gun))
             .to(0.08, |k| (k.at.y, k.turn.y) = (1.3, 0.1))
             .home(0.24),
         // дважды крутанул на пальце, как в кино
         (Act::Draw, true, 1) => Reel::from(|k| (k.at, k.turn, k.palm, k.free, k.spin) = (v(0.5, -7., 1.), v(0.1, 0., 0.), v(-2., -2., -7.), 1., v(0., -2. * TAU, 0.)))
+            .cue(Sfx::HandleGun)
             .to(0.24, |k| (k.at, k.spin.y) = (v(-1.2, 1.2, 0.3), -PI * 2.6))
+            .cue(Sfx::HandleGun)
             .to(0.34, |k| (k.at, k.spin.y) = (v(-1.2, 1.4, 0.3), -0.3))
             .to(0.07, |k| (k.spin.y, k.at.y, k.turn.y) = (0., 0.8, -0.08))
+            .cue(Sfx::CatchGun)
             .to(0.12, |k| (k.palm, k.free, k.turn.y) = (Vec3::ZERO, 0., 0.05))
             .home(0.16),
         // показал бок с черепом, проверил патронник
         (Act::Draw, true, _) => Reel::from(|k| (k.at, k.turn, k.palm, k.free) = (v(2., -7., 2.), v(-0.9, 0.3, -1.2), v(-1., -1., -5.), 1.))
+            .cue(Sfx::HandleGun)
             .to(0.28, |k| (k.at, k.turn) = (v(-2.4, 1.6, 0.4), v(-0.5, 0.35, -0.85)))
             .to(0.22, |k| (k.turn, k.palm, k.curl) = (v(0.3, 0.2, 0.55), r.bolt, 1.3))
+            .cue(Sfx::Pull(gun))
             .to(0.12, |k| (k.bolt, k.palm.y) = (0.45, r.bolt.y - 0.45))
             .to(0.16, |k| k.turn.z = 0.62)
             .to(0.04, |k| (k.bolt, k.at.y) = (0., 1.8))
+            .cue(Sfx::Lock(gun))
             .home(0.26),
         // магазин выпал сам, новый снизу ладонью, затвор вперёд
         (Act::Reload, true, 0) => Reel::from(|k| k.bolt = 0.92)
+            .cue(Sfx::HandleGun)
             .to(0.18, |k| (k.at, k.turn, k.palm, k.free) = (v(-2., 2., 0.6), v(-0.1, 0.35, -0.5), r.away, 1.))
+            .cue(Sfx::MagOut(gun))
             .to(0.2, |k| k.mag = (r.out * 9.).extend(0.))
             .to(0., |k| { carry(k, r.out * 8., 0.); k.curl = -0.5; })
             .to(0.24, |k| carry(k, r.out * 1.8, 0.))
             .to(0.07, |k| { carry(k, Vec3::ZERO, 0.); (k.at.y, k.turn.y) = (2.4, 0.42); })
+            .cue(Sfx::MagIn(gun))
             .to(0.1, |k| (k.at.y, k.turn.y) = (1.9, 0.3))
             .to(0.05, |k| (k.bolt, k.turn.y) = (0., 0.22))
+            .cue(Sfx::Lock(gun))
             .to(0.07, |k| k.turn.y = 0.3)
             .home(0.24),
         // стряхнул вбок рывком, вогнал новый, передёрнул
         (Act::Reload, true, 1) => Reel::from(|k| k.bolt = 0.)
+            .cue(Sfx::HandleGun)
             .to(0.14, |k| (k.at, k.turn, k.palm, k.free) = (v(-1.4, 1.4, 0.3), v(0., 0.2, 0.4), r.away, 1.))
+            .cue(Sfx::MagOut(gun))
             .to(0.08, |k| (k.at, k.turn, k.mag) = (v(-2.8, 2.2, 0.6), v(0., 0.4, -1.35), (r.out * 0.6).extend(0.)))
             .to(0.2, |k| k.mag = (r.out * 14.).extend(0.8))
             .to(0., |k| { carry(k, r.out * 8., 0.); k.curl = -0.5; })
             .to(0.2, |k| carry(k, r.out * 1.7, 0.))
             .to(0.06, |k| { carry(k, Vec3::ZERO, 0.); k.at.x = -2.2; })
+            .cue(Sfx::MagIn(gun))
             .to(0.18, |k| (k.at, k.turn, k.palm, k.curl) = (v(-2.2, 1.5, 0.8), v(0.15, 0.15, 0.45), r.bolt, 1.3))
+            .cue(Sfx::Pull(gun))
             .to(0.07, |k| (k.bolt, k.palm.y) = (0.92, r.bolt.y - 0.92))
             .to(0.04, |k| (k.bolt, k.at.y) = (0., 1.75))
+            .cue(Sfx::Lock(gun))
             .to(0.07, |k| k.at.y = 1.4)
             .home(0.22),
         // подкинул магазин и насадил на него пистолет на лету
         (Act::Reload, true, _) => Reel::from(|k| k.bolt = 0.92)
+            .cue(Sfx::HandleGun)
             .to(0.16, |k| (k.at, k.turn, k.palm, k.free) = (v(-1.6, 3., 0.2), v(0.1, 0.4, -0.95), r.away, 1.))
+            .cue(Sfx::MagOut(gun))
             .to(0.16, |k| k.mag = (r.out * 9.).extend(0.))
             .to(0., |k| k.mag = (r.out * 9.).extend(-TAU))
             .to(0.32, |k| (k.mag, k.at.y, k.turn.y) = ((r.out * 2.4).extend(0.), 4., 0.55))
             .to(0.08, |k| (k.mag, k.at.y, k.turn.y) = (Vec4::ZERO, 2.2, 0.15))
+            .cue(Sfx::MagIn(gun))
             .to(0.07, |k| (k.at.y, k.palm) = (2.5, v(-0.5, -0.4, -2.2)))
             .to(0.07, |k| (k.palm, k.bolt, k.at.y) = (v(0.2, 0., -0.6), 0., 2.9))
+            .cue(Sfx::Lock(gun))
             .home(0.24),
         // один бок, другой
         (Act::Show, true, 0) => Reel::from(|_| {})
+            .cue(Sfx::HandleGun)
             .to(0.35, |k| (k.at, k.turn, k.palm, k.free) = (v(-3., 2.4, 0.2), v(-0.6, 0.4, -0.7), v(-1., -1., -6.), 1.))
             .to(0.7, |k| k.turn = v(-0.7, 0.5, -0.9))
+            .cue(Sfx::HandleGun)
             .to(0.4, |k| k.turn = v(0.9, 0.3, 0.6))
             .to(0.6, |k| k.turn = v(1., 0.35, 0.75))
             .home(0.4),
         // три оборота на пальце назад
         (Act::Show, true, 1) => Reel::from(|_| {})
             .to(0.18, |k| (k.at, k.palm, k.free, k.turn) = (v(-1.6, 1.4, 0.3), v(-1., -1., -6.), 1., v(0.1, 0.1, 0.1)))
+            .cue(Sfx::HandleGun)
             .to(0.3, |k| k.spin.y = PI * 2.4)
+            .cue(Sfx::HandleGun)
             .to(0.5, |k| k.spin.y = PI * 5.8)
             .to(0.08, |k| (k.spin.y, k.at.y, k.turn.y) = (3. * TAU, 0.8, 0.2))
+            .cue(Sfx::CatchGun)
             .home(0.24),
         // подбросил с переворотом и поймал
         (Act::Show, true, _) => Reel::from(|_| {})
             .to(0.18, |k| (k.at, k.palm, k.free) = (v(-2., -0.6, 0.), v(-1., -1., -6.), 1.))
+            .cue(Sfx::HandleGun)
             .to(0.28, |k| (k.at, k.air, k.spin.y) = (v(-2.2, 1., 0.), v(0., 0., 4.6), PI))
             .to(0.26, |k| (k.at, k.air, k.spin.y) = (v(-2.2, 0.6, 0.), Vec3::ZERO, TAU))
+            .cue(Sfx::CatchGun)
             .to(0.07, |k| (k.at.y, k.turn.y) = (-0.6, -0.1))
             .to(0.12, |k| (k.at.y, k.turn.y) = (0.4, 0.05))
             .home(0.24),
@@ -338,13 +406,22 @@ pub(super) fn swinging(kind: u8, t: f32) -> bool {
 /// Поза на доле `k` настоящей перезарядки, `n`-й по счёту: с пустого — ещё и затвор.
 pub(super) fn reload(gun: Weapon, dry: bool, n: u32, k: f32) -> Trick {
     let kind = way(gun, dry, n);
-    let r = reel(gun, Act::Reload, kind);
-    let mut t = r.at(k * r.len());
+    let r = reload_reel(gun, dry, kind);
+    r.at(k * r.len())
+}
+
+fn reload_reel(gun: Weapon, dry: bool, kind: usize) -> Reel {
+    let mut r = reel(gun, Act::Reload, kind);
     if gun == Weapon::Pistol && !dry && kind != 1 {
-        // патрон в стволе — затвор на задержку не вставал
-        t.bolt = 0.;
+        // Патрон в стволе — затвор не встаёт на задержку и не хлопает.
+        for (_, pose, sound) in &mut r.0 {
+            pose.bolt = 0.;
+            if matches!(sound, Some(Sfx::Lock(_))) {
+                *sound = None;
+            }
+        }
     }
-    t
+    r
 }
 /// Каким способом: длинные с непустым магазином затвор не бьют.
 fn way(gun: Weapon, dry: bool, n: u32) -> usize {
@@ -382,35 +459,33 @@ pub(super) struct Flair {
 }
 impl Flair {
     /// Раз в кадр. `kick` — отдача, `busy` — бежит или целится, `ask` — попросили покрутить, `dice` — случайное число.
-    /// Второе — лязгнуло ли: затвор закрылся, магазин вышел или встал.
-    pub fn step(&mut self, dt: f32, who: usize, gun: Weapon, kick: f32, busy: bool, ask: bool, dice: u32) -> (Trick, bool) {
+    pub fn step(&mut self, dt: f32, who: usize, gun: Weapon, kick: f32, busy: bool, ask: bool, dice: u32) -> (Trick, Option<Sfx>) {
         if kick > self.kick + 0.1 {
             let r = |shift: u32| (dice >> shift & 255) as f32 / 127.5 - 1.;
             self.jolt = Vec3::new(r(8) * 0.05, r(16) * 0.03, r(24) * 0.16);
         }
-        let mut k = self.play(dt, who, gun, kick, busy, ask, dice);
-        let clack = self.clack(k) && self.now.is_some() && self.fade >= 1.;
+        let (mut k, sound) = self.play(dt, who, gun, kick, busy, ask, dice);
+        self.was = k;
         if !busy {
             k.turn += self.jolt * kick;
         }
-        (k, clack)
+        (k, sound)
     }
     /// Настоящая перезарядка вместо `step`: с пустого ли, которая по счёту и её доля, 0..1. Бросил — трюк погаснет в `step`.
-    pub fn reload(&mut self, who: usize, gun: Weapon, (dry, n, part): (bool, u32, f32)) -> (Trick, bool) {
+    pub fn reload(&mut self, who: usize, gun: Weapon, (dry, n, part): (bool, u32, f32)) -> (Trick, Option<Sfx>) {
         if !matches!(self.now, Some((Act::Reload, ..))) {
             self.from = Trick { air: Vec3::ZERO, spin: Vec3::ZERO, ..self.was };
         }
         let kind = way(gun, dry, n);
-        let t = part * reel(gun, Act::Reload, kind).len();
+        let r = reload_reel(gun, dry, kind);
+        let t = part * r.len();
+        let prev = match self.now {
+            Some((Act::Reload, old, prev)) if self.who == Some((who, gun)) && old == kind && prev <= t => prev,
+            _ => 0.,
+        };
         (self.who, self.now, self.fade) = (Some((who, gun)), Some((Act::Reload, kind, t)), 1.);
-        let k = self.from.lerp(reload(gun, dry, n, part), (t / 0.15).min(1.));
-        (k, self.clack(k))
-    }
-    /// Лязгнуло ли с прошлого кадра: затвор закрылся, магазин вышел или встал.
-    fn clack(&mut self, k: Trick) -> bool {
-        let (shut, seated) = (|k: &Trick| k.bolt < 0.4, |k: &Trick| k.mag.truncate().length() < 0.3);
-        let was = std::mem::replace(&mut self.was, k);
-        shut(&k) && !shut(&was) || seated(&k) != seated(&was)
+        self.was = self.from.lerp(r.at(t), (t / 0.15).min(1.));
+        (self.was, r.sound(prev, t))
     }
     /// Удар вместо `step`: трюк брошен, поза — по часам игры.
     pub fn strike(&mut self, who: usize, gun: Weapon, k: Trick) -> Trick {
@@ -418,7 +493,7 @@ impl Flair {
         k
     }
     #[allow(clippy::too_many_arguments)]
-    fn play(&mut self, dt: f32, who: usize, gun: Weapon, kick: f32, busy: bool, ask: bool, dice: u32) -> Trick {
+    fn play(&mut self, dt: f32, who: usize, gun: Weapon, kick: f32, busy: bool, ask: bool, dice: u32) -> (Trick, Option<Sfx>) {
         if self.who != Some((who, gun)) {
             *self = Flair { who: Some((who, gun)), last: self.last, ..default() };
             self.start(Act::Draw, dice);
@@ -444,6 +519,7 @@ impl Flair {
         if self.fade < 1. {
             self.fade -= dt * 9.;
         }
+        let prev = *t;
         *t += dt;
         let (reel, act, t) = (reel(gun, *act, *kind), *act, *t);
         if t >= reel.len() || self.fade <= 0. {
@@ -456,7 +532,8 @@ impl Flair {
         let k = reel.at(t);
         // оборот не разматываем: крутящийся ствол просто встаёт на место
         let calm = Trick { spin: k.spin, ..default() };
-        calm.lerp(k, self.fade)
+        let sound = reel.sound(prev, t).filter(|_| self.fade >= 1.);
+        (calm.lerp(k, self.fade), sound)
     }
     fn start(&mut self, act: Act, dice: u32) {
         self.last = (self.last + 1 + dice as usize % (KINDS - 1)) % KINDS;
@@ -512,11 +589,37 @@ mod tests {
         for (gun, dry, n) in Weapon::GUNS.into_iter().flat_map(|g| [false, true].into_iter().flat_map(move |d| (0..3).map(move |n| (g, d, n)))) {
             let mut f = Flair::default();
             (0..200).for_each(|i| _ = f.step(0.02, 0, gun, 0., i > 100, false, 0));
-            let clacks = (0..=100).filter(|&i| f.reload(0, gun, (dry, n, i as f32 / 100.)).1).count();
-            assert!(clacks >= 2 && f.was.at.length() < 0.01 && f.was.free < 0.01, "{gun:?} {dry} {n}: {clacks}");
+            let sounds: Vec<_> = (0..=100).filter_map(|i| f.reload(0, gun, (dry, n, i as f32 / 100.)).1).collect();
+            let mut expected = vec![Sfx::HandleGun, Sfx::MagOut(gun), Sfx::MagIn(gun)];
+            match (gun, way(gun, dry, n)) {
+                (Weapon::Pistol, 1) | (Weapon::Ak | Weapon::Rifle, 2) => expected.extend([Sfx::Pull(gun), Sfx::Lock(gun)]),
+                (Weapon::Pistol, _) if !dry => (),
+                (_, 0) if gun != Weapon::Pistol => expected.push(Sfx::CatchGun),
+                _ => expected.push(Sfx::Lock(gun)),
+            }
+            assert_eq!(sounds, expected, "{gun:?} {dry} {n}");
+            assert!(f.was.at.length() < 0.01 && f.was.free < 0.01);
             f.reload(0, gun, (dry, n, 0.5));
-            (0..12).for_each(|_| _ = f.step(0.02, 0, gun, 0., true, false, 0));
+            for _ in 0..12 {
+                assert_eq!(f.step(0.02, 0, gun, 0., true, false, 0).1, None);
+            }
             assert!(f.now.is_none() && f.was == default());
+        }
+    }
+
+    #[test]
+    fn draw_and_show_have_sound() {
+        for gun in Weapon::GUNS {
+            for act in [Act::Draw, Act::Show] {
+                for kind in 0..KINDS {
+                    let mut f = Flair { who: Some((0, gun)), now: Some((act, kind, 0.)), fade: 1., ..default() };
+                    let mut heard = vec![];
+                    for _ in 0..90 {
+                        heard.extend(f.step(1. / 30., 0, gun, 0., false, false, 0).1);
+                    }
+                    assert!(heard.len() >= 2, "{gun:?} {act:?} {kind}: {heard:?}");
+                }
+            }
         }
     }
 

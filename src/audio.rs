@@ -1,4 +1,4 @@
-//! Синтезированные эффекты, сэмплы выстрелов и музыка играются как свой источник `Pcm`.
+//! Синтезированные эффекты, сэмплы оружия и музыка играются как свой источник `Pcm`.
 //! Музыка — три петли по месту действия, между ними плавный переход.
 //! Громкость: общая × музыка или × эффекты, в квадрате — так ползунок ощущается ровнее.
 use std::f32::consts::{PI, TAU};
@@ -41,8 +41,12 @@ pub enum Sfx {
     Screech,
     Boom,
     Pant,
-    /// Затвор или магазин встал на место.
-    Clack,
+    MagOut(Weapon),
+    MagIn(Weapon),
+    Pull(Weapon),
+    Lock(Weapon),
+    HandleGun,
+    CatchGun,
 }
 
 /// Звук со стороны: `pan` −1 слева, 1 справа. Только для экрана, на игру не влияет.
@@ -53,11 +57,14 @@ pub struct SfxAt {
     pub gain: f32,
 }
 
-const ALL: [Sfx; 29] = [
+const ALL: [Sfx; 42] = [
     Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
     Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
-    Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant, Sfx::Clack,
+    Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant, Sfx::HandleGun, Sfx::CatchGun,
+    Sfx::MagOut(Weapon::Pistol), Sfx::MagIn(Weapon::Pistol), Sfx::Pull(Weapon::Pistol), Sfx::Lock(Weapon::Pistol),
+    Sfx::MagOut(Weapon::Ak), Sfx::MagIn(Weapon::Ak), Sfx::Pull(Weapon::Ak), Sfx::Lock(Weapon::Ak),
+    Sfx::MagOut(Weapon::Rifle), Sfx::MagIn(Weapon::Rifle), Sfx::Pull(Weapon::Rifle), Sfx::Lock(Weapon::Rifle),
 ];
 
 #[derive(Resource)]
@@ -160,23 +167,34 @@ fn thump(f0: f32, f1: f32, decay: f32, noise: f32, noise_fc: f32) -> Vec<f32> {
     })
 }
 
+fn sample(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect()
+}
+
+macro_rules! gun_sample {
+    ($gun:expr, $suffix:literal) => {
+        sample(match $gun {
+            Weapon::Pistol => include_bytes!(concat!("../assets/audio/pistol", $suffix, ".pcm")),
+            Weapon::Ak => include_bytes!(concat!("../assets/audio/ak", $suffix, ".pcm")),
+            Weapon::Rifle => include_bytes!(concat!("../assets/audio/rifle", $suffix, ".pcm")),
+            Weapon::Knife => &[],
+        })
+    };
+}
+
 /// Звук и его громкость «на слух» (среднеквадратичное по 50 мс).
 fn synth(s: Sfx) -> (Vec<f32>, f32) {
     let mut v = vec![];
     match s {
-        // Выстрелы (Sound), моно s16le на частоте RATE. Чужие выстрелы тише.
-        Sfx::Shot(kind) | Sfx::FarShot(kind) => {
-            let sample: &[u8] = match kind {
-                Weapon::Pistol => include_bytes!("../assets/audio/pistol.pcm"),
-                Weapon::Ak => include_bytes!("../assets/audio/ak.pcm"),
-                Weapon::Rifle => include_bytes!("../assets/audio/rifle.pcm"),
-                // нож молчит своим `Whoosh`
-                Weapon::Knife => &[],
-            };
-            let gain = if matches!(s, Sfx::Shot(_)) { 1. } else { 0.29 };
-            v.extend(sample.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.));
-            (v, 0.14 * gain)
-        }
+        // Sound, моно s16le на частоте RATE. Чужие выстрелы тише.
+        Sfx::Shot(gun) => (gun_sample!(gun, ""), 0.14),
+        Sfx::FarShot(gun) => (gun_sample!(gun, ""), 0.14 * 0.29),
+        Sfx::MagOut(gun) => (gun_sample!(gun, "_out"), 0.078),
+        Sfx::MagIn(gun) => (gun_sample!(gun, "_in"), 0.105),
+        Sfx::Pull(gun) => (gun_sample!(gun, "_pull"), 0.065),
+        Sfx::Lock(gun) => (gun_sample!(gun, "_lock"), 0.11),
+        Sfx::HandleGun => (sample(include_bytes!("../assets/audio/handle.pcm")), 0.035),
+        Sfx::CatchGun => (sample(include_bytes!("../assets/audio/catch.pcm")), 0.073),
         // отсчёт и громкость в настройках: мягкий деревянный «тук»
         Sfx::Beep => {
             add(&mut v, &marimba(hz(81.0), 0.09), 0.0, 1.0);
@@ -280,16 +298,6 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
             let mut o = Osc::default();
             v = voice(0.04, |t| o.sine(1500.0 - 4000.0 * t) * env(t, 0.04, 0.001, 0.008, 0.01));
             (v, 0.07)
-        }
-        // железо о железо: два щелчка подряд, второй звонче
-        Sfx::Clack => {
-            for (at, tone, gain) in [(0., 1500., 0.8), (0.045, 2100., 1.)] {
-                add(&mut v, &thump(260., 120., 0.014, 0.6, 3200.), at, 0.5 * gain);
-                let mut o = [Osc::default(), Osc::default(), Osc::default()];
-                let ring = voice(0.09, |t| o.iter_mut().zip([1., 1.63, 2.41]).map(|(o, k)| o.sine(tone * k)).sum::<f32>() * 0.25 * (-t * 70.).exp());
-                add(&mut v, &ring, at, gain);
-            }
-            (v, 0.11)
         }
         // поскользнулся: свисток вниз с дрожью
         Sfx::Slip => {

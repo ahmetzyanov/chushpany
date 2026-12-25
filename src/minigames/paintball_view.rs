@@ -769,28 +769,30 @@ fn hold(
     let weapon = troupe.hide.and_then(|i| arena.weapon(i));
     // трюк начинается, когда лапы уже видно, а не пока грузится модель
     let seen = on && troupe.hide.is_some_and(|i| troupe.gait[i].look.is_some());
-    let (trick, clack) = match (seen, troupe.hide, weapon) {
+    let (trick, sound) = match (seen, troupe.hide, weapon) {
         (true, Some(i), Some(gun)) => {
             let f = &arena.players[i];
-            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || f.arms.swap > 0. || arena.end.over();
+            // В середине смены ствол уже новый — даём доиграть его доставание.
+            let stowing = f.arms.swap > SWAP * 0.5 || (gun == Weapon::Knife && f.arms.swap > 0.);
+            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || stowing || arena.end.over();
             // от скуки не перезаряжает: патроны настоящие
             troupe.flair.shots = 0;
-            let (mut k, clack) = match f.arms.loading() {
+            let (mut k, sound) = match f.arms.loading() {
                 Some((l, k)) => troupe.flair.reload(i, gun, (l.dry, l.n, k)),
                 None => match f.arms.cut {
-                    Some((kind, t)) if f.arms.swap <= 0. && t < tricks::cut_len(kind) => (troupe.flair.strike(i, gun, tricks::cut(kind, t)), false),
+                    Some((kind, t)) if f.arms.swap <= 0. && t < tricks::cut_len(kind) => (troupe.flair.strike(i, gun, tricks::cut(kind, t)), None),
                     _ => troupe.flair.step(time.delta_secs(), i, gun, pull, busy, keys.just_pressed(KeyCode::KeyF), rand::random()),
                 },
             };
             // при смене один ствол уходит вниз, а другой достаёт уже трюк
             let down = tricks::stow((2. - f.arms.swap / SWAP * 2.) * (f.arms.swap > SWAP * 0.5) as u8 as f32);
             (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
-            (k, clack)
+            (k, sound)
         }
         _ => default(),
     };
-    if clack {
-        sfx.write(Sfx::Clack);
+    if let Some(sound) = sound {
+        sfx.write(sound);
     }
     let hands = Hands { weapon, pull, run, swing: sight.step.sin() * sight.go, ads: sight.ads, trick };
     let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step * (1. + run), sight.drag);

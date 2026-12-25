@@ -1624,9 +1624,9 @@ fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>
     let kick = if arena.end.over() { 0. } else { recoil(arena.reload - arena.load) };
     troupe.gait[arena.shooter].kick = kick;
     troupe.hide = nest.then_some(arena.shooter).or(sight.eyes);
-    let (trick, clack) = if nest && troupe.gait[arena.shooter].look.is_some() { troupe.flair.step(time.delta_secs(), arena.shooter, Weapon::Rifle, kick, sight.near > 0. || arena.end.over(), keys.just_pressed(KeyCode::KeyF), rand::random()) } else { default() };
-    if clack {
-        sfx.write(Sfx::Clack);
+    let (trick, sound) = if nest && troupe.gait[arena.shooter].look.is_some() { troupe.flair.step(time.delta_secs(), arena.shooter, Weapon::Rifle, kick, sight.near > 0. || arena.end.over(), keys.just_pressed(KeyCode::KeyF), rand::random()) } else { default() };
+    if let Some(sound) = sound {
+        sfx.write(sound);
     }
     troupe.grip = (nest && sight.near < LENS).then(|| aimed(cam, &view, 0.63, time.elapsed_secs(), Hands { weapon: Some(Weapon::Rifle), pull: kick, ads: sight.near, trick, ..default() }, Vec2::ZERO, Vec2::ZERO));
 }
