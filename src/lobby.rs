@@ -1125,6 +1125,7 @@ struct HeadFace(u8);
 /// Значки, которые то видны, то нет.
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Show {
+    Code,
     /// Подсказка с клавишами — до первых шагов и первого толчка.
     Keys,
     /// У имени и на голове в углу: отметился, плохая связь, свернул игру.
@@ -1158,6 +1159,24 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
 /// Клавиши подвала. Стволов и прицела тут нет: их клавиши — у самих стволов на экране.
 const KEYS: [(Ctl, &str); 6] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид")];
 
+pub(crate) fn invite_corner() -> Node {
+    Node { position_type: PositionType::Absolute, left: Val::Px(16.), top: Val::Px(14.), ..default() }
+}
+
+pub(crate) fn invite_badge(p: &mut ChildSpawnerCommands, code: &str, button: impl Bundle, status: impl Bundle) {
+    p.spawn((
+        Node { padding: UiRect::axes(Val::Px(10.), Val::Px(4.)), border: UiRect::all(Val::Px(2.)), ..hbox(8.) },
+        UiTransform::from_rotation(Rot2::degrees(-2.)),
+        BackgroundColor(T_GOLD),
+        BorderColor::all(T_INK),
+        BoxShadow::new(T_INK, Val::Px(3.), Val::Px(3.), Val::ZERO, Val::ZERO),
+        button,
+    )).with_children(|p| {
+        p.spawn(big(code, 22., T_INK));
+        p.spawn((ico(Icon::Copy, 22., T_INK), status));
+    });
+}
+
 fn spawn_hud(commands: &mut Commands, net: &Net) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
@@ -1171,20 +1190,10 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         ..default()
     };
     let wide = |top: Option<f32>, bottom: Option<f32>| Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, top, bottom) };
-    // слева сверху: код комнаты жёлтой плашкой
-    commands.spawn((abs(Some(16.0), None, Some(14.0), None), scope.clone(), HudHead)).with_children(|p| {
-        if net.online {
-            let mut chip = p.spawn((
-                Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), align_self: AlignSelf::FlexStart, ..hbox(8.0) },
-                UiTransform { rotation: Rot2::degrees(-2.0), ..default() },
-                BackgroundColor(T_GOLD),
-                Outline::new(Val::Px(2.0), Val::ZERO, T_INK),
-                BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO),
-            ));
-            chip.with_children(|p| {
-                p.spawn(big(net.code.clone(), 22.0, T_INK));
-                p.spawn(text("Esc → приглашение", 14., T_INK));
-            });
+    // В меню эта же плашка живёт внутри модального окна и принимает нажатия.
+    commands.spawn((invite_corner(), scope.clone(), HudHead, Show::Code)).with_children(|p| {
+        if net.online && crate::net::proto::valid_code(&net.code) {
+            invite_badge(p, &net.code, (), ());
         }
     });
     // слева снизу, пока не освоился, — клавиши
@@ -1369,8 +1378,8 @@ fn hud_heads(
     }
 }
 
-/// Значки, которые то видны, то нет: «скопировано», клавиши, значки на головах.
-fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, settings: Res<crate::settings::Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
+/// Видимость кода, подсказок и значков на головах.
+fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Paused>, settings: Res<Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
     let me = sim.player(net.slot);
     if let Some(p) = me {
         learned.0 |= p.moving;
@@ -1379,6 +1388,7 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, settings: Res<crate::settings:
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     for (m, mut node) in &mut marks {
         let on = match *m {
+            Show::Code => !paused.0,
             Show::Keys => !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),

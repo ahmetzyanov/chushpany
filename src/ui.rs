@@ -13,6 +13,9 @@ use bevy::ui::{RelativeCursorPosition, VisualBox};
 
 use crate::settings::{Bind, Ctl, Settings};
 
+mod controls;
+pub use controls::*;
+
 pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
 const DISPLAY_BYTES: &[u8] = include_bytes!("../assets/fonts/RussoOne.ttf");
 const SYMBOL_BYTES: &[u8] = include_bytes!("../assets/fonts/unifont.otf");
@@ -34,8 +37,8 @@ const fn c(r: u8, g: u8, b: u8) -> Color {
 
 // токены кита
 pub const T_INK: Color = c(0x09, 0x14, 0x16);
-pub const T_NIGHT: Color = c(0x10, 0x25, 0x29);
-pub const T_TEAL: Color = c(0x2d, 0x66, 0x69);
+pub const T_NIGHT: Color = c(0x1b, 0x17, 0x15);
+pub const T_UMBER: Color = c(0x67, 0x43, 0x2e);
 pub const T_ORANGE: Color = c(0xff, 0x6c, 0x2e);
 pub const T_GOLD: Color = c(0xff, 0xbf, 0x42);
 pub const T_MINT: Color = c(0xa9, 0xde, 0xb7);
@@ -46,7 +49,6 @@ pub const PAPER: Color = c(0xff, 0xea, 0xc0);
 pub const CHALK: Color = c(0xf6, 0xf2, 0xe8);
 pub const PANEL_DIM: Color = c(0xc9, 0xbf, 0xae);
 pub const PANEL_LINE: Color = c(0x4a, 0x43, 0x38);
-pub const PANEL_BLUE: Color = c(0x9f, 0xd3, 0xe6);
 pub const PANEL_KEY: Color = c(0xe9, 0xdf, 0xc8);
 // тушь на светлых поверхностях
 pub const INK: Color = T_INK;
@@ -213,7 +215,7 @@ pub struct Hot(pub usize, pub Act);
 pub struct OwnLook;
 
 /// Тень под карточкой (`.vote` кита).
-pub const CARD_SHADOW: Color = Color::srgb(0.012, 0.039, 0.047);
+pub const CARD_SHADOW: Color = c(0x0e, 0x0a, 0x08);
 
 /// Окно поверх экрана: пока оно открыто, мышь работает только внутри верхнего (с бо́льшим числом).
 #[derive(Component)]
@@ -358,7 +360,7 @@ pub fn dress_brushes(
     mut commands: Commands,
     art: Option<Res<crate::art::Art>>,
     panels: Query<(Entity, Has<ImageNode>), With<Panel>>,
-    rows: Query<(Entity, &Row, &ChildOf), Added<Row>>,
+    rows: Query<(Entity, &Row, &ChildOf, Has<BoundedRow>), Added<Row>>,
     brushes: Query<(Entity, &Brush), Without<ImageNode>>,
     icons: Query<(Entity, &Ico), Or<(Without<ImageNode>, Changed<Ico>)>>,
     scraps: Query<Entity, (With<Scrap>, Without<ImageNode>)>,
@@ -377,9 +379,9 @@ pub fn dress_brushes(
         let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: i.0 as usize };
         commands.entity(e).insert(ImageNode::from_atlas_image(art.icons.clone(), atlas).with_color(i.1));
     }
-    for (e, r, parent) in &rows {
+    for (e, r, parent, bounded) in &rows {
         let mut node = brush_node();
-        if panels.contains(parent.parent()) {
+        if bounded || panels.contains(parent.parent()) {
             // Короткие концы не выходят за рваный край даже у широких строк настроек.
             node.left = Val::Px(-12.0);
             node.right = Val::Px(-12.0);
@@ -695,16 +697,6 @@ pub fn key(p: &mut ChildSpawnerCommands, label: String, k: f32, down: bool, odd:
         node.padding = UiRect::horizontal(Val::Px(6.0 * k));
         p.spawn((node, BackgroundColor(if odd { c(0xff, 0xb3, 0xa2) } else if down { T_GOLD } else { KEY }), blick))
             .with_child((Text::new(label), TextFont { weight: FontWeight(800), ..font(15.0 * k) }, TextColor(if odd { STAMP } else { INK })));
-    });
-}
-
-/// Клавиша — ячейка настроек: ширина постоянная, цвет крышки (`face`) и надпись (`label`) меняет экран настроек.
-pub fn key_slot(p: &mut ChildSpawnerCommands, width: f32, side: impl Bundle, face: impl Bundle, label: impl Bundle) {
-    let k = 0.72;
-    let (mut node, bg, border, drop) = KEY_CAP.side(k, false);
-    node.width = Val::Px(width);
-    p.spawn((node, bg, border, drop, side)).with_children(|p| {
-        p.spawn((KEY_CAP.face(k), face)).with_child((text_center("", SMALL, INK), label));
     });
 }
 

@@ -10,7 +10,7 @@ use bevy::ui::RelativeCursorPosition;
 
 const TAB: usize = 100;
 const FIRST: usize = TAB + SECTIONS.len();
-const PAGE: usize = 9;
+const BODY: f32 = 360.;
 const RESET: usize = 2;
 const DRAG: usize = 3;
 
@@ -60,8 +60,18 @@ pub fn open_settings(_: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel) {
 
 fn page_entries(ui: &SettingsUi) -> (Vec<Entry>, usize) {
     let rows = entries(ui.group);
-    let pages = rows.len().div_ceil(PAGE);
-    let mut page = rows.into_iter().skip(ui.page * PAGE).take(PAGE).collect::<Vec<_>>();
+    // Разделяем экран и частоту кадров, общие клавиши и стрельбу.
+    let count = match ui.group {
+        0 | 1 => 9,
+        _ => 10,
+    };
+    let pages = rows.len().div_ceil(count);
+    let mut page = rows.into_iter().skip(ui.page * count).take(count).collect::<Vec<_>>();
+    match ui.group {
+        3 => page.extend([Entry::Copy, Entry::Code]),
+        4 => page.push(Entry::Test),
+        _ => {}
+    }
     if pages > 1 {
         page.extend([Entry::Prev, Entry::Next]);
     }
@@ -80,238 +90,200 @@ fn entries(group: usize) -> Vec<Entry> {
         }
         rows.push(Entry::Option(k));
     }
-    if group == 3 {
-        rows.extend([Entry::Copy, Entry::Code]);
-    }
-    if group == 4 {
-        rows.push(Entry::Test)
-    }
     rows
 }
 
-fn pill(p: &mut ChildSpawnerCommands, row: usize, act: Act, label: &str, w: f32, selected: bool) {
-    let ink = if selected { INK } else { CHALK };
-    p.spawn((
-        Node { width: Val::Px(w), height: Val::Px(29.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
-        Hot(row, act),
-        OwnLook,
-        BackgroundColor(if selected { T_GOLD } else { T_TEAL }),
-    ))
-    .with_child(text(label, 15., ink));
-}
-
-fn hint(ui: &SettingsUi, s: &Settings, entry: Option<Entry>) -> String {
-    match &ui.edit {
-        Edit::Reset => "Сбросить все разделы?  Enter — да    Esc — отмена".into(),
-        Edit::Bind(..) => "Нажми клавишу или кнопку мыши. Backspace — очистить, Esc — отмена.".into(),
-        Edit::Conflict(_, _, key, old) => format!("{} занята («{}»). Перенести?  Enter — да    Esc — нет", key.label(), old.label()),
-        Edit::Number(k, value) => format!("{}–{}   {}_     Enter — принять    Esc — отмена", k.spec().min, k.spec().max, value),
-        Edit::Code(value) => format!("Код   {value}_    Enter — загрузить    Esc — отмена"),
-        Edit::Idle => match entry {
-            Some(Entry::Option(k)) => k.spec().hint.into(),
-            Some(Entry::Key(_)) => "Выбери ячейку и нажми новую кнопку. Две кнопки на действие.".into(),
-            Some(Entry::Code) => format!("{}   •   Enter — ввести другой код", s.code(s.val(Opt::Slot) as usize)),
-            Some(Entry::Test) => "Послушать выстрел, шаг и сигнал попадания.".into(),
-            _ => "↑ ↓ выбрать    ◀ ▶ изменить    Enter выбрать    Esc закрыть".into(),
+fn preview(p: &mut ChildSpawnerCommands, s: &Settings, assets: &reticle::Reticles, ld: &mut crate::art::ArtLoader) {
+    let back = s.val(Opt::Backdrop);
+    let mut frame = p.spawn((
+        Node {
+            width: Val::Px(236.),
+            height: Val::Px(92.),
+            align_self: AlignSelf::Center,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(3.)),
+            overflow: Overflow::clip(),
+            ..default()
         },
-    }
+        BackgroundColor(if back == 0 { PAPER } else { T_NIGHT }),
+        BorderColor::all(PANEL_KEY),
+    ));
+    frame.with_children(|p| {
+        if back == 2 {
+            let map = ld.map("roof");
+            ld.hurry("maps/roof.webp");
+            p.spawn((
+                ImageNode::new(map).with_mode(NodeImageMode::Stretch),
+                Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() },
+            ));
+        }
+        p.spawn((
+            ImageNode::new(assets.cross.clone()).with_color(Color::WHITE.with_alpha(s.factor(Opt::Opacity))),
+            Node { width: Val::Px(112.), height: Val::Px(112.), flex_shrink: 0., ..default() },
+        ));
+        for (i, h) in assets.marks.iter().enumerate() {
+            p.spawn((
+                ImageNode::new(h.clone()),
+                Node { position_type: PositionType::Absolute, width: Val::Px(38.), height: Val::Px(38.), left: Val::Px(12. + 168. * i as f32), ..default() },
+            ));
+        }
+    });
 }
 
-fn draw(
-    commands: &mut Commands,
-    ui: &SettingsUi,
-    sel: usize,
-    s: &Settings,
-    rows: &[Entry],
-    pages: usize,
-    assets: &reticle::Reticles,
-    ld: &mut crate::art::ArtLoader,
-) {
-    let selected = rows.get(sel.wrapping_sub(FIRST)).copied();
-    let font = 16.;
-    commands.spawn((root_center(), SettingsRoot, Modal(30), GlobalZIndex(30), BackgroundColor(Color::srgba(0., 0., 0., 0.68)))).with_children(|p| {
-        p.spawn(panel(986.)).with_children(|p| {
-            p.spawn(Node { height: Val::Px(44.), ..hbox(12.) }).with_children(|p| {
-                p.spawn(big("НАСТРОЙКИ", 30., CHALK));
-                let group = if ui.group == 1 {
-                    ["Управление  /  Общие", "Управление  /  Стрельба", "Управление  /  Режимы и геймпад"][ui.page]
-                } else {
-                    SECTIONS[ui.group]
-                };
-                p.spawn(text(format!("/  {group}"), 20., T_MINT));
-                p.spawn(grow());
-                if pages > 1 {
-                    p.spawn(text(format!("{} / {pages}", ui.page + 1), 16., PANEL_DIM));
+fn option(p: &mut ChildSpawnerCommands, row: usize, s: &Settings, k: Opt, edit: &Edit) {
+    let d = k.spec();
+    let v = s.val(k);
+    if d.names == options::YES {
+        toggle(p, row, v != 0);
+        return;
+    }
+    if let Edit::Number(key, value) = edit
+        && k == *key
+    {
+        p.spawn((chip(PANEL_KEY, INK), Hot(usize::MAX, Act::Ok), OwnLook)).with_child(text(format!("{value}_"), 18., INK));
+        p.spawn((cue_big(Press::Ok, 0.85), Hot(usize::MAX, Act::Ok), OwnLook));
+        p.spawn((cue_big(Press::Back, 0.85), Hot(usize::MAX, Act::Back), OwnLook));
+        return;
+    }
+    control_arrow(p, row, false);
+    if d.names.is_empty() {
+        let progress = (v - d.min) as f32 / (d.max - d.min) as f32;
+        slider(p, 184., progress, (Hot(row, Act::Pick(DRAG)), Slider(k)));
+        let suffix = match k {
+            Opt::Fov => "°",
+            Opt::Red | Opt::Green | Opt::Blue | Opt::Size | Opt::Width | Opt::Gap | Opt::Dot | Opt::Outline => "",
+            _ => "%",
+        };
+        control_value(p, row, &format!("{v}{suffix}"), 64.);
+    } else {
+        if k == Opt::Palette {
+            let [r, g, b] = [Opt::Red, Opt::Green, Opt::Blue].map(|key| s.val(key) as u8);
+            p.spawn(swatch(Color::srgb_u8(r, g, b)));
+        }
+        control_value(p, row, d.names[v as usize], if k == Opt::Palette { 172. } else { 192. });
+    }
+    control_arrow(p, row, true);
+}
+
+fn settings_row(p: &mut ChildSpawnerCommands, row: usize, entry: Entry, height: f32, ui: &SettingsUi, s: &Settings, selected: bool) {
+    let (label, changed, action) = match entry {
+        Entry::Option(k) => {
+            let d = k.spec();
+            (d.label, s.val(k) != d.initial, if d.names == options::YES { Act::Ok } else { Act::Select })
+        }
+        Entry::Key(b) => (b.label(), s.keys[b as usize] != DEFAULT_KEYS[b as usize], Act::Select),
+        _ => return,
+    };
+    p.spawn(control_row(row, height, action)).with_children(|p| {
+        p.spawn((text(label, 18., CHALK), RowText(row, CHALK)));
+        p.spawn(grow());
+        match entry {
+            Entry::Key(b) => {
+                for col in 0..2 {
+                    let key = if matches!(ui.edit,Edit::Bind(a,c) if a==b && c==col) { "Нажми…" } else { s.keys[b as usize][col].map(Button::label).unwrap_or("—") };
+                    key_slot(p, key, selected && ui.col == col, Hot(row, Act::Pick(col)));
                 }
-            });
+            }
+            Entry::Option(k) => option(p, row, s, k, &ui.edit),
+            _ => unreachable!(),
+        }
+        let mut reset = p.spawn(Node { width: Val::Px(32.), height: Val::Px(32.), justify_content: JustifyContent::Center, ..hbox(0.) });
+        if changed {
+            reset.insert((Hot(row, Act::Pick(RESET)), OwnLook)).with_child(ico(Icon::Undo, 22., Color::WHITE));
+        }
+    });
+}
+
+fn dialog(p: &mut ChildSpawnerCommands, edit: &Edit) {
+    let (label, action) = match edit {
+        Edit::Reset => ("Сбросить все настройки?".to_owned(), "Сбросить"),
+        Edit::Conflict(_, _, button, old) => (format!("{} уже занята — «{}»", button.label(), old.label()), "Перенести"),
+        Edit::Code(_) => ("Код прицела".to_owned(), "Загрузить"),
+        _ => return,
+    };
+    p.spawn((root_center(), Modal(31), GlobalZIndex(31), BackgroundColor(Color::BLACK.with_alpha(0.68)))).with_children(|p| {
+        p.spawn(panel(620.)).with_children(|p| {
+            p.spawn(title(label, 28.));
+            if let Edit::Code(value) = edit {
+                p.spawn(chip(PANEL_KEY, INK)).with_child(text(format!("{value}_"), 19., INK));
+            }
             p.spawn(rule());
-            p.spawn(Node { height: Val::Px(331.), align_items: AlignItems::Start, ..hbox(20.) }).with_children(|p| {
-                p.spawn(Node { width: Val::Px(202.), flex_direction: FlexDirection::Column, row_gap: Val::Px(3.), ..default() }).with_children(|p| {
-                    for (i, name) in SECTIONS.iter().enumerate() {
-                        let active = ui.group == i;
-                        p.spawn((
-                            Node { height: Val::Px(27.), padding: UiRect::horizontal(Val::Px(10.)), ..hbox(6.) },
-                            Hot(TAB + i, Act::Ok),
-                            OwnLook,
-                            BackgroundColor(if sel == TAB + i {
-                                T_GOLD
-                            } else if active {
-                                T_MINT
-                            } else {
-                                T_NIGHT
-                            }),
-                        ))
-                        .with_child(big(*name, 15., if active || sel == TAB + i { INK } else { CHALK }));
-                    }
-                    if ui.group == 3 {
-                        let back = s.val(Opt::Backdrop);
-                        let mut frame = p.spawn((
-                            Node {
-                                width: Val::Px(202.),
-                                height: Val::Px(90.),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            BackgroundColor(if back == 0 { PAPER } else { T_INK }),
-                        ));
-                        if back == 2 {
-                            frame.insert(ImageNode::new(ld.map("roof")));
-                        }
-                        frame.with_children(|p| {
-                            p.spawn((
-                                ImageNode::new(assets.cross.clone()).with_color(Color::WHITE.with_alpha(s.factor(Opt::Opacity))),
-                                Node { width: Val::Px(112.), height: Val::Px(112.), flex_shrink: 0., ..default() },
-                            ));
-                            for (i, h) in assets.marks.iter().enumerate() {
-                                p.spawn((
-                                    ImageNode::new(h.clone()),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        width: Val::Px(38.),
-                                        height: Val::Px(38.),
-                                        left: Val::Px(8. + 148. * i as f32),
-                                        ..default()
-                                    },
-                                ));
-                            }
-                        });
-                    }
-                });
-                p.spawn(Node { width: Val::Px(700.), flex_direction: FlexDirection::Column, row_gap: Val::Px(3.), ..default() }).with_children(|p| {
-                    for (i, &e) in rows.iter().take(PAGE).enumerate() {
-                        let row = FIRST + i;
-                        let label = match e {
-                            Entry::Option(k) => k.spec().label,
-                            Entry::Key(b) => b.label(),
-                            Entry::Test => "Проверить звук",
-                            Entry::Copy => "Скопировать код",
-                            Entry::Code => "Ввести код",
-                            _ => break,
-                        };
-                        let active = row == sel;
-                        let ink = if active { T_INK } else { CHALK };
-                        p.spawn((
-                            Node { height: Val::Px(34.), padding: UiRect::horizontal(Val::Px(8.)), ..hbox(5.) },
-                            Hot(row, if matches!(e, Entry::Code | Entry::Copy | Entry::Test) { Act::Ok } else { Act::Select }),
-                            OwnLook,
-                            BackgroundColor(if active { T_MINT } else { T_NIGHT }),
-                        ))
-                        .with_children(|p| {
-                            p.spawn(text(label, font, ink));
-                            p.spawn(grow());
-                            match e {
-                                Entry::Key(b) => {
-                                    for col in 0..2 {
-                                        let key = if matches!(ui.edit,Edit::Bind(a,c) if a==b && c==col) {
-                                            "…"
-                                        } else {
-                                            s.keys[b as usize][col].map(Button::label).unwrap_or("—")
-                                        };
-                                        pill(p, row, Act::Pick(col), key, 108., active && col == ui.col);
-                                    }
-                                }
-                                Entry::Option(k) => {
-                                    let d = k.spec();
-                                    let v = s.val(k);
-                                    let label = if d.names.is_empty() {
-                                        let progress = (v - d.min) as f32 / (d.max - d.min) as f32;
-                                        p.spawn((
-                                            Node { width: Val::Px(156.), height: Val::Px(16.), ..default() },
-                                            BackgroundColor(T_INK),
-                                            Hot(row, Act::Pick(DRAG)),
-                                            Slider(k),
-                                            OwnLook,
-                                        ))
-                                        .with_child((
-                                            Node { width: Val::Percent(progress * 100.), height: Val::Percent(100.), ..default() },
-                                            BackgroundColor(T_GOLD),
-                                        ))
-                                        .with_child((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: Val::Percent(progress * 96.),
-                                                top: Val::Px(-3.),
-                                                width: Val::Px(7.),
-                                                height: Val::Px(22.),
-                                                ..default()
-                                            },
-                                            BackgroundColor(PAPER),
-                                        ));
-                                        let suffix = match k {
-                                            Opt::Fov => "°",
-                                            Opt::Red | Opt::Green | Opt::Blue | Opt::Size | Opt::Width | Opt::Gap | Opt::Dot | Opt::Outline => "",
-                                            _ => "%",
-                                        };
-                                        format!("{v}{suffix}")
-                                    } else {
-                                        d.names[v as usize].to_owned()
-                                    };
-                                    pill(p, row, Act::Left, "◀", 30., false);
-                                    pill(p, row, Act::Ok, &label, if d.names.is_empty() { 86. } else { 190. }, false);
-                                    pill(p, row, Act::Right, "▶", 30., false);
-                                }
-                                Entry::Copy => {
-                                    p.spawn(text(s.code(s.val(Opt::Slot) as usize), 14., ink));
-                                }
-                                _ => {
-                                    p.spawn(text("▶", 16., ink));
-                                }
-                            }
-                            if matches!(e, Entry::Option(_) | Entry::Key(_)) {
-                                pill(p, row, Act::Pick(RESET), "↺", 34., false);
-                            }
-                        });
-                    }
-                });
-            });
-            p.spawn(Node { height: Val::Px(27.), ..hbox(8.) }).with_children(|p| {
-                p.spawn(text(hint(ui, s, selected), 15., T_GOLD));
-                if matches!(ui.edit, Edit::Reset | Edit::Conflict(..) | Edit::Number(..) | Edit::Code(_)) {
-                    p.spawn(grow());
-                    pill(p, usize::MAX, Act::Ok, "Да", 54., false);
-                    pill(p, usize::MAX, Act::Back, "Нет", 54., false);
-                }
-            });
-            p.spawn(rule());
-            p.spawn(hbox(8.)).with_children(|p| {
-                for (i, e) in rows.iter().enumerate() {
-                    let (name, w) = match e {
-                        Entry::Prev => ("◀", 48.),
-                        Entry::Next => ("▶", 48.),
-                        Entry::Section => ("Сброс раздела", 170.),
-                        Entry::All => ("Сбросить всё", 158.),
-                        Entry::Done => {
-                            p.spawn(grow());
-                            ("Готово", 140.)
-                        }
-                        _ => continue,
-                    };
-                    pill(p, FIRST + i, Act::Ok, name, w, sel == FIRST + i);
+            p.spawn(Node { justify_content: JustifyContent::SpaceAround, ..hbox(16.) }).with_children(|p| {
+                for (label, press, act) in [("Отмена", Press::Back, Act::Back), (action, Press::Ok, Act::Ok)] {
+                    p.spawn((hbox(12.), Hot(usize::MAX, act))).with_children(|p| {
+                        p.spawn(cue(press));
+                        p.spawn(big(label, 20., PAPER));
+                    });
                 }
             });
         });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(commands: &mut Commands, ui: &SettingsUi, sel: usize, s: &Settings, rows: &[Entry], pages: usize, assets: &reticle::Reticles, ld: &mut crate::art::ArtLoader) {
+    let id = |entry| FIRST + rows.iter().position(|&e| e == entry).unwrap();
+    let count = rows.iter().take_while(|e| matches!(e, Entry::Option(_) | Entry::Key(_))).count();
+    let icons = [Icon::Full, Icon::Gear, Icon::Eye, Icon::Duel, Icon::Audio, Icon::Menu, Icon::Play, Icon::Heart];
+    commands.spawn((root_center(), SettingsRoot, Modal(30), GlobalZIndex(30), BackgroundColor(Color::BLACK.with_alpha(0.65)))).with_children(|p| {
+        p.spawn(panel(996.)).with_children(|p| {
+            p.spawn(Node { height: Val::Px(56.), ..hbox(12.) }).with_children(|p| {
+                p.spawn(title("Настройки", 40.));
+                p.spawn(grow());
+                if pages > 1 {
+                    let headings: &[&str] = match ui.group {
+                        0 => &["Экран и качество", "Частота и яркость"],
+                        1 => &["Основные клавиши", "Стрельба", "Режимы и геймпад"],
+                        3 => &["Форма и цвет", "Метки и поведение"],
+                        _ => &[],
+                    };
+                    if let Some(heading) = headings.get(ui.page) {
+                        p.spawn(big(*heading, 18., PANEL_DIM));
+                    }
+                    for (entry, icon) in [(Entry::Prev, Icon::Back), (Entry::Next, Icon::Next)] {
+                        let row = id(entry);
+                        p.spawn(control_row(row, 32., Act::Ok)).with_child((ico(icon, 18., T_GOLD), RowText(row, T_GOLD)));
+                        if entry == Entry::Prev {
+                            p.spawn(big(format!("{} / {pages}", ui.page + 1), 18., CHALK));
+                        }
+                    }
+                }
+                if ui.group == 4 {
+                    poster_action(p, id(Entry::Test), Some(Icon::Audio), "Проверить звук", PAPER);
+                }
+            });
+            p.spawn(rule());
+            p.spawn(Node { height: Val::Px(BODY), align_items: AlignItems::Stretch, ..hbox(16.) }).with_children(|p| {
+                p.spawn(Node { width: Val::Px(260.), flex_direction: FlexDirection::Column, ..default() }).with_children(|p| {
+                    for (i, name) in SECTIONS.iter().enumerate() {
+                        section_row(p, TAB + i, icons[i], name, i == ui.group, if ui.group == 3 { 32. } else { 44. });
+                    }
+                    if ui.group == 3 {
+                        p.spawn(grow());
+                        preview(p, s, assets, ld);
+                    }
+                });
+                p.spawn((Node { width: Val::Px(2.), ..default() }, BackgroundColor(PANEL_LINE)));
+                p.spawn(Node { width: Val::Px(638.), flex_direction: FlexDirection::Column, ..default() }).with_children(|p| {
+                    for (i, &entry) in rows[..count].iter().enumerate() {
+                        settings_row(p, FIRST + i, entry, (BODY / count as f32).min(52.), ui, s, sel == FIRST + i);
+                    }
+                });
+            });
+            p.spawn(rule());
+            p.spawn(hbox(12.)).with_children(|p| {
+                poster_action(p, id(Entry::Section), None, "Сброс раздела", PANEL_DIM);
+                poster_action(p, id(Entry::All), None, "Сбросить всё", PANEL_DIM);
+                if ui.group == 3 {
+                    poster_action(p, id(Entry::Copy), Some(Icon::Copy), "Копировать", PAPER);
+                    poster_action(p, id(Entry::Code), None, "Ввести код", PAPER);
+                }
+                p.spawn(grow());
+                primary_row(p, id(Entry::Done), "Готово");
+            });
+        });
+        dialog(p, &ui.edit);
     });
 }
 
@@ -461,7 +433,8 @@ pub fn settings_update(
                         sel.0 = FIRST;
                         ui.drag = None;
                     } else if let Some(k) = ui.drag {
-                        if let Some(x) = sliders.iter().find(|(a, _)| a.0 == k).and_then(|(_, r)| r.normalized) {
+                        if let Some((index, x)) = page.iter().position(|e| *e == Entry::Option(k)).zip(sliders.iter().find(|(a, _)| a.0 == k).and_then(|(_, r)| r.normalized)) {
+                            sel.0 = FIRST + index;
                             let spec = k.spec();
                             let n = spec.min + ((x.x + 0.5).clamp(0., 1.) * (spec.max - spec.min) as f32).round() as i32;
                             if s.val(k) != n {
@@ -565,6 +538,10 @@ mod tests {
                     cursor.normalized = Some(Vec2::new(x, 0.));
                 }
             }
+            if held && !press {
+                // При перетаскивании курсор может попасть на соседнюю строку.
+                world.resource_mut::<Sel>().0 = FIRST + 1;
+            }
             world.resource_mut::<MenuInput>().pick = press.then_some(DRAG);
             let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
             if press {
@@ -574,6 +551,7 @@ mod tests {
                 buttons.release(MouseButton::Left);
             }
             app.update();
+            assert_eq!(app.world().resource::<Sel>().0, FIRST);
             app.world().resource::<Settings>().val(Opt::Volume)
         };
         assert_eq!(frame(-0.25, true, true), 25);
@@ -581,6 +559,30 @@ mod tests {
         assert_eq!(frame(1.20, false, true), 100);
         assert_eq!(frame(-1.20, false, true), 0);
         assert_eq!(frame(0.10, false, false), 0);
+    }
+
+    #[test]
+    fn pages_cover_each_setting_once_and_keep_related_actions_together() {
+        for group in 0..SECTIONS.len() {
+            let mut ui = SettingsUi { group, ..default() };
+            let pages = page_entries(&ui).1;
+            let mut seen = Vec::new();
+            for page in 0..pages {
+                ui.page = page;
+                let (rows, _) = page_entries(&ui);
+                assert!(rows.ends_with(&[Entry::Section, Entry::All, Entry::Done]));
+                assert_eq!(rows.contains(&Entry::Prev) && rows.contains(&Entry::Next), pages > 1);
+                assert_eq!(rows.contains(&Entry::Copy) && rows.contains(&Entry::Code), group == 3);
+                assert_eq!(rows.contains(&Entry::Test), group == 4);
+                let controls = rows.into_iter().take_while(|e| matches!(e, Entry::Key(_) | Entry::Option(_))).collect::<Vec<_>>();
+                assert!((1..=10).contains(&controls.len()));
+                seen.extend(controls);
+            }
+            assert_eq!(seen, entries(group));
+            if matches!(group, 2 | 4) {
+                assert_eq!(pages, 1);
+            }
+        }
     }
 
     #[test]

@@ -607,7 +607,7 @@ fn enter_boot(mut commands: Commands, art: Res<Art>) {
     commands.spawn((root_center(), BackgroundColor(T_INK.with_alpha(0.45)), scope)).with_children(|p| {
         p.spawn((block, UiTransform { translation: Val2::px(-280.0, 0.0), rotation: Rot2::degrees(-3.0), ..default() })).with_children(|p| {
             p.spawn(icon(art.wordmark.clone(), 560.0, 160.0));
-            p.spawn((Node { width: Val::Px(410.0), height: Val::Px(10.0), ..default() }, BackgroundColor(T_TEAL)))
+            p.spawn((Node { width: Val::Px(410.0), height: Val::Px(10.0), ..default() }, BackgroundColor(PANEL_LINE)))
                 .with_child((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
             p.spawn(hud_text("Раскладываем двор…", 18.0, PAPER));
         });
@@ -695,7 +695,7 @@ fn boot(
 fn mode_color(m: Mode) -> Color {
     match m {
         Mode::Ffa => T_RED,
-        Mode::Teams => PANEL_BLUE,
+        Mode::Teams => PAPER,
     }
 }
 
@@ -724,7 +724,7 @@ fn controls_list(p: &mut ChildSpawnerCommands, keys: impl Iterator<Item = (Ctl, 
 /// `tick` — чью готовность показывать галочкой на мордочке.
 fn player_row(p: &mut ChildSpawnerCommands, art: &Art, n: usize, pl: &PlayerInfo, place: usize, tick: Option<usize>, right: impl FnOnce(&mut ChildSpawnerCommands)) {
     let ic = if n > 8 { 24.0 } else { 32.0 };
-    let bg = if pl.you { Color::srgb(0.12, 0.29, 0.31) } else { Color::NONE };
+    let bg = if pl.you { T_UMBER } else { Color::NONE };
     p.spawn((
         Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(1.0)), border: UiRect::bottom(Val::Px(2.0)), ..hbox(10.0) },
         BackgroundColor(bg),
@@ -975,7 +975,7 @@ fn menu_update(
         if sel.0 < 2 && !ld.idle() {
             let at = Node { position_type: PositionType::Absolute, left: Val::Px(51.0), bottom: Val::Px(66.0), width: Val::Px(410.0), height: Val::Px(10.0), ..default() };
             commands
-                .spawn((at, BackgroundColor(T_TEAL), MenuWait, DespawnOnExit(AppState::Menu)))
+                .spawn((at, BackgroundColor(PANEL_LINE), MenuWait, DespawnOnExit(AppState::Menu)))
                 .with_child((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
         }
     }
@@ -1413,7 +1413,7 @@ fn card_tilt(k: usize) -> Rot2 {
 /// Ночь экранов-интерфейсов (голосование, ларёк) с мягким светом слева сверху, как `.maps` кита.
 fn night_bg(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone) {
     commands.spawn((Sprite::from_color(T_NIGHT, Vec2::new(320.0, 180.0)), Transform::default(), scope.clone()));
-    let glow = Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.14, 0.33, 0.36, 0.5), custom_size: Some(Vec2::new(430.0, 250.0)), ..default() };
+    let glow = Sprite { image: art.soft_shadow.clone(), color: T_UMBER.with_alpha(0.48), custom_size: Some(Vec2::new(430.0, 250.0)), ..default() };
     commands.spawn((glow, Transform::from_xyz(-64.0, 27.0, 0.01), scope));
 }
 
@@ -2505,10 +2505,17 @@ fn round_over(
 #[derive(Component, Clone)]
 struct CopyStatus;
 
+#[derive(Default)]
+struct InviteCopy {
+    pending: bool,
+    until: f32,
+}
+
 /// Пауза. Без сети время стоит; по сети паузы нет — это просто меню поверх игры.
 #[allow(clippy::too_many_arguments)]
 fn pause_update(
-    (settings, mut confirming, mut copy_status, mut copying): (Res<Settings>, Local<bool>, Query<&mut Text, With<CopyStatus>>, Local<bool>),
+    (settings, mut confirming): (Res<Settings>, Local<bool>),
+    (mut copy_status, mut copying): (Query<&mut Ico, With<CopyStatus>>, Local<InviteCopy>),
     mut commands: Commands,
     cfg: Res<Config>,
     input: Res<MenuInput>,
@@ -2521,28 +2528,28 @@ fn pause_update(
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
     roots: Query<Entity, With<PauseRoot>>,
-    mut next: ResMut<NextState<AppState>>,
-    mut game: ResMut<NextState<Game>>,
+    (mut next, mut game): (ResMut<NextState<AppState>>, ResMut<NextState<Game>>),
     mut sfx: MessageWriter<Sfx>,
 ) {
     if cfg.autoplay || sui.open || board.open || wardrobe.open {
         return;
     }
     let invite = net.online && *state.get() == AppState::Lobby && crate::net::proto::valid_code(&net.code);
-    let exit = if invite { 3 } else { 2 };
-    let count = exit + 1;
-    if *copying && let Some(ok) = crate::net::ws::copied() {
-        for mut text in &mut copy_status {
-            text.0 = if ok { "Скопировано!".into() } else { format!("Код подвала  {}", net.code) };
-        }
-        *copying = false;
+    let exit = 2;
+    let count = if invite { 4 } else { 3 };
+    if copying.pending && let Some(ok) = crate::net::ws::copied() {
+        copying.pending = false;
+        copying.until = if ok { time.elapsed_secs() + 2. } else { 0. };
+    }
+    for mut icon in &mut copy_status {
+        icon.set_if_neq(if time.elapsed_secs() < copying.until { Ico(Icon::Check, Color::WHITE) } else { Ico(Icon::Copy, T_INK) });
     }
     let online = net.online;
     let toggle = input.pause;
     if !paused.0 {
         if toggle {
             *confirming = false;
-            *copying = false;
+            *copying = default();
             paused.0 = true;
             sel.0 = 0;
             if !online {
@@ -2553,32 +2560,26 @@ fn pause_update(
             let vote = *state.get() == AppState::Vote;
             let info = mstate.current().info();
             commands.spawn((root_center(), PauseRoot, Modal(20), GlobalZIndex(20), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
-                p.spawn(panel(720.0)).with_children(|p| {
+                if invite {
+                    p.spawn(crate::lobby::invite_corner()).with_children(|p| {
+                        crate::lobby::invite_badge(p, &net.code, Hot(3, Act::Ok), CopyStatus);
+                    });
+                }
+                p.spawn(panel(if lobby { 520. } else { 720. })).with_children(|p| {
                     p.spawn(title(if online { "Меню" } else { "Пауза" }, 48.0));
-                    if lobby {
-                        p.spawn(text_center("Подвал", 32.0, CHALK));
-                        p.spawn(text_center("Ночь начнётся, когда все встанут у двери во двор.", SMALL, PANEL_DIM));
-                    } else if vote {
+                    if vote {
                         p.spawn(text_center("Голосование", 32.0, CHALK));
                         p.spawn(text_center("Выбираем, во что играть в следующем испытании.", SMALL, PANEL_DIM));
-                    } else {
+                    } else if !lobby {
                         p.spawn(text_center(info.title, 32.0, CHALK));
                         p.spawn(text_center(info.rules, SMALL, PANEL_DIM));
                         controls_list(p, mstate.keys(&roster));
                     }
-                    if online {
-                        p.spawn(text_center("По сети паузы нет: игра идёт дальше, твой чушпан стоит.", SMALL, T_RED));
-                    }
                     p.spawn(rule());
                     row_button(p, 0, "Продолжить", 32.0);
-                    // 16 — родной размер Unifont: мельче выход из подвала просто не замечали
-                    row_button(p, 1, "Настройки", 16.0);
-                    if invite {
-                        let link = crate::net::ws::invite_link(&net.code, &crate::net::server_url(&cfg));
-                        row_button(p, 2, if link.is_some() { "Скопировать ссылку" } else { "Скопировать код" }, 19.);
-                        p.spawn((text_center(format!("Код подвала  {}", net.code), 16., T_MINT), CopyStatus));
-                    }
-                    row_button(p, exit, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0);
+                    let size = if lobby { 20. } else { 16. };
+                    row_button(p, 1, "Настройки", size);
+                    row_button(p, exit, if online { "Выйти из подвала" } else { "Выйти в меню" }, size);
                 });
             });
         }
@@ -2595,12 +2596,11 @@ fn pause_update(
     if *confirming && sel.0 != 0 && sel.0 != exit {
         sel.0 = if input.down { exit } else { 0 };
     }
-    if !*confirming && invite && sel.0 == 2 && input.confirm {
+    if !*confirming && invite && sel.0 == 3 && input.confirm {
         let link = crate::net::ws::invite_link(&net.code, &crate::net::server_url(&cfg)).unwrap_or_else(|| net.code.clone());
-        *copying = crate::net::ws::copy(&link);
-        for mut t in &mut copy_status {
-            t.0 = if *copying { "Копируем…".into() } else { link.clone() };
-        }
+        copying.pending = crate::net::ws::copy(&link);
+        copying.until = 0.;
+        sfx.write(if copying.pending { Sfx::Click } else { Sfx::Fail });
         return;
     }
     if input.confirm && sel.0 == 1 {
@@ -2692,7 +2692,7 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
                     }
                 });
                 if let Some(note) = &sum.note {
-                    p.spawn(text_center(note.clone(), SMALL, PANEL_BLUE));
+                    p.spawn(text_center(note.clone(), SMALL, PAPER));
                 }
                 if series {
                     p.spawn(text_center("места по раундам · очки серии · крышечки", SMALL, PANEL_DIM));
