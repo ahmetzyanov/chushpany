@@ -290,6 +290,13 @@ impl Doll {
     pub fn carry(&mut self, at: Vec2, z: f32, k: f32) {
         self.shift = (at - self.born).extend(self.shift.z + (z - self.shift.z) * k);
     }
+    /// Оглушённый лежит там, где стоит в игре: за кадр его место ушло на `way` и теперь в `at`, `z` — высота пола под ним;
+    /// насколько тело от него отбилось, настолько и подтягиваем, `k` — за этот кадр.
+    pub fn haul(&mut self, at: Vec2, way: Vec2, z: f32, k: f32) {
+        let d = way.lerp(at - self.parts[0].x.truncate(), k).extend(0.);
+        self.parts.iter_mut().for_each(|p| p.x += d);
+        self.shift.z = z;
+    }
     /// Улёгся: поза больше не меняется.
     pub fn calm(&self) -> bool {
         self.still > 0.4
@@ -442,6 +449,52 @@ impl Doll {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS, raw};
+
+    /// Оглушённого толкнули: обмяк, лежит у своего места в игре, а встаёт без рывка и не растягивая лап; добили лежачего — поза та же.
+    #[test]
+    fn stunned_gets_up() {
+        for (c, who) in CHARACTERS.iter().enumerate() {
+            let m = Model::new(&raw(&format!("clay/{}.png", who.key)));
+            let hat = Model::new(&raw(&format!("clay/{}.png", HATS[1 + c % (HATS.len() - 1)].key)));
+            let hat = Some((1 + c % (HATS.len() - 1), &hat));
+            let stand = |clip| m.pose(hat, |_| Quat::IDENTITY, &[(clip, 3., 1.)], None);
+            // на возвышении, толкнули вправо: место уезжает и тормозит, как в игре
+            let floor = 6.;
+            let base = Transform::from_xyz(5., 3., 0.).with_rotation(Quat::from_rotation_z(c as f32));
+            let mut doll = Doll::new(&m, hat, None, &stand(RUN), &base, Vec3::ZERO, Blow { push: Vec3::new(130., 0., 30.), head: false });
+            let (mut at, mut knock) = (base.translation.truncate(), 130.);
+            let dt = 1. / 60.;
+            for _ in 0..60 {
+                let way = Vec2::X * knock * dt;
+                (at, knock) = (at + way, knock * (-5. * dt).exp());
+                doll.haul(at, way, floor, 1. - (-12. * dt).exp());
+                doll.step(std::iter::empty(), dt);
+                assert!(doll.place().translation.truncate().distance(at) < 9., "{}: отбился от места", who.key);
+            }
+            let (lay, down) = (doll.place(), doll.pose(&m, hat, |_| Quat::IDENTITY));
+            assert!(doll.mid().z - floor < m.crown(None) * 0.5, "{}: не лёг, грудь на {}", who.key, doll.mid().z - floor);
+            assert_eq!(lay.translation.z, floor);
+
+            let (up, to) = (stand(IDLE), Transform::from_translation(at.extend(floor)).with_rotation(Quat::from_rotation_z(1.)));
+            let spots = |pose: &Pose, at: &Transform| -> Vec<Vec3> { (0..m.bones.len()).map(|b| at.transform_point(pose.spot(b, m.bones[b].rest))).collect() };
+            let far = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(a, b)| a.distance(*b)).fold(0., f32::max);
+            let rise = |k: f32| spots(&m.rise(&down, &lay, &up, &to, k), &to);
+            assert!(far(&rise(0.), &spots(&down, &lay)) < 0.05, "{}: дёрнулся, вставая", who.key);
+            assert!(far(&rise(1.), &spots(&up, &to)) < 0.05, "{}: не встал", who.key);
+            let (half, ends) = (rise(0.5), [spots(&down, &lay), spots(&up, &to)]);
+            for (b, bone) in m.bones.iter().enumerate().skip(1).filter(|b| b.0 != m.gun) {
+                let long = |s: &[Vec3]| s[b].distance(s[bone.up]);
+                assert!(long(&half) < long(&ends[0]).max(long(&ends[1])) + 0.05, "{}: кость {b} растянулась", who.key);
+            }
+
+            let hit = Doll::new(&m, hat, None, &down, &lay, Vec3::ZERO, Blow { push: Vec3::Z * 70., head: true });
+            // уши под шапкой не в счёт: их `wear` прижимает заново
+            for b in PARTS.map(|p| p.0) {
+                let (a, b) = (spots(&down, &lay)[b], hit.place().transform_point(hit.pose(&m, hat, |_| Quat::IDENTITY).spot(b, m.bones[b].rest)));
+                assert!(a.truncate().distance(b.truncate()) < 0.05, "{}: добитый дёрнулся {a} {b}", who.key);
+            }
+        }
+    }
 
     /// Все двенадцать из разных поз, с шапкой и без, в чистом поле и у стены: ложатся на землю, не рвутся, ствол рядом.
     #[test]

@@ -261,6 +261,11 @@ impl Pose {
         // место кости: 2 · u · q⁻¹
         q * p + (Quat::from_vec4(u * 2.) * q.inverse()).xyz()
     }
+    /// Кость `b` повёрнута на `q` и сдвинута на `t`.
+    fn set(&mut self, b: usize, q: Quat, t: Vec3) {
+        self.bones[b * 2] = q.into();
+        self.bones[b * 2 + 1] = Vec4::from(Quat::from_vec4(t.extend(0.)) * q) * 0.5;
+    }
 }
 
 struct Reader(Vec<u8>, usize);
@@ -531,6 +536,12 @@ impl Model {
         };
         pose.spot(self.gun, muzzle)
     }
+    /// Между плеч в разгар толчка: сюда ставят глаз, чтобы своими глазами были видны вылетающие лапы, а не их обрез.
+    pub fn lunge(&self) -> Vec3 {
+        let pose = self.pose(None, |_| Quat::IDENTITY, &[(PUSH, self.frame(PUSH, 0.4), 1.)], None);
+        let [a, b] = ARMS.map(|arm| pose.spot(arm, self.bones[arm].rest));
+        (a + b) * 0.5
+    }
     pub fn head(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.head, self.bones[self.head].rest)
     }
@@ -692,6 +703,36 @@ impl Model {
         }
     }
 
+    /// Встаёт: `from` лежала в `lay`, `to` стоит в `stand`, `k` — насколько поднялся. Гнутся суставы, лапы не тянутся.
+    pub fn rise(&self, from: &Pose, lay: &Transform, to: &Pose, stand: &Transform, k: f32) -> Pose {
+        let ends = [from, to].map(|s| self.bones.iter().enumerate().map(|(b, bone)| (Quat::from_vec4(s.bones[b * 2]), s.spot(b, bone.rest))).collect::<Vec<_>>());
+        let mut now: Vec<(Quat, Vec3)> = vec![];
+        let mut pose = Pose { squash: from.squash.lerp(to.squash, k), lid: from.lid.lerp(to.lid, k), ..to.clone() };
+        for (b, bone) in self.bones.iter().enumerate() {
+            let back = stand.rotation.inverse();
+            let [a, z] = if b == 0 {
+                let (q, p) = ends[0][0];
+                [(back * lay.rotation * q, back * (lay.transform_point(p) - stand.translation)), ends[1][0]]
+            } else {
+                [0, 1].map(|e| {
+                    let ((q, p), (up, at)) = (ends[e][b], ends[e][bone.up]);
+                    (up.inverse() * q, up.inverse() * (p - at))
+                })
+            };
+            let (up, at) = if b == 0 { default() } else { now[bone.up] };
+            let (q, p) = ((up * a.0.slerp(z.0, k)).normalize(), at + up * a.1.lerp(z.1, k));
+            now.push((q, p));
+            pose.set(b, q, p - q * bone.rest);
+        }
+        // шапка сидит на голове как сидела
+        let ((q, p), (was, at)) = (now[self.head], ends[1][self.head]);
+        let turn = q * was.inverse();
+        for b in self.bones.len()..BONES {
+            pose.set(b, turn * Quat::from_vec4(to.bones[b * 2]), p + turn * (to.spot(b, Vec3::ZERO) - at));
+        }
+        pose
+    }
+
     /// Макушка стоящего, уши не в счёт; в шапке — её верх. По ней водителя сажают под крышу.
     pub fn crown(&self, hat: Option<(usize, &Model)>) -> f32 {
         let on = |v: usize| (0..4).any(|k| self.bone[v][k] as usize == self.head && self.weight[v][k] > 200);
@@ -849,13 +890,11 @@ impl Model {
 
 /// Повороты и места костей → то, что понимает шейдер.
 fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Vec4) -> Pose {
-    let mut bones = [Vec4::ZERO; BONES * 2];
+    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO };
     for (b, rest) in rest.into_iter().enumerate() {
-        let t = p[b] - q[b] * rest;
-        bones[b * 2] = q[b].into();
-        bones[b * 2 + 1] = Vec4::from(Quat::from_vec4(t.extend(0.)) * q[b]) * 0.5;
+        pose.set(b, q[b], p[b] - q[b] * rest);
     }
-    Pose { bones, squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO }
+    pose
 }
 
 /// Пустышка для прогрева шейдера: одна точка трижды.
