@@ -24,9 +24,36 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  reuse:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.lookup.outputs.run_id }}
+    steps:
+      - id: lookup
+        name: Find a tested web and server pair for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/build.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id')
+          for id in $runs; do
+            artifacts=$(gh api "$api/runs/$id/artifacts" --jq '[.artifacts[] | select(.expired == false) | .name]')
+            if jq -e '(["chushpany-web", "chushpany-server-linux-x86_64"] - .) == []' <<< "$artifacts"; then
+              echo "Reusing $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+              echo "run_id=$id" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+
   # Веб-версия на каждый пуш: заодно проверяет, что игра собирается.
   # Результат — папка dist/ (index.html + .js + .wasm), её и выкладывать.
   web:
+    needs: reuse
+    if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -83,6 +110,8 @@ jobs:
 
   # Игра: логика мини-игр, сеть, предсказание. Без зелёных тестов на сайт не выкладываем.
   test:
+    needs: reuse
+    if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -96,6 +125,8 @@ jobs:
   # Сервер подвалов (server/): тесты протокола и лимитов, бинарник под Linux.
   # На main публикуется вместе с веб-клиентом, см. docs/SERVER.md.
   server:
+    needs: reuse
+    if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -111,13 +142,17 @@ jobs:
           path: target/release/chushpany-server
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: [web, server, test]
+    needs: [reuse, web, server, test]
+    if: >-
+      !cancelled() && !failure() && needs.reuse.result == 'success' &&
+      (needs.reuse.outputs.run_id ||
+       (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success'))
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     concurrency:
       group: production
       cancel-in-progress: false
@@ -126,10 +161,14 @@ jobs:
         with:
           name: chushpany-web
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.reuse.outputs.run_id || github.run_id }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: chushpany-server-linux-x86_64
           path: backend
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.reuse.outputs.run_id || github.run_id }}
       - name: Package matching web and server builds
         shell: bash
         env:
