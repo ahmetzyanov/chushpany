@@ -51,7 +51,10 @@ jobs:
 
   # Веб-версия на каждый пуш: заодно проверяет, что игра собирается.
   # Результат — папка dist/ (index.html + .js + .wasm), её и выкладывать.
-  web:
+  browser:
+    strategy:
+      matrix:
+        renderer: [webgpu, webgl2]
     needs: reuse
     if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id"
     runs-on: ubuntu-latest
@@ -63,10 +66,13 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # У двух рендереров разные зависимости wgpu.
+          key: ${{ matrix.renderer }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: trunk@0.22.2
-      - run: trunk build --release
+      - run: trunk build --release ${{ matrix.renderer == 'webgpu' && '--no-default-features --features webgpu' || '' }}
       - name: Validate browser bundle
         working-directory: dist
         run: |
@@ -105,8 +111,25 @@ jobs:
           JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: chushpany-web
+          name: browser-${{ matrix.renderer }}
           path: dist/
+          retention-days: 1
+
+  web:
+    needs: browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: browser-*
+      - run: node tools/web-bundle.mjs browser-webgpu browser-webgl2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chushpany-web
+          path: browser-webgl2/
 
   # Игра: логика мини-игр, сеть, предсказание. Без зелёных тестов на сайт не выкладываем.
   test:

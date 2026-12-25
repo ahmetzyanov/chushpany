@@ -3,7 +3,7 @@
 //! CHUSHPANY_LOOK=toon|bodycam — сразу с ней (снимки, автоигра).
 //!
 //! Свет и материалы — ветка `REAL` в `space.wesl`, камера (отражения, линза, экспозиция, зерно) — `look.wesl`.
-//! ponytail: только на компьютере — в WebGL нельзя читать глубину со сглаживанием; для сайта понадобится копия глубины.
+//! WebGL 2 не даёт читать глубину с MSAA. На сайте этот проход доступен в сборке WebGPU.
 use bevy::{
     camera::{CameraProjection, Hdr, primitives::Frustum, visibility::VisibilitySystems},
     core_pipeline::{Core2d, Core2dSystems, FullscreenShader, core_2d::{CORE_2D_DEPTH_FORMAT, prepare_core_2d_depth_textures}},
@@ -44,13 +44,15 @@ pub struct Look {
     pub dim: f32,
 }
 
+pub const SUPPORTED: bool = cfg!(any(not(target_arch = "wasm32"), feature = "webgpu"));
+
 impl Default for Look {
     fn default() -> Self {
         let kind = match std::env::var("CHUSHPANY_LOOK").as_deref() {
             Ok("toon") => Kind::Toon,
             Ok("bodycam") => Kind::Bodycam,
             // в WebGL этой картинки нет (см. выше)
-            _ if cfg!(target_arch = "wasm32") => Kind::Toon,
+            _ if !SUPPORTED => Kind::Toon,
             _ => Kind::Real,
         };
         Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0. }
@@ -93,7 +95,7 @@ pub struct LookPlugin;
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Look>();
-        if cfg!(target_arch = "wasm32") {
+        if !SUPPORTED {
             return;
         }
         bevy::asset::embedded_asset!(app, "look.wesl");

@@ -240,17 +240,25 @@
       let state = "load"; // load → ready; беда: wasm, gl, crash
       const t0 = performance.now();
       let loaded = 0; // когда докачался wasm
-      let gpu = null;
+      let renderer = null;
       const sec = (t) => +((t - t0) / 1000).toFixed(1);
       const log = (level, msg, ...more) => console[level]("[чушпаны]", msg, {
         state, sec: sec(performance.now()), wasmLoadedSec: loaded && sec(loaded),
-        webgl2: gpu, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory,
+        renderer, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory,
         screen: `${innerWidth}x${innerHeight}@${devicePixelRatio}`, ua: navigator.userAgent,
       }, ...more);
       const lock = "<kbd>🔒</kbd> у адреса → выключи повышенную безопасность";
       const hints = { wasm: lock, gl: "Включи аппаратное ускорение в настройках браузера", crash: "" };
       const fail = (why, err) => {
         if (state in hints) return; // первая беда главная
+        // Сбой драйвера при старте: чистый canvas для WebGL, без цикла и потери кода подвала.
+        if (renderer === "webgpu" && start.isConnected && why === "crash") {
+          log("warn", "WebGPU не запустился, пробуем WebGL 2", err);
+          const url = new URL(location.href);
+          url.searchParams.set("renderer", "webgl2");
+          location.replace(url);
+          return;
+        }
         state = why;
         clearInterval(poll);
         note.className = `note fail ${why}`;
@@ -293,12 +301,25 @@
       };
       addEventListener("error", onError);
       addEventListener("unhandledrejection", onError);
-      // чего браузеру не хватает, видно сразу, ещё до 10 МБ wasm
-      const gl = document.createElement("canvas").getContext("webgl2");
-      const ext = gl?.getExtension("WEBGL_debug_renderer_info"); // Chrome и Edge без него пишут «WebKit WebGL»
-      gpu = gl && gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
       if (typeof WebAssembly !== "object") fail("wasm");
-      else if (!gl) fail("gl");
+      // В общей сборке tools/web-bundle.mjs подставляет обе пары адресов вместо автозапуска Trunk.
+      window.startGame = async (webgpu, webgl2) => {
+        if (state !== "load") return;
+        const preferGL = new URLSearchParams(location.search).get("renderer") === "webgl2";
+        let adapter;
+        if (!preferGL) {
+          try { adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }); }
+          catch (e) { log("warn", "WebGPU недоступен", e); }
+        }
+        renderer = adapter && !adapter.info?.isFallbackAdapter ? "webgpu" : "webgl2";
+        if (renderer === "webgl2" && !document.createElement("canvas").getContext("webgl2")) return fail("gl");
+        const { js, wasm } = renderer === "webgpu" ? webgpu : webgl2;
+        try {
+          const [bindings, response] = await Promise.all([import(js), fetch(wasm)]);
+          if (!response.ok) throw new Error(wasm + ": HTTP " + response.status);
+          await bindings.default({ module_or_path: response });
+        } catch (e) { fail("crash", e); }
+      };
       // ссылка-приглашение: chushpany…/#0386 — игра сама откроет вход в этот подвал
       if (/^#\d{4}$/.test(location.hash)) play.textContent = `Войти в подвал ${location.hash.slice(1)}`;
       start.addEventListener("click", go);

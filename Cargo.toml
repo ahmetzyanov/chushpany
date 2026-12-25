@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+[features]
+default = ["bevy/webgl2"]
+webgpu = ["bevy/webgpu"]
+
 [dependencies]
 # libm — синусы и корни одинаковые до бита на всех машинах и в браузере: по сети каждый считает игру сам
 # фичи поштучно, а не наборами "2d" и "ui": сцены, picking, анимации, гизмо и пост-обработка игре не нужны, а сайт качает их каждому
 bevy = { version = "0.20", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_state",
-    "bevy_winit", "bevy_gilrs", "webgl2", "x11", "wayland", "bevy_sprite_render", "bevy_ui_render", "bevy_text",
+    "bevy_winit", "bevy_gilrs", "x11", "wayland", "bevy_sprite_render", "bevy_ui_render", "bevy_text",
     "bevy_audio", "libm"] }
 rand = "0.9"
 

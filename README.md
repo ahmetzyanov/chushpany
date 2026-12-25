@@ -122,12 +122,12 @@ cargo run -- --game zelenka --rounds 1 --bots 7   # погоня в темнот
 `pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`,
 на macOS — Xcode Command Line Tools, на Windows — MSVC.
 
-**Браузер** (WebGL2, собирает [trunk](https://trunkrs.dev)):
+**Браузер** (WebGPU и WebGL 2, собирает [trunk](https://trunkrs.dev)):
 
 ```sh
 rustup target add wasm32-unknown-unknown
-trunk serve --release       # http://127.0.0.1:8080
-trunk build --release       # готовый сайт в dist/
+trunk serve --release --no-default-features --features webgpu  # WebGPU
+trunk serve --release                                         # WebGL 2
 ```
 
 **Сервер подвалов** для игры по сети — `server/`, отдельный крейт без Bevy:
@@ -145,9 +145,10 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 ```
 
 Ищите в логе `MATCH_RESULT` и отсутствие `panic` / `не закончилась вовремя`.
-Замер кадров — `CHUSHPANY_PERF=1`, видеокарта в браузере — `tools/gpu3d.mjs`.
+Замер кадров — `CHUSHPANY_PERF=1`, видеокарта в WebGL 2 — `tools/gpu3d.mjs` (на сайте укажите `?renderer=webgl2`).
 Игры в объёме сразу из глаз — `CHUSHPANY_CAB=1` (в игре — голосованием или V, на геймпаде Y).
-Картинка на компьютере — «реализм»; рисованная или «как с нагрудной камеры» — `CHUSHPANY_LOOK=toon|bodycam` (в игре — отладочное окно, F1). В браузере — только рисованная.
+Картинка на компьютере — «реализм»; рисованная или «как с нагрудной камеры» — `CHUSHPANY_LOOK=toon|bodycam` (в игре — отладочное окно, F1). На сайте с WebGPU те же режимы доступны через F1 → «Картинка».
+Если браузер не даёт доступ к WebGPU, загружается версия WebGL 2 с рисованной картинкой. Её можно выбрать вручную через [ссылку](https://chushpany.ahmetzyanoff.ru/?renderer=webgl2).
 
 **Устройство.** Мини-игры не читают клавиатуру: у каждого игрока каждый кадр есть `Intent`
 (направление и две кнопки). Людям его пишет ввод, ботам — ИИ мини-игры, потом поверх

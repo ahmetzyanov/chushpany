@@ -136,8 +136,8 @@ impl Dbg {
                 let v = &mut view.hands[row - R_HANDS];
                 *v = (*v + d as f32 * 0.25).clamp(-5.0, 5.0);
             }
-            // в браузере другой картинки нет, см. `look`
-            R_LOOK if !cfg!(target_arch = "wasm32") => look.kind = KINDS[wrap(look.kind as usize, KINDS.len())].0,
+            // в WebGL 2 другой картинки нет, см. `look`
+            R_LOOK if crate::look::SUPPORTED => look.kind = KINDS[wrap(look.kind as usize, KINDS.len())].0,
             R_TORCH => look.torch = !look.torch,
             R_LENS => look.lens = (look.lens + d as f32 * 0.05).clamp(0.0, 1.0),
             R_STOPS => look.stops = (look.stops + d as f32 * 0.5).clamp(-3.0, 3.0),
