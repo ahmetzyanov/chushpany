@@ -249,8 +249,8 @@ fn take_aim(
     modals: Query<(), With<Modal>>,
     wardrobe: Res<WardrobeUi>,
     time: Res<Time<Real>>,
-    (prefs,mut filter):(Res<crate::settings::Settings>,Local<Vec2>),
-    (mut wheel,mut zoom):(MessageReader<bevy::input::mouse::MouseWheel>,Local<(bool,bool)>),
+    (prefs, mut filter): (Res<crate::settings::Settings>, Local<Vec2>),
+    (mut wheel, mut zoom): (MessageReader<bevy::input::mouse::MouseWheel>, Local<(bool, bool)>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -267,16 +267,18 @@ fn take_aim(
         }
         sight.held = hold;
     }
-    let v = prefs.view(&keys,&mouse,&pads);
+    let v = prefs.view(&keys, &mouse, &pads);
     if on && v && !sight.v {
         sight.behind = !sight.behind;
     }
     sight.v = v;
     let armed = sim.armed(me);
-    let roll=wheel.read().map(|m|m.y).sum::<f32>();
-    let aiming=on && armed;
-    if !aiming{*zoom=default();}
-    sight.zoom=aiming && crate::settings::hold(&mut zoom,prefs.aim(&keys,&mouse,&pads,false),prefs.on(crate::settings::Opt::Zoom));
+    let roll = wheel.read().map(|m| m.y).sum::<f32>();
+    let aiming = on && armed;
+    if !aiming {
+        *zoom = default();
+    }
+    sight.zoom = aiming && crate::settings::hold(&mut zoom, prefs.aim(&keys, &mouse, &pads, false), prefs.on(crate::settings::Opt::Zoom));
     let it = &mut local.it;
     if wardrobe.open {
         // переодевается — стоит лицом к камере, то есть спиной к зеркалу
@@ -285,16 +287,20 @@ fn take_aim(
     if !on {
         return;
     }
-    let arms=&sim.players[me].arms;
-    if armed {arms.assist(it,&prefs,sim.players[me].own,roll);}
-    let turn = space::turn_head(&prefs,&mut filter,if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs()) * sight.slow * prefs.zoom_speed(sight.ads,arms.gun()==Weapon::Rifle);
+    let arms = &sim.players[me].arms;
+    if armed {
+        arms.assist(it, &prefs, sim.players[me].own, roll);
+    }
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs())
+        * sight.slow
+        * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
 
     }
-    it.action |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,false);
+    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
@@ -423,7 +429,7 @@ fn camera(
 /// Круги и тени под чушпанами; оружие на щите: на которое смотришь, то подаётся навстречу.
 #[allow(clippy::type_complexity)]
 fn stand(
-    settings:Res<crate::settings::Settings>,
+    settings: Res<crate::settings::Settings>,
     time: Res<Time>,
     (sim, sight, troupe): (Res<LobbySim>, Res<Sight>, Res<Troupe>),
     mut bodies: Query<(&Avatar, &mut Transform), Without<Camera2d>>,
@@ -439,7 +445,13 @@ fn stand(
         }
     }
     for (Under(i, ring), mut tf, mut vis) in &mut under {
-        let place = at.get(*i).copied().flatten().filter(|_| troupe.hide != Some(*i)).and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p).filter(|_|settings.shadow(&sight.cam,p)) }).filter(|_| !*ring || sim.players[*i].dead <= 0.);
+        let place = at
+            .get(*i)
+            .copied()
+            .flatten()
+            .filter(|_| troupe.hide != Some(*i))
+            .and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p).filter(|_| settings.shadow(&sight.cam, p)) })
+            .filter(|_| !*ring || sim.players[*i].dead <= 0.);
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some(p) = place {
             // в прыжке остаются на полу
@@ -483,7 +495,8 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
 
 /// Ствол в лапах у меня; отдача — у всех.
 #[allow(clippy::too_many_arguments)]
-fn hold((opts,mouse):(Res<crate::settings::Settings>,Res<ButtonInput<MouseButton>>),
+fn hold(
+    (opts, mouse): (Res<crate::settings::Settings>, Res<ButtonInput<MouseButton>>),
     (sim, view, time): (Res<LobbySim>, Res<Eyes>, Res<Time>),
     mut sight: ResMut<Sight>,
     mut troupe: ResMut<Troupe>,
@@ -503,7 +516,7 @@ fn hold((opts,mouse):(Res<crate::settings::Settings>,Res<ButtonInput<MouseButton
     }
     let run = sim.run(i);
     let busy = run > 0. || sight.ads > 0. || p.m.act != Gait::Walk;
-    let (trick, sound) = fiddle(&mut troupe, i, &p.arms, busy, opts.active(crate::settings::Bind::Inspect,&keys,&mouse,true), dt);
+    let (trick, sound) = fiddle(&mut troupe, i, &p.arms, busy, opts.active(crate::settings::Bind::Inspect, &keys, &mouse, true), dt);
     if let Some(sound) = sound {
         sfx.write(sound);
     }
@@ -628,7 +641,7 @@ fn paint(
 /// Перекрестье, метка попадания, патроны и жизни.
 #[allow(clippy::type_complexity)]
 fn screen(
-    (options,reticles):(Res<crate::settings::Settings>,Res<crate::settings::reticle::Reticles>),
+    (options, reticles): (Res<crate::settings::Settings>, Res<crate::settings::reticle::Reticles>),
     time: Res<Time>,
     (sim, net): (Res<LobbySim>, Res<Net>),
     (troupe, windows): (Res<Troupe>, Query<(), With<Modal>>),
@@ -680,7 +693,7 @@ fn screen(
                 node.display = on;
             }
         }
-        let color = aimer.part(&options,&reticles,h, &mut node, img.as_mut(), icon, turn);
+        let color = aimer.part(&options, &reticles, h, &mut node, img.as_mut(), icon, turn);
         if let (Some(color), Some(mut img)) = (color, img.filter(|i| Some(i.color) != color)) {
             img.color = color;
         }

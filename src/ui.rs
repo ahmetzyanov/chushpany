@@ -553,22 +553,24 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
         if ctl == Ctl::Hit {
             key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
         }
-        let name=s.name(if it.odd!=(ctl==Ctl::Scope){Bind::Aim}else{Bind::Fire});
-        if ctl==Ctl::Look || name==if it.odd!=(ctl==Ctl::Scope){"ПКМ"}else{"ЛКМ"}{
-            draw_mouse(p,it,ctl);
-        }else{key(p,name,it.scale,it.down,it.odd);}
+        let name = s.name(if it.odd != (ctl == Ctl::Scope) { Bind::Aim } else { Bind::Fire });
+        if ctl == Ctl::Look || name == if it.odd != (ctl == Ctl::Scope) { "ПКМ" } else { "ЛКМ" } {
+            draw_mouse(p, it, ctl);
+        } else {
+            key(p, name, it.scale, it.down, it.odd);
+        }
         return;
     }
     let names: Vec<String> = match it.press {
         Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
-        Press::Do(Ctl::Duck|Ctl::Slide)=>vec![s.name(Bind::Duck)],
-        Press::Do(Ctl::View)=>vec![s.name(Bind::View)],
-        Press::Do(Ctl::Reload)=>vec![s.name(Bind::Reload)],
-        Press::Do(Ctl::Take)=>vec![s.name(Bind::Take)],
-        Press::Do(Ctl::Swap)=>[Bind::Main,Bind::Side,Bind::Knife].map(|b|s.name(b)).into(),
-        Press::Do(Ctl::Main)=>vec![s.name(Bind::Main)],
-        Press::Do(Ctl::Side)=>vec![s.name(Bind::Side)],
-        Press::Do(Ctl::Knife)=>vec![s.name(Bind::Knife)],
+        Press::Do(Ctl::Duck | Ctl::Slide) => vec![s.name(Bind::Duck)],
+        Press::Do(Ctl::View) => vec![s.name(Bind::View)],
+        Press::Do(Ctl::Reload) => vec![s.name(Bind::Reload)],
+        Press::Do(Ctl::Take) => vec![s.name(Bind::Take)],
+        Press::Do(Ctl::Swap) => [Bind::Main, Bind::Side, Bind::Knife].map(|b| s.name(b)).into(),
+        Press::Do(Ctl::Main) => vec![s.name(Bind::Main)],
+        Press::Do(Ctl::Side) => vec![s.name(Bind::Side)],
+        Press::Do(Ctl::Knife) => vec![s.name(Bind::Knife)],
         Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],

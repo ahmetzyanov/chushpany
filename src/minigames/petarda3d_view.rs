@@ -306,7 +306,7 @@ fn take_aim(
     state: Res<State<AppState>>,
     modals: Query<(), With<Modal>>,
     time: Res<Time<Real>>,
-    (prefs,mut filter):(Res<crate::settings::Settings>,Local<Vec2>),
+    (prefs, mut filter): (Res<crate::settings::Settings>, Local<Vec2>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -327,9 +327,9 @@ fn take_aim(
         return;
     }
     let it = &mut local.it;
-    let turn = space::turn_head(&prefs,&mut filter,if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs());
-    it.action |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,false);
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs());
+    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
@@ -347,7 +347,7 @@ fn look_dir(look: Vec2) -> Vec3 {
 /// Всегда из глаз; выбывший сперва видит себя со стороны, потом из-за спины смотрит за тем, кому хуже всех; в конце — победитель.
 #[allow(clippy::too_many_arguments)]
 fn camera(
-    settings:Res<crate::settings::Settings>,
+    settings: Res<crate::settings::Settings>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
@@ -413,7 +413,7 @@ fn camera(
     let tug = (sight.inside(arena.who) && arena.pull) as u8 as f32 * 0.12;
     let t = time.elapsed_secs();
     let shake = Vec3::new((t * 71.).sin(), (t * 83.).sin(), (t * 97.).sin()) * (boom * 1.6 + tug);
-    *tf = Transform { translation: sight.cam.translation + shake*settings.shake(), ..sight.cam };
+    *tf = Transform { translation: sight.cam.translation + shake * settings.shake(), ..sight.cam };
     // камера у самой головы — фигуру не рисуем
     let near = who.1 != Cam::Round && sight.cam.translation.distance(p.extend(EYE)) < 9.;
     troupe.hide = near.then_some(who.0);
@@ -743,7 +743,7 @@ fn bomb(
 /// Вспышка и темнота одышки, зарево с той стороны, откуда бежит бомба, прицел, «держи», мини-карта и кто ещё цел.
 #[allow(clippy::type_complexity)]
 fn screen(
-    settings:Res<crate::settings::Settings>,
+    settings: Res<crate::settings::Settings>,
     time: Res<Time>,
     arena: Res<Arena>,
     sight: Res<Sight>,

@@ -225,15 +225,15 @@ pub(crate) fn read_input(
     paused: Res<Paused>,
     mut local: ResMut<LocalInput>,
     mut menu: ResMut<MenuInput>,
-    (mut prev_stick,mut toggles,mouse): (Local<Vec2>,Local<[(bool,bool);2]>,Res<ButtonInput<MouseButton>>),
+    (mut prev_stick, mut toggles, mouse): (Local<Vec2>, Local<[(bool, bool); 2]>, Res<ButtonInput<MouseButton>>),
     game: Res<State<Game>>,
     state: Res<State<AppState>>,
     mut device: ResMut<Device>,
 ) {
-    let kj = |b: Bind| settings.active(b,&keys,&mouse,true);
+    let kj = |b: Bind| settings.active(b, &keys, &mouse, true);
     // в подвале ходят и стреляют, как в «Стрелке»
     let game = if *state.get() == AppState::Lobby { Game::Paintball } else { *game.get() };
-    let mut it = keyboard_intent(game, &settings, &keys,&mouse);
+    let mut it = keyboard_intent(game, &settings, &keys, &mouse);
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
@@ -242,7 +242,13 @@ pub(crate) fn read_input(
     for pad in &pads {
         let s = pad.left_stick();
         let d = pad.dpad();
-        let v = if d.length() > 0.1 { d } else if s.length() > settings.factor(Opt::LeftZone) { s } else { Vec2::ZERO };
+        let v = if d.length() > 0.1 {
+            d
+        } else if s.length() > settings.factor(Opt::LeftZone) {
+            s
+        } else {
+            Vec2::ZERO
+        };
         if v != Vec2::ZERO {
             it.mv = v.clamp_length_max(1.0);
             stick = v;
@@ -270,16 +276,16 @@ pub(crate) fn read_input(
         }
         pad_pause |= pad.just_pressed(GamepadButton::Start);
     }
-    if paused.0 || sui.open || board.open || wardrobe.open || !matches!(state.get(),AppState::Lobby|AppState::MiniGame) {
-        *toggles=default();
-    }else{
-        if game==Game::Paintball {
-            it.alt_held=crate::settings::hold(&mut toggles[0],it.alt_held,settings.on(Opt::Sprint)) ^ settings.on(Opt::AutoRun);
+    if paused.0 || sui.open || board.open || wardrobe.open || !matches!(state.get(), AppState::Lobby | AppState::MiniGame) {
+        *toggles = default();
+    } else {
+        if game == Game::Paintball {
+            it.alt_held = crate::settings::hold(&mut toggles[0], it.alt_held, settings.on(Opt::Sprint)) ^ settings.on(Opt::AutoRun);
         }
-        if matches!(game,Game::Paintball|Game::Futbol){
-            it.duck=crate::settings::hold(&mut toggles[1],it.duck,settings.on(Opt::Crouch));
-        }else if game==Game::Balkon{
-            it.alt_held=crate::settings::hold(&mut toggles[1],it.alt_held,settings.on(Opt::Crouch));
+        if matches!(game, Game::Paintball | Game::Futbol) {
+            it.duck = crate::settings::hold(&mut toggles[1], it.duck, settings.on(Opt::Crouch));
+        } else if game == Game::Balkon {
+            it.alt_held = crate::settings::hold(&mut toggles[1], it.alt_held, settings.on(Opt::Crouch));
         }
     }
     let touched = stick.length() > 0.5 || pads.iter().any(|p| p.get_just_pressed().next().is_some());
@@ -355,9 +361,9 @@ fn last_device(was: Device, connected: bool, pad: bool, key: bool) -> Device {
 }
 
 // На крышах вертикаль не участвует в движении: при W+D скорость бега сохраняется.
-fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,mouse:&ButtonInput<MouseButton>) -> Intent {
-    let k = |b: Bind| settings.active(b,keys,mouse,false);
-    let kj = |b: Bind| settings.active(b,keys,mouse,true);
+fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Intent {
+    let k = |b: Bind| settings.active(b, keys, mouse, false);
+    let kj = |b: Bind| settings.active(b, keys, mouse, true);
     let mut mv = Vec2::ZERO;
     if k(Bind::Left) {
         mv.x -= 1.0;
@@ -383,8 +389,8 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,
             duck,
             reload: kj(Bind::Reload),
             // Q — тот, что не в лапах
-            main: kj(Bind::Main)||kj(Bind::Swap),
-            side: kj(Bind::Side)||kj(Bind::Swap),
+            main: kj(Bind::Main) || kj(Bind::Swap),
+            side: kj(Bind::Side) || kj(Bind::Swap),
             knife: kj(Bind::Knife),
             ..default()
         };
@@ -545,15 +551,12 @@ fn setup_camera(mut commands: Commands) {
 
 /// Мир 320×180 вписан в окно целиком (рисованные карты и спрайты сглажены, целый масштаб им не нужен).
 /// Интерфейс свёрстан под окно 1280×720 и масштабируется вместе с окном (важно в браузере).
-fn pixel_perfect(
-    settings:Res<Settings>,
-    windows: Query<Ref<Window>, With<PrimaryWindow>>,
-    mut cams: Query<&mut Projection, With<Camera2d>>,
-    mut ui_scale: ResMut<UiScale>,
-) {
+fn pixel_perfect(settings: Res<Settings>, windows: Query<Ref<Window>, With<PrimaryWindow>>, mut cams: Query<&mut Projection, With<Camera2d>>, mut ui_scale: ResMut<UiScale>) {
     let Ok(w) = windows.single() else { return };
-    if !w.is_changed() && !settings.is_changed(){return}
-    ui_scale.0 = (w.width() / 1280.0).min(w.height() / 720.0).max(0.25)*settings.factor(Opt::Scale);
+    if !w.is_changed() && !settings.is_changed() {
+        return;
+    }
+    ui_scale.0 = (w.width() / 1280.0).min(w.height() / 720.0).max(0.25) * settings.factor(Opt::Scale);
     let k = (w.physical_width() as f32 / W).min(w.physical_height() as f32 / H).max(0.25);
     for mut p in &mut cams {
         if let Projection::Orthographic(o) = &mut *p {
@@ -2108,7 +2111,7 @@ fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
 }
 
 fn hud_keys(
-    settings:Res<Settings>,
+    settings: Res<Settings>,
     time: Res<Time>,
     roster: Res<Roster>,
     effects: Res<Effects>,
@@ -2144,8 +2147,8 @@ fn hud_keys(
             Press::Do(Ctl::Take) => it.alt,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
-            Press::Do(Ctl::Scope) => settings.aim(&board,&mouse, &pads, swap),
-            Press::Do(Ctl::View) => settings.view(&board,&mouse,&pads),
+            Press::Do(Ctl::Scope) => settings.aim(&board, &mouse, &pads, swap),
+            Press::Do(Ctl::View) => settings.view(&board, &mouse, &pads),
             _ => it.action || it.action_held,
         };
         k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };
@@ -2499,13 +2502,13 @@ fn round_over(
     next.set(AppState::Results);
 }
 
-#[derive(Component,Clone)]
+#[derive(Component, Clone)]
 struct CopyStatus;
 
 /// Пауза. Без сети время стоит; по сети паузы нет — это просто меню поверх игры.
 #[allow(clippy::too_many_arguments)]
 fn pause_update(
-    (settings,mut confirming,mut copy_status,mut copying):(Res<Settings>,Local<bool>,Query<&mut Text,With<CopyStatus>>,Local<bool>),
+    (settings, mut confirming, mut copy_status, mut copying): (Res<Settings>, Local<bool>, Query<&mut Text, With<CopyStatus>>, Local<bool>),
     mut commands: Commands,
     cfg: Res<Config>,
     input: Res<MenuInput>,
@@ -2525,21 +2528,21 @@ fn pause_update(
     if cfg.autoplay || sui.open || board.open || wardrobe.open {
         return;
     }
-    let invite=net.online && *state.get()==AppState::Lobby && crate::net::proto::valid_code(&net.code);
-    let exit=if invite{3}else{2};
-    let count=exit+1;
-    if *copying && let Some(ok)=crate::net::ws::copied(){
-        for mut text in &mut copy_status{
-            text.0=if ok{"Скопировано!".into()}else{format!("Код подвала  {}",net.code)};
+    let invite = net.online && *state.get() == AppState::Lobby && crate::net::proto::valid_code(&net.code);
+    let exit = if invite { 3 } else { 2 };
+    let count = exit + 1;
+    if *copying && let Some(ok) = crate::net::ws::copied() {
+        for mut text in &mut copy_status {
+            text.0 = if ok { "Скопировано!".into() } else { format!("Код подвала  {}", net.code) };
         }
-        *copying=false;
+        *copying = false;
     }
     let online = net.online;
     let toggle = input.pause;
     if !paused.0 {
         if toggle {
-            *confirming=false;
-            *copying=false;
+            *confirming = false;
+            *copying = false;
             paused.0 = true;
             sel.0 = 0;
             if !online {
@@ -2570,10 +2573,10 @@ fn pause_update(
                     row_button(p, 0, "Продолжить", 32.0);
                     // 16 — родной размер Unifont: мельче выход из подвала просто не замечали
                     row_button(p, 1, "Настройки", 16.0);
-                    if invite{
-                        let link=crate::net::ws::invite_link(&net.code,&crate::net::server_url(&cfg));
-                        row_button(p,2,if link.is_some(){"Скопировать ссылку"}else{"Скопировать код"},19.);
-                        p.spawn((text_center(format!("Код подвала  {}",net.code),16.,T_MINT),CopyStatus));
+                    if invite {
+                        let link = crate::net::ws::invite_link(&net.code, &crate::net::server_url(&cfg));
+                        row_button(p, 2, if link.is_some() { "Скопировать ссылку" } else { "Скопировать код" }, 19.);
+                        p.spawn((text_center(format!("Код подвала  {}", net.code), 16., T_MINT), CopyStatus));
                     }
                     row_button(p, exit, if online { "Выйти из подвала" } else { "Выйти в меню" }, 16.0);
                 });
@@ -2589,11 +2592,15 @@ fn pause_update(
         sel.0 = (sel.0 + 1) % count;
         sfx.write(Sfx::Click);
     }
-    if *confirming && sel.0!=0 && sel.0!=exit {sel.0=if input.down{exit}else{0};}
-    if !*confirming && invite && sel.0==2 && input.confirm{
-        let link=crate::net::ws::invite_link(&net.code,&crate::net::server_url(&cfg)).unwrap_or_else(||net.code.clone());
-        *copying=crate::net::ws::copy(&link);
-        for mut t in &mut copy_status{t.0=if *copying{"Копируем…".into()}else{link.clone()};}
+    if *confirming && sel.0 != 0 && sel.0 != exit {
+        sel.0 = if input.down { exit } else { 0 };
+    }
+    if !*confirming && invite && sel.0 == 2 && input.confirm {
+        let link = crate::net::ws::invite_link(&net.code, &crate::net::server_url(&cfg)).unwrap_or_else(|| net.code.clone());
+        *copying = crate::net::ws::copy(&link);
+        for mut t in &mut copy_status {
+            t.0 = if *copying { "Копируем…".into() } else { link.clone() };
+        }
         return;
     }
     if input.confirm && sel.0 == 1 {
@@ -2601,19 +2608,19 @@ fn pause_update(
         return;
     }
     let quit = input.quit || (input.confirm && sel.0 == exit);
-    if quit && settings.on(Opt::Confirm) && !*confirming{
-        *confirming=true;
-        sel.0=exit;
-        commands.spawn((root_center(),PauseRoot,GlobalZIndex(25),Modal(25),BackgroundColor(Color::srgba(0.,0.,0.,0.78)))).with_children(|p|{
-            p.spawn(panel(490.)).with_children(|p|{
-                p.spawn(title("Выйти из матча?",28.));
-                row_button(p,exit,"Выйти",20.);
-                row_button(p,0,"Продолжить игру",20.);
+    if quit && settings.on(Opt::Confirm) && !*confirming {
+        *confirming = true;
+        sel.0 = exit;
+        commands.spawn((root_center(), PauseRoot, GlobalZIndex(25), Modal(25), BackgroundColor(Color::srgba(0., 0., 0., 0.78)))).with_children(|p| {
+            p.spawn(panel(490.)).with_children(|p| {
+                p.spawn(title("Выйти из матча?", 28.));
+                row_button(p, exit, "Выйти", 20.);
+                row_button(p, 0, "Продолжить игру", 20.);
             });
         });
-        return
+        return;
     }
-    let resume = toggle || (input.confirm && sel.0 == 0) || (*confirming&&input.back);
+    let resume = toggle || (input.confirm && sel.0 == 0) || (*confirming && input.back);
     if quit || resume {
         paused.0 = false;
         time.unpause();
@@ -3772,28 +3779,28 @@ mod tests {
         let mut keys = ButtonInput::default();
         keys.press(KeyCode::KeyD);
         keys.press(KeyCode::KeyW);
-        let jump = keyboard_intent(Game::Raid, &settings, &keys,&default());
+        let jump = keyboard_intent(Game::Raid, &settings, &keys, &default());
         assert!(jump.action);
         assert_eq!(jump.mv, Vec2::X);
-        let drive = keyboard_intent(Game::Zhiguli, &settings, &keys,&default());
+        let drive = keyboard_intent(Game::Zhiguli, &settings, &keys, &default());
         assert!(!drive.action && drive.mv.y > 0.);
         keys.clear();
         assert!(keys.pressed(KeyCode::KeyW));
-        assert!(!keyboard_intent(Game::Raid, &settings, &keys,&default()).action);
+        assert!(!keyboard_intent(Game::Raid, &settings, &keys, &default()).action);
         keys.release(KeyCode::KeyW);
         keys.press(KeyCode::Space);
-        assert!(keyboard_intent(Game::Raid, &settings, &keys,&default()).action);
+        assert!(keyboard_intent(Game::Raid, &settings, &keys, &default()).action);
         // подкат «Футбола» и «Стрелки»: Ctrl или C
         for code in [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC] {
             let mut keys = ButtonInput::default();
             keys.press(code);
-            assert_eq!([Game::Futbol, Game::Paintball, Game::Luzha].map(|g| keyboard_intent(g, &settings, &keys,&default()).duck), [true, true, false], "{code:?}");
+            assert_eq!([Game::Futbol, Game::Paintball, Game::Luzha].map(|g| keyboard_intent(g, &settings, &keys, &default()).duck), [true, true, false], "{code:?}");
         }
         // «Балкон»: приседает Ctrl, а не Shift; в других играх Shift держат по-прежнему
         for (code, balkon, paintball) in [(KeyCode::ShiftLeft, false, true), (KeyCode::ControlLeft, true, false)] {
             let mut keys = ButtonInput::default();
             keys.press(code);
-            assert_eq!([Game::Balkon, Game::Paintball].map(|g| keyboard_intent(g, &settings, &keys,&default()).alt_held), [balkon, paintball], "{code:?}");
+            assert_eq!([Game::Balkon, Game::Paintball].map(|g| keyboard_intent(g, &settings, &keys, &default()).alt_held), [balkon, paintball], "{code:?}");
         }
     }
 

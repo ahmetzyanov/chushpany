@@ -87,7 +87,7 @@ pub struct LookPlugin;
 
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Look>().add_systems(Update,switch);
+        app.init_resource::<Look>().add_systems(Update, switch);
         if !SUPPORTED {
             return;
         }
@@ -103,13 +103,22 @@ impl Plugin for LookPlugin {
 }
 
 /// Другая картинка — другие ветки шейдеров двора; камере нужен запас яркости выше единицы.
-fn switch(settings:Res<crate::settings::Settings>,mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Vec<Handle<Shader>>>) {
+fn switch(
+    settings: Res<crate::settings::Settings>,
+    mut commands: Commands,
+    look: Res<Look>,
+    server: Res<AssetServer>,
+    mut shaders: ResMut<Assets<Shader>>,
+    cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>,
+    mut yard: Local<Vec<Handle<Shader>>>,
+) {
     if yard.is_empty() {
         *yard = vec![bevy::asset::load_embedded_asset!(&*server, "space.wesl"), bevy::asset::load_embedded_asset!(&*server, "space_depth.wesl")];
     }
-    let detail=settings.val(crate::settings::Opt::Detail);
-    let real=look.on() && SUPPORTED && settings.on(crate::settings::Opt::Msaa);
-    let want: Vec<ShaderDefVal> = [("REAL", real), ("TORCH", real && look.torch),("MEDIUM_DETAIL",detail==1),("LOW_DETAIL",detail==0)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
+    let detail = settings.val(crate::settings::Opt::Detail);
+    let real = look.on() && SUPPORTED && settings.on(crate::settings::Opt::Msaa);
+    let want: Vec<ShaderDefVal> =
+        [("REAL", real), ("TORCH", real && look.torch), ("MEDIUM_DETAIL", detail == 1), ("LOW_DETAIL", detail == 0)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
     for h in &yard {
         if shaders.get(h).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(h) {
             s.shader_defs = want.clone();
@@ -170,7 +179,15 @@ impl FromWorld for Film {
     }
 }
 
-fn extract(settings:Extract<Res<crate::settings::Settings>>,mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<Sharp>>, time: Extract<Res<Time<Real>>>, cams: Extract<Query<&Projection, With<Camera2d>>>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
+fn extract(
+    settings: Extract<Res<crate::settings::Settings>>,
+    mut film: ResMut<Film>,
+    look: Extract<Res<Look>>,
+    sharp: Extract<Res<Sharp>>,
+    time: Extract<Res<Time<Real>>>,
+    cams: Extract<Query<&Projection, With<Camera2d>>>,
+    mut views: Query<&mut ExtractedView, With<ExtractedCamera>>,
+) {
     let on = settings.on(crate::settings::Opt::Msaa) && look.on() && cams.iter().any(deep);
     let fresh = on && !film.on;
     film.on = on;

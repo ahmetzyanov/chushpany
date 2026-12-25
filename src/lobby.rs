@@ -538,7 +538,7 @@ impl LobbySim {
             let free = p.m.run <= 0.0;
             let cue = p.cue && free;
             p.cue &= !free;
-            if !p.arms.tick(&it, cue, free, dt,false) {
+            if !p.arms.tick(&it, cue, free, dt, false) {
                 continue;
             }
             p.shot = 0.0;
@@ -802,7 +802,10 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, hud, hud_heads, paint_marks, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(
+                Update,
+                (visuals, hud, hud_heads, paint_marks, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)),
+            );
     }
 }
 
@@ -1180,7 +1183,7 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
             ));
             chip.with_children(|p| {
                 p.spawn(big(net.code.clone(), 22.0, T_INK));
-                p.spawn(text("Esc → приглашение",14.,T_INK));
+                p.spawn(text("Esc → приглашение", 14., T_INK));
             });
         }
     });
@@ -1367,13 +1370,7 @@ fn hud_heads(
 }
 
 /// Значки, которые то видны, то нет: «скопировано», клавиши, значки на головах.
-fn paint_marks(
-    sim: Res<LobbySim>,
-    net: Res<Net>,
-    settings:Res<crate::settings::Settings>,
-    mut learned: ResMut<Learned>,
-    mut marks: Query<(&Show, &mut Node)>,
-) {
+fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, settings: Res<crate::settings::Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
     let me = sim.player(net.slot);
     if let Some(p) = me {
         learned.0 |= p.moving;

@@ -38,45 +38,60 @@ pub fn invite_code() -> Option<String> {
 }
 
 /// В браузере сохраняем путь до игры. В нативной сборке сайт находится рядом с /ws.
-pub fn invite_link(code:&str,server:&str)->Option<String>{
-    if !super::proto::valid_code(code){return None;}
-    #[cfg(target_arch="wasm32")]
-    {
-        let _=server;
-        let loc=web_sys::window()?.location();
-        Some(format!("{}{}#{code}",loc.origin().ok()?,loc.pathname().ok()?))
+pub fn invite_link(code: &str, server: &str) -> Option<String> {
+    if !super::proto::valid_code(code) {
+        return None;
     }
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(target_arch = "wasm32")]
     {
-        let host=server.strip_prefix("wss://")?.strip_suffix("/ws")?;
+        let _ = server;
+        let loc = web_sys::window()?.location();
+        Some(format!("{}{}#{code}", loc.origin().ok()?, loc.pathname().ok()?))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let host = server.strip_prefix("wss://")?.strip_suffix("/ws")?;
         Some(format!("https://{host}/#{code}"))
     }
 }
 
 /// В браузере результат асинхронный. При отказе показываем текст для ручного копирования.
-#[cfg(target_arch="wasm32")]
-pub fn copy(text:&str)->bool{
-    let Some(f)=web_sys::window().and_then(|w| js_sys::Reflect::get(&w,&"chushpanyCopy".into()).ok()).and_then(|f|wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f).ok()) else{return false};
-    f.call1(&wasm_bindgen::JsValue::NULL,&text.into()).is_ok()
+#[cfg(target_arch = "wasm32")]
+pub fn copy(text: &str) -> bool {
+    let Some(f) = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"chushpanyCopy".into()).ok()).and_then(|f| wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f).ok()) else {
+        return false;
+    };
+    f.call1(&wasm_bindgen::JsValue::NULL, &text.into()).is_ok()
 }
-#[cfg(target_arch="wasm32")]
-pub fn copied()->Option<bool>{
-    let window=web_sys::window()?;
-    js_sys::Reflect::get(&window,&"chushpanyCopied".into()).ok()?.as_bool()
+#[cfg(target_arch = "wasm32")]
+pub fn copied() -> Option<bool> {
+    let window = web_sys::window()?;
+    js_sys::Reflect::get(&window, &"chushpanyCopied".into()).ok()?.as_bool()
 }
-#[cfg(not(target_arch="wasm32"))]
-pub fn copied()->Option<bool>{Some(true)}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn copied() -> Option<bool> {
+    Some(true)
+}
 
-#[cfg(not(target_arch="wasm32"))]
-pub fn copy(text:&str)->bool{
-    use std::{io::Write,process::{Command,Stdio}};
-    let candidates:&[(&str,&[&str])]=if cfg!(target_os="macos"){&[("/usr/bin/pbcopy",&[])]}
-        else if cfg!(windows){&[("clip.exe",&[])]}
-        else{&[("wl-copy",&[]),("xclip",&["-selection","clipboard"]),("xsel",&["--clipboard","--input"])]};
-    for (cmd,args) in candidates{
-        let Ok(mut child)=Command::new(cmd).args(*args).stdin(Stdio::piped()).spawn() else{continue};
-        let sent=child.stdin.take().is_some_and(|mut pipe|pipe.write_all(text.as_bytes()).is_ok());
-        if child.wait().is_ok_and(|r|r.success()) && sent{return true}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn copy(text: &str) -> bool {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("/usr/bin/pbcopy", &[])]
+    } else if cfg!(windows) {
+        &[("clip.exe", &[])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    };
+    for (cmd, args) in candidates {
+        let Ok(mut child) = Command::new(cmd).args(*args).stdin(Stdio::piped()).spawn() else { continue };
+        let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
+        if child.wait().is_ok_and(|r| r.success()) && sent {
+            return true;
+        }
     }
     false
 }
@@ -392,10 +407,10 @@ mod web {
     }
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn invite_keeps_leading_zeroes_and_server(){
-    assert_eq!(invite_link("0386","wss://example.org/ws").as_deref(),Some("https://example.org/#0386"));
-    assert!(invite_link("0386","ws://localhost:7714").is_none());
-    assert!(invite_link("bad","wss://example.org/ws").is_none());
+fn invite_keeps_leading_zeroes_and_server() {
+    assert_eq!(invite_link("0386", "wss://example.org/ws").as_deref(), Some("https://example.org/#0386"));
+    assert!(invite_link("0386", "ws://localhost:7714").is_none());
+    assert!(invite_link("bad", "wss://example.org/ws").is_none());
 }

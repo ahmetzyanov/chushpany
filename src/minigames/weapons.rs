@@ -137,29 +137,33 @@ impl Arms {
     }
 
     /// Автоматические действия отправляем как обычный ввод. Решение принимает только владелец.
-    pub fn assist(&self,it:&mut Intent,options:&crate::settings::Settings,own:u8,scroll:f32){
+    pub fn assist(&self, it: &mut Intent, options: &crate::settings::Settings, own: u8, scroll: f32) {
         use crate::settings::Opt;
-        if it.main||it.side||it.knife||it.reload||self.swap>0.{return}
-        if scroll!=0. && options.on(Opt::Wheel){
-            let delta=if scroll>0.{2}else{1};
-            if let Some(slot)=(1..3).map(|n|(self.hand+n*delta)%3).find(|i|own & (1<<i)!=0){
-                (it.main,it.side,it.knife)=(slot==0,slot==1,slot==2);
+        if it.main || it.side || it.knife || it.reload || self.swap > 0. {
+            return;
+        }
+        if scroll != 0. && options.on(Opt::Wheel) {
+            let delta = if scroll > 0. { 2 } else { 1 };
+            if let Some(slot) = (1..3).map(|n| (self.hand + n * delta) % 3).find(|i| own & (1 << i) != 0) {
+                (it.main, it.side, it.knife) = (slot == 0, slot == 1, slot == 2);
             }
-        }else if self.left()==0 && self.idle(){
-            let other=1-self.hand;
-            if options.on(Opt::Switch) && own & (1<<other)!=0 && self.ammo[other as usize]>0{
-                (it.main,it.side)=(other==0,other==1);
-            }else if options.on(Opt::Reload) && self.cd<=0.{
-                it.reload=true;
+        } else if self.left() == 0 && self.idle() {
+            let other = 1 - self.hand;
+            if options.on(Opt::Switch) && own & (1 << other) != 0 && self.ammo[other as usize] > 0 {
+                (it.main, it.side) = (other == 0, other == 1);
+            } else if options.on(Opt::Reload) && self.cd <= 0. {
+                it.reload = true;
             }
         }
     }
 
     /// Такт. `free` — ствол не опущен на бегу: можно стрелять и целиться; `cue` — щёлкнул раньше, чем поднял. true — выстрелил.
     #[cfg(test)]
-    pub fn step(&mut self, it: &Intent, cue: bool, free: bool, dt: f32) -> bool { self.tick(it,cue,free,dt,true) }
+    pub fn step(&mut self, it: &Intent, cue: bool, free: bool, dt: f32) -> bool {
+        self.tick(it, cue, free, dt, true)
+    }
 
-    pub fn tick(&mut self, it: &Intent, cue: bool, free: bool, dt: f32, bot:bool) -> bool {
+    pub fn tick(&mut self, it: &Intent, cue: bool, free: bool, dt: f32, bot: bool) -> bool {
         // остывает, только когда не стреляет: между пулями одной очереди не успеть
         if self.cd <= 0. {
             self.heat = (self.heat - COOL * dt).max(0.);
@@ -267,7 +271,7 @@ mod tests {
         assert!(input(&prefs, 1.).knife);
         arms.tick(&Intent::default(), false, true, DT, false);
         assert!(arms.load.is_none());
-        arms.tick(&Intent { reload:true, ..default() }, false, true, DT, false);
+        arms.tick(&Intent { reload: true, ..default() }, false, true, DT, false);
         assert!(arms.load.is_some());
     }
 

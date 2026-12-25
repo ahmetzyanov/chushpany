@@ -288,7 +288,7 @@ fn take_aim<A: Scene>(
     state: Res<State<AppState>>,
     (modals, inside): (Query<(), With<Modal>>, Res<Inside>),
     time: Res<Time<Real>>,
-    (prefs,mut filter):(Res<crate::settings::Settings>,Local<Vec2>),
+    (prefs, mut filter): (Res<crate::settings::Settings>, Local<Vec2>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -308,14 +308,14 @@ fn take_aim<A: Scene>(
         sight.held = hold;
     }
     if live {
-        local.it.action |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,true);
-        local.it.alt |= prefs.active(crate::settings::Bind::Aim,&keys,&mouse,true);
+        local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+        local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
     }
     if !peek {
         return;
     }
     let raw = local.it.mv;
-    let turn = space::turn_head(&prefs,&mut filter,if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
     sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(TAU), (sight.look.y + turn.y).clamp(-0.9, 0.6));
     if raw != Vec2::ZERO {
         local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
@@ -411,7 +411,7 @@ pub(super) fn over_walls(p: Vec2, tilt: f32, things: impl Iterator<Item = (Rect,
 /// Чушпаны лицом к камере, под ними тени и круги; кто выбыл — с черепом.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn stand<A: Scene>(
-    settings:Res<crate::settings::Settings>,
+    settings: Res<crate::settings::Settings>,
     arena: Res<A>,
     troupe: Res<Troupe>,
     cams: Query<&Transform, With<Camera2d>>,
@@ -435,7 +435,8 @@ fn stand<A: Scene>(
     let sun = SUN.normalize();
     let cast = Quat::from_mat3(&Mat3::from_cols(-sun.perp().extend(0.), sun.extend(0.), Vec3::Z));
     for (Tag(i, ring), mut tf, mut s, mut vis) in &mut tags {
-        let place = seen[*i].filter(|(p,_)| if *ring { !arena.out(*i) } else { !arena.afloat(*i)&&settings.shadow(cam,*p) }).and_then(|(p, look)| Some((troupe.shade(*i, p)?, look)));
+        let place =
+            seen[*i].filter(|(p, _)| if *ring { !arena.out(*i) } else { !arena.afloat(*i) && settings.shadow(cam, *p) }).and_then(|(p, look)| Some((troupe.shade(*i, p)?, look)));
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((p, (frame, flip))) = place else { continue };
         if *ring {
