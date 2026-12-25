@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-  # вручную: выкладка на сайт (только с main), по галке — ещё и нативные сборки
+  # на сайт выкладывает каждый пуш в main; вручную — выложить ещё раз, по галке — нативные сборки
   workflow_dispatch:
     inputs:
       native:
@@ -168,10 +168,11 @@ jobs:
           name: chushpany-server-linux-x86_64
           path: target/release/chushpany-server
 
+  # Сам после пуша в main, если собралось и тесты зелёные. На push задача reuse пропущена — это не ошибка.
   deploy:
     needs: [reuse, web, server, test]
     if: >-
-      !cancelled() && !failure() && needs.reuse.result == 'success' &&
+      !cancelled() && !failure() && github.ref == 'refs/heads/main' &&
       (needs.reuse.outputs.run_id ||
        (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success'))
     environment: production
