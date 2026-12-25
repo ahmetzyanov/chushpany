@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 
 use crate::art::{Art, Sheet, CHARACTERS, HAT_ROOM, HATS};
-use crate::audio::Sfx;
+use crate::audio::{Sfx, SfxAt};
 use crate::clay::doll::Blow;
 use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
@@ -963,6 +963,14 @@ struct Avatar(u8);
 #[derive(Component, Clone)]
 struct BallAt;
 
+/// Вправо от взгляда — минус перпендикуляр, как в управлении движением.
+fn nearby(me: &LPlayer, other: &LPlayer, s: Sfx) -> SfxAt {
+    let delta = other.pos - me.pos;
+    let pan = -me.ahead().perp().dot(delta.normalize_or_zero());
+    let gain = 0.68 / (1.0 + delta.length_squared() / 42.0_f32.powi(2));
+    SfxAt { s, pan, gain }
+}
+
 /// Ставим чушпанов и мяч на места, на события — звуки и осколки.
 #[allow(clippy::too_many_arguments)]
 fn visuals(
@@ -973,7 +981,28 @@ fn visuals(
     mut avatars: Query<(Entity, &Avatar, &mut Transform, &mut Critter)>,
     mut ball: Query<&mut Transform, (With<BallAt>, Without<Avatar>)>,
     mut sfx: MessageWriter<Sfx>,
+    mut spatial: MessageWriter<SfxAt>,
+    mut strides: Local<[f32; MAX_PLAYERS]>,
+    time: Res<Time>,
 ) {
+    let listener = sim.player(net.slot);
+    if let Some(me) = listener {
+        for (p, stride) in sim.players.iter().zip(strides.iter_mut()) {
+            if !p.moving || !p.m.ground || p.m.act != Gait::Walk {
+                *stride = 0.0;
+                continue;
+            }
+            *stride += p.go.length().min(SPEED * SPRINT) * time.delta_secs();
+            if *stride >= 21.0 {
+                *stride %= 21.0;
+                let mut step = nearby(me, p, Sfx::Patter);
+                step.gain *= 1.0 - 0.65 * p.m.low();
+                if step.gain > 0.08 {
+                    spatial.write(step);
+                }
+            }
+        }
+    }
     let scope = DespawnOnExit(AppState::Lobby);
     for (i, p) in sim.players.iter().enumerate().filter(|(_, p)| !avatars.iter().any(|a| a.1.0 == p.slot)) {
         let e = spawn_critter_look(&mut commands, &art, p.character as usize, p.hat as usize, 0, Some((SEAT + i, Color::WHITE)), p.pos);
@@ -1047,12 +1076,21 @@ fn visuals(
             }
             Fx::Beep => Sfx::Beep,
             Fx::Take(slot, on) if slot == net.slot => if on { Sfx::CatchGun } else { Sfx::Click },
-            Fx::Moved(slot, beat) if slot == net.slot => match beat {
-                Beat::Slide | Beat::Dive => Sfx::Whoosh,
-                Beat::Jump => Sfx::Jump,
-                Beat::Land => Sfx::Thud,
-            },
-            Fx::Take(..) | Fx::Moved(..) => continue,
+            Fx::Moved(slot, beat) => {
+                let sound = match beat {
+                    Beat::Slide | Beat::Dive => Sfx::Whoosh,
+                    Beat::Jump => Sfx::Jump,
+                    Beat::Land => Sfx::Thud,
+                };
+                if slot != net.slot {
+                    if let (Some(me), Some(p)) = (listener, sim.player(slot)) {
+                        spatial.write(nearby(me, p, sound));
+                    }
+                    continue;
+                }
+                sound
+            }
+            Fx::Take(..) => continue,
             Fx::Shot { slot, gun, hit, wall } => {
                 bullet(&mut commands, &art, scope.clone(), sim.players.iter().position(|p| p.slot == slot).unwrap_or(0), hit);
                 if let Some(out) = wall {
@@ -1063,7 +1101,7 @@ fn visuals(
                 }
                 if slot == net.slot { Sfx::Shot(gun) } else { Sfx::FarShot(gun) }
             }
-            Fx::Slash(slot) => if slot == net.slot { Sfx::Whoosh } else { continue },
+            Fx::Slash(slot) => if slot == net.slot { Sfx::Slash } else { continue },
             Fx::Hurt { at, dead, .. } => match dead {
                 // неуязвимый: искры, и ничего
                 None => {
@@ -1754,6 +1792,19 @@ fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footsteps_follow_the_listener() {
+        let mut me = LPlayer::default();
+        let mut p = LPlayer { pos: Vec2::new(0., -12.), ..default() };
+        let close = nearby(&me, &p, Sfx::Patter);
+        assert!(close.pan > 0.99);
+        p.pos.y = -80.;
+        assert!(nearby(&me, &p, Sfx::Patter).gain < close.gain);
+        me.look.x = std::f32::consts::PI;
+        assert!(nearby(&me, &p, Sfx::Patter).pan < -0.99);
+        assert_eq!(nearby(&me, &me, Sfx::Patter).pan, 0.);
+    }
 
     fn joined(slot: u8) -> Joined {
         Joined { slot, name: format!("игрок{slot}"), character: slot, hat: 0 }

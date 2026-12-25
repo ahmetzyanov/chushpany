@@ -475,7 +475,7 @@ fn run(main: &mut World, sh: &mut Shadow, own: &[(Intent, Option<u16>)], next: O
         step(w, &last, slot, t, *mine);
         // только что нажал — звук сразу; таймеры, победы и прочее ждут настоящего такта
         if let (Some(seq), true) = (fresh, mine.any()) {
-            let own = |s: &Sfx| matches!(s, Sfx::Jump | Sfx::Shot(_) | Sfx::Whoosh | Sfx::Hit | Sfx::Click | Sfx::Slip | Sfx::Splat);
+            let own = |s: &Sfx| matches!(s, Sfx::Jump | Sfx::Shot(_) | Sfx::Slash | Sfx::Whoosh | Sfx::Hit | Sfx::Click | Sfx::Slip | Sfx::Splat);
             let s: Vec<Sfx> = w.resource_mut::<Messages<Sfx>>().drain().filter(own).collect();
             if !s.is_empty() {
                 main.write_message_batch(s.iter().copied());

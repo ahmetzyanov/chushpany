@@ -94,7 +94,7 @@ fn engine(rpm: f32) -> Vec<f32> {
         }
     }
     let k = 0.3 / (y.iter().map(|v| v * v).sum::<f32>() / len as f32).sqrt();
-    y.iter().map(|v| (v * k * 1.5).tanh() / 1.5).collect()
+    y.iter().map(|v| (v * k * 2.35).tanh() / 2.05).collect()
 }
 
 fn loops() -> &'static [Vec<f32>; 4] {
@@ -230,8 +230,8 @@ impl MotorsReader {
         self.squeal += (self.to.squeal - self.squeal) * ease;
         let v = self.speed;
         self.wind.tune(true, 500., 0.7, OUT as f32);
-        self.tyre.tune(false, 820. + v * 16., 7., OUT as f32);
-        let (wind, tyre, howl) = (0.09 * (v / 30.).powi(2).min(1.), self.squeal * 0.55, 0.012 * (v / 20.).min(1.));
+        self.tyre.tune(false, 640. + v * 21., 4.8, OUT as f32);
+        let (wind, tyre, howl) = (0.09 * (v / 30.).powi(2).min(1.), self.squeal * 0.43, 0.012 * (v / 20.).min(1.));
         let turn = v.max(1.) / (TAU * WHEEL) * 41. / OUT as f32;
         for i in 0..BLOCK {
             let n = noise(&mut self.seed);

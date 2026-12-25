@@ -172,7 +172,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, music: 0.6, sfx: 0.8, show_fps: false, show_ping: false, vsync: true, fps_cap: 0, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), look: String::new() }
+        Settings { volume: 0.8, music: 0.45, sfx: 0.8, show_fps: false, show_ping: false, vsync: true, fps_cap: 0, keys: DEFAULT_KEYS, name: String::new(), id: String::new(), look: String::new() }
     }
 }
 

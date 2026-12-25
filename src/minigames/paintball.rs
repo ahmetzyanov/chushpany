@@ -727,7 +727,7 @@ fn logic(
         }
         if knife {
             if roster.me() == Some(i) {
-                sfx.write(Sfx::Whoosh);
+                sfx.write(Sfx::Slash);
             }
             continue;
         }

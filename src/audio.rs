@@ -25,6 +25,7 @@ pub enum Sfx {
     Win,
     Splash,
     Whoosh,
+    Slash,
     Bark,
     Honk,
     Click,
@@ -59,9 +60,9 @@ pub struct SfxAt {
     pub gain: f32,
 }
 
-const ALL: [Sfx; 43] = [
+const ALL: [Sfx; 44] = [
     Sfx::Bell, Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
-    Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
+    Sfx::Whoosh, Sfx::Slash, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
     Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant, Sfx::HandleGun, Sfx::CatchGun,
     Sfx::MagOut(Weapon::Pistol), Sfx::MagIn(Weapon::Pistol), Sfx::Pull(Weapon::Pistol), Sfx::Lock(Weapon::Pistol),
@@ -137,10 +138,17 @@ impl Source for PcmReader {
 
 // ================================================================= эффекты
 
-/// Пузырёк: короткий синус, взлетающий вверх.
-fn bubble(f: f32) -> Vec<f32> {
-    let mut o = Osc::default();
-    voice(0.05, |t| o.sine(f * (1.0 + 12.0 * t)) * env(t, 0.05, 0.003, 0.015, 0.01))
+/// Крошка под подошвой и разлетающиеся осколки — пачка коротких нерегулярных импульсов.
+fn grit(seed: u32, dur: f32, fc: f32) -> Vec<f32> {
+    let (mut rng, mut filter) = (Rng::new(seed), Svf::default());
+    let mut amp = 1.0;
+    voice(dur, |t| {
+        amp *= 0.991;
+        if rng.next() > 0.99 {
+            amp = rng.range(0.3, 1.0);
+        }
+        filter.step(rng.next(), fc, 1.1).1 * amp * (1.0 - t / dur)
+    })
 }
 
 /// Шум через полосовой фильтр, центр которого ведёт `fc(t)`, громкость — `amp(t)`.
@@ -149,7 +157,7 @@ fn swish(secs: f32, seed: u32, q: f32, fc: impl Fn(f32) -> f32, amp: impl Fn(f32
     voice(secs, |t| f.step(rng.next(), fc(t), q).1 * amp(t))
 }
 
-/// Глухая труба с сурдиной (для «провала» и гудка).
+/// Язычок клаксона с расстройкой.
 fn brass(f: f32, dur: f32, vib: f32) -> Vec<f32> {
     let (mut a, mut b, mut flt) = (Osc::default(), Osc(0.3), Svf::default());
     voice(dur + 0.08, |t| {
@@ -197,172 +205,150 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
         Sfx::Lock(gun) => (gun_sample!(gun, "_lock"), 0.11),
         Sfx::HandleGun => (sample(include_bytes!("../assets/audio/handle.pcm")), 0.035),
         Sfx::CatchGun => (sample(include_bytes!("../assets/audio/catch.pcm")), 0.073),
-        // отсчёт и громкость в настройках: мягкий деревянный «тук»
         Sfx::Beep => {
-            add(&mut v, &marimba(hz(81.0), 0.09), 0.0, 1.0);
-            (room(v, 0.4, 0.3), 0.18)
+            add(&mut v, &cowbell(hz(81.0), 0.042), 0.0, 0.65);
+            add(&mut v, &thump(320.0, 134.0, 0.032, 0.4, 3400.0), 0.0, 1.0);
+            (v, 0.15)
         }
-        // «пошли!»: быстрый мажорный взлёт маримбы с колокольчиком наверху
         Sfx::Go => {
-            for (i, n) in [69.0, 73.0, 76.0, 81.0].into_iter().enumerate() {
-                add(&mut v, &marimba(hz(n), 0.12), i as f32 * 0.045, 0.8);
-            }
-            add(&mut v, &bell(hz(93.0), 3.0, 0.6, 0.25), 0.14, 0.35);
-            (room(v, 0.5, 0.5), 0.24)
+            add(&mut v, &kick(1.0), 0.0, 1.0);
+            add(&mut v, &cowbell(hz(86.0), 0.105), 0.0, 0.6);
+            add(&mut v, &cowbell(hz(93.0), 0.08), 0.085, 0.35);
+            (room(v, 0.32, 0.38), 0.22)
         }
-        // прыжок: «боинь» вверх
         Sfx::Jump => {
-            let mut o = Osc::default();
-            v = voice(0.16, |t| {
-                let f = 260.0 * (1.0 + 1.3 * (t / 0.12).min(1.0).sqrt());
-                (o.sine(f) + 0.2 * (TAU * 2.0 * o.0).sin()) * env(t, 0.1, 0.006, 0.0, 0.06)
-            });
-            (v, 0.17)
+            add(&mut v, &thump(185.0, 81.0, 0.034, 1.3, 1250.0), 0.0, 1.0);
+            add(&mut v, &swish(0.19, 15, 0.85, |t| 520.0 + 8700.0 * t, |t| env(t, 0.08, 0.055, 0.0, 0.11)), 0.01, 0.77);
+            (v, 0.125)
         }
-        // удар: глухой «бум» и деревянный щелчок
         Sfx::Hit => {
-            add(&mut v, &thump(170.0, 60.0, 0.06, 0.6, 1800.0), 0.0, 1.0);
-            add(&mut v, &marimba(330.0, 0.03), 0.0, 0.5);
-            (v, 0.21)
+            add(&mut v, &thump(265.0, 72.0, 0.065, 1.1, 3100.0), 0.0, 1.0);
+            add(&mut v, &grit(12, 0.065, 2600.0), 0.009, 1.4);
+            (room(v, 0.21, 0.22), 0.21)
         }
-        // крышечка: звонкий металлический «тинь»
-        Sfx::Cap => {
-            add(&mut v, &bell(hz(88.0), 2.76, 1.2, 0.08), 0.0, 1.0);
-            add(&mut v, &bell(hz(95.0), 2.76, 0.8, 0.1), 0.05, 0.7);
-            (room(v, 0.3, 0.3), 0.14)
-        }
-        // монетка / покупка: «динь-дилинь» маримбой с колокольчиком
-        Sfx::Coin => {
-            for (t, n) in [(0.0, 83.0), (0.07, 88.0)] {
-                add(&mut v, &marimba(hz(n), 0.1), t, 0.7);
-                add(&mut v, &bell(hz(n), 4.0, 0.5, 0.12), t, 0.3);
+        // Крышка подскакивает на ребре. У покупки слышна ещё и защёлка.
+        Sfx::Cap | Sfx::Coin => {
+            for (t, f, gain) in [(0.0, 1310.0, 1.0), (0.057, 1660.0, 0.62), (0.093, 1290.0, 0.34)] {
+                add(&mut v, &cowbell(f, 0.033), t, gain);
             }
-            (room(v, 0.35, 0.4), 0.18)
+            if s == Sfx::Coin {
+                add(&mut v, &thump(440.0, 160.0, 0.025, 1.6, 4100.0), 0.0, 1.0);
+                add(&mut v, &cowbell(1975.0, 0.065), 0.135, 0.75);
+            }
+            (room(v, 0.24, 0.26), 0.135)
         }
-        // школьный звонок: молоточек дребезжит по двум чашкам
         Sfx::Bell => {
-            for i in 0..10 {
-                add(&mut v, &bell(hz(90.0 + (i % 2) as f32 * 3.0), 2.76, 1.4, 0.1), i as f32 * 0.055, 0.8);
+            for i in 0..8 {
+                add(&mut v, &cowbell(925.0 + (i % 2) as f32 * 62.0, 0.086), i as f32 * 0.047, 0.7);
             }
-            (room(v, 0.4, 0.35), 0.2)
+            (room(v, 0.48, 0.45), 0.17)
         }
-        // проигрыш: труба с сурдиной вниз, последняя нота с вибрато
         Sfx::Fail => {
-            for (i, n) in [67.0, 66.0, 65.0].into_iter().enumerate() {
-                add(&mut v, &brass(hz(n - 12.0), 0.18, 0.0), i as f32 * 0.24, 1.0);
-            }
-            add(&mut v, &brass(hz(52.0), 0.6, 0.02), 0.72, 1.0);
-            (room(v, 0.25, 0.4), 0.21)
+            add(&mut v, &bass(110.0, 32.0, 0.28), 0.0, 0.85);
+            add(&mut v, &thump(140.0, 42.0, 0.13, 1.4, 1300.0), 0.27, 1.0);
+            add(&mut v, &grit(63, 0.24, 900.0), 0.27, 0.9);
+            (room(v, 0.39, 0.52), 0.17)
         }
-        // победа: арпеджио до мажора, тёплый аккорд и искры
         Sfx::Win => {
-            for (i, n) in [72.0, 76.0, 79.0, 84.0].into_iter().enumerate() {
-                add(&mut v, &marimba(hz(n), 0.14), i as f32 * 0.08, 0.7);
+            for (at, note) in [(0.0, 74.0), (0.105, 77.0), (0.21, 81.0), (0.42, 86.0)] {
+                add(&mut v, &cowbell(hz(note), 0.124), at, 0.53);
             }
-            for n in [72.0, 76.0, 79.0, 86.0] {
-                add(&mut v, &epiano(hz(n), 0.5, 0.6), 0.32, 0.35);
-            }
-            for (t, n) in [(0.36, 91.0), (0.46, 96.0), (0.58, 100.0)] {
-                add(&mut v, &bell(hz(n), 3.5, 0.5, 0.15), t, 0.2);
-            }
-            (room(v, 0.5, 0.6), 0.24)
+            add(&mut v, &kick(1.0), 0.0, 1.0);
+            add(&mut v, &bass(hz(38.0), hz(50.0), 0.43), 0.42, 0.85);
+            (room(v, 0.32, 0.56), 0.21)
         }
-        // плюх в воду: шум, уходящий вниз, и пузырьки
-        Sfx::Splash => {
-            add(&mut v, &swish(0.5, 21, 0.8, |t| 1500.0 * (-t * 5.0).exp() + 250.0, |t| env(t, 0.1, 0.01, 0.12, 0.35)), 0.0, 1.0);
-            let mut rng = Rng::new(4);
-            for _ in 0..7 {
-                let (t, f) = (rng.range(0.05, 0.4), rng.range(450.0, 1200.0));
-                add(&mut v, &bubble(f), t, 0.35);
+        Sfx::Splash | Sfx::Splat => {
+            let wet = s == Sfx::Splash;
+            let dur = if wet { 0.48 } else { 0.17 };
+            add(&mut v, &thump(210.0, 63.0, dur * 0.21, 1.4, 1400.0), 0.0, 1.0);
+            add(&mut v, &swish(dur, 21, 0.68, |t| 360.0 + 2600.0 * (-4.0 * t / dur).exp(), |t| env(t, dur * 0.25, 0.012, 0.0, dur * 0.75)), 0.0, 1.15);
+            let mut rng = Rng::new(41);
+            for _ in 0..if wet { 24 } else { 8 } {
+                let t = rng.range(0.02, dur);
+                let f = rng.range(490.0, 2200.0);
+                add(&mut v, &thump(f, f * 1.6, 0.009, 0.8, f), t, 0.33 * (1.0 - t / dur));
             }
-            (v, 0.24)
+            (v, if wet { 0.2 } else { 0.16 })
         }
-        // взмах: шум, полоса которого проходит вверх и назад
-        Sfx::Whoosh => {
+        // Взмах ножа оставляем прежним.
+        Sfx::Slash => {
             v = swish(0.3, 33, 2.0, |t| 250.0 + 750.0 * (PI * t / 0.3).sin(), |t| (PI * t / 0.3).sin().powi(2));
             (v, 0.11)
         }
-        // гав-гав: пила, съезжающая вниз, через «пасть» (полосовой фильтр)
+        Sfx::Whoosh => {
+            v = swish(0.24, 33, 1.1, |t| 180.0 + 2300.0 * (-19.0 * t).exp(), |t| env(t, 0.08, 0.047, 0.0, 0.16));
+            add(&mut v, &grit(32, 0.12, 3400.0), 0.035, 0.21);
+            (v, 0.11)
+        }
         Sfx::Bark => {
-            for (t, f0) in [(0.0, 420.0), (0.17, 390.0)] {
-                let (mut o, mut flt, mut rng) = (Osc::default(), Svf::default(), Rng::new(8));
-                let w = voice(0.12, |t| {
-                    let s = o.saw(f0 - 900.0 * t) + rng.next() * 0.3;
-                    flt.step(s, 900.0 - 1500.0 * t, 1.6).1 * env(t, 0.06, 0.008, 0.0, 0.06)
+            for (at, f) in [(0.0, 270.0), (0.225, 230.0)] {
+                let (mut o, mut throat, mut rng) = (Osc::default(), Svf::default(), Rng::new(8));
+                let w = voice(0.2, |t| {
+                    let pitch = f * (0.48 + 0.7 * (-14.0 * t).exp());
+                    let x = o.saw(pitch * (1.0 + 0.16 * rng.next())) + rng.next() * 0.48;
+                    let growl = throat.step(x, 780.0 - 2100.0 * t, 2.1).1;
+                    (growl * 3.0).tanh() * env(t, 0.064, 0.012, 0.0, 0.136)
                 });
-                add(&mut v, &w, t, 1.0);
+                add(&mut v, &w, at, 1.0);
             }
-            (v, 0.21)
+            (room(v, 0.42, 0.55), 0.18)
         }
-        // гудок мусоровоза: два тона терцией, дважды
         Sfx::Honk => {
-            for t in [0.0, 0.3] {
-                add(&mut v, &brass(hz(58.0), 0.2, 0.0), t, 0.6);
-                add(&mut v, &brass(hz(62.0), 0.2, 0.0), t, 0.6);
+            for (at, dur) in [(0.0, 0.13), (0.23, 0.38)] {
+                for f in [155.0, 194.0, 309.0] {
+                    add(&mut v, &brass(f, dur, 0.007), at, 0.57);
+                }
             }
-            (v.into_iter().map(|s| (1.3 * s).tanh()).collect(), 0.20)
+            (room(v.into_iter().map(|s| (1.7 * s).tanh()).collect(), 0.3, 0.5), 0.18)
         }
-        // щелчок меню: тихий короткий «тик»
         Sfx::Click => {
-            let mut o = Osc::default();
-            v = voice(0.04, |t| o.sine(1500.0 - 4000.0 * t) * env(t, 0.04, 0.001, 0.008, 0.01));
-            (v, 0.07)
+            add(&mut v, &thump(630.0, 270.0, 0.009, 1.6, 4800.0), 0.0, 1.0);
+            add(&mut v, &cowbell(940.0, 0.008), 0.019, 0.55);
+            (v, 0.074)
         }
-        // поскользнулся: свисток вниз с дрожью
         Sfx::Slip => {
-            let mut o = Osc::default();
-            v = voice(0.4, |t| {
-                let f = 1100.0 * (-t * 3.5).exp() + 220.0;
-                o.sine(f * (1.0 + 0.015 * (TAU * 9.0 * t).sin())) * env(t, 0.3, 0.02, 0.0, 0.1)
-            });
-            (v, 0.14)
-        }
-        // упал: низкий мягкий удар
-        Sfx::Thud => {
-            add(&mut v, &thump(120.0, 50.0, 0.08, 0.5, 900.0), 0.0, 1.0);
-            (v, 0.17)
-        }
-        // шлёп грязью: мокрый шум и пара пузырей вниз
-        Sfx::Splat => {
-            add(&mut v, &thump(180.0, 70.0, 0.035, 0.8, 1300.0), 0.0, 1.0);
-            add(&mut v, &swish(0.2, 17, 0.7, |t| 900.0 - 2000.0 * t, |t| env(t, 0.05, 0.004, 0.05, 0.1)), 0.01, 0.8);
-            (v, 0.17)
-        }
-        // лапка по асфальту: сухой короткий стук
-        Sfx::Patter => {
-            add(&mut v, &thump(300.0, 150.0, 0.018, 0.9, 2600.0), 0.0, 1.0);
-            (v, 0.12)
-        }
-        // фитиль: шипение, края мягкие — куски идут внахлёст и сливаются
-        Sfx::Hiss => {
-            v = swish(0.42, 51, 0.6, |t| 5200.0 + 900.0 * (TAU * 11.0 * t).sin(), |t| (PI * t / 0.42).sin().powi(2));
-            (v, 0.035)
-        }
-        // лапа отлипла: треск липучки и «чпок»
-        Sfx::Rip => {
-            add(&mut v, &swish(0.16, 61, 1.2, |t| 1400.0 + 9000.0 * t, |t| env(t, 0.12, 0.004, 0.0, 0.03) * (0.4 + 0.6 * (TAU * 55.0 * t).sin().max(0.0))), 0.0, 1.0);
-            add(&mut v, &bubble(520.0), 0.13, 1.4);
-            (v, 0.17)
-        }
-        // взвизг перед прыжком: вверх, с дрожью
-        Sfx::Screech => {
-            let (mut o, mut m, mut flt) = (Osc::default(), Osc::default(), Svf::default());
-            v = voice(0.36, |t| {
-                let f = 520.0 + 2300.0 * t + 90.0 * m.sine(38.0);
-                flt.step(o.saw(f), 2400.0, 1.4).1 * env(t, 0.28, 0.02, 0.0, 0.07)
-            });
+            v = swish(0.33, 48, 5.5, |t| 480.0 + 1100.0 * (-8.0 * t).exp() + 58.0 * (TAU * 26.0 * t).sin(), |t| env(t, 0.14, 0.02, 0.0, 0.19));
+            add(&mut v, &grit(41, 0.25, 850.0), 0.01, 0.7);
             (v, 0.13)
         }
-        // взрыв: низкий удар и долгий раскат
-        Sfx::Boom => {
-            add(&mut v, &thump(150.0, 34.0, 0.16, 1.6, 2400.0), 0.0, 1.0);
-            add(&mut v, &swish(0.9, 71, 0.5, |t| 900.0 * (-t * 4.0).exp() + 120.0, |t| (-t * 5.0).exp()), 0.0, 1.1);
-            (v.into_iter().map(|s| (1.6 * s).tanh()).collect(), 0.3)
+        Sfx::Thud | Sfx::Patter => {
+            let step = s == Sfx::Patter;
+            let d = if step { 0.023 } else { 0.077 };
+            add(&mut v, &thump(190.0, if step { 98.0 } else { 51.0 }, d, 0.76, 1200.0), 0.0, 1.0);
+            add(&mut v, &grit(39, d * 3.0, 1700.0), 0.012, 0.83);
+            (v, if step { 0.09 } else { 0.16 })
         }
-        // одышка: выдох
+        Sfx::Hiss => {
+            v = swish(0.42, 51, 0.75, |t| 3900.0 + 750.0 * (TAU * 13.0 * t).sin(), |t| (PI * t / 0.42).sin().powi(2));
+            add(&mut v, &grit(87, 0.24, 6300.0), 0.09, 0.7);
+            (v, 0.038)
+        }
+        Sfx::Rip => {
+            v = grit(61, 0.155, 3200.0);
+            add(&mut v, &thump(480.0, 95.0, 0.024, 0.8, 1600.0), 0.124, 0.67);
+            (v, 0.15)
+        }
+        Sfx::Screech => {
+            let (mut o, mut m, mut flt) = (Osc::default(), Osc::default(), Svf::default());
+            v = voice(0.32, |t| {
+                let f = 320.0 + 1800.0 * t + 65.0 * m.sine(31.0);
+                flt.step(o.saw(f), f * 1.9, 2.0).1 * env(t, 0.21, 0.012, 0.0, 0.11)
+            });
+            add(&mut v, &grit(23, 0.27, 1800.0), 0.0, 0.5);
+            (room(v, 0.2, 0.32), 0.12)
+        }
+        Sfx::Boom => {
+            add(&mut v, &thump(230.0, 38.0, 0.17, 2.2, 4200.0), 0.0, 1.0);
+            add(&mut v, &swish(1.2, 71, 0.9, |t| 1800.0 * (-t * 7.0).exp() + 95.0, |t| (-t * 4.1).exp()), 0.0, 1.55);
+            for at in [0.095, 0.163, 0.29] {
+                add(&mut v, &grit(71, 0.36, 1800.0), at, 0.13 / at);
+            }
+            (room(v.into_iter().map(|s| (1.9 * s).tanh()).collect(), 0.45, 0.68), 0.26)
+        }
         Sfx::Pant => {
-            v = swish(0.34, 81, 0.9, |t| 1500.0 - 1700.0 * t, |t| (PI * t / 0.34).sin().powi(2));
-            (v, 0.06)
+            v = swish(0.32, 81, 1.4, |t| 930.0 - 1780.0 * t, |t| env(t, 0.07, 0.045, 0.0, 0.25));
+            add(&mut v, &swish(0.22, 19, 0.8, |_| 2450.0, |t| env(t, 0.06, 0.03, 0.0, 0.16)), 0.0, 0.35);
+            (v, 0.058)
         }
     }
 }
@@ -581,11 +567,12 @@ pub struct SfxPlugin {
 
 impl Plugin for SfxPlugin {
     fn build(&self, app: &mut App) {
+        let defaults = crate::settings::Settings::default();
         app.add_audio_source::<Pcm>()
             .add_audio_source::<crate::motor::Motors>()
             .add_message::<Sfx>()
             .add_message::<SfxAt>()
-            .insert_resource(AudioSettings { enabled: self.enabled, master: 0.8, music: 0.6, sfx: 0.8 })
+            .insert_resource(AudioSettings { enabled: self.enabled, master: defaults.volume, music: defaults.music, sfx: defaults.sfx })
             .init_resource::<MusicBank>()
             .init_resource::<Hush>()
             .init_resource::<Heard>()
@@ -637,7 +624,7 @@ mod tests {
         for s in ALL {
             let (v, level) = synth(s);
             let p = to_pcm(&v, level);
-            assert!(!p.data.is_empty(), "{s:?}");
+            assert!(p.data.iter().any(|x| x.unsigned_abs() > 256), "{s:?}: тишина");
             assert!(v.iter().all(|x| x.is_finite()), "{s:?}");
             assert!(p.data.iter().all(|&x| x.abs() < 32767), "{s:?} упирается в потолок");
         }
@@ -647,8 +634,10 @@ mod tests {
             assert!(peak > 8000 && peak < 32767, "{name}: пик {peak}");
             // шов петли: скачок через шов не больше обычного скачка между соседними отсчётами
             let jump = |i: usize, j: usize| (t[i] as i32 - t[j] as i32).abs();
-            let typical = (2..t.len()).step_by(2).map(|i| jump(i, i - 2)).max().unwrap();
-            assert!(jump(0, t.len() - 2) <= typical, "{name}: щелчок на шве");
+            for ch in 0..2 {
+                let typical = (2 + ch..t.len()).step_by(2).map(|i| jump(i, i - 2)).max().unwrap();
+                assert!(jump(ch, t.len() - 2 + ch) <= typical, "{name}: щелчок на шве, канал {ch}");
+            }
             if let Ok(dir) = std::env::var("CHUSHPANY_AUDIO_DUMP") {
                 dump(&format!("{dir}/{name}.wav"), &t, 2);
             }
