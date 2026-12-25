@@ -2131,7 +2131,6 @@ fn hud_keys(
             Press::Do(Ctl::Hop) => it.jump,
             Press::Do(Ctl::Slide) => it.duck,
             Press::Do(Ctl::Reload) => it.reload,
-            Press::Do(Ctl::Swap) => it.main || it.side || it.knife,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
             Press::Do(Ctl::Scope) => crate::settings::scope_held(&mouse, &pads, swap),
@@ -2358,7 +2357,8 @@ fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<Match
     // В одну строку: не заслоняем игроков и шкалы у нижнего края арены.
     let keys = Node { bottom: Val::Px(if mstate.current() == Game::Divan { 50.0 } else { 14.0 }), left: Val::Px(16.0), position_type: PositionType::Absolute, ..hbox(20.0) };
     commands.spawn((keys, scope)).with_children(|p| {
-        for (ctl, what) in mstate.keys(&roster) {
+        // ствол меняют цифрами, а они уже стоят у самих стволов
+        for (ctl, what) in mstate.keys(&roster).filter(|k| k.0 != Ctl::Swap) {
             let press = Press::Do(ctl);
             p.spawn((hbox(7.0), HudKey { press, used: 0.0, held: false, gone: 0.0 })).with_children(|p| {
                 p.spawn(cue(press));
