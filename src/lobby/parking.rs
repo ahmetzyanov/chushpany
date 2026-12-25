@@ -174,7 +174,7 @@ pub(super) fn animate(
     };
     let (base, pose) = e.pose(model, hat, sim.players[i].look.x, sim.clock, scale);
     for skin in &g.skins {
-        if let Some(s) = clays.get_mut(skin) {
+        if let Some(mut s) = clays.get_mut(skin) {
             s.pose = pose.clone();
         }
     }
