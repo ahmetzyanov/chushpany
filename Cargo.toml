@@ -25,6 +25,11 @@ bevy = { version = "0.20", default-features = false, features = ["debug", "bevy_
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 wtransport = { version = "0.7", default-features = false, features = ["ring"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+# обновление с GitHub (src/update.rs): закачка и сумма файла. Шифрование — ring, как у остальных: фича "rustls" у ureq
+# тянет aws-lc, а с двумя сразу rustls не знает, какое брать, и WebSocket падает с паникой
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.11"
 
 # Windows: шейдеры для DirectX 12 собирает современный DXC, вшитый в .exe, а не старый системный FXC.
 # Условие — как у wgpu: на ARM и в сборке GNU вшитого DXC нет, и с этой фичей игра упала бы на старте

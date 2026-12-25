@@ -19,6 +19,7 @@ use crate::palette;
 use crate::scenery;
 use crate::settings::{open_settings, settings_update, Bind, Ctl, Settings, SettingsUi};
 use crate::ui::*;
+use crate::update;
 
 // ================================================================= темп ночи
 // Таймеры фаз в одном месте (docs/TEMPO.html). Время игры: по сети у всех одинаковое.
@@ -491,7 +492,8 @@ impl Plugin for FlowPlugin {
             // заставка ждёт атласы: без них первый экран моргнул бы пустыми спрайтами
             .add_systems(Startup, enter_boot.after(setup_art))
             .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu))))
-            .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>, cfg: Res<Config>| boot_part(&ld, &cfg) >= 1.0))
+            .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>, cfg: Res<Config>| boot_part(&ld, &cfg) >= 1.0 && !matches!(update::gate(), update::Gate::Wait)))
+            .add_systems(Update, update::restart.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu)).or_else(in_state(AppState::Net))))
             .add_systems(OnEnter(AppState::Menu), enter_menu)
             .add_systems(Update, menu_update.after(after_input()).run_if(in_state(AppState::Menu)).run_if(crate::debug::closed))
             .init_resource::<VoteUi>()
@@ -593,7 +595,7 @@ fn enter_boot(mut commands: Commands, art: Res<Art>) {
             p.spawn(icon(art.wordmark.clone(), 560.0, 160.0));
             p.spawn((Node { width: Val::Px(410.0), height: Val::Px(10.0), ..default() }, BackgroundColor(T_TEAL)))
                 .with_child((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(T_GOLD), TimerBar));
-            p.spawn(hud_text("Раскладываем двор…", 18.0, PAPER));
+            p.spawn((hud_text("Раскладываем двор…", 18.0, PAPER), update::SplashLine));
         });
     });
 }
@@ -606,8 +608,14 @@ fn boot_part(ld: &crate::art::ArtLoader, cfg: &Config) -> f32 {
 }
 
 /// Полоска: на заставке — до первого экрана, в меню — до подвала (`menu_update`).
-fn boot_progress(ld: Res<crate::art::ArtLoader>, cfg: Res<Config>, state: Res<State<AppState>>, mut bars: Query<&mut Node, With<TimerBar>>) {
-    set_bar(&mut bars, if *state.get() == AppState::Boot { boot_part(&ld, &cfg) } else { ld.part() });
+/// Вышла новая версия — на заставке её закачка.
+fn boot_progress(ld: Res<crate::art::ArtLoader>, cfg: Res<Config>, state: Res<State<AppState>>, mut bars: Query<&mut Node, With<TimerBar>>, mut line: Query<&mut Text, With<update::SplashLine>>) {
+    let boot = *state.get() == AppState::Boot;
+    let new = update::part().filter(|_| boot);
+    set_bar(&mut bars, new.unwrap_or_else(|| if boot { boot_part(&ld, &cfg) } else { ld.part() }));
+    if let (Some(_), Ok(mut t)) = (new, line.single_mut()) {
+        t.set_if_neq(Text::new("Новая версия…"));
+    }
 }
 
 fn boot(

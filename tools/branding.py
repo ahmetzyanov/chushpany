@@ -1,6 +1,6 @@
 """Иконка вкладки веб-версии из пиксельных сеток игры (src/art_data.rs).
 
-    python3 tools/branding.py   # нужен Pillow; пишет assets/icon.png
+    python3 tools/branding.py   # нужен Pillow; пишет assets/icon.png и icon.icns
 """
 import re
 from pathlib import Path
@@ -135,3 +135,5 @@ if __name__ == "__main__":
     icon = Image.new("RGBA", (16, 16))
     icon.alpha_composite(head, (0, 2))
     save(up(icon, 2), ROOT / "assets/icon.png")
+    # иконка Chushpany.app (tools/macos-app.sh); мельче Pillow нарежет сам
+    up(icon, 64).save(ROOT / "assets/icon.icns")

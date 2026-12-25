@@ -30,6 +30,7 @@ use crate::flow::{AppState, Config, LobbySettings, MenuInput, Paused};
 use crate::lobby::LobbySim;
 use crate::minigames::Game;
 use crate::settings::{NetStats, Settings};
+use crate::update::Gate;
 use proto::*;
 
 /// Шаг такта: ровно 1/60 с в наносекундах, у всех одинаково.
@@ -55,8 +56,12 @@ const CATCHUP_MS: f64 = 25.0;
 /// Браузер и компьютер — вместе: математика у них одна (`common::Exact`).
 /// Коммит берём из CI (`GITHUB_SHA`): старая вкладка после выкладки — тоже другая сборка.
 pub fn build_id() -> String {
-    let commit = option_env!("GITHUB_SHA").map_or("своя", |s| s.get(..7).unwrap_or(s));
-    format!("{} {commit}", env!("CARGO_PKG_VERSION"))
+    format!("{} {}", env!("CARGO_PKG_VERSION"), commit().unwrap_or("своя"))
+}
+
+/// Коммит сборки из CI; у своей его нет.
+pub fn commit() -> Option<&'static str> {
+    option_env!("GITHUB_SHA")?.get(..7)
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -132,6 +137,7 @@ pub struct Net {
 
 impl Net {
     pub fn connect(&mut self, url: String, hello: ToServer) {
+        crate::update::check(&url);
         self.phase = Phase::Connecting;
         self.request = Some(Request::Connect { url, hello });
     }
@@ -323,22 +329,25 @@ fn drive_update(world: &mut World) {
         }
         _ => {}
     }
-    if let Some(r) = world.resource_mut::<Net>().request.take() {
-        match r {
-            Request::Connect { url, hello } => {
-                let (retry, code) = {
-                    let net = world.resource::<Net>();
-                    (net.retry, net.code.clone())
-                };
-                stop(world, Phase::Connecting);
-                let mut net = world.resource_mut::<Net>();
-                (net.retry, net.code, net.url) = (retry, code, url.clone());
-                net.again = Some(hello.clone());
-                net.hello = Some(hello);
-                world.non_send_mut::<Conn>().0 = Some(ws::Socket::connect(&url, ToServer::Input(NetInput::default()).encode()));
-            }
-            Request::Leave => stop(world, Phase::Off),
+    let request = world.resource_mut::<Net>().request.take();
+    match (request, crate::update::gate()) {
+        (None, _) => {}
+        // отставшая игра в подвал не идёт: сначала обновится
+        (Some(r @ Request::Connect { .. }), Gate::Wait) => world.resource_mut::<Net>().request = Some(r),
+        (Some(Request::Connect { .. }), Gate::Stop(why)) => stop(world, Phase::Failed(why)),
+        (Some(Request::Connect { url, hello }), Gate::Go) => {
+            let (retry, code) = {
+                let net = world.resource::<Net>();
+                (net.retry, net.code.clone())
+            };
+            stop(world, Phase::Connecting);
+            let mut net = world.resource_mut::<Net>();
+            (net.retry, net.code, net.url) = (retry, code, url.clone());
+            net.again = Some(hello.clone());
+            net.hello = Some(hello);
+            world.non_send_mut::<Conn>().0 = Some(ws::Socket::connect(&url, ToServer::Input(NetInput::default()).encode()));
         }
+        (Some(Request::Leave), _) => stop(world, Phase::Off),
     }
     poll(world);
     // после разбора: свёрнутая вкладка кадров не рисует, но сообщения копятся с метками прихода

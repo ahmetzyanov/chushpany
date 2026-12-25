@@ -27,6 +27,7 @@ mod sharp;
 mod space;
 mod synth;
 mod ui;
+mod update;
 #[cfg(target_arch = "wasm32")]
 mod weblog;
 
@@ -180,6 +181,9 @@ fn main() {
     weblog::init();
     let (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun) = parse_args();
     let autoplay = cfg.autoplay;
+    if !autoplay && !headless {
+        update::check(&net::server_url(&cfg));
+    }
     let mut app = App::new();
     let plugins = DefaultPlugins
         .set(ImagePlugin::default_nearest())

@@ -255,7 +255,10 @@ fn update(
     let blink = if (time.elapsed_secs() * 2.0) as i32 % 2 == 0 { "_" } else { " " };
     let status = match &net.phase {
         Phase::Off | Phase::Online => String::new(),
-        Phase::Connecting => "Стучимся на сервер…".into(),
+        Phase::Connecting => match crate::update::part() {
+            Some(p) => format!("Вышла новая версия, качаем: {:.0} %", p * 100.0),
+            None => "Стучимся на сервер…".into(),
+        },
         // снимок подвала даёт игра того, кто уже внутри; свёрнутая — не даст, пока не развернут
         Phase::Loading if net.pings.iter().any(|p| p.0 != net.slot) && net.pings.iter().all(|p| p.0 == net.slot || p.1 == u16::MAX) => {
             "Пустили! Друзья свернули игру — зайдёшь, как только кто-то вернётся".into()

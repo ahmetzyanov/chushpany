@@ -93,6 +93,16 @@
 * **Без установки.** Открыл ссылку в браузере — играешь. Есть сборки для macOS, Windows и Linux.
 * **Клавиатура, геймпад, мышь.** Управление — бегать и две кнопки действия.
 
+## Игра для компьютера
+
+[Последняя версия](https://github.com/ahmetzyanov/chushpany/releases/latest) — дальше обновляется сама. Сертификатов у игры нет,
+поэтому первый запуск надо разрешить:
+
+* **macOS** (Apple Silicon) — распакуй `chushpany-macos-arm64.zip`, перетащи Chushpany в «Программы» и запусти.
+  Не пускает — «Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть».
+* **Windows** — положи `chushpany-windows-x86_64.exe` в свою папку (не в Program Files) и запусти: «Подробнее» → «Выполнить в любом случае».
+* **Linux** — `chmod +x chushpany-linux-x86_64`.
+
 ## Управление
 
 | | Клавиатура | Геймпад |
@@ -170,8 +180,8 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 Документы: [MINIGAMES.md](docs/MINIGAMES.md) — как написать новую мини-игру,
 [NETCODE.md](docs/NETCODE.md) — сеть, [SERVER.md](docs/SERVER.md) — деплой сервера,
 [DESIGN.md](DESIGN.md) — визуальный стиль, [HANDOFF.md](docs/HANDOFF.md) — состояние и планы.
-CI — `.github/workflows/build.yml`: веб и сервер на каждый пуш, нативные сборки по тегу `v*`,
-пуш в `main` после зелёных тестов сам выкладывается на сайт.
+CI — `.github/workflows/build.yml`: веб, сервер и версия для компьютера на каждый пуш; пуш в `main` после зелёных тестов сам
+выпускает релиз для macOS, Windows и Linux и выкладывается на сайт.
 
 ## Лицензии
 
