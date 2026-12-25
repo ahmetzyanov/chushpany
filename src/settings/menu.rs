@@ -58,6 +58,17 @@ pub fn open_settings(_: &mut Commands, ui: &mut SettingsUi, sel: &mut Sel) {
     sel.0 = FIRST;
 }
 
+fn page_entries(ui: &SettingsUi) -> (Vec<Entry>, usize) {
+    let rows = entries(ui.group);
+    let pages = rows.len().div_ceil(PAGE);
+    let mut page = rows.into_iter().skip(ui.page * PAGE).take(PAGE).collect::<Vec<_>>();
+    if pages > 1 {
+        page.extend([Entry::Prev, Entry::Next]);
+    }
+    page.extend([Entry::Section, Entry::All, Entry::Done]);
+    (page, pages)
+}
+
 fn entries(group: usize) -> Vec<Entry> {
     let mut rows = Vec::new();
     if group == 1 {
@@ -117,12 +128,17 @@ fn draw(
     ld: &mut crate::art::ArtLoader,
 ) {
     let selected = rows.get(sel.wrapping_sub(FIRST)).copied();
-    let font = if s.on(Opt::Large) { 18. } else { 16. };
+    let font = 16.;
     commands.spawn((root_center(), SettingsRoot, Modal(30), GlobalZIndex(30), BackgroundColor(Color::srgba(0., 0., 0., 0.68)))).with_children(|p| {
         p.spawn(panel(986.)).with_children(|p| {
             p.spawn(Node { height: Val::Px(44.), ..hbox(12.) }).with_children(|p| {
                 p.spawn(big("НАСТРОЙКИ", 30., CHALK));
-                p.spawn(text(format!("/  {}", SECTIONS[ui.group]), 20., T_MINT));
+                let group = if ui.group == 1 {
+                    ["Управление  /  Общие", "Управление  /  Стрельба", "Управление  /  Режимы и геймпад"][ui.page]
+                } else {
+                    SECTIONS[ui.group]
+                };
+                p.spawn(text(format!("/  {group}"), 20., T_MINT));
                 p.spawn(grow());
                 if pages > 1 {
                     p.spawn(text(format!("{} / {pages}", ui.page + 1), 16., PANEL_DIM));
@@ -339,17 +355,11 @@ pub fn settings_update(
         })
         .collect();
     let scroll = wheel.read().map(|m| m.y).sum::<f32>();
-    let rows = entries(ui.group);
-    let pages = rows.len().div_ceil(PAGE);
-    let mut page = rows.into_iter().skip(ui.page * PAGE).take(PAGE).collect::<Vec<_>>();
-    if pages > 1 {
-        page.extend([Entry::Prev, Entry::Next]);
-    }
-    page.extend([Entry::Section, Entry::All, Entry::Done]);
+    let (page, pages) = page_entries(&ui);
     let mut redraw = ui.drawn.is_none();
     if ui.drawn.is_some() {
         let back = keys.just_pressed(KeyCode::Escape) || input.back && !keys.just_pressed(KeyCode::Backspace);
-        let enter = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || input.click;
+        let enter = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || input.click || (input.confirm && chars.is_empty());
         let clear = keys.just_pressed(KeyCode::Backspace);
         let edit = std::mem::take(&mut ui.edit);
         if back && edit != Edit::Idle {
@@ -362,7 +372,7 @@ pub fn settings_update(
                         .copied()
                         .find(|k| KEY_NAMES.iter().any(|(a, _)| a == k))
                         .map(Button::Key)
-                        .or_else(|| mouse.get_just_pressed().copied().filter(|m| !matches!(m, MouseButton::Other(_))).map(Button::Mouse));
+                        .or_else(|| mouse.get_just_pressed().copied().find(|m| !matches!(m, MouseButton::Other(_))).map(Button::Mouse));
                     if clear {
                         s.keys[b as usize][c] = None;
                     } else if let Some(key) = key {
@@ -408,7 +418,7 @@ pub fn settings_update(
                     if clear {
                         value.pop();
                     }
-                    value.extend(chars.chars().filter(char::is_ascii_hexdigit).take(34usize.saturating_sub(value.len())));
+                    value.extend(chars.chars().filter(char::is_ascii_hexdigit).take(super::options::CODE_LENGTH.saturating_sub(value.len())));
                     let slot = s.val(Opt::Slot) as usize;
                     if !enter || !s.import(slot, &value) {
                         if enter {
@@ -523,13 +533,7 @@ pub fn settings_update(
     if !ui.open {
         return;
     }
-    let list = entries(ui.group);
-    let pages = list.len().div_ceil(PAGE);
-    let mut page = list.into_iter().skip(ui.page * PAGE).take(PAGE).collect::<Vec<_>>();
-    if pages > 1 {
-        page.extend([Entry::Prev, Entry::Next]);
-    }
-    page.extend([Entry::Section, Entry::All, Entry::Done]);
+    let (page, pages) = page_entries(&ui);
     draw(&mut commands, &ui, sel.0, &s, &page, pages, &assets, &mut ld);
     ui.drawn = Some(state);
 }

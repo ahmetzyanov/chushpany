@@ -285,7 +285,7 @@ pub struct Settings {
     values: Values,
     pub keys: Keys,
     pub last_hand: u8,
-    /// Имя в игре по сети (пусто — имя зверька).
+    /// Имя в игре по сети (пусто — имя чушпана).
     pub name: String,
     /// Случайный id этого игрока: сервер по нему пускает только в один подвал.
     pub id: String,

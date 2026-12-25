@@ -246,6 +246,31 @@ mod tests {
     use super::*;
     const DT: f32 = 1. / 60.;
 
+    #[test]
+    fn assist_uses_regular_input_and_respects_manual_reload() {
+        use crate::settings::{Opt, Settings};
+        let mut prefs = Settings::default();
+        let mut arms = Arms::new(Weapon::Ak);
+        arms.ammo[0] = 0;
+        arms.cd = 0.;
+        let input = |prefs: &Settings, scroll| {
+            let mut it = Intent::default();
+            arms.assist(&mut it, prefs, 7, scroll);
+            it
+        };
+        assert!(input(&prefs, 0.).reload);
+        prefs.change(Opt::Reload, 0);
+        assert!(!input(&prefs, 0.).reload);
+        prefs.change(Opt::Switch, 1);
+        assert!(input(&prefs, 0.).side);
+        prefs.change(Opt::Wheel, 1);
+        assert!(input(&prefs, 1.).knife);
+        arms.tick(&Intent::default(), false, true, DT, false);
+        assert!(arms.load.is_none());
+        arms.tick(&Intent { reload:true, ..default() }, false, true, DT, false);
+        assert!(arms.load.is_some());
+    }
+
     /// Держишь — стреляет в темпе, магазин кончается и меняется сам; смена бросает перезарядку, на бегу ствол молчит.
     #[test]
     fn shoots_reloads_and_swaps() {

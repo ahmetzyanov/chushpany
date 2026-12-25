@@ -117,6 +117,7 @@ use Opt::*;
 pub(super) const COUNT: usize = Opt::ALL.len();
 const START: usize = Shape as usize;
 const END: usize = HeadColor as usize + 1;
+pub(super) const CODE_LENGTH: usize = 2 * (END - START);
 type SlotData = [i32; END - START];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,7 +153,7 @@ impl Settings {
         let rgb = [self.val(Red), self.val(Green), self.val(Blue)];
         self.values.data[Palette as usize] = RGB.iter().position(|v| v.map(i32::from) == rgb).unwrap_or(6) as i32;
     }
-    pub(super) fn change(&mut self, k: Opt, v: i32) {
+    pub(crate) fn change(&mut self, k: Opt, v: i32) {
         let d = k.spec();
         let v = v.clamp(d.min, d.max);
         self.values.data[k as usize] = v;
@@ -190,7 +191,7 @@ impl Settings {
         self.values.slots[i].iter().map(|x| format!("{x:02X}")).collect()
     }
     pub(super) fn import(&mut self, i: usize, code: &str) -> bool {
-        if !code.is_ascii() || code.len() != 2 * (END - START) {
+        if !code.is_ascii() || code.len() != CODE_LENGTH {
             return false;
         }
         let mut values = [0; END - START];

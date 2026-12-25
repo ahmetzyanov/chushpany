@@ -61,7 +61,8 @@ pub fn copy(text:&str)->bool{
 }
 #[cfg(target_arch="wasm32")]
 pub fn copied()->Option<bool>{
-    js_sys::Reflect::get(&web_sys::window()?,&"chushpanyCopied".into()).ok()?.as_bool()
+    let window=web_sys::window()?;
+    js_sys::Reflect::get(&window,&"chushpanyCopied".into()).ok()?.as_bool()
 }
 #[cfg(not(target_arch="wasm32"))]
 pub fn copied()->Option<bool>{Some(true)}

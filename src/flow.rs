@@ -295,7 +295,7 @@ pub(crate) fn read_input(
     m.right |= kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x);
     m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm;
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
-    m.pause |= kj(Bind::Pause) || pad_pause;
+    m.pause |= kj(Bind::Pause) || kjc(KeyCode::Escape) || pad_pause;
     m.quit |= kjc(KeyCode::KeyQ);
     m.take |= take;
     // в подвале нажатие «второго» — взять; бегут, пока оно зажато
