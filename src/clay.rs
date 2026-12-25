@@ -38,7 +38,7 @@ const REACH: f32 = 4.5;
 fn seat(gun: Weapon, arm: usize, wrist: Vec3) -> (Vec3, Quat) {
     if arm == ARMS[0] {
         (Vec3::new(0.14, -0.18, -0.53), Quat::from_rotation_x(-0.09))
-    } else if gun == Weapon::Pistol {
+    } else if matches!(gun, Weapon::Pistol | Weapon::Knife) {
         let to = Vec3::new((wrist.x - 0.38).max(-1.96), -0.58, -1.59);
         (to - wrist, Quat::from_euler(EulerRot::ZXY, -0.25, 0.21, 0.18))
     } else {
@@ -52,6 +52,9 @@ const SWING: [[Vec3; 3]; 2] = [
     [Vec3::new(-5.2, -5.6, -7.), Vec3::new(0.15, 0., -0.97), Vec3::new(0.1, 1., 0.1)],
     [Vec3::new(-3.6, -3.6, -9.), Vec3::new(0.3, 0.6, -0.7), Vec3::new(0.3, 0.7, 0.6)],
 ];
+/// Левая, пока в правой нож: так же, как в `SWING`. Раскрыта перед собой, как в CS; `OPEN` — сколько от кулака осталось.
+const GUARD: [Vec3; 3] = [Vec3::new(-5.8, -5.6, -12.), Vec3::new(0.6, 0.45, -0.65), Vec3::new(0.7, 0.1, 0.7)];
+const OPEN: f32 = 0.2;
 /// Трюк со стволом (`minigames::tricks`): чем лапы и ствол отличаются от обычной стойки.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Trick {
@@ -522,6 +525,7 @@ impl Model {
             Weapon::Pistol => Vec3::new(0., 7., 1.04),
             Weapon::Ak => Vec3::new(0., 17.15, 1.12),
             Weapon::Rifle => Vec3::new(0., 18.85, 1.12),
+            Weapon::Knife => Vec3::new(0., 3.03, 6.28),
         };
         pose.spot(self.gun, muzzle)
     }
@@ -600,13 +604,14 @@ impl Model {
             let run = if matches!(weapon, Some(Weapon::Ak | Weapon::Rifle)) { 0. } else { run };
             if let Some(gun) = weapon {
                 // Оставляем место между прикладом и корпусом.
-                let offset = if gun == Weapon::Pistol { Vec3::ZERO } else { q[self.gun] * Vec3::new(0.46, 2.25, 0.93) };
+                let offset = if matches!(gun, Weapon::Pistol | Weapon::Knife) { Vec3::ZERO } else { q[self.gun] * Vec3::new(0.46, 2.25, 0.93) };
                 // трюк — в осях глаза: вправо, вверх, назад
                 let eye = Quat::from_rotation_x(PI * 0.5);
                 let (axis, grip) = (q[self.gun], up[self.gun]);
                 let own = eye * Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z) * eye.inverse() * axis;
                 let at = grip + offset + eye * trick.at * 0.5;
-                for arm in ARMS {
+                // с ножом левая остаётся свободной
+                for arm in ARMS.into_iter().take(if gun == Weapon::Knife { 1 } else { 2 }) {
                     let (fore, hand) = (arm + 1, arm + 2);
                     let (pin, was) = (up[fore], up[hand]);
                     let place = axis.inverse() * (was - grip);
@@ -775,19 +780,37 @@ impl Model {
             let mut palm = turn * was.0;
             let mut wrist = was.1 + shift;
             if !right && !matches!(h.weapon, Some(Weapon::Ak | Weapon::Rifle)) {
-                let [place, tips, thumb] = [0, 1, 2].map(|k| SWING[0][k].lerp(SWING[1][k], h.swing * 0.5 + 0.5));
+                let knife = h.weapon == Some(Weapon::Knife);
+                let [place, tips, thumb] = [0, 1, 2].map(|k| {
+                    let swing = SWING[0][k].lerp(SWING[1][k], h.swing * 0.5 + 0.5);
+                    if !knife { return swing }
+                    // достаёт нож — и левая поднимается следом
+                    let low = if k == 0 { Vec3::Y * (h.trick.at.y + 1.).min(0.) } else { Vec3::ZERO };
+                    GUARD[k] + (swing - SWING[0][k]) * 0.35 * h.run + low
+                });
                 // кисть по двум направлениям: куда пальцы и куда большой (от мизинца к указательному)
                 let axes = |tips: Vec3, thumb: Vec3| {
                     let (y, z) = (tips.normalize(), tips.cross(thumb).normalize());
                     Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z))
                 };
                 let free = Quat::from_mat4(&eye) * axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse();
-                (palm, wrist) = (palm.slerp(free, h.run), wrist.lerp(eye.transform_point3(place), h.run));
+                let k = if knife { 1. } else { h.run };
+                (palm, wrist) = (palm.slerp(free, k), wrist.lerp(eye.transform_point3(place), k));
             }
             if !right {
                 (palm, wrist) = (Quat::from_rotation_y(h.trick.curl) * palm, wrist + h.trick.palm);
             }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
+            if !right && h.weapon == Some(Weapon::Knife) {
+                // разжать: каждая фаланга ближе к раскрытой ладони
+                let (was, spot) = (q.to_vec(), p[hand]);
+                for b in (hand + 1..q.len()).filter(|&b| self.under(b, hand)) {
+                    let up = self.bones[b].up;
+                    q[b] = q[up] * Quat::IDENTITY.slerp(was[up].inverse() * was[b], OPEN);
+                    p[b] = p[up] + q[up] * (rest(b) - rest(up));
+                }
+                p[hand] = spot;
+            }
             if right {
                 // указательный растёт из кисти первым
                 let knuckle = p[hand + 1];
@@ -807,12 +830,18 @@ impl Model {
         }
         if h.trick.spin != Vec3::ZERO || h.trick.air != Vec3::ZERO {
             // на пальце крутится у спуска, длинный — у середины
-            let pin = if h.weapon == Some(Weapon::Pistol) { Vec3::new(0., 1.75, -0.45) } else { Vec3::new(0., 3.5, 0.5) };
+            let pin = match h.weapon {
+                Some(Weapon::Pistol) => Vec3::new(0., 1.75, -0.45),
+                Some(Weapon::Knife) => Vec3::new(0., -0.2, -1.),
+                _ => Vec3::new(0., 3.5, 0.5),
+            };
+            // нож лежит поперёк, вверх подлетает в осях глаза
+            let air = if h.weapon == Some(Weapon::Knife) { Quat::from_mat4(&eye) * h.trick.air } else { h.trick.air };
             let r = Quat::from_euler(EulerRot::ZXY, h.trick.spin.x, h.trick.spin.y, -h.trick.spin.z);
-            (q[self.gun], p[self.gun]) = (r, pin - r * pin + h.trick.air);
+            (q[self.gun], p[self.gun]) = (r, pin - r * pin + air);
         }
         let pose = pack(q, p, self.bones.iter().map(|b| b.rest), Vec4::new(1., 1., 1., 0.));
-        Pose { slide: h.trick.bolt, free: h.trick.free, mag: h.trick.mag, ..pose }
+        Pose { slide: h.trick.bolt, free: if h.weapon == Some(Weapon::Knife) { 1. } else { h.trick.free }, mag: h.trick.mag, ..pose }
     }
 }
 
@@ -977,7 +1006,7 @@ mod tests {
             assert!(m.index[2].is_empty(), "{}: ствол живёт в guns.png", c.key);
             let mut total = 0;
             for gun in Weapon::ALL {
-                let long = gun != Weapon::Pistol;
+                let long = matches!(gun, Weapon::Ak | Weapon::Rifle);
                 let armed = m.pose(None, |_| Quat::IDENTITY, &[(RUN, 2., 1.)], Some(((AIM, 0.), 1., Some(gun))));
                 let local = |pose: &Pose, hand| {
                     let rot = Quat::from_vec4(pose.bones[m.gun * 2]);

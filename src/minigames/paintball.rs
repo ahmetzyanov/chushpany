@@ -1,4 +1,4 @@
-//! «Пейнтбол». Команды сходятся из углов случайного квартала, зона сжимается к середине.
+//! «Стрелка». Команды сходятся из углов случайного квартала, зона сжимается к середине.
 //! Квартал и ходьба — те же, что в «Зелёнке», но постройки стоят в объёме (`Thing`): пули, взгляд и камера
 //! бьются о те же коробки, что нарисованы. Картинка — в `paintball_view.rs`.
 use super::{
@@ -30,6 +30,9 @@ const REST: f32 = 1.2;
 const HEAD: f32 = 0.74;
 /// За краем зоны минус жизнь раз в столько секунд.
 const BURN: f32 = 0.9;
+/// Докуда достаёт нож и насколько в сторону от взгляда.
+const REACH: f32 = 24.;
+const ARC: f32 = 0.3;
 /// Дальше боты никого не замечают.
 const SIGHT: f32 = 230.;
 /// Насколько можно задрать или опустить голову.
@@ -610,12 +613,17 @@ fn bots(
         // магазин пуст, а враг рядом — за пистолет; никого — обратно
         let swap = a.swap <= 0. && if a.side() { far.is_none() && a.load.is_none() } else { a.left() == 0 && far.is_some_and(|d| d < 120.) };
         let reload = far.is_none() && a.left() * 2 < make(a.gun()).mag;
+        // вплотную и без патронов — за нож, разошлись — обратно
+        let blade = a.gun() == Weapon::Knife;
+        let knife = a.swap <= 0. && !blade && a.left() == 0 && far.is_some_and(|d| d < REACH * 1.5);
+        let back = a.swap <= 0. && blade && far.is_none_or(|d| d > REACH * 2.);
+        let swap = swap && !blade && !knife;
         let ads = far.is_some_and(|d| d > 110.) && sk > 0.4 && !dash;
         // никого не видно — бегом
-        let it = Intent { mv: f.dir * (0.7 + 0.3 * sk), action_held, alt_held: foe.is_none() || dash, duck, jump, reload, main: swap, side: swap, ads, ..default() };
+        let it = Intent { mv: f.dir * (0.7 + 0.3 * sk), action_held, alt_held: foe.is_none() || dash, duck, jump, reload, main: swap || back, side: swap, knife, ads: ads && !blade, ..default() };
         intents.set(i, match range {
             Range::Still if team[i] == 1 => default(),
-            Range::Moving if team[i] == 1 => Intent { action_held: false, main: false, side: false, ads: false, ..it },
+            Range::Moving if team[i] == 1 => Intent { action_held: false, main: false, side: false, knife: false, ads: false, ..it },
             _ => it,
         });
     }
@@ -697,11 +705,29 @@ fn logic(
         f.last_shot = Some(clock.elapsed);
         let (gun, off) = (f.arms.gun(), f.arms.spread(f.shaky()));
         let (eye, dir) = (f.eye(p), look_dir(f.look + off));
-        let foes = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag)));
-        let (far, victim) = arena.gaze(eye, dir, foes);
+        let (hurt, look) = (f.arms.hurt(), f.look);
+        let foes: Vec<_> = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag))).collect();
+        // ножом прощаем промах вбок
+        let knife = gun == Weapon::Knife;
+        let fan = if knife { [0., ARC, -ARC].as_slice() } else { &[0.] };
+        let (dir, far, victim) = fan
+            .iter()
+            .map(|&a| {
+                let dir = look_dir(look + off + Vec2::new(a, 0.));
+                let (far, victim) = arena.gaze(eye, dir, foes.clone().into_iter());
+                (dir, far, victim.filter(|_| !knife || far < REACH))
+            })
+            .reduce(|a, b| if a.2.is_some() { a } else { b })
+            .map_or((dir, 0., None), |h| h);
         if let Some(j) = victim {
             let head = arena.head(j, eye.z + dir.z * far);
-            hits[j].push((i, make(gun).hurt + head as u8, head));
+            hits[j].push((i, hurt + head as u8, head));
+        }
+        if knife {
+            if roster.me() == Some(i) {
+                sfx.write(Sfx::Whoosh);
+            }
+            continue;
         }
         super::balkon::view::bullet(&mut commands, &art, G, i, eye + dir * far);
         sfx.write(if roster.me() == Some(i) { Sfx::Shot(gun) } else { Sfx::FarShot(gun) });

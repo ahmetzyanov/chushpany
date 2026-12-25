@@ -170,6 +170,8 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
                 Weapon::Pistol => include_bytes!("../assets/audio/pistol.pcm"),
                 Weapon::Ak => include_bytes!("../assets/audio/ak.pcm"),
                 Weapon::Rifle => include_bytes!("../assets/audio/rifle.pcm"),
+                // нож молчит своим `Whoosh`
+                Weapon::Knife => &[],
             };
             let gain = if matches!(s, Sfx::Shot(_)) { 1. } else { 0.29 };
             v.extend(sample.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.));
@@ -606,7 +608,7 @@ mod tests {
             let p = to_pcm(&v, level);
             p.data.iter().take(len(0.01)).map(|x| x.unsigned_abs()).max().unwrap()
         };
-        for gun in Weapon::ALL {
+        for gun in Weapon::GUNS {
             let (own, other) = (peak(Sfx::Shot(gun)), peak(Sfx::FarShot(gun)));
             assert!(own > 16000 && other > 0 && other < own / 2, "{gun:?}: {own}, {other}");
         }

@@ -344,7 +344,7 @@ impl Game {
             },
             Game::Paintball => GameInfo {
                 key: "paintball",
-                title: "Пейнтбол",
+                title: "Стрелка",
                 mode: Mode::Teams,
                 rules: "Останься последним внутри сужающейся арены",
                 controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "огонь"), (Ctl::Scope, "прицел"), (Ctl::Reload, "магазин"), (Ctl::Swap, "ствол"), (Ctl::Run, "бег"), (Ctl::Hop, "прыжок"), (Ctl::Slide, "подкат"), (Ctl::View, "вид")],

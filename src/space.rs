@@ -139,7 +139,7 @@ pub fn under(commands: &mut Commands, depths: &mut Assets<Depth3d>, mesh: Handle
     commands.spawn((Mesh2d(mesh), MeshMaterial2d(depths.add(Depth3d { image })), scope));
 }
 
-/// Вид от первого лица («Пейнтбол», стрелок «Балкона»): крутится в отладочном окне.
+/// Вид от первого лица («Стрелка», стрелок «Балкона»): крутится в отладочном окне.
 #[derive(Resource, Clone, PartialEq, Debug)]
 pub struct Eyes {
     /// Рисовать, обо что бьются выстрелы.
@@ -148,7 +148,7 @@ pub struct Eyes {
     pub fov: f32,
     /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
     pub hands: Vec3,
-    /// Чем стреляют в «Пейнтболе»: меняется прямо в лапах.
+    /// Чем стреляют в «Стрелке»: меняется прямо в лапах.
     pub gun: Weapon,
     pub range: Range,
 }

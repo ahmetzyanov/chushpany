@@ -1,6 +1,6 @@
 //! Отладочное окно (F1 или `~`): любая мини-игра с любым числом ботов, параметры ночи, скорость, время раунда,
-//! облик, хитбоксы и вид от первого лица (`space::Eyes`) — видно сразу, затемнение на этих строках уходит.
-//! Полигон — «Пейнтбол» без часов и зоны: боты — мишени и встают снова (то же — `--range` в командной строке).
+//! облик, хитбоксы и вид от первого лица (`space::Eyes`) — видно сразу: окно стоит сбоку.
+//! Полигон — «Стрелка» без часов и зоны: боты — мишени и встают снова (то же — `--range` в командной строке).
 //! Там же на B выбирают основной ствол (`buy`).
 //! Только без сети. Пока окно открыто, нажатия до экрана под ним не доходят.
 use bevy::prelude::*;
@@ -93,6 +93,7 @@ impl Dbg {
                 Weapon::Ak => "калаш".into(),
                 Weapon::Pistol => "пистолет".into(),
                 Weapon::Rifle => "драгуновка".into(),
+                Weapon::Knife => "нож".into(),
             },
             R_WHO => CHARACTERS[self.look.0].name.into(),
             R_HAT => HATS[self.look.1].name.into(),
@@ -162,10 +163,13 @@ impl Plugin for DebugPlugin {
 }
 
 fn spawn(commands: &mut Commands) {
-    commands.spawn((root_center(), DbgRoot, Modal(40), GlobalZIndex(40), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)))).with_children(|p| {
+    // всегда сбоку и без затемнения: середину не закрывает и не прыгает
+    let mut side = root_center();
+    side.align_items = AlignItems::FlexStart;
+    commands.spawn((side, DbgRoot, Modal(40), GlobalZIndex(40))).with_children(|p| {
         p.spawn(panel(620.0)).with_children(|p| {
             p.spawn(title("Отладка", 40.0));
-            for (row, label) in ["Мини-игра", "Полигон", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот", "Ствол в «Пейнтболе»", "Чушпан", "Шапка", "Хитбоксы", "Обзор", "Руки вправо", "Руки вверх", "Руки вперёд"].into_iter().enumerate() {
+            for (row, label) in ["Мини-игра", "Полигон", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот", "Ствол в «Стрелке»", "Чушпан", "Шапка", "Хитбоксы", "Обзор", "Руки вправо", "Руки вверх", "Руки вперёд"].into_iter().enumerate() {
                 if row == R_WHO {
                     p.spawn(rule());
                 }
@@ -358,16 +362,7 @@ fn wear(mut commands: Commands, dbg: Res<Dbg>, art: Res<Art>, roster: Res<Roster
     }
 }
 
-fn paint_values(dbg: Res<Dbg>, view: Res<Eyes>, sel: Res<Sel>, mut q: Query<(&DbgValue, &mut Text)>, mut root: Query<(&mut Node, &mut BackgroundColor), With<DbgRoot>>) {
-    for (mut node, mut back) in &mut root {
-        // крутим вид — окно отъезжает от пистолета и ничего не затемняет
-        let peek = (R_GUN..R_START).contains(&sel.0);
-        let (side, dark) = if peek { (AlignItems::FlexStart, 0.0) } else { (AlignItems::Center, 0.6) };
-        if node.align_items != side {
-            node.align_items = side;
-            back.0.set_alpha(dark);
-        }
-    }
+fn paint_values(dbg: Res<Dbg>, view: Res<Eyes>, mut q: Query<(&DbgValue, &mut Text)>) {
     if !dbg.is_changed() && !view.is_changed() {
         return;
     }

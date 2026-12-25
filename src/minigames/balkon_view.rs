@@ -714,7 +714,7 @@ pub(in crate::minigames) fn smooth(k: f32) -> f32 {
 /// Вскидка к глазу, 0..1: пистолет быстрее всех, винтовка с оптикой дольше.
 pub(in crate::minigames) fn lift(ads: &mut f32, on: bool, gun: Weapon, dt: f32) {
     let long = match gun {
-        Weapon::Pistol => 0.17,
+        Weapon::Pistol | Weapon::Knife => 0.17,
         Weapon::Ak => 0.24,
         Weapon::Rifle => 0.4,
     };
@@ -725,6 +725,7 @@ pub(in crate::minigames) fn lift(ads: &mut f32, on: bool, gun: Weapon, dt: f32) 
 /// Обзор во время вскидки: у пистолета и калаша чуть уже, у драгуновки — оптика; `kick` — отдача, в трубе дёргается картинка.
 pub(in crate::minigames) fn narrow(fov: f32, gun: Weapon, ads: f32, kick: f32) -> f32 {
     match gun {
+        Weapon::Knife => fov,
         Weapon::Pistol => fov * (1. - 0.2 * smooth(ads)),
         Weapon::Ak => fov * (1. - 0.35 * smooth(ads)),
         Weapon::Rifle if ads < LENS => fov.lerp(OPTIC[0], smooth(ads / LENS)),
@@ -747,7 +748,7 @@ struct Raise {
 fn to_eye(gun: Weapon) -> Raise {
     match gun {
         // к груди и вперёд на вытянутых лапах; целится точкой в стекле на затворе
-        Weapon::Pistol => Raise { eye: Vec2::new(-9.5, 2.04), arc: Vec3::new(-0.3, -1.1, 1.7), roll: 0.16, jump: 0.11, back: 0.9 },
+        Weapon::Pistol | Weapon::Knife => Raise { eye: Vec2::new(-9.5, 2.04), arc: Vec3::new(-0.3, -1.1, 1.7), roll: 0.16, jump: 0.11, back: 0.9 },
         // приклад ныряет в плечо
         Weapon::Ak => Raise { eye: Vec2::new(-4.2, 3.18), arc: Vec3::new(0.3, -0.7, 0.6), roll: -0.14, jump: 0.022, back: 0.45 },
         // тяжёлая: снизу вверх, окуляром к глазу
@@ -779,11 +780,28 @@ pub(in crate::minigames) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f3
     } else {
         Quat::from_euler(EulerRot::YXZ, -0.05 - drag.x * 0.4, -0.06 - swing * 0.05, swing * 0.04)
     };
+    // нож, как в CS: из кулака справа внизу к середине, щекой к глазу, лезвием вверх
+    let knife = hands.weapon == Some(Weapon::Knife);
+    let (aim, up) = if knife {
+        let blade = Vec3::new(-0.82, 0.36, -0.44).normalize();
+        let cheek = Vec3::new(-0.08, 0.25, 0.96).reject_from(blade).normalize();
+        let edge = blade.cross(cheek);
+        // клинок в осях оружия наклонён так же, как рукоять (`tools/guns.mjs`)
+        let (s, c) = 1.165f32.sin_cos();
+        let held = Quat::from_mat3(&Mat3::from_cols(cheek, edge * s + blade * c, blade * s - edge * c)) * Quat::from_rotation_x(FRAC_PI_2);
+        let sway = Quat::from_euler(EulerRot::YXZ, -drag.x * 0.4, drag.y * 0.3 + breath * 0.012, drag.x * 0.3 - step.x * 0.08);
+        (sway * held, Quat::from_euler(EulerRot::YXZ, 0.12, -0.12 - swing * 0.05, 0.12) * held)
+    } else {
+        (aim, up)
+    };
     let mut at = if long {
         Vec3::new(5.15, -5.35 + breath * 0.05, -10.7 + kick * 0.85).lerp(Vec3::new(5.3, -6.1, -10.4 + swing * 0.35), run)
     } else {
         Vec3::new(4.9, -4.6 + breath * 0.05, -10.5 + kick * 1.3).lerp(Vec3::new(5.2, -5.4, -10. + swing * 0.6), run)
     } + (step + drag * Vec2::new(3.2, -2.3)).extend(0.);
+    if knife {
+        at += Vec3::new(0.4, 0.6, -0.5);
+    }
     let (mut turn, mut shift) = (aim.slerp(up, run), view.hands * Vec3::new(1., 1., -1.));
     if let Some(gun) = hands.weapon.filter(|_| hands.ads > 0.) {
         let r = to_eye(gun);
@@ -797,7 +815,9 @@ pub(in crate::minigames) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f3
         shift *= 1. - k;
     }
     at += trick.at;
-    turn *= Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
+    let own = Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
+    // нож лежит поперёк: его крутим в осях глаза, вокруг кулака
+    turn = if knife { own * turn } else { turn * own };
     // Из осей чушпана (+y вперёд, +z вверх) в оси камеры.
     let at = Transform { translation: at * size + shift, rotation: turn * Quat::from_rotation_x(-FRAC_PI_2), scale: Vec3::splat(size) };
     Grip { at: *cam * at * Transform::from_translation(HELD_CENTER), hands }
@@ -1406,7 +1426,7 @@ pub(in crate::minigames) fn act<A: Stage>(
         }
         // пока ствол в воздухе, пальцы его не огибают
         if armed && grip.is_none_or(|g| hide != Some(i) || g.hands.trick.spin == Vec3::ZERO && g.hands.trick.air == Vec3::ZERO) {
-            pose.gun = m.gun_index() * if gun == Weapon::Pistol { -1 } else { 1 };
+            pose.gun = m.gun_index() * if matches!(gun, Weapon::Pistol | Weapon::Knife) { -1 } else { 1 };
         }
         pose.slide = pose.slide.max(0.92 * (g.kick - 0.32) / 0.68);
         let tint = arena.tint(i);

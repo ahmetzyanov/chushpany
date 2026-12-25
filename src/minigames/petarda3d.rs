@@ -466,7 +466,7 @@ fn setup(mut commands: Commands, roster: Res<Roster>) {
 #[derive(Component, Clone)]
 struct Spot;
 
-/// Взгляд и ход из `Intent::aim`, как в «Пейнтболе».
+/// Взгляд и ход из `Intent::aim`, как в «Стрелке».
 fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Intents>) {
     for i in roster.ids().filter(|&i| !roster.players[i].is_bot) {
         let it = intents.get(i);

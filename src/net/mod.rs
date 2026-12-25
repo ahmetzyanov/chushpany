@@ -252,7 +252,9 @@ fn apply_tick_inputs(tick: Res<TickIn>, roster: Res<Roster>, mut intents: ResMut
 }
 
 fn to_intent(i: &NetInput) -> Intent {
+    let knife = i.pressed & BTN_KNIFE == BTN_KNIFE;
     Intent {
+        knife,
         mv: (Vec2::new(i.mx as f32, i.my as f32) / 100.0).clamp_length_max(1.0),
         action: i.pressed & BTN_ACTION != 0,
         action_held: i.held & BTN_ACTION != 0,
@@ -260,9 +262,9 @@ fn to_intent(i: &NetInput) -> Intent {
         alt_held: i.held & BTN_ALT != 0,
         jump: i.pressed & BTN_JUMP != 0,
         duck: i.pressed & BTN_DUCK != 0,
-        reload: i.pressed & BTN_RELOAD != 0,
-        main: i.pressed & BTN_MAIN != 0,
-        side: i.pressed & BTN_SIDE != 0,
+        reload: !knife && i.pressed & BTN_RELOAD != 0,
+        main: !knife && i.pressed & BTN_MAIN != 0,
+        side: !knife && i.pressed & BTN_SIDE != 0,
         ads: i.pressed & BTN_ADS != 0,
         aim: Vec2::new(i.mx as f32 * 8.0 + (i.held >> 2 & 7) as f32, i.my as f32 * 8.0 + (i.held >> 5) as f32) / 800.0,
         lag: 0,
@@ -272,7 +274,7 @@ fn to_intent(i: &NetInput) -> Intent {
 fn to_net(it: &Intent) -> NetInput {
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() as i8;
     let bits = |a: bool, b: bool| ((a as u8) * BTN_ACTION) | ((b as u8) * BTN_ALT);
-    let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS)];
+    let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS), (it.knife, BTN_KNIFE)];
     let pressed = more.into_iter().filter(|b| b.0).fold(bits(it.action, it.alt), |all, b| all | b.1);
     // прицелу сотых мало (на том конце двора это полчушпана): ещё по три бита на ось в свободных битах
     // `held` — серверу всё равно, что в них, поэтому протокол прежний
@@ -903,9 +905,9 @@ mod tests {
         keep_held(&mut again, &[(3, sent)]);
         let back = to_intent(&again[0].1);
         assert!(back.duck && !back.jump);
-        // остальные кнопки «Пейнтбола» — каждая сама и вместе с прицелом
+        // остальные кнопки «Стрелки» — каждая сама и вместе с прицелом
         for k in 0..4 {
-            let it = Intent { reload: k == 0, main: k == 1, side: k == 3, ads: k == 2, aim: Vec2::new(0.4, -0.2), ..default() };
+            let it = Intent { reload: k == 0, main: k == 1, side: k == 3, knife: k == 4, ads: k == 2, aim: Vec2::new(0.4, -0.2), ..default() };
             let sent = to_net(&it);
             let back = to_intent(&sent);
             assert_eq!((back.reload, back.main, back.side, back.ads, back.any()), (it.reload, it.main, it.side, it.ads, true));

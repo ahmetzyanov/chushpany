@@ -104,13 +104,15 @@ pub struct Intent {
     /// Второе действие (Shift / K): нажато в этом кадре.
     pub alt: bool,
     pub alt_held: bool,
-    /// «Пейнтбол»: прыжок (с разбега — нырок) нажат; присед (с разбега — подкат) зажат.
+    /// «Стрелка»: прыжок (с разбега — нырок) нажат; присед (с разбега — подкат) зажат.
     pub jump: bool,
     pub duck: bool,
     /// Там же: перезарядка нажата; взять основной ствол или пистолет (оба сразу — тот, что не в лапах); прицел у глаза удерживается.
     pub reload: bool,
     pub main: bool,
     pub side: bool,
+    /// Там же: достать нож.
+    pub knife: bool,
     pub ads: bool,
     /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
     pub aim: Vec2,
@@ -121,7 +123,7 @@ pub struct Intent {
 impl Intent {
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
-        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, ..self }
+        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, knife: false, ..self }
     }
     /// Новый кадр поверх прошлого: зажатое — из нового, а нажатия копятся, пока их не заберёт такт.
     pub fn after(self, was: Self) -> Self {
@@ -132,12 +134,13 @@ impl Intent {
             reload: self.reload || was.reload,
             main: self.main || was.main,
             side: self.side || was.side,
+            knife: self.knife || was.knife,
             ..self
         }
     }
     /// Нажато ли или зажато хоть что-то, кроме хода.
     pub fn any(&self) -> bool {
-        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.ads
+        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.knife || self.ads
     }
 }
 
@@ -201,7 +204,7 @@ impl Exact for f32 {
 #[derive(Component, Clone)]
 pub struct Shot(pub usize);
 
-/// Полигон — «Пейнтбол» для проверок: ни часов, ни зоны, все боты — мишени и встают снова.
+/// Полигон — «Стрелка» для проверок: ни часов, ни зоны, все боты — мишени и встают снова.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Range {
     #[default]
@@ -218,10 +221,14 @@ pub enum Weapon {
     Ak,
     Pistol,
     Rifle,
+    Knife,
 }
 
 impl Weapon {
-    pub const ALL: [Self; 3] = [Self::Ak, Self::Pistol, Self::Rifle];
+    pub const ALL: [Self; 4] = [Self::Ak, Self::Pistol, Self::Rifle, Self::Knife];
+    /// Только стреляющие.
+    #[cfg(test)]
+    pub const GUNS: [Self; 3] = [Self::Ak, Self::Pistol, Self::Rifle];
 }
 
 #[derive(Resource, Default, Clone)]

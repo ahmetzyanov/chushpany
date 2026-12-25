@@ -409,6 +409,72 @@ function rifle(g) {
   k.grip(); g.bar([[8.55, 0.2, 0.7, 0.6], [8.45, -0.15, 0.6, 0.5], [8.2, -0.5, 0.6, 0.42]], 0.18);
 }
 
+// ---------------------------------------------------------------- нож: штык M9 — пила на обухе, окно у острия, гарда с кольцом
+
+function knife(g) {
+  const k = kit(g);
+  // всё на одной оси y, обухом к +z, лезвием к −z; потом целиком ложится вдоль рукояти пистолета: её держит кулак
+  g.at([0, 0.17, 0], [1.165, 0, 0], () => {
+    const TIP = 6.9, SAW = [1.25, 4.1], W = 0.13;
+    // сечение: лезвие, где начинается спуск, где кончается щека, обух
+    const cut = (y, saw = y > SAW[0] && y < SAW[1]) => {
+      const e = -0.55 + 0.4 * max(0, (y - 4.2) / (TIP - 4.2)) ** 2, clip = max(0, (y - 4.5) / (TIP - 4.5)), top = 0.66 - 0.81 * clip ** 0.88, s = saw ? 0.46 : top, h = top - e;
+      const w = W * min(1, ((TIP - y) / 1.5) ** 0.6);
+      return { y, e, b: e + h * 0.34, t: s - (clip > 0 ? h * min(0.24, clip * 1.6) : 0.05), s, w, ws: clip > 0 ? w * max(0.2, 1 - clip * 5) : w * 0.75 };
+    };
+    const at = [0.2, 0.7, SAW[0]].map((y) => cut(y, false));
+    at.push(cut(SAW[0] + 0.001, true), cut(2.6), cut(SAW[1] - 0.001, true), cut(SAW[1], false));
+    for (let i = 0; i <= 16; i++) at.push(cut(4.45 + (TIP - 4.45) * i / 16, false));
+    const EDGE = [STEEL, 0xd5dae0, 1], CHEEK = [STEEL, 0x6d747d, 0.7], SPINE = [STEEL, 0x9aa1a9, 0.8];
+    for (let i = 1; i < at.length; i++) {
+      const [p, q] = [at[i - 1], at[i]], out = [0, (p.y + q.y) / 2, (p.e + p.s + q.e + q.s) / 4];
+      if (q.y - p.y < 0.01) { g.use(...CHEEK); g.face([[-W, p.y, min(p.s, q.s)], [W, p.y, min(p.s, q.s)], [W, p.y, max(p.s, q.s)], [-W, p.y, max(p.s, q.s)]], { out: [0, p.s > q.s ? 0 : 9, 0.5] }); continue; }
+      for (const s of [1, -1]) {
+        // спуск гладкий: нормаль своя в каждом сечении
+        const slope = (c) => norm([s * (c.b - c.e), 0, -c.w - 0.001]);
+        g.use(...EDGE); g.face([[0, p.y, p.e], [0, q.y, q.e], [s * q.w, q.y, q.b], [s * p.w, p.y, p.b]], { out, nors: [slope(p), slope(q), slope(q), slope(p)] });
+        g.use(...CHEEK); g.face([[s * p.w, p.y, p.b], [s * q.w, q.y, q.b], [s * q.w, q.y, q.t], [s * p.w, p.y, p.t]], { out, nors: Array(4).fill([s, 0, 0]) });
+        g.use(...SPINE); g.face([[s * p.w, p.y, p.t], [s * q.w, q.y, q.t], [s * q.ws, q.y, q.s], [s * p.ws, p.y, p.s]], { out });
+      }
+      g.use(...SPINE); g.face([[-p.ws, p.y, p.s], [p.ws, p.y, p.s], [q.ws, q.y, q.s], [-q.ws, q.y, q.s]], { out });
+    }
+    // зубья: вровень с обухом, между ними пропилы
+    g.use(...CHEEK);
+    const n = 8, step = (SAW[1] - SAW[0]) / n;
+    for (let i = 0; i < n; i++) { const y = SAW[0] + step * (i + 0.42); g.slab(0, W * 1.7, 0.012, [[y, 0.4], [y + step * 0.6, 0.4], [y + step * 0.5, 0.66], [y + step * 0.2, 0.66]]); }
+    g.fine(() => g.both((s) => {
+      // дол и окно кусачек
+      g.use(STEEL, 0x2b2f35, 0.6); g.box(s * (W - 0.004), 0.75, 0.16, 0.02, 3.5, 0.15, 0);
+      g.use(STEEL, 0xd5dae0, 1); g.box(s * (W - 0.003), 0.75, 0.072, 0.02, 3.5, 0.022, 0);
+      g.use(...SPINE); g.at([s * (W + 0.002), 0, 0.1], [0, s * PI / 2, 0], () => g.slot(0, 4.62, 0.26, 0.7));
+    }));
+    // гладкая труба овалом: ряды [y, полуширина, полувысота]
+    const tube = (rows, n = 26) => {
+      for (let i = 1; i < rows.length; i++) for (let j = 0; j < n; j++) {
+        const [a, b] = [rows[i - 1], rows[i]], [u, v] = [j, j + 1].map((c) => c / n * 2 * PI), at = ([y, x, z], c) => [x * cos(c), y, z * sin(c)];
+        const nor = (c) => { const m = norm([a[2] * cos(c) + 1e-6, 0, a[1] * sin(c)]), dr = b[1] - a[1], dy = b[0] - a[0], l = hypot(dr, dy) || 1; return norm([m[0] * abs(dy) / l, -dr / l * Math.sign(dy || 1), m[2] * abs(dy) / l]); };
+        const pts = [at(a, u), at(a, v), at(b, v), at(b, u)], mid = pts.reduce((s, p) => add(s, p), [0, 0, 0]).map((c) => c / 4);
+        g.face(pts, { out: sub(mid, nor((u + v) / 2)), nors: [nor(u), nor(v), nor(v), nor(u)], edge: abs(b[0] - a[0]) < 0.07 ? 1 : 0 });
+      }
+    };
+    // гарда: пятка клинка, перекладина, кольцо под ствол у обуха, загиб у лезвия
+    k.metal(); g.box(0, 0.0, -0.08, 0.7, 0.3, 1.9, 0.1); g.box(0, 0.24, 0.05, 0.42, 0.16, 1.3, 0.05); g.box(0, 0.12, -1.06, 0.56, 0.34, 0.3, 0.09);
+    g.lathe(0, 1.24, [[0.0, 0.3], [0.0, 0.46], [0.05, 0.52], [0.25, 0.52], [0.3, 0.46], [0.3, 0.3], [0.0, 0.3]], 26);
+    // рукоять: насечка между кольцами, чуть полнее в середине
+    const END = -3.0, fat = (y) => 1 + 0.07 * sin(clamp(y / END) * PI);
+    k.steel(); tube([[0.0, 0.5, 0.62], [-0.02, 0.56, 0.7], [-0.13, 0.56, 0.7], [-0.15, 0.5, 0.62]]);
+    k.grip(); const m = 7, seg = (END + 0.15) / m;
+    for (let i = 0; i < m; i++) {
+      const [y0, y1] = [-0.15 + seg * i, -0.15 + seg * (i + 1)], r = (y, d) => [y, 0.5 * fat(y) - d, 0.64 * fat(y) - d];
+      k.grip(); tube([r(y0, 0.05), r(y0 - 0.04, 0), r(y1 + 0.09, 0), r(y1 + 0.05, 0.05)]); k.rubber(); tube([r(y1 + 0.05, 0.05), r(y1, 0.05)]);
+    }
+    // затыльник, защёлка для карабина, винт
+    k.metal(); tube([[END, 0.5, 0.64], [END - 0.04, 0.55, 0.7], [END - 0.42, 0.55, 0.7], [END - 0.5, 0.48, 0.62], [END - 0.5, 0, 0]]);
+    g.box(0, END - 0.4, 0.78, 0.44, 0.34, 0.26, 0.07);
+    g.fine(() => { k.steel(); g.pin(END - 0.23, 0.82, 0.08, 0.56); g.both((s) => g.screw(s, 0.55, END - 0.23, 0, 0.13)); });
+  });
+}
+
 // ---------------------------------------------------------------- тени в стыках: лучи из каждой вершины
 
 function shade({ V, T }) {
@@ -450,13 +516,13 @@ function sqrt01(x) { return Math.sqrt(clamp(x, 0.02, 0.98)); }
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 /// Порядок — как в `Weapon`.
 const all = { V: [], T: [] };
-[ak, pistol, rifle].forEach((draw, i) => {
+[ak, pistol, rifle, knife].forEach((draw, i) => {
   const g = build(i, draw);
   shade(g);
   const base = all.V.length;
   for (const v of g.V) all.V.push(v);
   for (const t of g.T) all.T.push(t.map((v) => v + base));
-  console.log(['калаш', 'пистолет', 'винтовка'][i].padEnd(9), g.T.length, 'треугольников, издали', g.T.filter((t) => !g.V[t[0]].tiny).length + ',', g.V.length, 'вершин; длина', g.V.reduce((a, v) => max(a, v.p[1]), 0).toFixed(2));
+  console.log(['калаш', 'пистолет', 'винтовка', 'нож'][i].padEnd(9), g.T.length, 'треугольников, издали', g.T.filter((t) => !g.V[t[0]].tiny).length + ',', g.V.length, 'вершин; длина', g.V.reduce((a, v) => max(a, v.p[1]), 0).toFixed(2));
 });
 
 const { V, T } = all, n = V.length, u8 = (x) => Math.round(clamp(x) * 255), s8 = (x) => Math.round(clamp(x, -1, 1) * 127);
@@ -470,7 +536,7 @@ const cols = {
   index: Uint32Array.from(T.flat()),
 };
 // издали мелочь стягивается в точку и пропадает, остальное упрощается
-const FAR = [2400, 1000, 2400], flat = { ...cols, flow: new Int8Array(n * 4) };
+const FAR = [2400, 1000, 2400, 900], flat = { ...cols, flow: new Int8Array(n * 4) };
 cols.far = new Uint32Array(n);
 FAR.forEach((goal, i) => {
   const own = T.filter((t) => !V[t[0]].tiny && Math.floor((V[t[0]].mat - 32) / 27) === i), f = thin(flat, GRAIN, cols.color, cols.extra, () => false, Uint32Array.from(own.flat()), goal);

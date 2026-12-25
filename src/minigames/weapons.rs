@@ -1,5 +1,5 @@
-//! Стволы «Пейнтбола»: урон, темп, магазин, разлёт, перезарядка и запасной пистолет.
-//! Только логика: движения лап — в `tricks.rs`.
+//! Стволы «Стрелки»: урон, темп, магазин, разлёт, перезарядка и запасной пистолет.
+//! Третьим — нож: левая кнопка режет, правая бьёт с замахом. Только логика: движения лап — в `tricks.rs`.
 use super::balkon::view::lift;
 use crate::common::*;
 use bevy::prelude::*;
@@ -11,6 +11,9 @@ const DRY: f32 = 0.18;
 /// Очередь раскачивает ствол до `HOT`; отпустил — за секунду успокаивается на столько.
 const COOL: f32 = 3.2;
 const HOT: f32 = 2.;
+/// Тяжёлый удар ножом: такой номер в `Arms::cut`, столько секунд до следующего.
+pub(super) const STAB: u8 = 2;
+const STAB_EVERY: f32 = 0.85;
 
 pub(super) struct Make {
     /// Секунд между выстрелами: держишь — стреляет дальше.
@@ -31,6 +34,7 @@ pub(super) fn make(gun: Weapon) -> &'static Make {
         Weapon::Ak => &Make { every: 0.115, mag: 30, hurt: 1, loose: 0.03, tight: 0.007, kick: 0.16, reload: [1.6, 1.9] },
         Weapon::Pistol => &Make { every: 0.3, mag: 8, hurt: 1, loose: 0.018, tight: 0.006, kick: 0.3, reload: [1.15, 1.3] },
         Weapon::Rifle => &Make { every: 0.9, mag: 10, hurt: 2, loose: 0.12, tight: 0., kick: 1., reload: [1.9, 2.3] },
+        Weapon::Knife => &Make { every: 0.45, mag: 0, hurt: 2, loose: 0., tight: 0., kick: 0., reload: [0.; 2] },
     }
 }
 
@@ -45,8 +49,12 @@ pub(super) struct Load {
 #[derive(Clone)]
 pub(super) struct Arms {
     pub main: Weapon,
-    /// В лапах запасной пистолет.
-    side: bool,
+    /// Что в лапах: 0 — основной, 1 — пистолет, 2 — нож; `want` — что достаёт, `last` — что убрал.
+    pub hand: u8,
+    pub want: u8,
+    last: u8,
+    /// Идущий удар ножом: который и сколько уже секунд.
+    pub cut: Option<(u8, f32)>,
     /// Осталось: в основном и в запасном.
     ammo: [u8; 2],
     cd: f32,
@@ -67,20 +75,28 @@ impl Default for Arms {
 }
 
 impl Arms {
-    /// Пистолет есть у всех: с ним в лапах — значит, основной калаш.
+    /// Пистолет и нож есть у всех: с ними в лапах — значит, основной калаш.
     pub fn new(gun: Weapon) -> Self {
-        let side = gun == Weapon::Pistol;
-        let main = if side { Weapon::Ak } else { gun };
-        Self { main, side, ammo: [make(main).mag, make(Weapon::Pistol).mag], cd: 0.4, load: None, loads: 0, swap: 0., ads: 0., heat: 0., shots: 0 }
+        let (main, hand) = match gun {
+            Weapon::Pistol => (Weapon::Ak, 1),
+            Weapon::Knife => (Weapon::Ak, 2),
+            _ => (gun, 0),
+        };
+        Self { main, hand, want: hand, last: 0, cut: None, ammo: [make(main).mag, make(Weapon::Pistol).mag], cd: 0.4, load: None, loads: 0, swap: 0., ads: 0., heat: 0., shots: 0 }
     }
     pub fn gun(&self) -> Weapon {
-        if self.side { Weapon::Pistol } else { self.main }
+        [self.main, Weapon::Pistol, Weapon::Knife][self.hand as usize]
     }
     pub fn side(&self) -> bool {
-        self.side
+        self.hand == 1
+    }
+    /// Сколько жизней снимает нынешний выстрел или удар в туловище.
+    pub fn hurt(&self) -> u8 {
+        make(self.gun()).hurt + self.cut.is_some_and(|c| c.0 == STAB) as u8
     }
     pub fn left(&self) -> u8 {
-        self.ammo[self.side as usize]
+        // нож не кончается
+        self.ammo.get(self.hand as usize).copied().unwrap_or(1)
     }
     /// Не перезаряжает и не меняет ствол.
     pub fn idle(&self) -> bool {
@@ -98,25 +114,52 @@ impl Arms {
             self.heat = (self.heat - COOL * dt).max(0.);
         }
         self.cd = (self.cd - dt).max(0.);
+        if let Some((_, t)) = &mut self.cut {
+            *t += dt;
+            if *t >= STAB_EVERY {
+                self.cut = None;
+            }
+        }
+        // обе сразу (Q) — тот, что не в лапах; из ножа — тот, что был до него
+        let ask = match (it.knife, it.main, it.side) {
+            (true, ..) => Some(2),
+            (_, true, true) => Some(if self.hand == 2 { self.last } else { 1 - self.hand }),
+            (_, true, _) => Some(0),
+            (_, _, true) => Some(1),
+            _ => None,
+        };
         if self.swap > 0. {
             let was = self.swap;
             self.swap = (was - dt).max(0.);
             if was > SWAP * 0.5 && self.swap <= SWAP * 0.5 {
-                self.side = !self.side;
+                (self.last, self.hand) = (self.hand, self.want);
                 (self.cd, self.heat) = (0., 0.);
             }
-        } else if if self.side { it.main } else { it.side } {
-            (self.swap, self.load) = (SWAP, None);
+        } else if let Some(to) = ask.filter(|&to| to != self.hand) {
+            (self.want, self.swap, self.load, self.cut) = (to, SWAP, None, None);
         }
         let m = make(self.gun());
         if let Some(l) = &mut self.load {
             l.t += dt;
             if l.t >= m.reload[l.dry as usize] {
-                self.ammo[self.side as usize] = m.mag;
+                self.ammo[self.hand as usize] = m.mag;
                 self.load = None;
             }
         }
         let (idle, left, gun) = (self.idle(), self.left(), self.gun());
+        if gun == Weapon::Knife {
+            self.ads = 0.;
+            let stab = it.ads;
+            if !idle || !free || self.cd > 0. || !(stab || it.action || it.action_held || cue) {
+                return false;
+            }
+            self.shots = self.shots.wrapping_add(1);
+            // лёгкие — по очереди туда и обратно
+            let kind = if stab { STAB } else { (self.cut.map_or(1, |c| c.0) == 0) as u8 };
+            self.cut = Some((kind, 0.));
+            self.cd = if stab { STAB_EVERY } else { m.every };
+            return true;
+        }
         lift(&mut self.ads, idle && free && it.ads, gun, dt);
         if idle && left < m.mag && (it.reload || left == 0 && self.cd <= 0.) {
             self.loads += 1;
@@ -126,7 +169,7 @@ impl Arms {
         if !idle || !free || self.cd > 0. || left == 0 || !(it.action || it.action_held || cue) {
             return false;
         }
-        self.ammo[self.side as usize] -= 1;
+        self.ammo[self.hand as usize] -= 1;
         self.cd = m.every + if left == 1 { DRY } else { 0. };
         self.shots = self.shots.wrapping_add(1);
         true
@@ -187,6 +230,33 @@ mod tests {
         }
     }
 
+    /// Нож на 3: режет по очереди туда-сюда, правой — тяжёлый, Q возвращает то, что было.
+    #[test]
+    fn knife_cuts_and_goes_back() {
+        let mut a = Arms::new(Weapon::Ak);
+        let go = |a: &mut Arms, it: Intent| {
+            let hit = a.step(&it, false, true, DT);
+            (0..60).for_each(|_| assert!(!a.step(&default(), false, true, DT)));
+            hit
+        };
+        go(&mut a, Intent { side: true, ..default() });
+        go(&mut a, Intent { knife: true, ..default() });
+        assert!(a.gun() == Weapon::Knife && a.left() > 0 && a.load.is_none());
+        let fire = Intent { action_held: true, ..default() };
+        let mut kinds = vec![];
+        for _ in 0..90 {
+            if a.step(&fire, false, true, DT) {
+                kinds.push(a.cut.unwrap().0);
+            }
+        }
+        assert!(kinds.len() >= 3 && kinds.windows(2).all(|w| w[0] != w[1]), "{kinds:?}");
+        go(&mut a, default());
+        assert!(a.step(&Intent { ads: true, ..default() }, false, true, DT) && a.cut.unwrap().0 == STAB && a.hurt() == 3);
+        go(&mut a, default());
+        go(&mut a, Intent { main: true, side: true, ..default() });
+        assert_eq!(a.gun(), Weapon::Pistol);
+    }
+
     /// Длинная очередь разлетается шире короткой, пауза её успокаивает, в прицеле кучнее, снайперка в оптике бьёт точно.
     #[test]
     fn long_bursts_spread() {
@@ -206,7 +276,7 @@ mod tests {
         assert!(short < calm * 1.6 && long > calm * 2.5, "{calm} {short} {long}");
         (0..60).for_each(|_| assert!(!a.step(&default(), false, true, DT)));
         assert_eq!(a.wide(1.), calm);
-        for gun in Weapon::ALL {
+        for gun in Weapon::GUNS {
             let mut a = Arms::new(gun);
             let hip = a.wide(1.);
             (0..60).for_each(|_| assert!(!a.step(&Intent { ads: true, ..default() }, false, true, DT)));

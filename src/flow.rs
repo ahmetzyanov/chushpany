@@ -250,6 +250,7 @@ pub(crate) fn read_input(
             it.reload |= pad.just_pressed(GamepadButton::West);
             let other = pad.just_pressed(GamepadButton::RightTrigger);
             (it.main, it.side) = (it.main | other, it.side | other);
+            it.knife |= pad.just_pressed(GamepadButton::RightThumb);
         } else {
             it.action |= pad.just_pressed(GamepadButton::South);
             it.action_held |= pad.pressed(GamepadButton::South);
@@ -295,6 +296,7 @@ pub(crate) fn read_input(
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
         if *game.get() == Game::Paintball {
             (it.jump, it.reload, it.main, it.side) = (rng.0.chance(0.02), rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
+            it.knife = rng.0.chance(0.005);
         }
         // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
         if std::env::var_os("CHUSHPANY_PAD").is_some() {
@@ -356,6 +358,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
             // Q — тот, что не в лапах
             main: keys.any_just_pressed([KeyCode::Digit1, KeyCode::KeyQ]),
             side: keys.any_just_pressed([KeyCode::Digit2, KeyCode::KeyQ]),
+            knife: keys.just_pressed(KeyCode::Digit3),
             ..default()
         };
     }
@@ -551,7 +554,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 
 #[allow(clippy::too_many_arguments)]
 /// Загрузка: название и полоска, пока в фоне декодируются картинки.
-/// Фон игры (assets/art/maps): у лужи — затопленный двор, у заглушки — крыша, у пейнтбола — квартал «Зелёнки».
+/// Фон игры (assets/art/maps): у лужи — затопленный двор, у заглушки — крыша, у «Стрелки» — квартал «Зелёнки».
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
@@ -2128,7 +2131,7 @@ fn hud_keys(
             Press::Do(Ctl::Hop) => it.jump,
             Press::Do(Ctl::Slide) => it.duck,
             Press::Do(Ctl::Reload) => it.reload,
-            Press::Do(Ctl::Swap) => it.main || it.side,
+            Press::Do(Ctl::Swap) => it.main || it.side || it.knife,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
             Press::Do(Ctl::Scope) => crate::settings::scope_held(&mouse, &pads, swap),

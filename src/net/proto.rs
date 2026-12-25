@@ -31,11 +31,13 @@ pub struct NetInput {
 
 pub const BTN_ACTION: u8 = 1;
 pub const BTN_ALT: u8 = 2;
-/// Кнопки «Пейнтбола» едут в свободных битах `pressed`: серверу всё равно, что в них, поэтому протокол прежний.
+/// Кнопки «Стрелки» едут в свободных битах `pressed`: серверу всё равно, что в них, поэтому протокол прежний.
 pub const BTN_JUMP: u8 = 4;
 pub const BTN_RELOAD: u8 = 8;
 pub const BTN_MAIN: u8 = 16;
 pub const BTN_SIDE: u8 = 128;
+/// Нож — все три разом: свободных битов не осталось, а нажать так в один такт некому.
+pub const BTN_KNIFE: u8 = BTN_RELOAD | BTN_MAIN | BTN_SIDE;
 /// Присед и прицел не нажаты, а зажаты. Повторяя опоздавшее нажатие, сервер обнуляет `pressed`, — тогда берём из прошлого такта.
 pub const BTN_DUCK: u8 = 32;
 pub const BTN_ADS: u8 = 64;

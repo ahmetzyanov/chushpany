@@ -98,6 +98,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
                 gun = match val(i).as_str() {
                     "pistol" => common::Weapon::Pistol,
                     "rifle" => common::Weapon::Rifle,
+                    "knife" => common::Weapon::Knife,
                     _ => common::Weapon::Ak,
                 };
                 i += 1;
@@ -157,7 +158,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
-                     --range (полигон: «Пейнтбол» без часов, мишени встают снова) --gun ak|pistol|rifle (с чем)\n\
+                     --range (полигон: «Стрелка» без часов, мишени встают снова) --gun ak|pistol|rifle|knife (с чем)\n\
                      --screenshots DIR --screenshot-every SECS --hitboxes (как в отладочном окне по F1)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
