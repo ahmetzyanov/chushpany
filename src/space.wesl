@@ -225,13 +225,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let away = p - view.world_position;
     let mark = in.color.a;
     let flood = light.fog.w > 0.0;
-    if mark < 0.5 {
-        var v = normalize(away);
-        if flood {
-            v.z = abs(v.z);
-        }
-        return vec4<f32>(linear(sky(v) * 0.72), 1.0);
-    }
     var uv = in.uv;
     var normal = in.world_normal;
     var tone = vec3<f32>(1.0);
@@ -247,6 +240,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         normal.z = -normal.z;
         tone = vec3<f32>(0.50, 0.71, 0.77);
     }
+    var t = paint(uv);
+    let edge = fwidth(t.a);
+    if mark < 0.5 {
+        var v = normalize(away);
+        if flood {
+            v.z = abs(v.z);
+        }
+        return vec4<f32>(linear(sky(v) * 0.72), 1.0);
+    }
     // контур одного цвета, и видна только изнанка: рисунок с листа ему не нужен
     if mark < 0.9 {
         if front {
@@ -254,8 +256,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         }
         return vec4<f32>(misty(in.color.rgb, away), tint.a);
     }
-    var t = paint(uv);
-    let edge = fwidth(t.a);
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
     if clay || (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974) {
@@ -860,25 +860,19 @@ fn leafage(q: vec2<f32>) -> vec2<f32> {
 
 // Зерно по той плоскости, в которую смотрит грань; мельче точки экрана — ровное.
 @if(REAL)
-fn grit(p: vec3<f32>, n: vec3<f32>, f: f32) -> f32 {
-    let a = abs(n);
-    let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y)) * f;
-    return mix(grain(q), 0.5, smoothstep(0.4, 1.1, max(fwidth(q.x), fwidth(q.y))));
+fn grit(q: vec2<f32>, width: f32, f: f32) -> f32 {
+    return mix(grain(q * f), 0.5, smoothstep(0.4, 1.1, width * f));
 }
 
 // Комната: свет ламп и тени запечены в цвет вершины `baked`; здесь — бугры, грязь, лужи на полу, блики ламп и фонарик.
 @if(REAL)
-fn indoors(paper: vec3<f32>, bare: vec3<f32>, high: f32, baked: vec3<f32>, flat_n: vec3<f32>, p: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>, baked: vec3<f32>, flat_n: vec3<f32>, p: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let v = -normalize(away);
     let floor = flat_n.z > 0.9 && p.z < 0.2;
-    let fine = grit(p, flat_n, 5.0) * 0.5 + grit(p, flat_n, 13.0) * 0.5;
-    // та же формула, что у луж в `look.wesl`: там в этих местах — зеркало
-    let wet = select(0.0, smoothstep(0.50, 0.60, fbm(p.xy * 0.022)), floor);
     let along = select(p.x + p.y, p.x, floor);
     let up = select(p.z, p.y, floor);
     let dirt = 0.72 + 0.56 * fbm(vec2<f32>(along, up) * 0.3);
     var base = mix(vec3<f32>(bright(paper)), paper, 0.86) * dirt * (0.86 + 0.28 * fine) * mix(1.0, 0.42, wet);
-    let n = relief(flat_n, p, (high * 0.75 + fine * 0.03) * (1.0 - wet) * smoothstep(240.0, 50.0, length(away)));
     let rough = mix(0.62, 0.09, wet);
     let a = lamps(p, n, v, rough);
     let b = torch(p, n, v, rough);
@@ -898,12 +892,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let v = -normalize(away);
     let mark = in.color.a;
     let flood = light.fog.w > 0.0;
-    if mark < 0.5 {
-        return vec4<f32>(firmament(vec3<f32>(-v.xy, select(-v.z, abs(v.z), flood))), 1.0);
-    }
-    if mark < 0.9 {
-        discard;
-    }
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
     let moulded = mark > 0.97 && mark < 0.974;
@@ -915,10 +903,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var n = normalize(select(near, in.world_normal * select(1.0, -1.0, dot(in.world_normal, near) < 0.0), dot(in.world_normal, in.world_normal) > 0.5));
     var t = paint(in.uv);
     let soft = textureSampleBias(sheet, sheet_sampler, in.uv, 3.5).rgb;
-    let cover = select(clamp((t.a - select(0.5, 0.12, car)) / max(fwidth(t.a), 0.002) + 0.5, 0.0, 1.0), 1.0, plain);
-    if cover < 0.1 {
-        discard;
-    }
+    let edge = fwidth(t.a);
+    let cover = select(clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0), 1.0, plain);
+
     // тушь на рисунке — то, что намного темнее своего окружения: закрашиваем окружением
     let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
     let room = mark > 0.97 && mark < 0.978;
@@ -926,52 +913,54 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground || room);
     var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
     var h = bright(base) * 0.5;
-    if room {
-        // у лепного рисунка нет: какая вещь сама, без света ламп, — в uv
-        let bare = select(base, in.color.rgb / max(bright(in.color.rgb), 0.001) * min(in.uv.x, 1.0), moulded);
-        return vec4<f32>(air(indoors(base, bare, h, in.color.rgb, n, p, away), away), cover * tint.a);
-    }
-    base *= in.color.rgb;
-    base = mix(vec3<f32>(bright(base)), base, 0.74);
-
     var tone = vec3<f32>(1.0);
-    if flood && p.z < light.fog.z - 0.05 {
+    if !room && flood && p.z < light.fog.z - 0.05 {
         p.z = 2.0 * light.fog.z - p.z;
         n.z = -n.z;
         tone = vec3<f32>(0.42, 0.55, 0.60);
     }
-    let fine = grit(p, n, 5.0) * 0.5 + grit(p, n, 13.0) * 0.5;
+    // WebGPU: производные считаем до выхода любой точки из группы, включая небо и вырезки.
+    let a = abs(n);
+    let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y));
+    let width = max(fwidth(q.x), fwidth(q.y));
+    let fine = grit(q, width, 5.0) * 0.5 + grit(q, width, 13.0) * 0.5;
+    var wet_floor = 0.0;
+    var height = 0.0;
+    var bump = false;
     var rough = 0.72;
     var f0 = 0.04;
     var ao = 1.0;
     var glow = vec3<f32>(0.0);
     var seen = cover;
+    if room {
+        // Та же формула, что у луж в look.wesl.
+        if n.z > 0.9 && p.z < 0.2 {
+            wet_floor = smoothstep(0.50, 0.60, fbm(p.xy * 0.022));
+        }
+        height = (h * 0.75 + fine * 0.03) * (1.0 - wet_floor) * smoothstep(240.0, 50.0, length(away));
+    } else {
+        base *= in.color.rgb;
+        base = mix(vec3<f32>(bright(base)), base, 0.74);
+    }
     if car {
         let painted = smoothstep(0.35, 0.9, t.a);
         base *= mix(vec3<f32>(1.0), tint.rgb, painted);
         // лак, под ним пыль по низу
-        let dust = smoothstep(9.0, 1.0, p.z) * (0.4 + 0.6 * grit(p, n, 0.8));
+        let dust = smoothstep(9.0, 1.0, p.z) * (0.4 + 0.6 * grit(q, width, 0.8));
         base = mix(base * 0.8, vec3<f32>(0.10, 0.085, 0.07), dust * 0.5);
         rough = mix(0.16, 0.6, dust);
         f0 = 0.06;
-        if mark > 0.966 {
-            return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
-        }
     } else if clay {
         rough = mix(0.72, 0.18, (mark - 0.992) / 0.006);
-        n = relief(n, p, fine * 0.05);
-    } else if mark < 0.93 {
+        height = fine * 0.05;
+        bump = true;
+    } else if mark >= 0.9 && mark < 0.93 {
         // крона: листья пятнами, край рваный, внутри темно
-        let a = abs(n);
-        let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y));
         let one = leafage(q * 0.62);
-        let small = smoothstep(0.5, 1.6, max(fwidth(q.x), fwidth(q.y)));
+        let small = smoothstep(0.5, 1.6, width);
         let leaf = mix(smoothstep(0.55, 0.0, one.y) * (0.45 + 0.55 * one.x), 0.42, small) * (0.55 + 0.9 * grain(q * 0.16));
         let facing = abs(dot(n, v));
         seen = smoothstep(0.0, 0.10, leaf - (0.42 - facing * 0.9));
-        if seen < 0.1 {
-            discard;
-        }
         // каждый листок смотрит чуть в свою сторону
         n = normalize(n + (vec3<f32>(one.x, fract(one.x * 7.7), fract(one.x * 13.1)) - 0.5) * 1.3 * (1.0 - small));
         base = mix(vec3<f32>(bright(in.color.rgb)), in.color.rgb, 0.7) * (0.25 + 1.5 * leaf);
@@ -980,9 +969,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else if mark > 0.97 && mark < 0.99 {
         rough = 0.45;
         glow = base * 0.12;
-    } else {
+    } else if mark >= 0.9 {
         // шов листа тоже полупрозрачен, но прозрачность там меняется за одну точку; горящее окно — ровное
-        let shine = select(smoothstep(0.95, 0.86, t.a) * smoothstep(0.09, 0.03, fwidth(t.a)), 0.0, plain);
+        let shine = select(smoothstep(0.95, 0.86, t.a) * smoothstep(0.09, 0.03, edge), 0.0, plain);
         glow = t.rgb * shine * 3.2;
         base *= 1.0 - shine;
         if ground {
@@ -990,7 +979,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             // асфальт: щебень, а в низинах стоит вода (та же формула — в `look.wesl`)
             let wet = smoothstep(0.50, 0.60, fbm(p.xy * 0.022)) * (1.0 - grass);
             let tar = mix(vec3<f32>(bright(base)), base, 0.45) * (0.55 + 0.9 * fine) * mix(0.8, 0.3, wet);
-            let turf = grit(p, n, 1.7) * 0.5 + fine * 0.5;
+            let turf = grit(q, width, 1.7) * 0.5 + fine * 0.5;
             base = mix(tar, base * (0.2 + 1.3 * turf), grass);
             rough = mix(mix(0.78, 0.09, wet), 0.9, grass);
             h = mix((fine * 0.16 + h) * (1.0 - wet), turf * 0.8, grass);
@@ -1007,8 +996,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             rough = 0.62;
             h = h * 0.6 + fine * 0.015;
         }
-        n = relief(n, p, h * smoothstep(260.0, 60.0, length(away)));
+        height = h * smoothstep(260.0, 60.0, length(away));
+        bump = true;
     }
+    let bumped = relief(n, p, height);
+    if mark < 0.5 {
+        return vec4<f32>(firmament(vec3<f32>(-v.xy, select(-v.z, abs(v.z), flood))), 1.0);
+    }
+    if mark < 0.9 || cover < 0.1 || seen < 0.1 {
+        discard;
+    }
+    if room {
+        // у лепного рисунка нет: какая вещь сама, без света ламп, — в uv
+        let bare = select(base, in.color.rgb / max(bright(in.color.rgb), 0.001) * min(in.uv.x, 1.0), moulded);
+        return vec4<f32>(air(indoors(base, bare, fine, wet_floor, bumped, in.color.rgb, n, p, away), away), cover * tint.a);
+    }
+    if car && mark > 0.966 {
+        return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
+    }
+    n = select(n, bumped, bump);
     return vec4<f32>(air((surface(base, n, p, away, rough, f0, ao) + glow) * tone, away), seen * tint.a);
 }
 
@@ -1033,6 +1039,7 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
         return vec4<f32>(air(surface(in.color.rgb * (0.5 + strand), side, in.world, away, 0.8, 0.04, 0.8), away), smoothstep(0.35, 0.72, mix(strand, 0.55, blur)) * tint.a);
     }
     @else {
+        let fur_normal = relief(n, in.world, strand * 0.06 * fur);
         if in.extra.x < 0.0 {
             let c = gun(n, v, in.extra.yzw, in.color.rgb, in.color.a, -in.extra.x - 1.0, fine);
             if c.a < 0.5 {
@@ -1048,7 +1055,7 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
         if !front {
             return vec4<f32>(air(in.color.rgb * tint.rgb * 0.04, away), tint.a);
         }
-        n = relief(n, in.world, strand * 0.06 * fur);
+        n = fur_normal;
         let base = in.color.rgb * mix(1.0, 0.45 + 1.0 * strand, fur * 0.85);
         let ao = mix(0.2, 1.0, smoothstep(0.05, 0.7, in.extra.x)) * mix(1.0, smoothstep(0.1, 0.6, strand), fur * 0.4);
         let gloss = clamp(in.extra.y * 1.6, 0.0, 1.0);
