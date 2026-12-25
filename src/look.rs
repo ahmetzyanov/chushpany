@@ -157,8 +157,8 @@ struct Film {
     knobs: Knobs,
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
-    /// Двор, маленькая копия, плёнка. Собираются, когда впервые понадобились.
-    passes: Option<([CachedRenderPipelineId; 3], Sampler)>,
+    /// Двор, маленькая копия, засветка, плёнка. Собираются, когда впервые понадобились.
+    passes: Option<([CachedRenderPipelineId; 4], Sampler)>,
 }
 
 impl FromWorld for Film {
@@ -168,7 +168,7 @@ impl FromWorld for Film {
             "look",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::VERTEX_FRAGMENT,
-                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float()),
+                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float()),
             ),
         );
         Film { on: false, knobs: default(), shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
@@ -239,12 +239,12 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
             })
         };
         let meter = VertexState { shader: film.shader.clone(), entry_point: Some("film_vertex".into()), ..default() };
-        let passes = [pass(full.to_vertex_state(), "yard"), pass(full.to_vertex_state(), "glow"), pass(meter, "film_fragment")];
+        let passes = [pass(full.to_vertex_state(), "yard"), pass(full.to_vertex_state(), "glow"), pass(full.to_vertex_state(), "spread"), pass(meter, "film_fragment")];
         let smooth = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
         film.passes = Some((passes, smooth));
         return;
     };
-    let [Some(yard), Some(glow), Some(last)] = passes.map(|p| cache.get_render_pipeline(p)) else { return };
+    let [Some(yard), Some(glow), Some(spread), Some(last)] = passes.map(|p| cache.get_render_pipeline(p)) else { return };
 
     let size = target.main_texture().size();
     let mut paper = |label: &'static str, less: u32| -> CachedTexture { textures.get(&device, TextureDescriptor {
@@ -257,14 +257,14 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     }) };
-    let (half, small) = (paper("look_yard", 2), paper("look_glow", 8));
+    let (half, small, halo) = (paper("look_yard", 2), paper("look_glow", 8), paper("look_halo", 8));
     let mut knobs = UniformBuffer::from(film.knobs);
     knobs.write_buffer(&device, &queue);
     let Some(knobs) = knobs.binding() else { return };
     let deep = depth.texture().create_view(&default());
     let layout = cache.get_bind_group_layout(&film.layout);
-    let mut draw = |pipeline: &RenderPipeline, from: &TextureView, [glow, yard]: [&TextureView; 2], to: &TextureView| {
-        let bind = device.create_bind_group("look", &layout, &BindGroupEntries::sequential((from, smooth, &deep, knobs.clone(), glow, yard)));
+    let mut draw = |pipeline: &RenderPipeline, from: &TextureView, [glow, yard, halo]: [&TextureView; 3], to: &TextureView| {
+        let bind = device.create_bind_group("look", &layout, &BindGroupEntries::sequential((from, smooth, &deep, knobs.clone(), glow, yard, halo)));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("look"),
             color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -278,9 +278,10 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
         pass.draw(0..3, 0..1);
     };
     let post = target.post_process_write();
-    draw(yard, post.source, [post.source; 2], &half.default_view);
-    draw(glow, post.source, [post.source; 2], &small.default_view);
-    draw(last, post.source, [&small.default_view, &half.default_view], post.destination);
+    draw(yard, post.source, [post.source; 3], &half.default_view);
+    draw(glow, post.source, [post.source; 3], &small.default_view);
+    draw(spread, post.source, [&small.default_view, post.source, post.source], &halo.default_view);
+    draw(last, post.source, [&small.default_view, &half.default_view, &halo.default_view], post.destination);
 }
 
 #[cfg(test)]

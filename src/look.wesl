@@ -1,5 +1,6 @@
-// Камера «бодикам» (`look.rs`), три прохода: `yard` — затенение в углах и отражения в лужах, вполовину мельче кадра;
-// `glow` — маленькая копия кадра для засветки и экспозиции; `film` — линза, смаз, засветка, экспозиция, плёнка и зерно.
+// Камера «бодикам» (`look.rs`), четыре прохода: `yard` — затенение в углах и отражения в лужах, вполовину мельче кадра;
+// `glow` — маленькая копия кадра для экспозиции и засветки; `spread` — сама засветка, такая же маленькая;
+// `film` — линза, смаз, экспозиция, плёнка и зерно.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct Film {
@@ -22,6 +23,8 @@ struct Film {
 @group(0) @binding(4) var small: texture_2d<f32>;
 // от `yard`: что прибавить к точке сцены, а в прозрачности — на сколько её сначала умножить
 @group(0) @binding(5) var extra: texture_2d<f32>;
+// от `spread`
+@group(0) @binding(6) var halo: texture_2d<f32>;
 
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.98, 78.23))) * 43758.5);
@@ -176,6 +179,21 @@ fn glow(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(sum / 16.0, 1.0);
 }
 
+// Засветка: свет расползается по грязному стеклу. Пятно широкое, мелочей в нём нет, поэтому считаем его здесь,
+// а не на каждой точке кадра: там это были 24 чтения. Точек много, чтобы яркий фонарь не рассыпался на крапинки.
+@fragment
+fn spread(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(small));
+    let reach = vec2<f32>(size.y / size.x, 1.0) * 0.17;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 256; i++) {
+        let k = (f32(i) + 0.5) / 256.0;
+        let a = f32(i) * 2.399963;
+        sum += textureSampleLevel(small, smooth_sampler, in.uv + vec2<f32>(cos(a), sin(a)) * reach * k * k, 0.0).rgb * (1.25 - k);
+    }
+    return vec4<f32>(sum / 192.0, 1.0);
+}
+
 // ---------------------------------------------------------------- камера
 
 struct Shot {
@@ -243,14 +261,7 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     let raw = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
     c = max(c + clamp(raw - around, vec3<f32>(-0.25), vec3<f32>(0.25)) * 0.55 * cam, vec3<f32>(0.0));
 
-    // засветка: свет расползается по грязному стеклу
-    var halo = vec3<f32>(0.0);
-    for (var i = 0; i < 24; i++) {
-        let k = (f32(i) + 0.5) / 24.0;
-        let a = f32(i) * 2.399963 + jump * 1.5;
-        halo += textureSampleLevel(small, smooth_sampler, uv + vec2<f32>(cos(a), sin(a)) / wide * k * k * 0.17, 0.0).rgb * (1.25 - k);
-    }
-    c = mix(c, halo / 18.0, mix(0.10, 0.17, cam));
+    c = mix(c, textureSampleLevel(halo, smooth_sampler, uv, 0.0).rgb, mix(0.10, 0.17, cam));
 
     c *= in.light;
     c *= mix(vec3<f32>(1.0), vec3<f32>(0.95, 1.02, 1.0), cam);
