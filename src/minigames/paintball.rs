@@ -18,7 +18,7 @@ use std::{
 };
 
 #[path = "paintball_view.rs"]
-pub(in crate::minigames) mod view;
+pub(crate) mod view;
 
 const G: Game = Game::Paintball;
 const SPEED: f32 = 76.;
@@ -210,11 +210,11 @@ fn eye_at(p: Vec2) -> Vec3 {
     p.extend(EYE)
 }
 
-fn look_dir(look: Vec2) -> Vec3 {
+pub(crate) fn look_dir(look: Vec2) -> Vec3 {
     Vec3::new(look.x.cos_x() * look.y.cos_x(), look.x.sin_x() * look.y.cos_x(), look.y.sin_x())
 }
 
-fn wrap(a: f32) -> f32 {
+pub(crate) fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(2. * PI) - PI
 }
 
@@ -222,14 +222,14 @@ fn wrap(a: f32) -> f32 {
 /// нужно и то и другое. Поперёк — поворот, вдоль — наклон (177 ступеней) и один из девяти ходов.
 /// `way` — куда идти относительно взгляда: вправо и вперёд.
 /// ponytail: стик толкает только в полную силу и по восьми сторонам; для плавного хода нужны свои байты в протоколе.
-pub(in crate::minigames) fn pack(look: Vec2, way: Vec2) -> Vec2 {
+pub(crate) fn pack(look: Vec2, way: Vec2) -> Vec2 {
     let step = if way.length() < 0.2 { 0. } else { (way.to_angle() / FRAC_PI_4).round().rem_euclid(8.) + 1. };
     let (x, y) = ((wrap(look.x) / PI * 800.).round(), (look.y / PITCH * 88.).round().clamp(-88., 88.) * 9. + step - 4.);
     // ноль занят: он значит «прицела нет»
     Vec2::new(if x == 0. && y == 0. { 1. } else { x }, y) / 800.
 }
 
-pub(in crate::minigames) fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
+pub(crate) fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
     if aim == Vec2::ZERO {
         return None;
     }
@@ -362,7 +362,7 @@ fn boxes(things: &[Thing]) -> Vec<[Vec3; 2]> {
 }
 
 /// Первое на пути луча не длиннее `far`: сколько до него и куда смотрит его грань.
-pub(in crate::minigames) fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f32, Vec3)> {
+pub(crate) fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -> Option<(f32, Vec3)> {
     let mut best = None;
     if dir.z < -1e-4 && -from.z / dir.z < far {
         far = -from.z / dir.z;
@@ -732,7 +732,7 @@ fn logic(
             }
             continue;
         }
-        super::balkon::view::bullet(&mut commands, &art, G, i, eye + dir * far);
+        super::balkon::view::bullet(&mut commands, &art, DespawnOnExit(G), i, eye + dir * far);
         sfx.write(if roster.me() == Some(i) { Sfx::Shot(gun) } else { Sfx::FarShot(gun) });
     }
     let safe = arena.zone(clock.elapsed);
@@ -781,7 +781,7 @@ fn logic(
 }
 
 /// Как сильно пуля толкает убитого, единиц в секунду.
-pub(super) fn shove(gun: Weapon) -> f32 {
+pub(crate) fn shove(gun: Weapon) -> f32 {
     match gun {
         Weapon::Rifle => 140.,
         Weapon::Ak => 95.,

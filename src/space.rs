@@ -423,6 +423,10 @@ pub mod mark {
     pub const PANE: f32 = 0.9675;
     /// Вещь в руках: ночь её не гасит.
     pub const HELD: f32 = 0.98;
+    /// Комната: свет ламп и тени уже запечены в цвет вершины (`lobby/room.rs`); ярче единицы — светится само.
+    pub const ROOM: f32 = 0.975;
+    /// То же без рисунка; в `uv.x` — насколько светла сама вещь, без ламп.
+    pub const CAST: f32 = 0.972;
     /// Лепное без рисунка: цвет — у вершины, свет и тень — как на самих чушпанах. От матового до лакового.
     pub const SOLID: f32 = 0.992;
     pub const GLOSS: f32 = 0.998;
@@ -517,16 +521,22 @@ impl Shape {
     }
 
     /// Грань с нормалью: у каждого угла своя точка листа, `out` — куда она смотрит.
-    pub fn skin(&mut self, mut v: [Vec3; 4], mut uv: [Vec2; 4], out: Vec3, color: Vec3, mark: f32) {
+    pub fn skin(&mut self, v: [Vec3; 4], uv: [Vec2; 4], out: Vec3, color: Vec3, mark: f32) {
+        self.lit(v, uv, out, [color; 4], mark);
+    }
+
+    /// То же, а цвет у каждого угла свой: свет уже запечён.
+    pub fn lit(&mut self, mut v: [Vec3; 4], mut uv: [Vec2; 4], out: Vec3, mut color: [Vec3; 4], mark: f32) {
         let mut n = (v[2] - v[0]).cross(v[1] - v[3]).normalize_or_zero();
         if n.dot(out) < 0. {
             v.reverse();
             uv.reverse();
+            color.reverse();
             n = -n;
         }
         self.pos.extend(v.map(|p| p.to_array()));
         self.uv.extend(uv.map(|p| (p / self.size).to_array()));
-        self.color.extend([color.extend(mark).to_array(); 4]);
+        self.color.extend(color.map(|c| c.extend(mark).to_array()));
         self.four();
         let from = self.len() - 4;
         self.normal[from..].fill(n.to_array());
@@ -680,6 +690,41 @@ impl Shape {
         self.index.extend(back);
     }
 
+    /// Запечь свет в лепное, начиная с `from`: цвет вершины умножается на `light` (место, нормаль).
+    pub fn bake(&mut self, from: usize, light: impl Fn(Vec3, Vec3) -> Vec3) {
+        for i in from..self.len() {
+            if (0.99..0.9995).contains(&self.color[i][3]) {
+                let c = Vec4::from(self.color[i]).truncate();
+                self.uv[i] = [c.dot(Vec3::new(0.21, 0.72, 0.07)), 0.];
+                self.color[i] = (c * light(self.pos[i].into(), self.normal[i].into())).extend(mark::CAST).to_array();
+            }
+        }
+    }
+
+    /// Светящемуся (`HELD`) без рисунка, начиная с `from`, — белая точка листа `white`.
+    pub fn blank(&mut self, from: usize, white: Vec2) {
+        for i in from..self.len() {
+            if self.color[i][3] == mark::HELD {
+                self.uv[i] = (white / self.size).to_array();
+            }
+        }
+    }
+
+    /// Отражение в стенном зеркале, что стоит поперёк y: всё, что целиком годится по `keep`, в цвете `tone`.
+    pub fn glass(&mut self, y: f32, tone: Vec3, keep: impl Fn(Vec3) -> bool) {
+        let shift = self.len() as u32;
+        let back: Vec<u32> = self.index.chunks(3).filter(|t| t.iter().all(|&i| keep(self.pos[i as usize].into()))).flat_map(|t| [t[0], t[2], t[1]].map(|i| i + shift)).collect();
+        self.pos.extend_from_within(..);
+        self.normal.extend_from_within(..);
+        self.uv.extend_from_within(..);
+        self.color.extend_from_within(..);
+        let to = shift as usize;
+        self.pos[to..].iter_mut().for_each(|p| p[1] = 2. * y - p[1]);
+        self.normal[to..].iter_mut().for_each(|n| n[1] = -n[1]);
+        self.color[to..].iter_mut().for_each(|c| *c = (Vec4::from(*c) * tone.extend(1.)).to_array());
+        self.index.extend(back);
+    }
+
     /// «Фанерка»: силуэт, повторённый по толщине; середина темнее, как срез.
     pub fn board(&mut self, at: Vec3, size: Vec3, yaw: f32, cut: Cut, shade: f32) {
         let turn = Vec2::from_angle(yaw);
@@ -705,7 +750,7 @@ impl Shape {
     /// Лепная поверхность сеткой: ряды по `row` вершин (место, нормаль, точка листа), наружу — против часовой.
     /// `ink` — толщина контура тушью.
     pub fn grid(&mut self, row: usize, v: &[(Vec3, Vec3, Vec2)], ink: f32) {
-        for hull in [0.0, ink] {
+        for hull in [0.0, ink].into_iter().take(if ink > 0. { 2 } else { 1 }) {
             let from = self.pos.len() as u32;
             for &(p, n, uv) in v {
                 self.pos.push((p + n * hull).to_array());

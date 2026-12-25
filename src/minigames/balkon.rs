@@ -6,7 +6,7 @@ use crate::{audio::Sfx, clay::doll::Blow, common::*, flow::MatchState};
 use bevy::prelude::*;
 
 #[path = "balkon_view.rs"]
-pub(super) mod view;
+pub(crate) mod view;
 
 const G: Game = Game::Balkon;
 /// Дом стрелка: двор до него в длину и пополам в ширину.
@@ -25,7 +25,7 @@ const SPEED: f32 = 47.;
 fn reload(runners: usize) -> f32 {
     0.72 + 1.68 / runners.max(1) as f32
 }
-pub(super) const BODY: Vec2 = Vec2::new(5.5, 17.5);
+pub(crate) const BODY: Vec2 = Vec2::new(5.5, 17.5);
 /// Вприсядку: какого роста и во сколько раз медленнее.
 const LOW: f32 = 11.;
 const SNEAK: f32 = 0.5;
@@ -217,7 +217,7 @@ fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, boo
 }
 
 /// Где луч не длиннее `far` входит в коробку: путь и ось, поперёк которой стоит пробитая грань.
-pub(super) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Option<(f32, usize)> {
+pub(crate) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Option<(f32, usize)> {
     let (mut near, mut out, mut axis) = (0f32, far, 0);
     for k in 0..3 {
         if dir[k].abs() < 1e-6 {
@@ -236,7 +236,7 @@ pub(super) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Opt
 }
 
 /// Путь луча до чушпана ростом `tall` с ногами в `p`.
-pub(super) fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
+pub(crate) fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
     let flat = dir.truncate();
     let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
     let q = from + dir * t;
@@ -499,7 +499,7 @@ fn logic(
             b.out = true;
             sfx.write(Sfx::Thud);
         }
-        view::bullet(&mut commands, &art, G, s, EYE + dir * t);
+        view::bullet(&mut commands, &art, DespawnOnExit(G), s, EYE + dir * t);
         sfx.write(if roster.me() == Some(s) { Sfx::Shot(Weapon::Rifle) } else { Sfx::FarShot(Weapon::Rifle) });
     }
     let running = (0..arena.players.len()).any(|i| i != s && !arena.players[i].done());

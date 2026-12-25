@@ -108,7 +108,7 @@ fn watch(
         *sharp = default();
     }
     let deep = cams.iter().any(|p| matches!(p, Projection::Perspective(_)));
-    if !deep || !w.focused || *state.get() != AppState::MiniGame {
+    if !deep || !w.focused || !matches!(state.get(), AppState::MiniGame | AppState::Lobby) {
         // шаг, который не успели проверить, проверим в следующий раз; в новой игре «не помогает» — под вопросом
         (sharp.time, sharp.frames) = (-1., 0);
         sharp.fixed &= deep;

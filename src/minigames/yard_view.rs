@@ -92,7 +92,7 @@ pub(super) struct Face(usize);
 pub(super) struct Skull(usize);
 /// Сетка, которую игра лепит заново каждый кадр (`show`).
 #[derive(Component, Clone)]
-pub(super) struct Painted;
+pub(crate) struct Painted;
 
 pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Sight>();
@@ -104,14 +104,14 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 }
 
 /// Цвет для лепных вещей.
-pub(super) fn rgb(c: Color) -> Vec3 {
+pub(crate) fn rgb(c: Color) -> Vec3 {
     let c = c.to_linear();
     Vec3::new(c.red, c.green, c.blue)
 }
-pub(super) const INK: Vec3 = Vec3::new(0.011, 0.0075, 0.0065);
-pub(super) const CREAM: Vec3 = Vec3::new(0.86, 0.75, 0.54);
-pub(super) const GOLD: Vec3 = Vec3::new(1., 0.52, 0.07);
-pub(super) const STEEL: Vec3 = Vec3::new(0.27, 0.34, 0.35);
+pub(crate) const INK: Vec3 = Vec3::new(0.011, 0.0075, 0.0065);
+pub(crate) const CREAM: Vec3 = Vec3::new(0.86, 0.75, 0.54);
+pub(crate) const GOLD: Vec3 = Vec3::new(1., 0.52, 0.07);
+pub(crate) const STEEL: Vec3 = Vec3::new(0.27, 0.34, 0.35);
 
 // ---------------------------------------------------------------- вход и выход
 
@@ -458,7 +458,7 @@ fn stand<A: Scene>(
 }
 
 /// Новый свет на листы двора и на самих чушпанов.
-pub(super) fn relight(light: Light, list: &[Handle<Sheet3d>], troupe: &Troupe, sheets: &mut Assets<Sheet3d>, clays: &mut Assets<Clay>) {
+pub(crate) fn relight(light: Light, list: &[Handle<Sheet3d>], troupe: &Troupe, sheets: &mut Assets<Sheet3d>, clays: &mut Assets<Clay>) {
     for h in list {
         if let Some(mut s) = sheets.get_mut(h) {
             s.light = light;
@@ -474,7 +474,7 @@ pub(super) fn relight(light: Light, list: &[Handle<Sheet3d>], troupe: &Troupe, s
 // ---------------------------------------------------------------- лепка каждый кадр
 
 /// Пустой лист для лепки: крупинка под землёй, на пустую сетку движок ругается каждый кадр.
-pub(super) fn canvas() -> Shape {
+pub(crate) fn canvas() -> Shape {
     let mut s = Shape::new(Vec2::ONE);
     s.plain([Vec3::Z * -900.; 4], Vec3::ZERO);
     s
@@ -500,7 +500,7 @@ pub(super) fn here(s: &mut Shape, arena: &impl Scene, sight: &Sight, troupe: &Tr
     }
 }
 /// Стрелка остриём вниз: висит и крутится.
-pub(super) fn pin(s: &mut Shape, at: Vec3, size: f32, color: Vec3, t: f32) {
+pub(crate) fn pin(s: &mut Shape, at: Vec3, size: f32, color: Vec3, t: f32) {
     let tf = Transform::from_translation(at + Vec3::Z * (t * 4.).sin()).with_rotation(Quat::from_rotation_z(t * 1.5)).with_scale(Vec3::splat(size));
     s.lathe(&tf, &[Vec2::ZERO, Vec2::new(2.6, 4.2), Vec2::new(0., 4.2)], 4, color, mark::HELD, 0.5);
 }
@@ -550,7 +550,7 @@ struct Bit {
 
 /// Брызги, пыль, звёздочки, конфетти и ноты. Бросает их логика, но на игру они не влияют: случайность своя.
 #[derive(Resource, Clone, Default)]
-pub(super) struct Bits {
+pub(crate) struct Bits {
     list: Vec<Bit>,
     /// Круги на воде: место, возраст 0..1, сила.
     pub rings: Vec<Vec4>,
@@ -730,7 +730,7 @@ impl Bits {
 }
 
 /// Готовую лепку — на экран.
-pub(super) fn show(s: Shape, meshes: &mut Assets<Mesh>, q: &Query<&Mesh2d, With<Painted>>) {
+pub(crate) fn show(s: Shape, meshes: &mut Assets<Mesh>, q: &Query<&Mesh2d, With<Painted>>) {
     if let Ok(m) = q.single() {
         let _ = meshes.insert(m.id(), s.mesh());
     }

@@ -1,6 +1,6 @@
-//! Картинка игр в объёме на выбор: мультик, как задумано, — или тот же двор «по-настоящему» и как с нагрудной камеры.
+//! Картинка игр в объёме на выбор: «по-настоящему» (так и стоит), как с нагрудной камеры — или рисованный мультик.
 //! Крутится в отладочном окне прямо посреди игры: видеокарта собирает шейдеры на ходу, в сборку ничего не запекается.
-//! CHUSHPANY_LOOK=real|bodycam — сразу с ней (снимки, автоигра).
+//! CHUSHPANY_LOOK=toon|bodycam — сразу с ней (снимки, автоигра).
 //!
 //! Свет и материалы — ветка `REAL` в `space.wesl`, камера (отражения, линза, экспозиция, зерно) — `look.wesl`.
 //! ponytail: только на компьютере — в WebGL нельзя читать глубину со сглаживанием; для сайта понадобится копия глубины.
@@ -40,16 +40,20 @@ pub struct Look {
     pub stops: f32,
     /// Зерно.
     pub grain: f32,
+    /// Где свет приглушён: на сколько ступеней темнее обычного (ставит само место).
+    pub dim: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
         let kind = match std::env::var("CHUSHPANY_LOOK").as_deref() {
-            Ok("real") => Kind::Real,
+            Ok("toon") => Kind::Toon,
             Ok("bodycam") => Kind::Bodycam,
-            _ => Kind::Toon,
+            // в WebGL этой картинки нет (см. выше)
+            _ if cfg!(target_arch = "wasm32") => Kind::Toon,
+            _ => Kind::Real,
         };
-        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1. }
+        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0. }
     }
 }
 
@@ -188,7 +192,7 @@ fn extract(mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<
             was,
             eye: view.world_from_view.translation().extend(time.elapsed_secs_wrapped()),
             part: Vec4::new(sharp.part * look.part(), sharp.part * look.part(), view.clip_from_view.w_axis.z, bodycam as u8 as f32),
-            knob: Vec4::new(look.wide() - 1., look.stops, if bodycam { look.grain } else { 0. }, 0.),
+            knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, 0.),
         };
     }
 }

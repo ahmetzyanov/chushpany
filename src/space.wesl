@@ -258,7 +258,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let edge = fwidth(t.a);
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
-    if clay || (mark > 0.93 && mark < 0.94) {
+    if clay || (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974) {
         t = vec4<f32>(1.0);
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
@@ -756,7 +756,9 @@ fn torch(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
         let d2 = dot(to, to);
         let l = to * inverseSqrt(d2);
         let c = dot(l, view.world_from_view[2].xyz);
-        let e = (smoothstep(0.84, 0.97, c) * 0.35 + smoothstep(0.95, 0.992, c)) * 9500.0 / (d2 + 1500.0) * smoothstep(4.0, 30.0, sqrt(d2)) * max(dot(n, l), 0.0);
+        // в комнате, где горит свет, его почти не видно
+        let need = select(1.0, 0.07 - 0.93 * light.veil.z, light.veil.w > 0.5 && light.veil.z <= 0.0);
+        let e = (smoothstep(0.84, 0.97, c) * 0.35 + smoothstep(0.95, 0.992, c)) * 9500.0 / (d2 + 1500.0) * smoothstep(4.0, 30.0, sqrt(d2)) * max(dot(n, l), 0.0) * need;
         let a = max(rough * rough, 0.03);
         let nh = max(dot(n, normalize(l + v)), 0.0);
         let k = nh * nh * (a * a - 1.0) + 1.0;
@@ -864,6 +866,30 @@ fn grit(p: vec3<f32>, n: vec3<f32>, f: f32) -> f32 {
     return mix(grain(q), 0.5, smoothstep(0.4, 1.1, max(fwidth(q.x), fwidth(q.y))));
 }
 
+// Комната: свет ламп и тени запечены в цвет вершины `baked`; здесь — бугры, грязь, лужи на полу, блики ламп и фонарик.
+@if(REAL)
+fn indoors(paper: vec3<f32>, bare: vec3<f32>, high: f32, baked: vec3<f32>, flat_n: vec3<f32>, p: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    let v = -normalize(away);
+    let floor = flat_n.z > 0.9 && p.z < 0.2;
+    let fine = grit(p, flat_n, 5.0) * 0.5 + grit(p, flat_n, 13.0) * 0.5;
+    // та же формула, что у луж в `look.wesl`: там в этих местах — зеркало
+    let wet = select(0.0, smoothstep(0.50, 0.60, fbm(p.xy * 0.022)), floor);
+    let along = select(p.x + p.y, p.x, floor);
+    let up = select(p.z, p.y, floor);
+    let dirt = 0.72 + 0.56 * fbm(vec2<f32>(along, up) * 0.3);
+    var base = mix(vec3<f32>(bright(paper)), paper, 0.86) * dirt * (0.86 + 0.28 * fine) * mix(1.0, 0.42, wet);
+    let n = relief(flat_n, p, (high * 0.75 + fine * 0.03) * (1.0 - wet) * smoothstep(240.0, 50.0, length(away)));
+    let rough = mix(0.62, 0.09, wet);
+    let a = lamps(p, n, v, rough);
+    let b = torch(p, n, v, rough);
+    // бугор, повёрнутый к лампам, светлее, от них — темнее
+    let bump = clamp(1.0 + 1.6 * dot(n - flat_n, normalize(vec3<f32>(-0.45, -0.35, 0.7))), 0.45, 1.6);
+    let fres = 0.04 + (1.0 - rough - 0.04) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    // куда свет не попал, там и блеска нет
+    let open = smoothstep(0.1, 0.8, bright(baked));
+    return base * baked * 2.3 * bump + bare * b.wide + (a.spark * open + b.spark + baked * 0.5) * fres;
+}
+
 @if(!CLAY && !WATER && REAL)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -880,7 +906,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
-    let plain = clay || (mark > 0.93 && mark < 0.94);
+    let moulded = mark > 0.97 && mark < 0.974;
+    let plain = clay || moulded || (mark > 0.93 && mark < 0.94);
     // у коробок нормали нет — берём у самой грани
     let face = cross(dpdx(p), dpdy(p));
     let near = face * -sign(dot(face, away));
@@ -894,10 +921,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     // тушь на рисунке — то, что намного темнее своего окружения: закрашиваем окружением
     let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
-    // трещины в асфальте — тоже тушь, но они к месту
-    let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground);
+    let room = mark > 0.97 && mark < 0.978;
+    // трещины в асфальте и швы кирпича — тоже тушь, но они к месту
+    let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground || room);
     var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
     var h = bright(base) * 0.5;
+    if room {
+        // у лепного рисунка нет: какая вещь сама, без света ламп, — в uv
+        let bare = select(base, in.color.rgb / max(bright(in.color.rgb), 0.001) * min(in.uv.x, 1.0), moulded);
+        return vec4<f32>(air(indoors(base, bare, h, in.color.rgb, n, p, away), away), cover * tint.a);
+    }
     base *= in.color.rgb;
     base = mix(vec3<f32>(bright(base)), base, 0.74);
 

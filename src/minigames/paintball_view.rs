@@ -167,19 +167,19 @@ struct Mate(usize);
 struct Edge(Vec2);
 /// Мелочь в воздухе: пыль, дым из ствола, гильзы. Летит, растёт, тает.
 #[derive(Component, Clone)]
-struct Bit {
-    vel: Vec3,
+pub(crate) struct Bit {
+    pub vel: Vec3,
     /// Тянет вниз; гильза от земли отскакивает.
-    fall: f32,
-    size: [f32; 2],
-    age: f32,
-    life: f32,
-    alpha: f32,
-    spin: f32,
+    pub fall: f32,
+    pub size: [f32; 2],
+    pub age: f32,
+    pub life: f32,
+    pub alpha: f32,
+    pub spin: f32,
 }
 /// Экран: перекрестье, метка попадания, край зоны, стрелка к середине, жизни, патроны, морды.
 #[derive(Component, Clone, PartialEq)]
-enum Hud {
+pub(crate) enum Hud {
     Cross,
     /// Красная точка в коллиматоре.
     Dot,
@@ -192,6 +192,8 @@ enum Hud {
     Round(u8),
     /// Ствол в столбике: основной, пистолет и нож (`Arms::hand`). Который в лапах — ярче и крупнее.
     Gun(u8),
+    /// Строка столбика: клавиша и ствол.
+    Slot(u8),
     Face(usize),
     Skull(usize),
 }
@@ -383,54 +385,74 @@ pub(super) fn setup(
             commands.spawn((Mate(i), ImageNode::new(arrow.clone()).with_color(color), node, ZIndex(-2), Visibility::Hidden, scope.clone()));
         }
     }
-    flashes(&mut commands, &mut images, G, roster.ids());
+    flashes(&mut commands, &mut images, DespawnOnExit(G), roster.ids());
 
     // ---- экран
-    tube(&mut commands, &mut images, G);
-    let ticks = stamp(&mut images, 128, 128, 255, |p| {
+    let arms = &arena.players[me].arms;
+    sights(&mut commands, &mut images, &art, scope.clone(), arms.main, arena.range != Range::Off);
+    commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Home, ico(Icon::Arrow, 54., palette::RED), UiTransform::default(), Visibility::Hidden));
+    // кто ещё в игре: морды в кольцах цвета команды, своя команда первой; я — в светлом ободке
+    let mut teams: Vec<u8> = arena.team.clone();
+    teams.sort_by_key(|&t| (t != arena.team[me], t));
+    teams.dedup();
+    commands.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.), top: Val::Px(84.), justify_content: JustifyContent::Center, column_gap: Val::Px(26.), ..default() }, scope)).with_children(|c| {
+        for t in teams {
+            c.spawn(Node { column_gap: Val::Px(7.), ..default() }).with_children(|c| {
+                for i in roster.ids().filter(|&i| arena.team[i] == t) {
+                    let ring = Node { width: Val::Px(46.), height: Val::Px(46.), border: UiRect::all(Val::Px(3.5)), border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+                    let mut face = c.spawn((Hud::Face(i), art.face(roster.players[i].character), ring, BorderColor::all(TEAM_COLORS[t as usize]), BackgroundColor(palette::INK)));
+                    if i == me {
+                        face.insert(Outline::new(Val::Px(2.5), Val::Px(1.), palette::CREAM));
+                    }
+                    face.with_child((Hud::Skull(i), ico(Icon::Skull, 26., palette::CREAM), Visibility::Hidden));
+                }
+            });
+        }
+    });
+}
+
+fn full() -> Node {
+    Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }
+}
+
+/// Экран стрелка: перекрестье, труба, метка попадания, жизни, стволы и патроны. Дальше ими заведует `aimer`.
+/// `buy` — основной ствол меняют в окне: показать клавишу.
+pub(crate) fn sights(commands: &mut Commands, images: &mut Assets<Image>, art: &Art, scope: impl Bundle + Clone, main: Weapon, buy: bool) {
+    tube(commands, images, scope.clone());
+    let ticks = stamp(images, 128, 128, 255, |p| {
         let (r, a) = (p.length(), p.abs());
         let bar = |w: f32| if r > 0.42 { ((w - a.min_element()) * 40.).min((0.95 - r) * 20.) } else { 0. };
         bar(0.07).max((0.07 - r) * 40.)
     });
-    let cross = stamp(&mut images, 96, 96, 255, |p| {
+    let cross = stamp(images, 96, 96, 255, |p| {
         let a = (Vec2::new(p.x + p.y, p.x - p.y) * std::f32::consts::FRAC_1_SQRT_2).abs();
         if p.length() > 0.4 { ((0.085 - a.min_element()) * 30.).min((0.95 - p.length()) * 20.) } else { 0. }
     });
-    let rim = stamp(&mut images, 320, 180, 255, |p| ((p / Vec2::new(16. / 9., 1.)).length() - 0.55).max(0.).powf(1.5) * 1.1);
-    let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+    let rim = stamp(images, 320, 180, 255, |p| ((p / Vec2::new(16. / 9., 1.)).length() - 0.55).max(0.).powf(1.5) * 1.1);
     let none = Color::NONE;
     commands.spawn((Hud::Burn, ImageNode::new(rim).with_color(none), full(), ZIndex(-3), scope.clone()));
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Cross, ImageNode::new(ticks), Node::default()));
-    let dot = stamp(&mut images, 32, 32, 255, |p| (0.9 - p.length()) * 8.);
+    let dot = stamp(images, 32, 32, 255, |p| (0.9 - p.length()) * 8.);
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Dot, ImageNode::new(dot).with_color(none), Node { width: Val::Px(6.5), height: Val::Px(6.5), ..default() }));
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Mark, ImageNode::new(cross).with_color(none), Node { width: Val::Px(62.), height: Val::Px(62.), ..default() }));
-    commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Home, ico(Icon::Arrow, 54., palette::RED), UiTransform::default(), Visibility::Hidden));
-    let row = |v: Val, bottom: bool| Node {
-        position_type: PositionType::Absolute,
-        width: Val::Percent(100.),
-        top: if bottom { Val::Auto } else { v },
-        bottom: if bottom { v } else { Val::Auto },
-        justify_content: JustifyContent::Center,
-        column_gap: Val::Px(if bottom { 6. } else { 26. }),
-        ..default()
-    };
-    commands.spawn((row(Val::Px(56.), true), ZIndex(-1), scope.clone())).with_children(|c| {
+    let row = Node { position_type: PositionType::Absolute, width: Val::Percent(100.), bottom: Val::Px(56.), justify_content: JustifyContent::Center, column_gap: Val::Px(6.), ..default() };
+    commands.spawn((row, ZIndex(-1), scope.clone())).with_children(|c| {
         for k in 0..3 {
             c.spawn((Hud::Life(k), ico(Icon::Heart, 40., palette::RED)));
         }
     });
     // магазин справа внизу: патроны стоят в ряд, пустые места темнеют
-    let shell = stamp(&mut images, 24, 64, 255, |p| {
+    let shell = stamp(images, 24, 64, 255, |p| {
         // p.y вниз: сверху пуля, ниже гильза с проточкой
         let half = if p.y < -0.25 { 0.29 * (1. - ((-0.25 - p.y) / 0.7).powi(2)).max(0.).sqrt() } else if (0.7..0.78).contains(&p.y) { 0.24 } else { 0.33 };
         ((half - p.x.abs()) * 20.).min((0.95 - p.y.abs()) * 20.).min(((p.y + 0.25).abs() - 0.03) * 30.)
     });
     let corner = Node { position_type: PositionType::Absolute, right: Val::Px(26.), bottom: Val::Px(60.), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(2.), ..default() };
-    commands.spawn((corner, ZIndex(-1), scope.clone())).with_children(|c| {
+    commands.spawn((corner, ZIndex(-1), scope)).with_children(|c| {
         // стволы столбиком: клавиша слева, картинка прижата вправо, без подложек
-        for (side, key, gun) in [(0, Ctl::Main, arena.players[me].arms.main), (1, Ctl::Side, Weapon::Pistol), (2, Ctl::Knife, Weapon::Knife)] {
-            c.spawn(ui::hbox(8.)).with_children(|c| {
-                if side == 0 && arena.range != Range::Off {
+        for (side, key, gun) in [(0, Ctl::Main, main), (1, Ctl::Side, Weapon::Pistol), (2, Ctl::Knife, Weapon::Knife)] {
+            c.spawn((Hud::Slot(side), ui::hbox(8.))).with_children(|c| {
+                if side == 0 && buy {
                     // на полигоне основной ствол меняют (`debug::buy`)
                     ui::key(c, "B".into(), 0.8, false, false);
                     c.spawn(ico(Icon::Undo, 20., palette::CREAM));
@@ -448,24 +470,6 @@ pub(super) fn setup(
                 c.spawn((Hud::Round(k), ImageNode::new(shell.clone()), Node { width: Val::Px(8.), height: Val::Px(21.), ..default() }));
             }
         });
-    });
-    // кто ещё в игре: морды в кольцах цвета команды, своя команда первой; я — в светлом ободке
-    let mut teams: Vec<u8> = arena.team.clone();
-    teams.sort_by_key(|&t| (t != arena.team[me], t));
-    teams.dedup();
-    commands.spawn((row(Val::Px(84.), false), scope)).with_children(|c| {
-        for t in teams {
-            c.spawn(Node { column_gap: Val::Px(7.), ..default() }).with_children(|c| {
-                for i in roster.ids().filter(|&i| arena.team[i] == t) {
-                    let ring = Node { width: Val::Px(46.), height: Val::Px(46.), border: UiRect::all(Val::Px(3.5)), border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
-                    let mut face = c.spawn((Hud::Face(i), art.face(roster.players[i].character), ring, BorderColor::all(TEAM_COLORS[t as usize]), BackgroundColor(palette::INK)));
-                    if i == me {
-                        face.insert(Outline::new(Val::Px(2.5), Val::Px(1.), palette::CREAM));
-                    }
-                    face.with_child((Hud::Skull(i), ico(Icon::Skull, 26., palette::CREAM), Visibility::Hidden));
-                }
-            });
-        }
     });
 }
 
@@ -537,31 +541,31 @@ fn take_aim(
 // ---------------------------------------------------------------- каждый кадр
 
 /// От головы до камеры за спиной: чушпан левее середины и не закрывает перекрестье.
-pub(in crate::minigames) fn away(look: Vec2) -> (Vec3, f32) {
+pub(crate) fn away(look: Vec2) -> (Vec3, f32) {
     let dir = look_dir(look);
     let v = dir * -27. + dir.cross(Vec3::Z).normalize_or(Vec3::X) * 8. + Vec3::Z * 5.;
     (v.normalize(), v.length())
 }
 
-pub(in crate::minigames) fn behind(p: Vec2, look: Vec2, back: f32) -> Transform {
+pub(crate) fn behind(p: Vec2, look: Vec2, back: f32) -> Transform {
     Transform::from_translation(p.extend(EYE + 3.) + away(look).0 * back).looking_to(look_dir(look), Vec3::Z)
 }
 
 /// То же для чушпана, чьи глаза в `eye`: камера садится и выглядывает вместе с ним.
-fn chase(eye: Vec3, look: Vec2, back: f32) -> Transform {
+pub(crate) fn chase(eye: Vec3, look: Vec2, back: f32) -> Transform {
     let mut cam = behind(eye.truncate(), look, back);
     cam.translation.z += eye.z - EYE;
     cam
 }
 
 /// Глаза чушпана: высота, наклон и присед едут в его `Transform`, поэтому своё движение — без ожидания сервера.
-fn head(tf: &Transform, yaw: f32) -> Vec3 {
+pub(crate) fn head(tf: &Transform, yaw: f32) -> Vec3 {
     Moves { z: tf.translation.z, lean: (tf.scale.y - 1.) * 100., sink: (tf.scale.z - 1.) * 100., ..default() }.eye(pos(tf), yaw)
 }
 
 /// Куда целиться чушпану с глазами в `eye`, чтобы шарик попал туда, где перекрестье камеры со спины (`cam`).
 /// `gaze` — сколько от точки до первого на пути. Ближе вытянутой лапы не сводим: пистолет уехал бы вбок.
-fn converge(eye: Vec3, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
+pub(crate) fn converge(eye: Vec3, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
     let dir = look_dir(look);
     // что стоит между камерой и чушпаном, перекрестью не мешает
     let from = cam + dir * (eye - cam).dot(dir).max(0.);
@@ -744,6 +748,27 @@ fn mates(
     }
 }
 
+/// Что лапы делают со стволом перед глазами: перезаряжают, меняют, режут, крутят от скуки. И с каким звуком.
+pub(crate) fn fiddle(troupe: &mut Troupe, i: usize, arms: &Arms, busy: bool, ask: bool, dt: f32) -> (Trick, Option<Sfx>) {
+    let gun = arms.gun();
+    // В середине смены ствол уже новый — даём доиграть его доставание.
+    let stowing = arms.swap > SWAP * 0.5 || (gun == Weapon::Knife && arms.swap > 0.);
+    let pull = troupe.gait[i].kick;
+    // от скуки не перезаряжает: патроны настоящие
+    troupe.flair.shots = 0;
+    let (mut k, sound) = match arms.loading() {
+        Some((l, k)) => troupe.flair.reload(i, gun, (l.dry, l.n, k)),
+        None => match arms.cut {
+            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (troupe.flair.strike(i, gun, tricks::cut(kind, t)), None),
+            _ => troupe.flair.step(dt, i, gun, pull, busy || stowing, ask, rand::random()),
+        },
+    };
+    // при смене один ствол уходит вниз, а другой достаёт уже трюк
+    let down = tricks::stow((2. - arms.swap / SWAP * 2.) * (arms.swap > SWAP * 0.5) as u8 as f32);
+    (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
+    (k, sound)
+}
+
 /// Ствол в лапах у того, чьими глазами смотрим.
 #[allow(clippy::too_many_arguments)]
 fn hold(
@@ -771,24 +796,10 @@ fn hold(
     // трюк начинается, когда лапы уже видно, а не пока грузится модель
     let seen = on && troupe.hide.is_some_and(|i| troupe.gait[i].look.is_some());
     let (trick, sound) = match (seen, troupe.hide, weapon) {
-        (true, Some(i), Some(gun)) => {
+        (true, Some(i), Some(_)) => {
             let f = &arena.players[i];
-            // В середине смены ствол уже новый — даём доиграть его доставание.
-            let stowing = f.arms.swap > SWAP * 0.5 || (gun == Weapon::Knife && f.arms.swap > 0.);
-            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || stowing || arena.end.over();
-            // от скуки не перезаряжает: патроны настоящие
-            troupe.flair.shots = 0;
-            let (mut k, sound) = match f.arms.loading() {
-                Some((l, k)) => troupe.flair.reload(i, gun, (l.dry, l.n, k)),
-                None => match f.arms.cut {
-                    Some((kind, t)) if f.arms.swap <= 0. && t < tricks::cut_len(kind) => (troupe.flair.strike(i, gun, tricks::cut(kind, t)), None),
-                    _ => troupe.flair.step(time.delta_secs(), i, gun, pull, busy, keys.just_pressed(KeyCode::KeyF), rand::random()),
-                },
-            };
-            // при смене один ствол уходит вниз, а другой достаёт уже трюк
-            let down = tricks::stow((2. - f.arms.swap / SWAP * 2.) * (f.arms.swap > SWAP * 0.5) as u8 as f32);
-            (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
-            (k, sound)
+            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || arena.end.over();
+            fiddle(&mut troupe, i, &f.arms, busy, keys.just_pressed(KeyCode::KeyF), time.delta_secs())
         }
         _ => default(),
     };
@@ -798,6 +809,28 @@ fn hold(
     let hands = Hands { weapon, pull, run, swing: sight.step.sin() * sight.go, ads: sight.ads, trick };
     let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step * (1. + run), sight.drag);
     troupe.grip = on.then_some(grip);
+}
+
+/// Дымок у дула и гильза из окна; `k` — во сколько раз мельче ствол перед глазами.
+pub(crate) fn puffs(nose: Vec3, dir: Vec3, gun: Weapon, k: f32, r: &mut GameRng, mut spray: impl FnMut(Vec3, Bit)) {
+    let (right, big) = (dir.cross(Vec3::Z).normalize_or(Vec3::X), if gun == Weapon::Rifle { 1.6 } else { 1. });
+    for _ in 0..3 {
+        let v = dir * r.range(8., 26.) + Vec3::new(r.range(-5., 5.), r.range(-5., 5.), r.range(1., 8.));
+        let puff = Bit { vel: v * k, fall: 0., size: [1.6 * big * k, 6.5 * big * k], age: 0., life: r.range(0.25, 0.5) * big, alpha: 0.24, spin: r.range(0., TAU) };
+        spray(nose, puff);
+    }
+    // от дула до окна гильзы
+    let port = nose - dir * k * match gun {
+        Weapon::Pistol | Weapon::Knife => 4.6,
+        Weapon::Ak => 13.4,
+        Weapon::Rifle => 14.8,
+    };
+    let v = right * r.range(20., 34.) + Vec3::Z * r.range(16., 28.) - dir * r.range(0., 9.);
+    let shell = Bit { vel: v * k.max(0.6), fall: 110., size: [0.24 * big * k; 2], age: 0., life: 0.8, alpha: 1., spin: 18. };
+    spray(port + right * 0.5 * k, shell);
+}
+pub(crate) fn shell() -> Sprite {
+    Sprite::from_color(Color::srgb(0.86, 0.6, 0.22), Vec2::ZERO)
 }
 
 /// Чего нет в игре, а видно: дымок у дула, гильза из окна, пыль из-под лап.
@@ -829,21 +862,10 @@ fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Are
         if let (Some(_), Some(nose), Some(dir), Some(gun)) = (shot.filter(|_| f.arms.gun() != Weapon::Knife), troupe.nose(b.i), arena.aim(b.i), arena.weapon(b.i)) {
             // перед глазами ствол мельче: и дым, и гильза тоже
             let k = troupe.grip.filter(|_| troupe.hide == Some(b.i)).map_or(1., |g| g.at.scale.x);
-            let (right, big) = (dir.cross(Vec3::Z).normalize_or(Vec3::X), if gun == Weapon::Rifle { 1.6 } else { 1. });
-            for _ in 0..3 {
-                let v = dir * r.range(8., 26.) + Vec3::new(r.range(-5., 5.), r.range(-5., 5.), r.range(1., 8.));
-                let puff = Bit { vel: v * k, fall: 0., size: [1.6 * big * k, 6.5 * big * k], age: 0., life: r.range(0.25, 0.5) * big, alpha: 0.24, spin: r.range(0., TAU) };
-                spray(nose, soft(Color::srgb(0.78, 0.76, 0.74)), puff);
-            }
-            // от дула до окна гильзы
-            let port = nose - dir * k * match gun {
-                Weapon::Pistol | Weapon::Knife => 4.6,
-                Weapon::Ak => 13.4,
-                Weapon::Rifle => 14.8,
-            };
-            let v = right * r.range(20., 34.) + Vec3::Z * r.range(16., 28.) - dir * r.range(0., 9.);
-            let shell = Bit { vel: v * k.max(0.6), fall: 110., size: [0.24 * big * k; 2], age: 0., life: 0.8, alpha: 1., spin: 18. };
-            spray(port + right * 0.5 * k, Sprite::from_color(Color::srgb(0.86, 0.6, 0.22), Vec2::ZERO), shell);
+            puffs(nose, dir, gun, k, r, |at, bit| {
+                let look = if bit.fall > 0. { shell() } else { soft(Color::srgb(0.78, 0.76, 0.74)) };
+                spray(at, look, bit);
+            });
         }
         // оттолкнулся, приземлился, едет
         let (m, land) = (&f.m, f.m.ground && !was.2);
@@ -857,7 +879,7 @@ fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Are
     }
 }
 
-fn bits(mut commands: Commands, time: Res<Time>, cams: Query<&Transform, With<Camera2d>>, mut list: Query<(Entity, &mut Bit, &mut Transform, &mut Sprite), Without<Camera2d>>) {
+pub(crate) fn bits(mut commands: Commands, time: Res<Time>, cams: Query<&Transform, With<Camera2d>>, mut list: Query<(Entity, &mut Bit, &mut Transform, &mut Sprite), Without<Camera2d>>) {
     let Ok(cam) = cams.single() else { return };
     let dt = time.delta_secs();
     for (e, mut b, mut tf, mut s) in &mut list {
@@ -896,6 +918,130 @@ fn hitboxes(mut wires: Wires, arena: Res<Arena>, troupe: Res<Troupe>, bodies: Qu
     wires.draw(arena.boxes.iter().copied(), live, DespawnOnExit(G));
 }
 
+/// Что показать на экране стрелка. Общее у «Стрелки» и подвала: там без ствола (`arms` — `None`) одна точка взгляда.
+pub(crate) struct Aimer<'a> {
+    pub arms: Option<&'a Arms>,
+    /// Не до экрана: выбыл, камера в пути.
+    pub playing: bool,
+    /// Камера из глаз; насколько ствол уже у глаза; отдача, 0..1.
+    pub eyes: bool,
+    pub ads: f32,
+    pub kick: f32,
+    /// Разброс (`shaky`), бежит ли, на чужом ли перекрестье.
+    pub shaky: f32,
+    pub run: bool,
+    pub on_foe: bool,
+    /// Метка попадания: сколько ещё видна, в голову ли.
+    pub mark: f32,
+    pub head: bool,
+    pub hp: u8,
+    /// Ободок по краям экрана.
+    pub rim: Color,
+    /// Какие стволы есть — биты.
+    pub own: u8,
+}
+
+impl Aimer<'_> {
+    fn gun(&self) -> Option<Weapon> {
+        self.arms.map(|a| a.gun())
+    }
+    /// Глаз в трубе драгуновки.
+    pub fn scoped(&self) -> bool {
+        self.playing && self.eyes && self.gun() == Some(Weapon::Rifle) && self.ads >= LENS
+    }
+    /// Сколько патронов показать: новые видны, когда магазин уже встал.
+    fn left(&self) -> (u8, u8) {
+        let Some(arms) = self.arms.filter(|a| self.playing && a.gun() != Weapon::Knife) else { return (0, 0) };
+        let mag = make(arms.gun()).mag;
+        (arms.loading().filter(|l| l.1 > 0.7).map_or(arms.left(), |l| (mag as f32 * ((l.1 - 0.7) / 0.2).min(1.)) as u8).max(arms.left()), mag)
+    }
+    /// Число патронов.
+    pub fn count(&self, t: &mut Mut<Text>, c: &mut Mut<TextColor>) {
+        let (left, mag) = self.left();
+        let s = if mag > 0 { left.to_string() } else { String::new() };
+        if t.0 != s {
+            t.0 = s;
+        }
+        // последняя четверть — пора менять
+        c.set_if_neq(TextColor(if left * 4 <= mag { palette::RED } else { palette::CREAM }));
+    }
+    /// Одна часть экрана: размер, поворот, картинка — и цвет, если его надо сменить.
+    pub fn part(&self, h: &Hud, node: &mut Mut<Node>, img: Option<&mut Mut<ImageNode>>, icon: Option<Mut<Ico>>, turn: Option<Mut<UiTransform>>) -> Option<Color> {
+        let gun = self.gun();
+        let (blade, playing) = (gun == Some(Weapon::Knife), self.playing);
+        let paint = if self.on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM };
+        // с калашом и пистолетом у глаза целятся точкой в стекле, а не перекрестьем
+        let irons = if self.eyes && gun != Some(Weapon::Rifle) { self.ads } else { 0. };
+        let mut square = |size: f32| (node.width, node.height) = (Val::Px(size), Val::Px(size));
+        Some(match h {
+            Hud::Cross => {
+                let Some(arms) = self.arms else { return Some(Color::NONE) };
+                // раскрыто настолько, насколько сейчас разлетается
+                square(if blade { 18. } else { 30. + arms.wide(self.shaky) * 900. });
+                // на бегу и с занятыми лапами не выстрелить: перекрестья нет
+                if !playing || self.run || !arms.idle() { Color::NONE } else { paint.with_alpha(1. - irons) }
+            }
+            Hud::Dot if gun.is_none() => {
+                square(6.);
+                palette::CREAM.with_alpha(if playing { 0.75 } else { 0. })
+            }
+            Hud::Dot => {
+                // отдача подбросила пистолет — точка гаснет, пока тот не вернётся; у калаша стекло почти на месте, а очередь
+                // чаще отдачи: точки не было бы видно вовсе
+                let lost = if gun == Some(Weapon::Pistol) { self.kick * 4. } else { 0. };
+                // красная точка коллиматора; на чужом разгорается
+                square(if self.on_foe { 11. } else { 7. });
+                Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - lost).max(0.) } else { 0. })
+            }
+            Hud::Mark => {
+                // в голову — крупнее и жёлтым
+                square(if self.head { 88. } else { 62. });
+                if self.head { Color::srgb(1., 0.8, 0.15) } else { Color::WHITE }.with_alpha(if playing { (self.mark / 0.12).clamp(0., 1.) } else { 0. })
+            }
+            Hud::Slot(side) => {
+                let on = if self.own >> side & 1 > 0 { Display::Flex } else { Display::None };
+                if node.display != on {
+                    node.display = on;
+                }
+                return None;
+            }
+            Hud::Gun(side) => {
+                // меняет — светлеет сразу тот, что достаёт
+                let on = self.arms.is_some_and(|a| *side == if a.swap > SWAP * 0.5 { a.want } else { a.hand });
+                if let Some(mut t) = turn {
+                    // меньше становится к правому краю
+                    let k = if on { 1. } else { 0.76 };
+                    t.set_if_neq(UiTransform { scale: Vec2::splat(k), translation: Val2::percent((1. - k) * 50., 0.), ..default() });
+                }
+                if let (Some(arms), Some(img)) = (self.arms, img) {
+                    let rect = Some(gun_rect([arms.main, Weapon::Pistol, Weapon::Knife][*side as usize]));
+                    if img.rect != rect {
+                        img.rect = rect;
+                    }
+                }
+                Color::WHITE.with_alpha(if on { 1. } else { 0.5 })
+            }
+            Hud::Round(k) => {
+                let (left, mag) = self.left();
+                let on = if *k < mag { Display::Flex } else { Display::None };
+                if node.display != on {
+                    node.display = on;
+                }
+                if *k < left { Color::srgb(0.95, 0.72, 0.3) } else { palette::INK.with_alpha(0.55) }
+            }
+            Hud::Burn => self.rim,
+            Hud::Life(k) => {
+                let color = if *k < self.hp { palette::RED } else { palette::INK.with_alpha(0.6) };
+                if let Some(mut ico) = icon.filter(|i| i.1 != color) {
+                    ico.1 = color;
+                }
+                return None;
+            }
+            _ => return None,
+        })
+    }
+}
+
 /// Перекрестье, метка попадания, жизни и кто ещё в игре.
 #[allow(clippy::type_complexity)]
 fn screen(
@@ -906,89 +1052,44 @@ fn screen(
     bodies: Query<(&Body, &Transform)>,
     mut hud: Query<(&Hud, &mut Node, Option<&mut ImageNode>, Option<&mut Ico>, Option<&mut UiTransform>, Option<&mut Visibility>)>,
     mut scope: Query<&mut Visibility, (With<Scope>, Without<Hud>)>,
-    mut ammo: Query<(&Hud, &mut Text, &mut TextColor)>,
+    mut ammo: Query<(&mut Text, &mut TextColor), With<Hud>>,
 ) {
-    let dt = time.delta_secs();
     let i = sight.who.0;
     let Some(f) = arena.players.get(i) else { return };
     let Some((_, tf)) = bodies.iter().find(|b| b.0.i == i) else { return };
     let playing = sight.aiming() && f.out.is_none() && !arena.end.over();
-    sight.mark = if f.hits > sight.hits { 0.22 } else { sight.mark - dt };
+    sight.mark = if f.hits > sight.hits { 0.22 } else { sight.mark - time.delta_secs() };
     if f.hits > sight.hits {
         sight.head = f.heads > sight.heads;
     }
     (sight.hits, sight.heads) = (f.hits, f.heads);
-    let (arms, gun) = (&f.arms, f.arms.gun());
-    let mag = make(gun).mag;
-    let blade = gun == Weapon::Knife;
-    // новые патроны видны, когда магазин уже встал
-    let left = arms.loading().filter(|l| l.1 > 0.7).map_or(arms.left(), |l| (mag as f32 * ((l.1 - 0.7) / 0.2).min(1.)) as u8).max(arms.left());
-    for (_, mut t, mut c) in &mut ammo {
-        let s = if playing && !blade { left.to_string() } else { String::new() };
-        if t.0 != s {
-            t.0 = s;
-        }
-        // последняя четверть — пора менять
-        c.set_if_neq(TextColor(if left * 4 <= mag { palette::RED } else { palette::CREAM }));
-    }
     let p = pos(tf);
     let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[i]).map(|b| (b.0.i, pos(b.1)));
-    let on_foe = playing && arena.gaze(head(tf, sight.soft.x), look_dir(sight.shot), foes).1.is_some();
     let burn = if playing && f.burn > 0. { 0.55 + (time.elapsed_secs() * 9.).sin() * 0.2 } else { 0. };
     let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
-    for mut v in &mut scope {
-        v.set_if_neq(show(playing && sight.scoped(gun)));
+    let aimer = Aimer {
+        arms: Some(&f.arms),
+        playing,
+        eyes: sight.who.1 == Cam::Eyes,
+        ads: sight.ads,
+        kick: troupe.gait[i].kick,
+        shaky: f.shaky(),
+        run: f.m.run > 0.,
+        on_foe: playing && arena.gaze(head(tf, sight.soft.x), look_dir(sight.shot), foes).1.is_some(),
+        mark: sight.mark,
+        head: sight.head,
+        hp: f.hp,
+        rim: palette::RED.with_alpha(burn.max(f.sore / SORE * 0.55)),
+        own: 7,
+    };
+    for (mut t, mut c) in &mut ammo {
+        aimer.count(&mut t, &mut c);
     }
-    let paint = if on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM };
-    // с калашом и пистолетом у глаза целятся точкой в стекле, а не перекрестьем
-    let irons = if sight.who.1 == Cam::Eyes && gun != Weapon::Rifle { sight.ads } else { 0. };
+    for mut v in &mut scope {
+        v.set_if_neq(show(aimer.scoped()));
+    }
     for (h, mut node, mut img, icon, turn, vis) in &mut hud {
         let color = match h {
-            Hud::Cross => {
-                // раскрыто настолько, насколько сейчас разлетается
-                let size = Val::Px(if blade { 18. } else { 30. + arms.wide(f.shaky()) * 900. });
-                (node.width, node.height) = (size, size);
-                // на бегу и с занятыми лапами не выстрелить: перекрестья нет
-                if !playing || f.m.run > 0. || !arms.idle() { Color::NONE } else { paint.with_alpha(1. - irons) }
-            }
-            Hud::Dot => {
-                // отдача подбросила пистолет — точка гаснет, пока тот не вернётся; у калаша стекло почти на месте, а очередь
-                // чаще отдачи: точки не было бы видно вовсе
-                let lost = if gun == Weapon::Pistol { troupe.gait[i].kick * 4. } else { 0. };
-                // красная точка коллиматора; на чужом разгорается
-                let size = Val::Px(if on_foe { 11. } else { 7. });
-                (node.width, node.height) = (size, size);
-                Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - lost).max(0.) } else { 0. })
-            }
-            Hud::Mark => {
-                // в голову — крупнее и жёлтым
-                let size = Val::Px(if sight.head { 88. } else { 62. });
-                (node.width, node.height) = (size, size);
-                if sight.head { Color::srgb(1., 0.8, 0.15) } else { Color::WHITE }.with_alpha(if playing { (sight.mark / 0.12).clamp(0., 1.) } else { 0. })
-            }
-            Hud::Ammo => continue,
-            Hud::Gun(side) => {
-                // меняет — светлеет сразу тот, что достаёт
-                let on = *side == if arms.swap > SWAP * 0.5 { arms.want } else { arms.hand };
-                if let Some(mut t) = turn {
-                    // меньше становится к правому краю
-                    let k = if on { 1. } else { 0.76 };
-                    t.set_if_neq(UiTransform { scale: Vec2::splat(k), translation: Val2::percent((1. - k) * 50., 0.), ..default() });
-                }
-                let rect = Some(gun_rect([arms.main, Weapon::Pistol, Weapon::Knife][*side as usize]));
-                if let Some(img) = img.as_mut().filter(|i| i.rect != rect) {
-                    img.rect = rect;
-                }
-                Color::WHITE.with_alpha(if on { 1. } else { 0.5 })
-            }
-            Hud::Round(k) => {
-                let on = if playing && *k < mag { Display::Flex } else { Display::None };
-                if node.display != on {
-                    node.display = on;
-                }
-                if *k < left { Color::srgb(0.95, 0.72, 0.3) } else { palette::INK.with_alpha(0.55) }
-            }
-            Hud::Burn => palette::RED.with_alpha(burn.max(f.sore / SORE * 0.55)),
             Hud::Home => {
                 // за краем зоны: куда бежать, если смотреть перед собой
                 if let (Some(mut t), Some(mut v)) = (turn, vis) {
@@ -998,22 +1099,16 @@ fn screen(
                 }
                 continue;
             }
-            Hud::Life(k) => {
-                let color = if *k < f.hp { palette::RED } else { palette::INK.with_alpha(0.6) };
-                if let Some(mut ico) = icon.filter(|i| i.1 != color) {
-                    ico.1 = color;
-                }
-                continue;
-            }
-            Hud::Face(i) => if arena.players[*i].out.is_some() { Color::srgb(0.42, 0.42, 0.48) } else { Color::WHITE },
+            Hud::Face(i) => Some(if arena.players[*i].out.is_some() { Color::srgb(0.42, 0.42, 0.48) } else { Color::WHITE }),
             Hud::Skull(i) => {
                 if let Some(mut v) = vis {
                     v.set_if_neq(show(arena.players[*i].out.is_some()));
                 }
                 continue;
             }
+            _ => aimer.part(h, &mut node, img.as_mut(), icon, turn),
         };
-        if let Some(mut img) = img.filter(|i| i.color != color) {
+        if let (Some(color), Some(mut img)) = (color, img.filter(|i| Some(i.color) != color)) {
             img.color = color;
         }
     }

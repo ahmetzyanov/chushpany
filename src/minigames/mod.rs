@@ -22,7 +22,7 @@ mod kit;
 pub mod kroty;
 pub mod kucha;
 pub mod luzha;
-mod moves;
+pub(crate) mod moves;
 pub mod melki;
 pub mod musorovoz;
 pub mod nozhichki;
@@ -38,13 +38,13 @@ pub mod paintball;
 pub mod raid;
 pub mod zhiguli;
 pub mod stub;
-mod tricks;
-mod weapons;
+pub(crate) mod tricks;
+pub(crate) mod weapons;
 pub mod taburetki;
 pub mod tarzanka;
 pub mod vyshibaly;
 #[path = "yard_view.rs"]
-mod yard;
+pub(crate) mod yard;
 pub mod zelenka;
 
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]

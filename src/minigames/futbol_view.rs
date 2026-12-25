@@ -353,7 +353,7 @@ fn net(s: &mut Shape, k: f32, ball: Vec3, cam: Vec3) {
 }
 
 /// Мяч: светлый, двенадцать чёрных пятиугольников и швы между ними — усечённый икосаэдр.
-fn ball(s: &mut Shape, at: Vec3, turn: Quat) {
+pub(crate) fn ball(s: &mut Shape, at: Vec3, turn: Quat) {
     s.orb(at, Vec3::splat(BALL_R), 10, Vec3::new(0.93, 0.90, 0.80), mark::GLOSS, 0.4);
     let g = (1. + 5f32.sqrt()) * 0.5;
     let mut tops = vec![];

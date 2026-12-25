@@ -1,0 +1,144 @@
+//! Подвал и тир за стеной: где стены, мебель, оружие и мишени. По одним и тем же коробкам ходят, стреляют и рисуют.
+//! Меры — как в «Стрелке»: чушпан ростом 17,5, глаза на высоте 14,5. x вправо, y вглубь, z вверх.
+use std::sync::LazyLock;
+
+use bevy::prelude::*;
+
+use crate::common::{Exact, Weapon};
+use crate::minigames::{moves::Ground, zelenka::Wall};
+
+pub const CEIL: f32 = 46.;
+/// Подвал: от стены с проёмом в тир до стены с мебелью.
+pub const CELLAR: Rect = Rect { min: Vec2::new(-90., -110.), max: Vec2::new(90., 10.) };
+pub const RANGE: Rect = Rect { min: Vec2::new(-62., -330.), max: Vec2::new(62., -122.) };
+/// Проём между ними: половина ширины и высота.
+pub const GATE: Vec2 = Vec2::new(17., 29.);
+/// Лестница во двор: от и до по x, высота проёма.
+pub const EXIT: (f32, f32, f32) = (60., 84., 31.);
+/// Ворота на левой и правой стене: от и до по y, высота.
+pub const GOAL: (f32, f32, f32) = (-78., -42., 17.);
+/// Шина-батут: середина, радиус, высота.
+pub const TYRE: (Vec2, f32, f32) = (Vec2::new(-70., -92.), 12.5, 5.);
+/// Прилавок, за которым стреляют: ближний и дальний край, правый конец, высота.
+pub const COUNTER: (f32, f32, f32, f32) = (-170., -177., 38., 9.5);
+/// Перегородки между дорожками тира.
+pub const LANES: [f32; 2] = [-26., 8.];
+pub const MIRROR: Vec3 = Vec3::new(-20., 10., 13.);
+pub const SOFA: Vec2 = Vec2::new(-64., -32.);
+pub const FRIDGE: Vec2 = Vec2::new(-5., 9.);
+/// Стенд с оружием — на левой стене тира.
+pub const RACK: (f32, f32) = (-167., -126.);
+const WALL: f32 = 8.;
+
+const fn b(x: (f32, f32), y: (f32, f32), z: (f32, f32)) -> [Vec3; 2] {
+    [Vec3::new(x.0, y.0, z.0), Vec3::new(x.1, y.1, z.1)]
+}
+
+/// Первые `SHELL` — стены, проёмы и потолок, дальше — мебель: её тень ложится на пол.
+pub const SHELL: usize = 11;
+#[rustfmt::skip]
+pub const SOLIDS: [[Vec3; 2]; 31] = [
+    b((CELLAR.min.x - WALL, CELLAR.max.x + WALL), (CELLAR.max.y, CELLAR.max.y + WALL), (0., CEIL)),
+    b((CELLAR.min.x - WALL, CELLAR.min.x), (RANGE.max.y, CELLAR.max.y), (0., CEIL)),
+    b((CELLAR.max.x, CELLAR.max.x + WALL), (RANGE.max.y, CELLAR.max.y), (0., CEIL)),
+    b((CELLAR.min.x, -GATE.x), (RANGE.max.y, CELLAR.min.y), (0., CEIL)),
+    b((GATE.x, CELLAR.max.x), (RANGE.max.y, CELLAR.min.y), (0., CEIL)),
+    b((-GATE.x, GATE.x), (RANGE.max.y, CELLAR.min.y), (GATE.y, CEIL)),
+    b((RANGE.min.x - WALL, RANGE.min.x), (RANGE.min.y, RANGE.max.y), (0., CEIL)),
+    b((RANGE.max.x, RANGE.max.x + WALL), (RANGE.min.y, RANGE.max.y), (0., CEIL)),
+    b((RANGE.min.x - WALL, RANGE.max.x + WALL), (RANGE.min.y - WALL, RANGE.min.y), (0., CEIL)),
+    b((CELLAR.min.x, CELLAR.max.x), (RANGE.max.y, CELLAR.max.y), (CEIL, CEIL + WALL)),
+    b((RANGE.min.x, RANGE.max.x), (RANGE.min.y, RANGE.max.y), (CEIL, CEIL + WALL)),
+    // трубы, диван (сиденье и спинка с подлокотниками), холодильник, створка двери
+    b((-87., -72.), (2., 10.), (0., CEIL)),
+    b((SOFA.x, SOFA.y), (-6., 10.), (0., 6.5)),
+    b((SOFA.x, SOFA.y), (4., 10.), (0., 14.)),
+    b((SOFA.x, SOFA.x + 4.5), (-6., 4.), (0., 9.5)),
+    b((SOFA.y - 4.5, SOFA.y), (-6., 4.), (0., 9.5)),
+    b((FRIDGE.x, FRIDGE.y), (-1., 10.), (0., 24.)),
+    b((85.5, 88.), (-13., 10.), (0., EXIT.2 - 1.)),
+    // штанги из ящиков
+    b((-90., -81.), (GOAL.1, GOAL.1 + 9.), (0., 9.)),
+    b((-90., -81.), (GOAL.0 - 9., GOAL.0), (0., 9.)),
+    b((81., 90.), (GOAL.1, GOAL.1 + 9.), (0., 9.)),
+    b((81., 90.), (GOAL.0 - 9., GOAL.0), (0., 9.)),
+    // магнитофон на ящике, полка с банками
+    b((28., 38.), (-110., -100.), (0., 9.)),
+    b((46., 88.), (-110., -101.), (0., 32.)),
+    // тир: прилавок, перегородки, полка с банками, мешки у дальней стены
+    b((RANGE.min.x, COUNTER.2), (COUNTER.1, COUNTER.0), (0., COUNTER.3)),
+    b((LANES[0] - 0.8, LANES[0] + 0.8), (COUNTER.1 - 8., COUNTER.0 + 3.), (0., 22.)),
+    b((LANES[1] - 0.8, LANES[1] + 0.8), (COUNTER.1 - 8., COUNTER.0 + 3.), (0., 22.)),
+    b((COUNTER.2 - 0.8, COUNTER.2 + 0.8), (COUNTER.1 - 8., COUNTER.0 + 3.), (0., 22.)),
+    b((-54., -14.), (-238., -232.), (0., 9.)),
+    b((RANGE.min.x, RANGE.max.x), (RANGE.min.y, RANGE.min.y + 9.), (0., 7.)),
+    b((RANGE.min.x, RANGE.max.x), (RANGE.min.y, RANGE.min.y + 5.), (7., 13.)),
+];
+
+/// Стены для ходьбы: всё, что стоит на полу.
+pub static GROUND: LazyLock<Ground> = LazyLock::new(|| {
+    let on_floor = |b: &&[Vec3; 2]| b[0].z < 2.;
+    let mut walls: Vec<Wall> = vec![];
+    let mut tops = vec![];
+    let tyre = Rect::from_center_half_size(TYRE.0, Vec2::splat(TYRE.1 * 0.8));
+    for (rect, top) in SOLIDS.iter().filter(on_floor).map(|b| (Rect { min: b[0].truncate(), max: b[1].truncate() }, b[1].z)).chain([(tyre, TYRE.2)]) {
+        walls.push(Wall { rect, sprite: rect, cell: tops.len(), vertical: false });
+        tops.push(top);
+    }
+    Ground::new(walls, |w| tops[w.cell], SOLIDS.to_vec(), Vec2::splat(500.))
+});
+
+// ---------------------------------------------------------------- чем пользуются
+
+/// Чем можно воспользоваться, если стоишь рядом и смотришь на это.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Spot {
+    Mirror,
+    Board,
+    Door,
+    Fridge,
+    Valve,
+    Gun(Weapon),
+}
+/// Докуда дотягивается лапа и насколько в сторону от взгляда (косинус).
+const REACH: f32 = 29.;
+const NEAR: f32 = 0.8;
+#[rustfmt::skip]
+pub const SPOTS: [(Spot, Vec3); 9] = [
+    (Spot::Mirror, MIRROR),
+    (Spot::Board, Vec3::new(34., 10., 19.)),
+    (Spot::Door, Vec3::new(72., 10., 14.)),
+    (Spot::Fridge, Vec3::new(2., -1., 13.)),
+    (Spot::Valve, Vec3::new(-75.5, 1., 15.)),
+    (Spot::Gun(Weapon::Ak), Vec3::new(RANGE.min.x + 2.5, -139., 22.)),
+    (Spot::Gun(Weapon::Rifle), Vec3::new(RANGE.min.x + 2.5, -139., 12.5)),
+    (Spot::Gun(Weapon::Pistol), Vec3::new(RANGE.min.x + 2.5, -157., 22.)),
+    (Spot::Gun(Weapon::Knife), Vec3::new(RANGE.min.x + 2.5, -157., 12.5)),
+];
+
+/// На что смотрит тот, чьи глаза в `eye`: из того, до чего дотянется, — ближе всего к взгляду.
+pub fn spot(eye: Vec3, dir: Vec3) -> Option<Spot> {
+    let near = |at: Vec3| {
+        let d = at - eye;
+        (d.truncate().length() < REACH).then(|| d.normalize_or_zero().dot(dir)).filter(|&k| k > NEAR)
+    };
+    SPOTS.iter().filter_map(|&(s, at)| Some((s, near(at)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+}
+
+// ---------------------------------------------------------------- мишени
+
+/// Банки на полке, стальные фигуры и одна бегучая: сбил — поднимется через `BACK` секунд.
+pub const TARGETS: usize = 9;
+pub const BACK: f32 = 2.5;
+pub const JARS: usize = 5;
+/// Коробка мишени `k`; `t` — часы подвала.
+pub fn target(k: usize, t: f32) -> [Vec3; 2] {
+    let (at, half) = if k < JARS {
+        (Vec3::new(-50. + k as f32 * 8., -235., 9.), Vec3::new(1.9, 1.9, 5.6))
+    } else if k < TARGETS - 1 {
+        (Vec3::new([14., 32., -6.][k - JARS], [-262., -284., -296.][k - JARS], 2.), Vec3::new(4.4, 0.8, 15.))
+    } else {
+        (Vec3::new((t * 0.9).sin_x() * 46., -311., 3.), Vec3::new(4.4, 0.8, 15.))
+    };
+    [at - half.with_z(0.), at + half]
+}

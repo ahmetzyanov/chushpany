@@ -27,11 +27,11 @@ pub(super) const CELLS: [(u32,u32,u32,u32);16] = [
 ];
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Wall {
-    pub(super) rect: Rect,
-    pub(super) sprite: Rect,
-    pub(super) cell: usize,
-    pub(super) vertical: bool,
+pub(crate) struct Wall {
+    pub(crate) rect: Rect,
+    pub(crate) sprite: Rect,
+    pub(crate) cell: usize,
+    pub(crate) vertical: bool,
 }
 
 impl Wall {

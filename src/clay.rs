@@ -897,12 +897,24 @@ fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Ve
     pose
 }
 
-/// Пустышка для прогрева шейдера: одна точка трижды.
+/// Одна точка трижды, одна кость на месте.
+fn speck() -> Model {
+    Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] }
+}
+
+/// Пустышка для прогрева шейдера.
 pub fn blank() -> (Mesh, Pose) {
-    let m = Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] };
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (m.mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO })
+    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO })
+}
+
+/// Ствол сам по себе, без лап: висит на стенде. Поза — из `blank`; с ним — углы его коробки в осях ствола (вперёд — y).
+pub fn alone(gun: Weapon, guns: &Model) -> (Mesh, [Vec3; 2]) {
+    let [mesh, _] = speck().mesh(None, Some((gun, guns)));
+    let at = |v: u32| Vec3::from_slice(&guns.pos[v as usize].map(|x| x as f32)) / guns.grain;
+    let size = guns.gun_indices(gun).fold([Vec3::MAX, Vec3::MIN], |[lo, hi], v| [lo.min(at(v)), hi.max(at(v))]);
+    (mesh, size)
 }
 
 const POS: MeshVertexAttribute = MeshVertexAttribute::new("ClayPos", 0xC1A7_0001, VertexFormat::Snorm16x4);

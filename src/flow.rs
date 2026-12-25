@@ -198,6 +198,8 @@ pub struct MenuInput {
     pub right: bool,
     pub confirm: bool,
     pub back: bool,
+    /// Взять, открыть (подвал).
+    pub take: bool,
     /// Мышью выбран элемент строки (цель в ларьке, ячейка клавиши).
     pub pick: Option<usize>,
     /// Клик мышью по кнопке (Enter или клик, но не Пробел: в полях ввода он печатает).
@@ -229,10 +231,13 @@ pub(crate) fn read_input(
     mut device: ResMut<Device>,
 ) {
     let kj = |b: Bind| settings.just(&keys, b);
-    let mut it = keyboard_intent(*game.get(), &settings, &keys);
+    // в подвале ходят и стреляют, как в «Стрелке»
+    let game = if *state.get() == AppState::Lobby { Game::Paintball } else { *game.get() };
+    let mut it = keyboard_intent(game, &settings, &keys);
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
+    let mut take = keys.just_pressed(KeyCode::KeyE);
     let mut pad_pause = false;
     for pad in &pads {
         let s = pad.left_stick();
@@ -243,7 +248,8 @@ pub(crate) fn read_input(
             stick = v;
         }
         pad_confirm |= pad.just_pressed(GamepadButton::South);
-        if *game.get() == Game::Paintball {
+        take |= pad.just_pressed(GamepadButton::West);
+        if game == Game::Paintball {
             // стреляют курком (`paintball_view::take_aim`)
             it.jump |= pad.just_pressed(GamepadButton::South);
             it.duck |= pad.pressed(GamepadButton::East);
@@ -256,7 +262,7 @@ pub(crate) fn read_input(
             it.action_held |= pad.pressed(GamepadButton::South);
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
-            it.duck |= *game.get() == Game::Futbol && pad.pressed(GamepadButton::East);
+            it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
         }
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
@@ -278,6 +284,11 @@ pub(crate) fn read_input(
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
     m.pause |= kj(Bind::Pause) || pad_pause;
     m.quit |= kjc(KeyCode::KeyQ);
+    m.take |= take;
+    // в подвале нажатие «второго» — взять; бегут, пока оно зажато
+    if *state.get() == AppState::Lobby {
+        it.alt = take;
+    }
     *prev_stick = stick;
     if cfg.monkey {
         // ponytail: случайное нажатие кнопок вместо клавиатуры, только для проверок
@@ -289,13 +300,13 @@ pub(crate) fn read_input(
             let a = rng.0.range(0.0, std::f32::consts::TAU);
             monkey.0.mv = if taps { rng.0.pick(&[Vec2::ZERO, Vec2::X, -Vec2::X]).unwrap() } else if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
             monkey.0.action_held = rng.0.chance(0.3);
-            monkey.0.alt_held = rng.0.chance(if *game.get() == Game::Futbol { 0.6 } else { 0.1 });
-            if matches!(game.get(), Game::Paintball | Game::Futbol) {
+            monkey.0.alt_held = rng.0.chance(if game == Game::Futbol { 0.6 } else { 0.1 });
+            if matches!(game, Game::Paintball | Game::Futbol) {
                 (monkey.0.duck, monkey.0.ads) = (rng.0.chance(0.3), rng.0.chance(0.2));
             }
         }
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
-        if *game.get() == Game::Paintball {
+        if game == Game::Paintball {
             (it.jump, it.reload, it.main, it.side) = (rng.0.chance(0.02), rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
             it.knife = rng.0.chance(0.005);
         }
@@ -2135,6 +2146,7 @@ fn hud_keys(
             Press::Do(Ctl::Hop) => it.jump,
             Press::Do(Ctl::Slide) => it.duck,
             Press::Do(Ctl::Reload) => it.reload,
+            Press::Do(Ctl::Take) => it.alt,
             Press::Do(Ctl::Duck) => it.alt_held,
             Press::Do(Ctl::Look) => it.aim != *aim,
             Press::Do(Ctl::Scope) => crate::settings::scope_held(&mouse, &pads, swap),

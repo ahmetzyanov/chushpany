@@ -10,7 +10,7 @@ fn fragment(in: VertexOutput) {
     let a = textureSampleBias(sheet, sheet_sampler, in.uv, 0.3).a;
     let whole = a > 0.7 && (a - 0.5) / max(fwidth(a), 0.002) > 0.5;
     let mark = in.color.a;
-    let plain = mark > 0.93 && mark < 0.94;
+    let plain = (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974);
     @if(REAL) {
         // у настоящей кроны край рваный: сквозь дырки должно быть видно
         if mark < 0.93 {

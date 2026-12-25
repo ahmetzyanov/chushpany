@@ -15,7 +15,7 @@ use crate::common::*;
 use crate::palette;
 
 #[path = "futbol_view.rs"]
-mod view;
+pub(crate) mod view;
 
 const G: Game = Game::Futbol;
 const SPEED: f32 = 64.0;

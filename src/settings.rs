@@ -81,6 +81,8 @@ pub enum Ctl {
     Knife,
     /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
+    /// Взять, повернуть, открыть (подвал): E, на геймпаде X.
+    Take,
 }
 
 /// Нажата ли смена вида.
@@ -103,7 +105,7 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action | Ctl::Fire | Ctl::Hit | Ctl::Hop => &[Bind::Action],
-            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Knife => &[],
+            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Knife | Ctl::Take => &[],
             Ctl::Alt | Ctl::Duck | Ctl::Run => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }

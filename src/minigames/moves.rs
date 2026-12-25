@@ -5,41 +5,41 @@ use super::{
     balkon::pierce,
     zelenka::{self, HALF_BODY, Wall},
 };
-use crate::common::*;
+use crate::{common::*, net::proto::{R, W}};
 use bevy::prelude::*;
 use std::sync::Arc;
 
 /// Высота глаз стоящего.
-pub(super) const EYE: f32 = 14.5;
+pub(crate) const EYE: f32 = 14.5;
 /// Бег: во сколько раз быстрее и сколько секунд ствол вскидывают вверх, а потом обратно — пока не опущен, стрелять нельзя.
-pub(super) const SPRINT: f32 = 1.5;
-pub(super) const RAISE: f32 = 0.2;
+pub(crate) const SPRINT: f32 = 1.5;
+pub(crate) const RAISE: f32 = 0.2;
 const GRAVITY: f32 = 333.;
 /// Прыжок с места: чуть выше колена, на низкое укрытие хватает. Нырок ниже, зато далеко.
 const JUMP: f32 = 101.;
 const DIVE: f32 = 92.;
 /// Подкат: сколько длится, во сколько раз быстрее шага в начале и в конце, пауза до следующего.
-pub(super) const SLIDE_T: f32 = 0.75;
+pub(crate) const SLIDE_T: f32 = 0.75;
 const SLIDE_V: [f32; 2] = [2., 0.75];
 const SLIDE_REST: f32 = 0.35;
 /// Нырок: во сколько раз быстрее шага летит и сколько потом лежит на пузе.
 const DIVE_V: f32 = 1.85;
-pub(super) const BELLY_T: f32 = 0.42;
+pub(crate) const BELLY_T: f32 = 0.42;
 /// С какой доли разбега годится подкат и нырок.
 const FAST: f32 = 0.6;
 /// На сколько глаза ниже: присел, едет, летит, лежит. И как быстро опускаются и встают.
 const SINK: [f32; 4] = [5., 7.4, 4.5, 9.8];
 const SINK_V: f32 = 52.;
 /// Наклон: на сколько выглядывают глаза, с какого расстояния до стены и за сколько секунд.
-pub(super) const LEAN: f32 = 6.5;
+pub(crate) const LEAN: f32 = 6.5;
 const LEAN_NEAR: f32 = 21.;
 const LEAN_T: f32 = 0.16;
 /// Укрытие не выше — низкое: через него перепрыгивают.
-pub(super) const LOW_WALL: f32 = 13.;
+pub(crate) const LOW_WALL: f32 = 13.;
 
 /// Что делает всем телом.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) enum Act {
+pub(crate) enum Act {
     #[default]
     Walk,
     Slide,
@@ -50,7 +50,7 @@ pub(super) enum Act {
 
 /// Двор: по каким стенам ходят, где низкие (прямоугольник и верх) и обо что бьётся взгляд.
 #[derive(Clone)]
-pub(super) struct Ground {
+pub(crate) struct Ground {
     walls: Arc<[Wall]>,
     /// Те же без низких: пока чушпан над ними.
     tall: Arc<[Wall]>,
@@ -59,8 +59,8 @@ pub(super) struct Ground {
     pub edge: Vec2,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Moves {
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) struct Moves {
     pub act: Act,
     /// Сколько уже длится.
     pub t: f32,
@@ -84,7 +84,7 @@ pub(super) struct Moves {
 
 /// Что случилось в этом такте: игра добавит звук и пыль.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Beat {
+pub(crate) enum Beat {
     Slide,
     Jump,
     Dive,
@@ -142,6 +142,20 @@ impl Ground {
 }
 
 impl Moves {
+    /// Снимок для новичка в подвале.
+    pub fn save(&self, w: &mut W) {
+        w.u8(self.act as u8).bool(self.ground).bool(self.duck);
+        for v in [self.t, self.dir.x, self.dir.y, self.drift.x, self.drift.y, self.z, self.vz, self.sink, self.lean, self.run, self.rest] {
+            w.f32(v);
+        }
+    }
+    pub fn load(r: &mut R) -> Option<Self> {
+        let act = *[Act::Walk, Act::Slide, Act::Dive, Act::Belly].get(r.u8()? as usize)?;
+        let (ground, duck) = (r.bool()?, r.bool()?);
+        let mut f = || r.f32();
+        Some(Moves { act, ground, duck, t: f()?, dir: Vec2::new(f()?, f()?), drift: Vec2::new(f()?, f()?), z: f()?, vz: f()?, sink: f()?, lean: f()?, run: f()?, rest: f()? })
+    }
+
     /// Бежит ли в полную силу: можно в подкат и в нырок.
     pub fn fast(&self) -> bool {
         self.run >= RAISE * FAST && self.ground && self.act == Act::Walk

@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use crate::{audio::Sfx, clay::Trick, common::Weapon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Act {
+pub(crate) enum Act {
     Draw,
     Reload,
     Show,
@@ -17,7 +17,7 @@ impl Act {
     pub const ALL: [Self; 3] = [Self::Draw, Self::Reload, Self::Show];
 }
 /// Сколько видов у каждого трюка.
-pub(super) const KINDS: usize = 3;
+pub(crate) const KINDS: usize = 3;
 /// После скольких выстрелов тянет перезарядить и сколько секунд надо не стрелять.
 fn clip(gun: Weapon) -> (u32, f32) {
     match gun {
@@ -391,20 +391,20 @@ fn blow(kind: u8) -> Reel {
     }
 }
 /// Поза удара через `t` секунд после нажатия.
-pub(super) fn cut(kind: u8, t: f32) -> Trick {
+pub(crate) fn cut(kind: u8, t: f32) -> Trick {
     blow(kind).at(t)
 }
-pub(super) fn cut_len(kind: u8) -> f32 {
+pub(crate) fn cut_len(kind: u8) -> f32 {
     blow(kind).len()
 }
 /// Клинок летит: пора чертить след.
-pub(super) fn swinging(kind: u8, t: f32) -> bool {
+pub(crate) fn swinging(kind: u8, t: f32) -> bool {
     let from = if kind == 2 { 0.1 } else { 0.07 };
     (from..from + 0.13).contains(&t)
 }
 
 /// Поза на доле `k` настоящей перезарядки, `n`-й по счёту: с пустого — ещё и затвор.
-pub(super) fn reload(gun: Weapon, dry: bool, n: u32, k: f32) -> Trick {
+pub(crate) fn reload(gun: Weapon, dry: bool, n: u32, k: f32) -> Trick {
     let kind = way(gun, dry, n);
     let r = reload_reel(gun, dry, kind);
     r.at(k * r.len())
@@ -433,14 +433,14 @@ fn way(gun: Weapon, dry: bool, n: u32) -> usize {
     all[n as usize % all.len()]
 }
 /// Убран вниз, 0..1: одного уже нет, другого ещё нет.
-pub(super) fn stow(k: f32) -> Trick {
+pub(crate) fn stow(k: f32) -> Trick {
     let k = k * k * (3. - 2. * k);
     Trick { at: Vec3::new(-0.6, -9., 2.) * k, turn: Vec3::new(0.3, -0.8, 0.5) * k, ..default() }
 }
 
 /// Кто что крутит: один на экран, лапы видны только у того, чьими глазами смотрим.
 #[derive(Clone, Default)]
-pub(super) struct Flair {
+pub(crate) struct Flair {
     who: Option<(usize, Weapon)>,
     now: Option<(Act, usize, f32)>,
     /// Какой был прошлый раз: дважды подряд не повторяем.

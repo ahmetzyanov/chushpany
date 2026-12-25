@@ -1,21 +1,21 @@
 //! Стволы «Стрелки»: урон, темп, магазин, разлёт, перезарядка и запасной пистолет.
 //! Третьим — нож: левая кнопка режет, правая бьёт с замахом. Только логика: движения лап — в `tricks.rs`.
 use super::balkon::view::lift;
-use crate::common::*;
+use crate::{common::*, net::proto::{R, W}};
 use bevy::prelude::*;
 
 /// Смена ствола: половину времени убирает один, половину достаёт другой.
-pub(super) const SWAP: f32 = 0.56;
+pub(crate) const SWAP: f32 = 0.56;
 /// Пустой магазин меняет сам, чуть погодя: видно, что щёлкнул вхолостую.
 const DRY: f32 = 0.18;
 /// Очередь раскачивает ствол до `HOT`; отпустил — за секунду успокаивается на столько.
 const COOL: f32 = 3.2;
 const HOT: f32 = 2.;
 /// Тяжёлый удар ножом: такой номер в `Arms::cut`, столько секунд до следующего.
-pub(super) const STAB: u8 = 2;
+pub(crate) const STAB: u8 = 2;
 const STAB_EVERY: f32 = 0.85;
 
-pub(super) struct Make {
+pub(crate) struct Make {
     /// Секунд между выстрелами: держишь — стреляет дальше.
     pub every: f32,
     pub mag: u8,
@@ -29,7 +29,7 @@ pub(super) struct Make {
     reload: [f32; 2],
 }
 
-pub(super) fn make(gun: Weapon) -> &'static Make {
+pub(crate) fn make(gun: Weapon) -> &'static Make {
     match gun {
         Weapon::Ak => &Make { every: 0.115, mag: 30, hurt: 1, loose: 0.03, tight: 0.007, kick: 0.16, reload: [1.6, 1.9] },
         Weapon::Pistol => &Make { every: 0.3, mag: 8, hurt: 1, loose: 0.018, tight: 0.006, kick: 0.3, reload: [1.15, 1.3] },
@@ -40,14 +40,14 @@ pub(super) fn make(gun: Weapon) -> &'static Make {
 
 /// Перезарядка: сколько уже идёт, с пустого ли, которая по счёту — от неё зависит трюк.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct Load {
+pub(crate) struct Load {
     pub t: f32,
     pub dry: bool,
     pub n: u32,
 }
 
-#[derive(Clone)]
-pub(super) struct Arms {
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Arms {
     pub main: Weapon,
     /// Что в лапах: 0 — основной, 1 — пистолет, 2 — нож; `want` — что достаёт, `last` — что убрал.
     pub hand: u8,
@@ -83,6 +83,35 @@ impl Arms {
             _ => (gun, 0),
         };
         Self { main, hand, want: hand, last: 0, cut: None, ammo: [make(main).mag, make(Weapon::Pistol).mag], cd: 0.4, load: None, loads: 0, swap: 0., ads: 0., heat: 0., shots: 0 }
+    }
+    /// Взял со стенда (или поднял вновь): этот в лапах, магазины полные, остальное своё.
+    pub fn take(&mut self, gun: Weapon) {
+        let main = if matches!(gun, Weapon::Ak | Weapon::Rifle) { gun } else { self.main };
+        let hand = Self::new(gun).hand;
+        *self = Self { hand, want: hand, ..Self::new(main) };
+    }
+    /// Снимок для новичка в подвале.
+    pub fn save(&self, w: &mut W) {
+        w.u8(self.main as u8).u8(self.hand).u8(self.want).u8(self.last).u8(self.ammo[0]).u8(self.ammo[1]).u32(self.loads).u32(self.shots);
+        w.f32(self.cd).f32(self.swap).f32(self.ads).f32(self.heat);
+        w.bool(self.cut.is_some()).bool(self.load.is_some());
+        if let Some((kind, t)) = self.cut {
+            w.u8(kind).f32(t);
+        }
+        if let Some(l) = self.load {
+            w.f32(l.t).bool(l.dry).u32(l.n);
+        }
+    }
+    pub fn load(r: &mut R) -> Option<Self> {
+        let main = *Weapon::ALL.get(r.u8()? as usize)?;
+        let mut hand = || r.u8().filter(|h| *h < 3);
+        let (hand, want, last) = (hand()?, hand()?, hand()?);
+        let (ammo, loads, shots) = ([r.u8()?, r.u8()?], r.u32()?, r.u32()?);
+        let (cd, swap, ads, heat) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+        let (cut, load) = (r.bool()?, r.bool()?);
+        let cut = if cut { Some((r.u8()?, r.f32()?)) } else { None };
+        let load = if load { Some(Load { t: r.f32()?, dry: r.bool()?, n: r.u32()? }) } else { None };
+        Some(Self { main, hand, want, last, cut, ammo, cd, load, loads, swap, ads, heat, shots })
     }
     pub fn gun(&self) -> Weapon {
         [self.main, Weapon::Pistol, Weapon::Knife][self.hand as usize]

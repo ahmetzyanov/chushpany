@@ -1,6 +1,10 @@
-//! Подвал — лобби-локация. Пока все собираются: мяч и ворота из ящиков, толкотня, матрас-батут,
-//! зеркало-гардероб (чушпаны и шапки), холодильник с «Бодрячком», выключатель света, доска объявлений
-//! с настройками ночи. Ночь начинается, когда все отметятся у двери во двор.
+//! Подвал — лобби-локация, и тир за стеной. Пока все собираются: мяч и ворота из ящиков, толкотня, шина-батут,
+//! зеркало-гардероб (чушпаны и шапки), холодильник с «Бодрячком», вентиль гасит свет, доска объявлений
+//! с настройками ночи. В тире — любое оружие: из него бьют банки, мишени и друг друга, где угодно. Убитый лежит
+//! `LIE` секунд, встаёт на том же месте и ещё `SAFE` секунд неуязвим. Ночь начинается, когда все отметятся у двери во двор.
+//!
+//! Смотрят из глаз (V — со стороны), ходят и стреляют, как в «Стрелке»: `Moves` и `Arms` — её же.
+//! Где что стоит — `plan.rs`, как выглядит — `room.rs`, камера и экран — `view.rs`.
 //!
 //! Всё состояние подвала — ресурс `LobbySim`, шаг `LobbySim::step` — чистая функция от нажатий:
 //! у всех игроков по сети подвал считается одинаково, новичку его отдают снимком (`encode`).
@@ -8,37 +12,50 @@ use bevy::prelude::*;
 
 use crate::art::{Art, Sheet, CHARACTERS, HAT_ROOM, HATS};
 use crate::audio::Sfx;
+use crate::clay::doll::Blow;
 use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
+use crate::minigames::{
+    balkon::{BODY, pierce, touch, view::{bullet, flat_off}},
+    moves::{Act as Gait, Beat, Moves, RAISE, SPRINT},
+    paintball::{look_dir, shove, strike, unpack},
+    weapons::Arms,
+    yard::{Bits, GOLD, rgb},
+};
 use crate::net::proto::{Cmd, Joined, MAX_PLAYERS, R, W};
 use crate::net::{Net, Outbox, TickIn};
 use crate::palette;
 use crate::settings::{Ctl, Settings};
 use crate::ui::*;
+use plan::{CEIL, CELLAR, GOAL, GROUND, SOLIDS, Spot, TARGETS, TYRE};
 
-const SPEED: f32 = 72.0;
-// Пол и предметы — по карте подвала (assets/art/maps/cellar): стена кончается на y = −18.
-const AREA_MIN: Vec2 = Vec2::new(-148.0, -84.0);
-const AREA_MAX: Vec2 = Vec2::new(148.0, -18.0);
-/// Куда встают пришедшие: у лестницы справа.
-const SPAWN: Vec2 = Vec2::new(122.0, -36.0);
-/// Зона у двери во двор.
-const DOOR_MIN: Vec2 = Vec2::new(104.0, -30.0);
-const DOOR_MAX: Vec2 = Vec2::new(140.0, -18.0);
-const BOARD: Vec2 = Vec2::new(62.0, -18.0);
-const MIRROR: Vec2 = Vec2::new(-42.0, -18.0);
-const FRIDGE: Vec2 = Vec2::new(-1.0, -18.0);
-/// Вентиль на трубе гасит свет.
-const SWITCH: Vec2 = Vec2::new(-126.0, -18.0);
-/// Шина-батут в левом нижнем углу.
-const MATTRESS_MIN: Vec2 = Vec2::new(-138.0, -84.0);
-const MATTRESS_MAX: Vec2 = Vec2::new(-108.0, -70.0);
-/// Ворота на левой и правой стене: по y от и до.
-const GOAL: (f32, f32) = (-66.0, -36.0);
-const BALL_START: Vec2 = Vec2::new(0.0, -52.0);
-/// Радиус «рядом с предметом».
-const NEAR: f32 = 16.0;
+mod leaf;
+mod plan;
+mod room;
+mod view;
+
+const SPEED: f32 = 76.0;
+/// Куда встают пришедшие: у лестницы, лицом в подвал.
+const SPAWN: Vec2 = Vec2::new(60.0, -22.0);
+const SPAWN_YAW: f32 = 3.45;
+const BALL_START: Vec3 = Vec3::new(0.0, -60.0, BALL_R);
+pub(crate) const BALL_R: f32 = 3.7;
 const COUNTDOWN: f32 = 3.0;
+/// Жизней, как в «Стрелке»; не задевали `HEAL` секунд — снова все.
+const HP: u8 = 3;
+const HEAL: f32 = 5.0;
+/// Сколько после пули экран красный.
+const SORE: f32 = 0.3;
+/// Сколько убитый лежит и сколько потом неуязвим.
+const LIE: f32 = 2.0;
+const SAFE: f32 = 5.0;
+/// Выше этой доли роста — голова.
+const HEAD: f32 = 0.74;
+/// Нож: докуда достаёт и насколько прощает промах вбок.
+const BLADE: f32 = 24.0;
+const ARC: f32 = 0.3;
+/// Дальше стен ничего нет.
+const FAR: f32 = 500.0;
 
 // ================================================================= состояние
 
@@ -78,11 +95,12 @@ pub struct LPlayer {
     pub pos: Vec2,
     /// Отлёт от толчка.
     pub vel: Vec2,
-    pub face_left: bool,
+    /// Как быстро идёт на самом деле.
+    go: Vec2,
+    /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
+    look: Vec2,
+    m: Moves,
     pub stun: f32,
-    /// Прыжок на матрасе: сколько ещё в воздухе (с).
-    pub hop: f32,
-    pub hop_len: f32,
     pub boost: f32,
     /// Перезарядка действия.
     pub cd: f32,
@@ -90,13 +108,66 @@ pub struct LPlayer {
     pub moving: bool,
     /// Отметился у двери: готов идти во двор. Дальше ходит где хочет, толчки отметку не снимают.
     pub ready: bool,
+    arms: Arms,
+    /// Что взял в тире — биты: основной, пистолет, нож. Держит ли сейчас в лапах, или убрал.
+    own: u8,
+    up: bool,
+    /// Щёлкнул на бегу: выстрелит, когда опустит ствол.
+    cue: bool,
+    /// Сколько прошло с последнего выстрела.
+    shot: f32,
+    hp: u8,
+    /// Сколько ещё заживает.
+    sore: f32,
+    /// Убит: сколько ещё лежит; потом — сколько ещё неуязвим.
+    dead: f32,
+    safe: f32,
+    /// Чем свалило: от этого падает тело.
+    blow: Blow,
+    /// Сколько раз попал и сколько из них в голову: по счётчикам вспыхивает метка у прицела.
+    hits: u32,
+    heads: u32,
+}
+
+impl LPlayer {
+    fn eye(&self) -> Vec3 {
+        self.m.eye(self.pos, self.look.x)
+    }
+    fn ahead(&self) -> Vec2 {
+        Vec2::new(self.look.x.cos_x(), self.look.x.sin_x())
+    }
+    /// Во что попадают: ноги (выглянул — тело сдвинуто) и рост.
+    fn body(&self) -> (Vec3, f32) {
+        ((self.pos + self.m.shift(self.look.x) * 4.5).extend(self.m.z), self.m.tall(BODY.y))
+    }
+    fn lying(&self) -> bool {
+        self.dead > 0.0 || self.stun > 0.0
+    }
+    /// Во сколько раз хуже летит на ходу и в прыжке; сидя — кучнее.
+    fn shaky(&self) -> f32 {
+        if self.m.act != Gait::Walk || !self.m.ground { 1.7 } else { 1.0 + self.go.length() / SPEED * 0.6 - self.m.low() * 0.35 }
+    }
+    /// Что будет, если нажать «взять»: зависит от того, где стоит и куда смотрит.
+    fn spot(&self) -> Option<Spot> {
+        plan::spot(self.eye(), look_dir(self.look)).filter(|_| !self.lying())
+    }
+    /// Держит ли в лапах именно это.
+    fn holds(&self, gun: Weapon) -> bool {
+        self.up && self.own > 0 && self.arms.gun() == gun
+    }
+    /// На свои места: и новичок, и все после ночи.
+    fn stand(&mut self, k: usize) {
+        let (slot, name, character, hat) = (self.slot, std::mem::take(&mut self.name), self.character, self.hat);
+        let pos = SPAWN - Vec2::new((k % 4) as f32 * 12.0, (k / 4) as f32 * 14.0);
+        *self = LPlayer { slot, name, character, hat, pos, look: Vec2::new(SPAWN_YAW, 0.0), m: Moves { ground: true, ..default() }, shot: 9.0, hp: HP, ..default() };
+    }
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct LobbySim {
     pub players: Vec<LPlayer>,
-    pub ball: Vec2,
-    pub ball_v: Vec2,
+    pub ball: Vec3,
+    pub ball_v: Vec3,
     /// Голы: [в левые ворота, в правые].
     pub score: [u8; 2],
     pub dark: bool,
@@ -105,12 +176,16 @@ pub struct LobbySim {
     pub door_t: f32,
     /// Отсчёт прошёл: хозяин отправляет старт.
     pub go: bool,
+    /// Часы подвала: по ним ездит бегучая мишень.
+    clock: f32,
+    /// Сбитые мишени тира: через сколько поднимутся.
+    down: [f32; TARGETS],
 }
 
 /// Что случилось за шаг: звуки и частицы. У всех одинаково, но в снимок не входит.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fx {
-    Kick(Vec2),
+    Kick(Vec3),
     Goal(usize),
     Push { slot: u8, dir: Vec2, hit: bool },
     Boing(Vec2),
@@ -120,6 +195,26 @@ pub enum Fx {
     /// Отметился у двери (true) или снял отметку.
     Ready(Vec2, bool),
     Beep,
+    /// Взял оружие со стенда (true) или повесил обратно.
+    Take(u8, bool),
+    Moved(u8, Beat),
+    /// Выстрелил: куда попал и как там стоит стена, если это она.
+    Shot { slot: u8, gun: Weapon, hit: Vec3, wall: Option<Vec3> },
+    Slash(u8),
+    /// Досталось чушпану: кому, куда и насмерть ли; `None` — неуязвим.
+    Hurt { slot: u8, at: Vec3, dead: Option<bool> },
+    /// Встал после смерти.
+    Rise(Vec2),
+    Target(usize, Vec3),
+}
+
+/// Во что попал луч.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Wall(Vec3),
+    Man(usize),
+    Target(usize),
+    Ball,
 }
 
 impl LobbySim {
@@ -139,16 +234,15 @@ impl LobbySim {
         if self.player(j.slot).is_some() {
             return;
         }
-        let k = self.players.len() as f32;
-        self.players.push(LPlayer {
+        let mut p = LPlayer {
             slot: j.slot,
             name: crate::net::proto::clean_name(&j.name),
             character: j.character.min(CHARACTERS.len() as u8 - 1),
             hat: j.hat.min(HATS.len() as u8 - 1),
-            pos: SPAWN + Vec2::new(-(k % 4.0) * 10.0, -(k / 4.0).floor() * 12.0),
-            face_left: true,
             ..default()
-        });
+        };
+        p.stand(self.players.len());
+        self.players.push(p);
         self.door_t = COUNTDOWN;
     }
 
@@ -159,16 +253,10 @@ impl LobbySim {
     /// После ночи все снова у лестницы.
     pub fn regroup(&mut self) {
         for (k, p) in self.players.iter_mut().enumerate() {
-            let k = k as f32;
-            p.pos = SPAWN + Vec2::new(-(k % 4.0) * 10.0, -(k / 4.0).floor() * 12.0);
-            p.vel = Vec2::ZERO;
-            p.stun = 0.0;
-            p.hop = 0.0;
-            p.boost = 0.0;
-            p.ready = false;
+            p.stand(k);
         }
         self.ball = BALL_START;
-        self.ball_v = Vec2::ZERO;
+        self.ball_v = Vec3::ZERO;
         self.door_t = COUNTDOWN;
         self.go = false;
     }
@@ -189,107 +277,144 @@ impl LobbySim {
         !self.players.is_empty() && self.players.iter().all(|p| p.ready)
     }
 
-    pub fn at_door(p: &LPlayer) -> bool {
-        p.pos.cmpge(DOOR_MIN).all() && p.pos.cmple(DOOR_MAX).all()
-    }
-
-    pub fn on_mattress(p: &LPlayer) -> bool {
-        p.pos.cmpge(MATTRESS_MIN).all() && p.pos.cmple(MATTRESS_MAX).all()
-    }
-
-    /// Высота прыжка в пикселях.
-    pub fn hop_height(p: &LPlayer) -> f32 {
-        if p.hop <= 0.0 || p.hop_len <= 0.0 {
-            return 0.0;
+    /// Первое на пути луча игрока `me`: сколько до него и что это.
+    /// ponytail: по сети стреляют в то место, где чужой сейчас, а не где его видно; мешает — завести `Trail`, как в «Стрелке».
+    fn ray(&self, me: usize, from: Vec3, dir: Vec3) -> (f32, Mark) {
+        let mut best = strike(&SOLIDS, from, dir, FAR).map_or((FAR, Mark::Wall(-dir)), |(t, out)| (t, Mark::Wall(out)));
+        let mut near = |t: Option<f32>, what: Mark| {
+            if let Some(t) = t.filter(|t| *t < best.0) {
+                best = (t, what);
+            }
+        };
+        for (j, o) in self.players.iter().enumerate().filter(|(j, o)| *j != me && o.dead <= 0.0) {
+            let (feet, tall) = o.body();
+            near(touch(from - Vec3::Z * feet.z, dir, feet.truncate(), tall), Mark::Man(j));
         }
-        let k = 1.0 - p.hop / p.hop_len;
-        let top = if p.hop_len > 0.6 { 22.0 } else { 5.0 };
-        4.0 * top * k * (1.0 - k)
+        for k in (0..TARGETS).filter(|&k| self.down[k] <= 0.0) {
+            let [lo, hi] = plan::target(k, self.clock);
+            near(pierce(from, dir, lo, hi, FAR).map(|h| h.0), Mark::Target(k));
+        }
+        let along = (self.ball - from).dot(dir);
+        near((along > 0.0 && (from + dir * along).distance(self.ball) < BALL_R).then_some(along), Mark::Ball);
+        best
     }
 
     /// Один такт подвала. `input(slot)` — намерения игрока.
     pub fn step(&mut self, input: impl Fn(u8) -> Intent, dt: f32) -> Vec<Fx> {
         let mut fx = vec![];
-        let n = self.players.len();
-        for i in 0..n {
-            let it = input(self.players[i].slot);
-            let p = &mut self.players[i];
-            p.stun = (p.stun - dt).max(0.0);
-            p.hop = (p.hop - dt).max(0.0);
-            p.boost = (p.boost - dt).max(0.0);
-            p.cd = (p.cd - dt).max(0.0);
-            let mv = if p.stun > 0.0 { Vec2::ZERO } else { it.mv.clamp_length_max(1.0) };
-            let speed = SPEED * if p.boost > 0.0 { 1.6 } else { 1.0 };
-            p.pos += (mv * speed + p.vel) * dt;
-            p.vel *= (1.0 - 7.0 * dt).max(0.0);
-            p.moving = mv.length_squared() > 0.01;
-            if mv.x.abs() > 0.1 {
-                p.face_left = mv.x < 0.0;
+        self.clock += dt;
+        for d in &mut self.down {
+            *d = (*d - dt).max(0.0);
+        }
+        // кто что нажал и куда бы ушёл без стен
+        let mut its = vec![];
+        let mut want = vec![];
+        for p in &mut self.players {
+            for t in [&mut p.stun, &mut p.boost, &mut p.cd, &mut p.sore, &mut p.safe] {
+                *t = (*t - dt).max(0.0);
             }
-            p.pos = p.pos.clamp(AREA_MIN, AREA_MAX);
-            // матрас подкидывает сам
-            if Self::on_mattress(p) && p.hop <= 0.0 {
-                p.hop = 0.45;
-                p.hop_len = 0.45;
+            p.shot = (p.shot + dt).min(9.0);
+            if p.sore <= 0.0 && p.dead <= 0.0 {
+                p.hp = HP;
             }
-            if !(it.action && p.stun <= 0.0 && p.cd <= 0.0) {
-                continue;
+            if p.dead > 0.0 {
+                p.dead -= dt;
+                if p.dead <= 0.0 {
+                    (p.dead, p.safe, p.hp, p.sore) = (0.0, SAFE, HP, 0.0);
+                    p.arms.take(p.arms.gun());
+                    fx.push(Fx::Rise(p.pos));
+                }
             }
-            let pos = p.pos;
-            if pos.distance(MIRROR) < NEAR || pos.distance(BOARD) < NEAR {
-                // гардероб и доска объявлений открываются у самого игрока
-            } else if Self::at_door(p) {
-                // отметиться (или снять отметку) можно только у двери
-                p.ready = !p.ready;
-                p.cd = 0.4;
-                fx.push(Fx::Ready(pos, p.ready));
-            } else if pos.distance(FRIDGE) < NEAR {
-                p.boost = 6.0;
-                p.cd = 0.5;
-                fx.push(Fx::Can(pos));
-            } else if pos.distance(SWITCH) < NEAR {
-                self.dark = !self.dark;
-                self.players[i].cd = 0.4;
-                fx.push(Fx::Switch);
-            } else if Self::on_mattress(p) {
-                p.hop = 1.1;
-                p.hop_len = 1.1;
-                p.cd = 1.1;
-                fx.push(Fx::Boing(pos));
-            } else if pos.distance(self.ball) < 14.0 {
-                let face = if p.face_left { Vec2::NEG_X } else { Vec2::X };
-                let dir = (self.ball - pos).try_normalize().unwrap_or(face);
-                self.ball_v = dir * 190.0 + mv * 40.0;
-                self.players[i].cd = 0.3;
-                fx.push(Fx::Kick(self.ball));
-            } else {
-                // толкнуть всех рядом (кто не в прыжке)
-                p.cd = 1.0; // столько же, сколько лежит толкнутый
-                let slot = p.slot;
-                let mut dir = if p.face_left { Vec2::NEG_X } else { Vec2::X };
-                let mut hit = false;
-                for j in 0..n {
-                    let o = &mut self.players[j];
-                    if j == i || o.hop > 0.3 {
-                        continue;
+            let mut it = input(p.slot);
+            let mut way = Vec2::ZERO;
+            if let Some(it) = unpack(it.aim).filter(|_| p.dead <= 0.0) {
+                (p.look, way) = it;
+            }
+            let ahead = p.ahead();
+            it.mv = ahead * way.y - ahead.perp() * way.x;
+            if p.lying() {
+                it = Intent::default();
+            }
+            if let Some(spot) = p.spot().filter(|_| it.alt) {
+                // на геймпаде это одна кнопка с магазином
+                it.reload = false;
+                match spot {
+                    // гардероб и доска объявлений открываются у самого игрока
+                    Spot::Mirror | Spot::Board => {}
+                    _ if p.cd > 0.0 => {}
+                    Spot::Door => {
+                        p.ready = !p.ready;
+                        p.cd = 0.4;
+                        fx.push(Fx::Ready(p.pos, p.ready));
                     }
-                    let d = o.pos - pos;
-                    if d.length() < 18.0 {
-                        dir = d.try_normalize().unwrap_or(Vec2::X);
-                        o.vel += dir * 150.0;
-                        o.stun = o.stun.max(1.0);
-                        hit = true;
+                    Spot::Fridge => {
+                        p.boost = 6.0;
+                        p.cd = 0.5;
+                        fx.push(Fx::Can(p.pos));
+                    }
+                    Spot::Valve => {
+                        self.dark = !self.dark;
+                        p.cd = 0.4;
+                        fx.push(Fx::Switch);
+                    }
+                    Spot::Gun(gun) => {
+                        let bit = match gun {
+                            Weapon::Ak | Weapon::Rifle => 1,
+                            Weapon::Pistol => 2,
+                            Weapon::Knife => 4,
+                        };
+                        // то же самое вешает обратно, другое — берёт
+                        let back = p.holds(gun);
+                        if back {
+                            p.own &= !bit;
+                            p.up = false;
+                        } else {
+                            p.arms.take(gun);
+                            p.own |= bit;
+                            p.up = true;
+                        }
+                        p.cd = 0.3;
+                        fx.push(Fx::Take(p.slot, !back));
                     }
                 }
-                fx.push(Fx::Push { slot, dir, hit });
             }
+            p.moving = way != Vec2::ZERO && !p.lying();
+            // бежит только вперёд; огонь и присед важнее бега
+            let armed = p.up && p.own > 0;
+            p.cue |= armed && it.action && p.m.run > 0.0;
+            let calm = !(armed && (it.action_held || p.cue) || it.duck) && p.m.act == Gait::Walk;
+            let on = it.alt_held && it.mv.dot(ahead) > 0.3 && calm;
+            p.m.run = (p.m.run + if on { dt } else { -dt }).clamp(0.0, RAISE);
+            let fast = SPEED * if p.boost > 0.0 { 1.4 } else { 1.0 };
+            want.push((p.pos + (it.mv * fast * (1.0 + (SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() + p.vel) * dt, if p.dead > 0.0 { 0.0 } else { 5.0 }));
+            p.vel *= (1.0 - 7.0 * dt).max(0.0);
+            its.push((it, fast));
         }
         // толкотня: чушпаны не проходят друг сквозь друга
-        let mut circles: Vec<(Vec2, f32)> = self.players.iter().map(|p| (p.pos, 5.0)).collect();
-        separate(&mut circles);
-        for (p, c) in self.players.iter_mut().zip(circles) {
-            p.pos = c.0.clamp(AREA_MIN, AREA_MAX);
+        separate(&mut want);
+        for ((p, (to, _)), (it, fast)) in self.players.iter_mut().zip(want).zip(&its) {
+            if p.dead > 0.0 {
+                p.go = Vec2::ZERO;
+                continue;
+            }
+            let fell = -p.m.vz;
+            let (q, beat) = p.m.step(&GROUND, p.pos, to - p.pos, p.ahead(), it, *fast, dt);
+            p.go = (q - p.pos) / dt.max(0.001);
+            p.pos = q;
+            if let Some(beat) = beat {
+                fx.push(Fx::Moved(p.slot, beat));
+            }
+            // шина подкидывает сама, с каждым разом выше
+            if p.m.ground && p.m.z > TYRE.2 * 0.6 && q.distance(TYRE.0) < TYRE.1 + 3.0 {
+                p.m.vz = (fell * 1.12 + 25.0).clamp(62.0, 136.0);
+                p.m.ground = false;
+                fx.push(Fx::Boing(q));
+            }
+            if p.m.z > CEIL - 19.0 {
+                (p.m.z, p.m.vz) = (CEIL - 19.0, p.m.vz.min(0.0));
+            }
         }
+        self.fight(&its, dt, &mut fx);
         self.step_ball(dt, &mut fx);
         // дверь: все отметились — отсчёт, кто-то снял отметку или пришёл новый — заново
         let all = self.all_ready();
@@ -308,41 +433,170 @@ impl LobbySim {
         fx
     }
 
-    fn step_ball(&mut self, dt: f32, fx: &mut Vec<Fx>) {
-        // ведение: чушпан, налетевший на мяч, толкает его
-        for p in &self.players {
-            if p.hop > 0.3 {
+    /// Стреляют, режут, а с пустыми лапами — пинают мяч и толкаются.
+    fn fight(&mut self, its: &[(Intent, f32)], dt: f32, fx: &mut Vec<Fx>) {
+        // выстрелы одного такта одновременны: сперва все целятся, потом всем достаётся
+        let mut hits = vec![];
+        for (i, &(mut it, _)) in its.iter().enumerate() {
+            let p = &mut self.players[i];
+            if p.lying() {
+                p.cue = false;
                 continue;
             }
-            let d = self.ball - p.pos;
-            let len = d.length();
-            if len < 8.0 {
-                let dir = d.try_normalize().unwrap_or(if p.face_left { Vec2::NEG_X } else { Vec2::X });
-                self.ball = p.pos + dir * 8.0;
-                if self.ball_v.dot(dir) < 60.0 {
-                    self.ball_v += dir * 60.0;
+            // достаёт только то, что взял; номер того, что уже в лапах, убирает его
+            (it.main, it.side, it.knife) = (it.main && p.own & 1 > 0, it.side && p.own & 2 > 0, it.knife && p.own & 4 > 0);
+            let key = [it.main, it.side, it.knife].iter().filter(|k| **k).count();
+            let same = key == 1 && [it.main, it.side, it.knife][p.arms.hand as usize];
+            if key > 0 && p.arms.idle() {
+                p.up = !(p.up && same);
+            }
+            if !(p.up && p.own > 0) {
+                p.cue = false;
+                if it.action && p.cd <= 0.0 {
+                    self.shove(i, fx);
+                }
+                continue;
+            }
+            // в нырке и на пузе не до прицела; на бегу ствол опущен
+            it.ads &= matches!(p.m.act, Gait::Walk | Gait::Slide);
+            let free = p.m.run <= 0.0;
+            let cue = p.cue && free;
+            p.cue &= !free;
+            if !p.arms.step(&it, cue, free, dt) {
+                continue;
+            }
+            p.shot = 0.0;
+            let off = p.arms.spread(p.shaky());
+            let (slot, gun, hurt, eye, look) = (p.slot, p.arms.gun(), p.arms.hurt(), p.eye(), p.look + off);
+            let knife = gun == Weapon::Knife;
+            let fan = if knife { [0.0, ARC, -ARC].as_slice() } else { &[0.0] };
+            let aimed = |a: &f32| {
+                let dir = look_dir(look + Vec2::new(*a, 0.0));
+                let (far, mark) = self.ray(i, eye, dir);
+                (dir, far, mark)
+            };
+            let on = |h: &(Vec3, f32, Mark)| !matches!(h.2, Mark::Wall(_)) && (!knife || h.1 < BLADE);
+            let shot = fan.iter().map(aimed).reduce(|a, b| if on(&a) { a } else { b }).unwrap();
+            fx.push(if knife { Fx::Slash(slot) } else { Fx::Shot { slot, gun, hit: eye + shot.0 * shot.1, wall: if let Mark::Wall(out) = shot.2 { Some(out) } else { None } } });
+            if on(&shot) {
+                hits.push((i, gun, hurt, eye + shot.0 * shot.1, shot.0, shot.2));
+            }
+        }
+        for (i, gun, hurt, at, dir, mark) in hits {
+            let mut head = false;
+            match mark {
+                Mark::Wall(_) => continue,
+                Mark::Ball => {
+                    self.ball_v += dir * 150.0 + Vec3::Z * 45.0;
+                    fx.push(Fx::Kick(at));
+                }
+                Mark::Target(k) => {
+                    self.down[k] = plan::BACK;
+                    fx.push(Fx::Target(k, at));
+                }
+                Mark::Man(j) => {
+                    let o = &mut self.players[j];
+                    let (feet, tall) = o.body();
+                    head = at.z - feet.z > tall * HEAD;
+                    // двое попали разом: второму достаётся уже лежачий
+                    if o.dead > 0.0 {
+                        continue;
+                    }
+                    if o.safe > 0.0 {
+                        fx.push(Fx::Hurt { slot: o.slot, at, dead: None });
+                        continue;
+                    }
+                    o.hp = o.hp.saturating_sub(hurt + head as u8);
+                    (o.sore, o.blow) = (HEAL, Blow { push: dir * shove(gun), head });
+                    if o.hp == 0 {
+                        (o.dead, o.stun, o.vel, o.go, o.moving) = (LIE, 0.0, Vec2::ZERO, Vec2::ZERO, false);
+                        o.m = Moves { ground: true, ..default() };
+                    }
+                    fx.push(Fx::Hurt { slot: o.slot, at, dead: Some(o.hp == 0) });
+                }
+            }
+            self.players[i].hits += 1;
+            self.players[i].heads += head as u32;
+        }
+    }
+
+    /// Пустыми лапами: мяч под носом — пнуть, куда смотришь, иначе толкнуть всех перед собой.
+    fn shove(&mut self, i: usize, fx: &mut Vec<Fx>) {
+        let p = &mut self.players[i];
+        let (slot, pos, z, ahead, tilt) = (p.slot, p.pos, p.m.z, p.ahead(), p.look.y);
+        let to = self.ball - pos.extend(z);
+        if to.truncate().length() < 17.0 && to.z < 16.0 && to.truncate().dot(ahead) > -4.0 {
+            self.ball_v = (ahead * 185.0).extend(55.0 + tilt.max(-0.2) * 230.0) + p.go.extend(0.0) * 0.4;
+            p.cd = 0.3;
+            fx.push(Fx::Kick(self.ball));
+            return;
+        }
+        p.cd = 1.0; // столько же, сколько лежит толкнутый
+        let mut hit = false;
+        for (j, o) in self.players.iter_mut().enumerate() {
+            let d = o.pos - pos;
+            if j == i || o.dead > 0.0 || (o.m.z - z).abs() > 9.0 || d.length() > 20.0 || d.length() > 8.0 && d.normalize().dot(ahead) < 0.35 {
+                continue;
+            }
+            o.vel += d.normalize_or(ahead) * 150.0;
+            o.stun = o.stun.max(1.0);
+            o.m.run = 0.0;
+            hit = true;
+        }
+        fx.push(Fx::Push { slot, dir: ahead, hit });
+    }
+
+    fn step_ball(&mut self, dt: f32, fx: &mut Vec<Fx>) {
+        // ведение: чушпан, налетевший на мяч, толкает его
+        for p in self.players.iter().filter(|p| p.dead <= 0.0) {
+            let (d, r) = (self.ball.truncate() - p.pos, 4.5 + BALL_R);
+            if d.length() < r && self.ball.z - BALL_R < p.m.z + 16.0 && self.ball.z + BALL_R > p.m.z {
+                let dir = d.normalize_or(p.ahead());
+                self.ball = (p.pos + dir * r).extend(self.ball.z);
+                if self.ball_v.truncate().dot(dir) < 70.0 {
+                    self.ball_v += (dir * 70.0).extend(0.0);
                 }
             }
         }
+        let was = self.ball;
         self.ball += self.ball_v * dt;
-        self.ball_v *= (1.0 - 1.6 * dt).max(0.0);
-        let (lo, hi) = (AREA_MIN + Vec2::splat(2.0), AREA_MAX + Vec2::new(-2.0, 4.0));
-        let in_goal = self.ball.y > GOAL.0 && self.ball.y < GOAL.1;
-        if self.ball.x < lo.x || self.ball.x > hi.x {
-            if in_goal {
-                let side = if self.ball.x < lo.x { 0 } else { 1 };
-                self.score[side] = self.score[side].saturating_add(1);
-                fx.push(Fx::Goal(side));
-                self.ball = BALL_START;
-                self.ball_v = Vec2::ZERO;
-                return;
+        self.ball_v.z -= 260.0 * dt;
+        let low = self.ball.z <= BALL_R + 0.1;
+        self.ball_v = (self.ball_v.truncate() * (1.0 - if low { 1.5 } else { 0.2 } * dt).max(0.0)).extend(self.ball_v.z);
+        let bounce = |v: &mut f32, k: f32| *v = if v.abs() < 22.0 && k < 0.65 { 0.0 } else { -*v * k };
+        // ящики, диван, холодильник: отскакивает по короткой стороне; стены подвала — ниже, в тир не пускает порог
+        for [lo, hi] in SOLIDS.iter().skip(plan::SHELL) {
+            let (lo, hi) = (*lo - BALL_R, *hi + BALL_R);
+            if self.ball.cmple(lo).any() || self.ball.cmpge(hi).any() {
+                continue;
             }
-            self.ball.x = self.ball.x.clamp(lo.x, hi.x);
-            self.ball_v.x = -self.ball_v.x * 0.7;
+            if was.z >= hi.z {
+                self.ball.z = hi.z;
+                bounce(&mut self.ball_v.z, 0.6);
+                continue;
+            }
+            let (a, b) = (self.ball - lo, hi - self.ball);
+            let k = if a.x.min(b.x) < a.y.min(b.y) { 0 } else { 1 };
+            let back = a[k] < b[k];
+            self.ball[k] = if back { lo[k] } else { hi[k] };
+            if (self.ball_v[k] > 0.0) == back {
+                bounce(&mut self.ball_v[k], 0.7);
+            }
         }
-        if self.ball.y < lo.y || self.ball.y > hi.y {
-            self.ball.y = self.ball.y.clamp(lo.y, hi.y);
-            self.ball_v.y = -self.ball_v.y * 0.7;
+        let (lo, hi) = (CELLAR.min.extend(0.0) + BALL_R, CELLAR.max.extend(CEIL) - BALL_R);
+        if (self.ball.x < lo.x || self.ball.x > hi.x) && self.ball.y > GOAL.0 && self.ball.y < GOAL.1 && self.ball.z < GOAL.2 {
+            let side = (self.ball.x > hi.x) as usize;
+            self.score[side] = self.score[side].saturating_add(1);
+            fx.push(Fx::Goal(side));
+            (self.ball, self.ball_v) = (BALL_START + Vec3::Z * 20.0, Vec3::ZERO);
+            return;
+        }
+        for k in 0..3 {
+            let to = self.ball[k].clamp(lo[k], hi[k]);
+            if to != self.ball[k] {
+                self.ball[k] = to;
+                bounce(&mut self.ball_v[k], if k == 2 { 0.6 } else { 0.7 });
+            }
         }
     }
 
@@ -353,45 +607,75 @@ impl LobbySim {
         w.u8(self.players.len() as u8);
         for p in &self.players {
             w.u8(p.slot).str(&p.name).u8(p.character).u8(p.hat);
-            w.f32(p.pos.x).f32(p.pos.y).f32(p.vel.x).f32(p.vel.y).bool(p.face_left);
-            w.f32(p.stun).f32(p.hop).f32(p.hop_len).f32(p.boost).f32(p.cd).bool(p.moving).bool(p.ready);
+            for v in [p.pos, p.vel, p.go, p.look] {
+                w.f32(v.x).f32(v.y);
+            }
+            for v in [p.stun, p.boost, p.cd, p.shot, p.sore, p.dead, p.safe, p.blow.push.x, p.blow.push.y, p.blow.push.z] {
+                w.f32(v);
+            }
+            w.bool(p.moving).bool(p.ready).bool(p.up).bool(p.cue).bool(p.blow.head).u8(p.own).u8(p.hp).u32(p.hits).u32(p.heads);
+            p.m.save(&mut w);
+            p.arms.save(&mut w);
         }
-        w.f32(self.ball.x).f32(self.ball.y).f32(self.ball_v.x).f32(self.ball_v.y);
+        for v in [self.ball, self.ball_v] {
+            w.f32(v.x).f32(v.y).f32(v.z);
+        }
         w.u8(self.score[0]).u8(self.score[1]).bool(self.dark);
         let n = self.night;
         w.u8(n.bots).u8(n.difficulty).u8(n.rounds).u8(n.repeats);
-        w.f32(self.door_t).bool(self.go);
+        w.f32(self.door_t).bool(self.go).f32(self.clock);
+        for d in self.down {
+            w.f32(d);
+        }
         w.0
     }
 
     pub fn decode(b: &[u8]) -> Option<Self> {
         let r = &mut R(b);
+        let two = |r: &mut R| Some(Vec2::new(r.f32()?, r.f32()?));
+        let three = |r: &mut R| Some(Vec3::new(r.f32()?, r.f32()?, r.f32()?));
         let mut s = LobbySim::default();
         for _ in 0..r.u8()? {
+            // порядок полей — как в `encode`
             s.players.push(LPlayer {
                 slot: r.u8()?,
                 name: r.str()?,
                 character: r.u8()?.min(CHARACTERS.len() as u8 - 1),
                 hat: r.u8()?.min(HATS.len() as u8 - 1),
-                pos: Vec2::new(r.f32()?, r.f32()?),
-                vel: Vec2::new(r.f32()?, r.f32()?),
-                face_left: r.bool()?,
+                pos: two(r)?,
+                vel: two(r)?,
+                go: two(r)?,
+                look: two(r)?,
                 stun: r.f32()?,
-                hop: r.f32()?,
-                hop_len: r.f32()?,
                 boost: r.f32()?,
                 cd: r.f32()?,
+                shot: r.f32()?,
+                sore: r.f32()?,
+                dead: r.f32()?,
+                safe: r.f32()?,
+                blow: Blow { push: three(r)?, head: false },
                 moving: r.bool()?,
                 ready: r.bool()?,
+                up: r.bool()?,
+                cue: r.bool()?,
+                ..default()
             });
+            let p = s.players.last_mut()?;
+            p.blow.head = r.bool()?;
+            (p.own, p.hp, p.hits, p.heads) = (r.u8()? & 7, r.u8()?, r.u32()?, r.u32()?);
+            p.m = Moves::load(r)?;
+            p.arms = Arms::load(r)?;
         }
-        s.ball = Vec2::new(r.f32()?, r.f32()?);
-        s.ball_v = Vec2::new(r.f32()?, r.f32()?);
+        (s.ball, s.ball_v) = (three(r)?, three(r)?);
         s.score = [r.u8()?, r.u8()?];
         s.dark = r.bool()?;
         s.night = Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()? };
         s.door_t = r.f32()?;
         s.go = r.bool()?;
+        s.clock = r.f32()?;
+        for d in &mut s.down {
+            *d = r.f32()?;
+        }
         r.0.is_empty().then_some(s)
     }
 }
@@ -417,6 +701,7 @@ pub struct LobbyPlugin;
 
 impl Plugin for LobbyPlugin {
     fn build(&self, app: &mut App) {
+        view::plugin(app);
         app.init_resource::<LobbyFx>()
             .init_resource::<BoardUi>()
             .init_resource::<WardrobeUi>()
@@ -438,7 +723,7 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, reflection, hud, hud_heads, paint_marks, door_glow, pin_signs, copy_link, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(Update, (visuals, hud, hud_heads, paint_marks, copy_link, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
     }
 }
 
@@ -494,15 +779,38 @@ pub fn solo(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     let mut sim = LobbySim::new(lobby.night);
     let name = if s.name.trim().is_empty() { CHARACTERS[lobby.character].name.to_string() } else { s.name.clone() };
     sim.join(&Joined { slot: 0, name, character: lobby.character as u8, hat: lobby.hat as u8 });
+    pose(&mut sim);
     sim
 }
 
-fn enter(mut commands: Commands, art: Res<Art>, net: Res<Net>, cfg: Res<Config>) {
+/// Поставить себя для снимка: `CHUSHPANY_SPOT=x,y,поворот,наклон[,ствол 1..4[,сколько соседей[,темно]]]`.
+fn pose(sim: &mut LobbySim) {
+    let Ok(s) = std::env::var("CHUSHPANY_SPOT") else { return };
+    let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let get = |k: usize| v.get(k).copied().unwrap_or(0.0);
+    for k in 1..=(get(5) as u8).min(7) {
+        sim.join(&Joined { slot: k, name: CHARACTERS[k as usize].name.to_string(), character: k, hat: k });
+    }
+    sim.dark = get(6) > 0.0;
+    let (at, look) = (Vec2::new(get(0), get(1)), Vec2::new(get(2), get(3)));
+    for (k, p) in sim.players.iter_mut().enumerate() {
+        // соседи — полукругом перед глазами, лицом ко мне
+        let a = look.x + (k as f32 - 0.5 - get(5) * 0.5) * 0.36;
+        let far = if k == 0 { 0.0 } else { 34.0 + (k % 3) as f32 * 9.0 };
+        p.pos = at + Vec2::from_angle(a) * far;
+        p.look = if k == 0 { look } else { Vec2::new(a + std::f32::consts::PI, 0.0) };
+    }
+    if let Some(&gun) = (get(4) as usize).checked_sub(1).and_then(|k| Weapon::ALL.get(k)) {
+        sim.players[0].arms.take(gun);
+        (sim.players[0].own, sim.players[0].up) = (7, true);
+    }
+}
+
+fn enter(mut commands: Commands, net: Res<Net>, cfg: Res<Config>) {
     if net.online {
         // сервер ждёт «все в подвале», чтобы пустить тех, кто пришёл во время ночи
         commands.queue(|w: &mut World| crate::net::report_in_lobby(w));
     }
-    spawn_scene(&mut commands, &art);
     if cfg.autoplay || cfg.only_game.is_some() || cfg.quick {
         commands.spawn((StateTimer(0.3), DespawnOnExit(AppState::Lobby)));
     }
@@ -561,227 +869,145 @@ fn step(
 
 // ================================================================= картинка
 
-#[derive(Component, Clone)]
-struct Avatar {
-    slot: u8,
-    look: (u8, u8),
-    color: usize,
-}
-#[derive(Component, Clone)]
-struct Glow(u8);
-#[derive(Component, Clone)]
-struct NameTag(u8);
-#[derive(Component, Clone)]
-struct BallSprite;
-#[derive(Component, Clone)]
-struct Dark;
-#[derive(Component, Clone)]
-struct LampLight;
+/// Номера чушпанов подвала в `Critter`: вне состава матча, подлянки на них не действуют.
+const SEAT: usize = 1000;
 
-fn spawn_scene(commands: &mut Commands, art: &Art) {
-    let scope = DespawnOnExit(AppState::Lobby);
-    crate::scenery::backdrop(commands, "cellar", scope.clone());
-    // Линия мела в goal.svg отстоит от края рисунка на 4, совпадает с порогом step_ball.
-    for side in [-1.0f32, 1.0] {
-        let line = side * (AREA_MAX.x - 2.0);
-        let goal = Sprite { image: art.goal.clone(), flip_x: side > 0.0, custom_size: Some(Vec2::new(32.0, GOAL.1 - GOAL.0 + 10.0)), ..default() };
-        commands.spawn((goal, Transform::from_xyz(line - side * 12.0, (GOAL.0 + GOAL.1) * 0.5, 0.2), scope.clone()));
-        for y in [GOAL.0 - 5.0, GOAL.1 + 0.5] {
-            let x = line + side * 3.0;
-            let shadow = Sprite { image: art.soft_shadow.clone(), color: INK.with_alpha(0.85), custom_size: Some(Vec2::new(23.0, 9.0)), ..default() };
-            commands.spawn((shadow, Transform::from_xyz(x, y, 0.25), scope.clone()));
-            let post = Sprite { flip_x: side > 0.0, color: Color::srgb(0.86, 0.8, 0.7), ..art.prop(Sheet::Street, 11, 17.0) };
-            commands.spawn((post, Transform::from_xyz(x, y + 4.0, 0.3), scope.clone()));
-        }
-    }
-    let (mc, ms) = ((MATTRESS_MIN + MATTRESS_MAX) / 2.0, MATTRESS_MAX - MATTRESS_MIN);
-    commands.spawn((art.prop(Sheet::Teams, 11, ms.x * 1.2), Transform::from_xyz(mc.x, mc.y, 0.05), scope.clone()));
-    // тёплое пятно лампы; гаснет вместе со светом
-    commands.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(1.0, 0.75, 0.35, 0.1), custom_size: Some(Vec2::new(220.0, 150.0)), ..default() }, Transform::from_xyz(-72.0, 20.0, 0.06), LampLight, scope.clone()));
-    // свет из двери во двор, пока идёт отсчёт
-    commands.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(1.0, 0.8, 0.4, 0.3), custom_size: Some(Vec2::new(70.0, 90.0)), ..default() }, Transform::from_xyz(122.0, 10.0, 0.07), Visibility::Hidden, DoorGlow, scope.clone()));
-    // темнота при выключенном свете
-    commands.spawn((Sprite::from_color(Color::srgba(0.02, 0.01, 0.05, 0.86), Vec2::new(340.0, 200.0)), Transform::from_xyz(0.0, 0.0, 30.0), Visibility::Hidden, Dark, scope));
-}
+/// Чушпан игрока из этого слота. Рисует его `view.rs`, здесь — только место и движение.
+#[derive(Component, Clone)]
+struct Avatar(u8);
+/// Где мяч.
+#[derive(Component, Clone)]
+struct BallAt;
 
+/// Ставим чушпанов и мяч на места, на события — звуки и осколки.
 #[allow(clippy::too_many_arguments)]
 fn visuals(
     mut commands: Commands,
-    art: Res<Art>,
-    sim: Res<LobbySim>,
-    net: Res<Net>,
+    (art, sim, net): (Res<Art>, Res<LobbySim>, Res<Net>),
     mut fx: ResMut<LobbyFx>,
-    mut rng: ResMut<FxRng>,
-    mut avatars: Query<(Entity, &Avatar, &mut Transform, &mut Critter), Without<Glow>>,
-    mut glows: Query<(Entity, &Glow, &mut Transform, &mut Visibility), (Without<Avatar>, Without<BallSprite>)>,
-    mut ball: Query<&mut Transform, (With<BallSprite>, Without<Avatar>, Without<Glow>)>,
-    mut dark: Query<&mut Visibility, (With<Dark>, Without<Glow>)>,
-    mut lamp: Query<&mut Visibility, (With<LampLight>, Without<Dark>, Without<Glow>)>,
-    mut marks: Query<(Entity, &mut ReadyMark, &mut Transform), (Without<Avatar>, Without<Glow>, Without<BallSprite>)>,
-    mut you: Query<&mut YouMarker>,
-    time: Res<Time>,
+    (mut bits, mut scene): (Option<ResMut<Bits>>, Option<ResMut<view::Scene>>),
+    mut avatars: Query<(Entity, &Avatar, &mut Transform, &mut Critter)>,
+    mut ball: Query<&mut Transform, (With<BallAt>, Without<Avatar>)>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     let scope = DespawnOnExit(AppState::Lobby);
-    // чушпаны: новые — создать, переодевшиеся — пересоздать, ушедшие — убрать
-    for (e, a, _, _) in &avatars {
-        let idx = sim.players.iter().position(|p| p.slot == a.slot);
-        let same = idx.map(|i| (sim.players[i].character, sim.players[i].hat) == a.look && i == a.color).unwrap_or(false);
-        if !same {
-            commands.entity(e).despawn();
-            for (g, gl, _, _) in &glows {
-                if gl.0 == a.slot {
-                    commands.entity(g).despawn();
-                }
-            }
-        }
-    }
-    for (i, p) in sim.players.iter().enumerate() {
-        let exists = avatars.iter().any(|(_, a, _, _)| a.slot == p.slot && a.look == (p.character, p.hat) && a.color == i);
-        if exists {
-            continue;
-        }
-        let col = palette::player_color(i);
-        // номер игрока вне состава матча: на зверька в подвале не действуют подлянки
-        let e = spawn_critter_look(&mut commands, &art, p.character as usize, p.hat as usize, 0, Some((usize::MAX - 1, col)), p.pos);
-        commands.entity(e).insert((Avatar { slot: p.slot, look: (p.character, p.hat), color: i }, scope.clone()));
+    for (i, p) in sim.players.iter().enumerate().filter(|(_, p)| !avatars.iter().any(|a| a.1.0 == p.slot)) {
+        let e = spawn_critter_look(&mut commands, &art, p.character as usize, p.hat as usize, 0, Some((SEAT + i, Color::WHITE)), p.pos);
+        commands.entity(e).queue(flat_off);
+        commands.entity(e).remove::<YSort>().insert((Avatar(p.slot), Transform::from_translation(p.pos.extend(p.m.z)), scope.clone()));
         if p.slot == net.slot {
             commands.entity(e).insert(YouMarker(false));
         }
-        commands.spawn((Glow(p.slot), Sprite { image: art.ring_hd.clone(), color: col, custom_size: Some(Vec2::new(18.0, 6.2)), ..default() }, Transform::from_xyz(p.pos.x, p.pos.y, 31.0), Visibility::Hidden, scope.clone()));
     }
-    for (_, a, mut tf, mut c) in &mut avatars {
-        let Some(p) = sim.player(a.slot) else { continue };
-        let h = LobbySim::hop_height(p);
-        // без округления до пикселя игры: по сети картинку ставит на точку экрана сглаживание (`net::smooth`),
-        // а с округлением шаг за такт 1-1-1-1-2 — и сглаженное идёт рывками
-        tf.translation.x = p.pos.x;
-        tf.translation.y = p.pos.y + h;
-        c.facing_left = p.face_left;
-        c.anim = if p.stun > 0.0 {
+    for (e, a, mut tf, mut c) in &mut avatars {
+        let Some((i, p)) = sim.players.iter().enumerate().find(|(_, p)| p.slot == a.0) else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        c.player = SEAT + i;
+        tf.translation = p.pos.extend(p.m.z);
+        // присед и наклон едут в растяжке, как в «Стрелке»: предсказание возвращает экрану только `Transform`
+        tf.scale = Vec3::new(1.0, 1.0 + p.m.lean * 0.01, 1.0 + p.m.sink * 0.01);
+        c.anim = if p.lying() {
             Anim::Fail
-        } else if h > 6.0 {
-            Anim::Win
         } else if p.moving {
             Anim::Run
         } else {
             Anim::Idle
         };
     }
-    for (_, g, mut tf, mut vis) in &mut glows {
-        let Some(p) = sim.player(g.0) else { continue };
-        tf.translation.x = p.pos.x;
-        tf.translation.y = p.pos.y;
-        *vis = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
-    }
-    // галочка над тем, кто отметился: у своего — вместо стрелки «это ты», у остальных — над именем
-    for p in sim.players.iter().filter(|p| p.ready) {
-        if !marks.iter().any(|(_, m, _)| m.0 == p.slot) {
-            let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: Icon::Check as usize };
-            let sprite = Sprite { image: art.icons.clone(), texture_atlas: Some(atlas), custom_size: Some(Vec2::splat(12.0)), ..default() };
-            commands.spawn((ReadyMark(p.slot, 0.0), sprite, Transform::from_xyz(0.0, 0.0, -60.0), scope.clone())); // место — со следующего такта
-        }
-    }
-    for (e, mut m, mut tf) in &mut marks {
-        let Some(p) = sim.player(m.0).filter(|p| p.ready) else {
-            commands.entity(e).despawn();
-            continue;
-        };
-        m.1 += time.delta_secs();
-        let (k, turn) = slap_at(m.1);
-        let head = crate::art::CELL + if m.0 == net.slot { 6.0 } else { 15.0 };
-        *tf = Transform::from_xyz(p.pos.x, p.pos.y + LobbySim::hop_height(p) + head, 60.0).with_rotation(Quat::from_rotation_z(-turn.as_radians())).with_scale(Vec3::splat(k));
-    }
-    for mut y in &mut you {
-        y.0 = sim.player(net.slot).is_some_and(|p| p.ready);
-    }
     if ball.is_empty() {
-        commands.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(sim.ball.x, sim.ball.y, 11.0), YSort { base: 10.0 }, scope.clone())).with_child((
-            Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.55), custom_size: Some(Vec2::new(10.0, 3.0)), ..default() },
-            Transform::from_xyz(0.0, -5.0, -0.2),
-        ));
+        commands.spawn((BallAt, Transform::from_translation(sim.ball), scope.clone()));
     }
     for mut tf in &mut ball {
-        tf.translation.x = sim.ball.x;
-        tf.translation.y = sim.ball.y + 6.0;
+        tf.translation = sim.ball;
     }
-    for mut v in &mut dark {
-        *v = if sim.dark { Visibility::Visible } else { Visibility::Hidden };
-    }
-    for mut v in &mut lamp {
-        *v = if sim.dark { Visibility::Hidden } else { Visibility::Visible };
-    }
+    // в тени предсказания экрана нет: осколки падают в пустоту
+    let mut none = Bits::default();
+    let air = bits.as_deref_mut().unwrap_or(&mut none);
+    let party = [GOLD, rgb(palette::RED), rgb(palette::SKY_BLUE)];
     for f in fx.0.drain(..) {
-        match f {
-            Fx::Kick(p) => {
-                sfx.write(Sfx::Thud);
-                burst(&mut commands, &mut rng.0, p, palette::CURB, 5, 30.0, 20.0);
+        let sound = match f {
+            Fx::Kick(at) => {
+                air.dust(at.truncate(), 4);
+                Sfx::Thud
             }
             Fx::Goal(side) => {
-                sfx.write(Sfx::Win);
-                let x = if side == 0 { -150.0 } else { 150.0 };
-                for c in [palette::LAMP, palette::RED, palette::SKY_BLUE] {
-                    burst(&mut commands, &mut rng.0, Vec2::new(x, -16.0), c, 10, 80.0, 25.0);
-                }
+                air.paper(Vec3::new([-84.0, 84.0][side], (GOAL.0 + GOAL.1) * 0.5, 14.0), 40, &party);
+                Sfx::Win
             }
             Fx::Push { slot, dir, hit } => {
-                if let Some((_, _, _, mut c)) = avatars.iter_mut().find(|(_, a, _, _)| a.slot == slot) {
+                if let Some((_, _, _, mut c)) = avatars.iter_mut().find(|a| a.1.0 == slot) {
                     c.shove(dir);
                 }
-                sfx.write(if hit { Sfx::Hit } else { Sfx::Whoosh });
+                if hit { Sfx::Hit } else { Sfx::Whoosh }
             }
-            Fx::Boing(p) => {
-                sfx.write(Sfx::Jump);
-                burst(&mut commands, &mut rng.0, p, palette::CREAM, 6, 40.0, 20.0);
+            Fx::Boing(at) => {
+                air.dust(at, 8);
+                Sfx::Jump
             }
-            Fx::Can(p) => {
-                sfx.write(Sfx::Coin);
-                burst(&mut commands, &mut rng.0, p + Vec2::new(0.0, 14.0), palette::RED, 6, 40.0, 25.0);
+            Fx::Can(at) => {
+                air.stars(at);
+                Sfx::Coin
             }
-            Fx::Switch => {
-                sfx.write(Sfx::Click);
+            Fx::Switch => Sfx::Click,
+            Fx::Mirror(at) => {
+                air.stars(at);
+                Sfx::Whoosh
             }
-            Fx::Mirror(p) => {
-                sfx.write(Sfx::Whoosh);
-                burst(&mut commands, &mut rng.0, p + Vec2::new(0.0, 10.0), palette::SKY_BLUE, 8, 30.0, 25.0);
-            }
-            Fx::Ready(p, on) => {
-                sfx.write(if on { Sfx::Cap } else { Sfx::Click });
+            Fx::Ready(at, on) => {
                 if on {
-                    burst(&mut commands, &mut rng.0, p + Vec2::new(0.0, 14.0), palette::LAMP, 6, 35.0, 20.0);
+                    air.paper(at.extend(20.0), 14, &party);
+                }
+                if on { Sfx::Cap } else { Sfx::Click }
+            }
+            Fx::Beep => Sfx::Beep,
+            Fx::Take(slot, on) if slot == net.slot => if on { Sfx::CatchGun } else { Sfx::Click },
+            Fx::Moved(slot, beat) if slot == net.slot => match beat {
+                Beat::Slide | Beat::Dive => Sfx::Whoosh,
+                Beat::Jump => Sfx::Jump,
+                Beat::Land => Sfx::Thud,
+            },
+            Fx::Take(..) | Fx::Moved(..) => continue,
+            Fx::Shot { slot, gun, hit, wall } => {
+                bullet(&mut commands, &art, scope.clone(), sim.players.iter().position(|p| p.slot == slot).unwrap_or(0), hit);
+                if let Some(out) = wall {
+                    air.chips(hit + out, 3, Vec3::splat(0.3));
+                    if let Some(s) = &mut scene {
+                        s.motion.holes.push((hit, out, 0.0));
+                    }
+                }
+                if slot == net.slot { Sfx::Shot(gun) } else { Sfx::FarShot(gun) }
+            }
+            Fx::Slash(slot) => if slot == net.slot { Sfx::Whoosh } else { continue },
+            Fx::Hurt { at, dead, .. } => match dead {
+                // неуязвимый: искры, и ничего
+                None => {
+                    air.stars(at.truncate());
+                    Sfx::Click
+                }
+                Some(dead) => {
+                    air.chips(at, if dead { 14 } else { 5 }, rgb(palette::RED) * 0.8);
+                    if dead { Sfx::Hit } else { Sfx::Thud }
+                }
+            },
+            Fx::Rise(at) => {
+                air.stars(at);
+                Sfx::Go
+            }
+            Fx::Target(k, at) => {
+                if k < plan::JARS {
+                    air.goo(at, 16, 0.6, room::PICKLES[k]);
+                    air.chips(at, 8, Vec3::new(0.7, 0.8, 0.75));
+                    Sfx::Splat
+                } else {
+                    air.chips(at, 5, GOLD);
+                    Sfx::Coin
                 }
             }
-            Fx::Beep => {
-                sfx.write(Sfx::Beep);
-            }
-        }
+        };
+        sfx.write(sound);
     }
-}
-
-/// Отражение в зеркале на стене: свой чушпан, пока стоишь рядом. Без подписи понятно, что тут переодеваются.
-#[derive(Component, Clone)]
-struct Reflection((u8, u8, bool));
-
-fn reflection(mut commands: Commands, art: Res<Art>, sim: Res<LobbySim>, net: Res<Net>, shown: Query<(Entity, &Reflection)>) {
-    // в зеркале смотрит в другую сторону
-    let want = sim.player(net.slot).filter(|p| p.pos.distance(MIRROR) < NEAR).map(|p| (p.character, p.hat, !p.face_left));
-    if shown.iter().next().map(|(_, r)| r.0) == want {
-        return;
-    }
-    for (e, _) in &shown {
-        commands.entity(e).despawn();
-    }
-    let Some((c, h, left)) = want else { return };
-    let (c, h) = (c as usize, h as usize);
-    let tint = Color::srgba(1.0, 1.0, 1.0, 0.6);
-    // ноги у низа стекла (зеркало на карте подвала)
-    commands.spawn((Reflection((c as u8, h as u8, left)), Transform::from_xyz(MIRROR.x, 26.0, 0.415).with_scale(Vec3::splat(0.85)), Visibility::default(), DespawnOnExit(AppState::Lobby))).with_children(|p| {
-        p.spawn((Sprite { color: tint, flip_x: left, ..art.chushpan(c, crate::art::frame::IDLE) }, crate::art::FOOT, Transform::default()));
-        for (cell, z) in crate::art::hat_layers(h) {
-            let (at, rot, w) = crate::art::hat_pose(c, h, crate::art::frame::IDLE, left);
-            p.spawn((Sprite { color: tint, flip_x: left, ..art.prop(Sheet::Hats, cell, w) }, Transform::from_translation(at.extend(z)).with_rotation(Quat::from_rotation_z(rot))));
-        }
-    });
 }
 
 // ================================================================= надписи
@@ -792,19 +1018,19 @@ struct HudScore;
 struct HudToast;
 #[derive(Component, Clone)]
 struct HudHead;
-/// Отсчёт над дверью: 3 · 2 · 1, когда все отметились.
+/// Отсчёт сверху: 3 · 2 · 1, когда все отметились.
 #[derive(Component, Clone)]
 struct DoorCount;
-/// Подсказка под своим чушпаном на обрывке бумаги: клавиша и значок — что будет у того, рядом с чем стоишь.
+/// Подсказка под перекрестьем на обрывке бумаги: клавиша и значок — что будет с тем, на что смотришь.
 #[derive(Component, Clone)]
 struct HudHint;
 #[derive(Component, Clone)]
 struct HintKey;
 #[derive(Component, Clone)]
 struct HintIcon;
-/// Галочка над чушпаном, который отметился у двери: чей он и сколько секунд она видна.
+/// Имя над головой: чьё и какое.
 #[derive(Component, Clone)]
-struct ReadyMark(u8, f32);
+struct NameTag(u8, String);
 /// Плашка с кодом (в браузере): по нажатию копирует ссылку-приглашение в этот подвал.
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
@@ -816,12 +1042,12 @@ struct HudHeads(Vec<(u8, u8, bool)>);
 struct HeadFace(u8);
 /// Значки, которые то видны, то нет.
 #[derive(Component, Clone, Copy, PartialEq)]
-enum Mark {
+enum Show {
     /// Значок на плашке кода: «копировать» (false) или «скопировано» (true).
     Copy(bool),
-    /// Подсказка «бегать / толкнуть» — до первых шагов и первого нажатия.
+    /// Подсказка с клавишами — до первых шагов и первого толчка.
     Keys,
-    /// На голове в углу: отметился, плохая связь, свернул игру.
+    /// У имени и на голове в углу: отметился, плохая связь, свернул игру.
     Tick(u8),
     Lag(u8),
     Away(u8),
@@ -830,25 +1056,9 @@ enum Mark {
 /// Сколько ещё показывать «скопировано» на плашке кода.
 #[derive(Resource, Default, Clone)]
 struct Copied(f32);
-/// Игрок уже бегал и нажимал действие: подсказка клавиш больше не нужна.
+/// Игрок уже ходил и толкался (или стрелял): подсказка клавиш больше не нужна.
 #[derive(Resource, Default, Clone)]
 struct Learned(bool, bool);
-
-/// Вывеска над предметом подвала: мировая точка, куда её прибить.
-#[derive(Component, Clone)]
-struct Pin(Vec2);
-
-/// Вывеска «во двор» и отсчёт — над дверью.
-fn pin_signs(cams: Query<(&Camera, &GlobalTransform)>, ui_scale: Res<UiScale>, mut pins: Query<(&Pin, &mut Node)>) {
-    let Ok((cam, cgt)) = cams.single() else { return };
-    let k = ui_scale.0.max(0.01);
-    for (pin, mut node) in &mut pins {
-        if let Ok(v) = cam.world_to_viewport(cgt, pin.0.extend(0.0)) {
-            node.left = Val::Px(v.x / k);
-            node.top = Val::Px(v.y / k);
-        }
-    }
-}
 
 /// Значок поверх угла головы: `at` — (left, top, right, bottom), заданные стороны в пикселях.
 fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
@@ -868,6 +1078,9 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
     }
 }
 
+/// Клавиши подвала. Стволов и прицела тут нет: их клавиши — у самих стволов на экране.
+const KEYS: [(Ctl, &str); 6] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид")];
+
 fn spawn_hud(commands: &mut Commands, net: &Net) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
@@ -880,7 +1093,8 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         row_gap: Val::Px(10.0),
         ..default()
     };
-    // слева сверху: код комнаты жёлтой плашкой и, пока не освоился, клавиши
+    let wide = |top: Option<f32>, bottom: Option<f32>| Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, top, bottom) };
+    // слева сверху: код комнаты жёлтой плашкой
     commands.spawn((abs(Some(16.0), None, Some(14.0), None), scope.clone(), HudHead)).with_children(|p| {
         if net.online {
             let link = crate::net::ws::invite_link(&net.code);
@@ -894,75 +1108,51 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
             chip.with_children(|p| {
                 p.spawn(big(net.code.clone(), 22.0, T_INK));
                 if link.is_some() {
-                    p.spawn((Ico(Icon::Copy, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Mark::Copy(false)));
-                    p.spawn((tick(24.0), Mark::Copy(true)));
+                    p.spawn((Ico(Icon::Copy, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Show::Copy(false)));
+                    p.spawn((tick(24.0), Show::Copy(true)));
                 }
             });
             if let Some(link) = link {
                 chip.insert(CopyLink(link));
             }
         }
-        p.spawn((scrap_box(6.0), Scrap, Mark::Keys)).with_children(|p| {
-            p.spawn(cue(Press::Do(Ctl::Move)));
-            p.spawn(Node { width: Val::Px(10.0), ..default() });
-            p.spawn(cue(Press::Do(Ctl::Action)));
-            p.spawn(ico(Icon::Push, 26.0, Color::WHITE));
-        });
     });
-    // счёт — только после первого гола
-    commands.spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(12.0), None) }, scope.clone())).with_child((hud_title("", 36.0, HUD_TEXT), HudScore));
+    // слева снизу, пока не освоился, — клавиши
+    commands.spawn((abs(Some(18.0), None, None, Some(18.0)), scope.clone(), Show::Keys)).with_children(|p| {
+        for (key, what) in KEYS {
+            p.spawn(hbox(9.0)).with_children(|p| {
+                p.spawn(cue(Press::Do(key)));
+                p.spawn(hud_text(what, SMALL, HUD_TEXT));
+            });
+        }
+    });
+    // счёт — только после первого гола, отсчёт — когда все отметились
+    commands.spawn((wide(Some(12.0), None), scope.clone())).with_child((hud_title("", 36.0, HUD_TEXT), HudScore));
+    commands.spawn((wide(Some(56.0), None), scope.clone())).with_child((hud_title("", 96.0, HUD_ACCENT), DoorCount));
     // справа сверху: головы людей
     commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(12.0), ..abs(None, Some(18.0), Some(16.0), None) }, HudHeads(vec![]), scope.clone()));
-    commands
-        .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, None, Some(14.0)) }, scope.clone()))
-        .with_child((hud_text("", SMALL, HUD_ACCENT), HudToast));
-    // над дверью: стрелка во двор, выше — отсчёт
-    let pinned = |at: Vec2| (Node { position_type: PositionType::Absolute, ..default() }, UiTransform { translation: Val2::percent(-50.0, -50.0), rotation: Rot2::degrees(-3.0), ..default() }, Pin(at), scope.clone());
-    commands
-        .spawn((pinned(Vec2::new(119.0, 24.0)), BackgroundColor(T_GOLD), Outline::new(Val::Px(2.0), Val::ZERO, T_INK), BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO)))
-        .insert(Node { position_type: PositionType::Absolute, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), ..default() })
-        .with_child(ico(Icon::Next, 18.0, T_INK));
-    commands.spawn(pinned(Vec2::new(119.0, 48.0))).with_child((hud_title("", 72.0, HUD_ACCENT), DoorCount));
-    // под ногами на обрывке бумаги: не закрывает то, у чего стоишь (зеркало, доску), читается на любом фоне
-    commands.spawn((
-        Node { position_type: PositionType::Absolute, ..scrap_box(8.0) },
-        UiTransform::from_rotation(Rot2::degrees(-1.5)),
-        Scrap,
-        Visibility::Hidden,
-        GlobalZIndex(5),
-        HudHint,
-        scope,
-    ))
-    .with_children(|p| {
-        p.spawn((cue(Press::Do(Ctl::Action)), HintKey));
-        p.spawn((ico(Icon::Check, 28.0, Color::WHITE), HintIcon));
+    commands.spawn((wide(None, Some(14.0)), scope.clone())).with_child((hud_text("", SMALL, HUD_ACCENT), HudToast));
+    // под перекрестьем на обрывке бумаги: читается на любом фоне
+    let under = Node { top: Val::Percent(60.0), ..wide(None, None) };
+    commands.spawn((under, Visibility::Hidden, GlobalZIndex(5), HudHint, scope)).with_children(|p| {
+        p.spawn((Node { align_self: AlignSelf::Center, ..scrap_box(8.0) }, UiTransform::from_rotation(Rot2::degrees(-1.5)), Scrap)).with_children(|p| {
+            p.spawn((cue(Press::Do(Ctl::Take)), HintKey));
+            p.spawn((ico(Icon::Check, 28.0, Color::WHITE), HintIcon));
+        });
     });
 }
 
-/// Что будет по «действию» там, где стоит игрок (в том же порядке, что в `LobbySim::step`). Нечего — None.
-/// Значок того, что будет, и его цвет.
+/// Значок того, что будет, если нажать «взять», и его цвет. Нечего брать — None.
 fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
-    let at = |q: Vec2| p.pos.distance(q) < NEAR;
     let whole = |i: Icon| (i, Color::WHITE);
-    Some(if at(MIRROR) {
-        whole(Icon::Hanger)
-    } else if at(BOARD) {
-        (Icon::Gear, T_INK)
-    } else if LobbySim::at_door(p) {
-        whole(if p.ready { Icon::Undo } else { Icon::Check })
-    } else if at(FRIDGE) {
-        whole(Icon::Bolt)
-    } else if at(SWITCH) {
+    Some(match p.spot()? {
+        Spot::Mirror => whole(Icon::Hanger),
+        Spot::Board => (Icon::Gear, T_INK),
+        Spot::Door => whole(if p.ready { Icon::Undo } else { Icon::Check }),
+        Spot::Fridge => whole(Icon::Bolt),
         // лампочка погаснет — серая
-        (Icon::Bulb, if sim.dark { Color::WHITE } else { Color::srgb(0.5, 0.55, 0.6) })
-    } else if LobbySim::on_mattress(p) {
-        whole(Icon::Jump)
-    } else if p.pos.distance(sim.ball) < 14.0 {
-        whole(Icon::Ball)
-    } else if sim.players.iter().any(|o| o.slot != p.slot && o.hop <= 0.3 && o.pos.distance(p.pos) < 18.0) {
-        whole(Icon::Push)
-    } else {
-        return None;
+        Spot::Valve => (Icon::Bulb, if sim.dark { Color::WHITE } else { Color::srgb(0.5, 0.55, 0.6) }),
+        Spot::Gun(gun) => whole(if p.holds(gun) { Icon::Undo } else { Icon::Push }),
     })
 }
 
@@ -974,22 +1164,17 @@ fn hud(
     time: Res<Time>,
     mut toast: ResMut<Toast>,
     heads: Query<(), With<HudHead>>,
-    mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&DoorCount>), Without<NameTag>>,
+    mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&DoorCount>)>,
     (mut hint_key, mut hint_icon): (Query<&mut Cue, With<HintKey>>, Query<&mut Ico, With<HintIcon>>),
-    mut tags: Query<(Entity, &NameTag, &mut Node, &mut Text)>,
-    mut hint_box: Query<(&mut Node, &mut Visibility, &bevy::ui::ComputedNode), (With<HudHint>, Without<NameTag>)>,
+    mut hint_box: Query<&mut Visibility, With<HudHint>>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
-    cams: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
-    ui_scale: Res<UiScale>,
 ) {
     if heads.is_empty() {
         spawn_hud(&mut commands, &net);
     }
     toast.1 -= time.delta_secs();
-    let me = sim.player(net.slot);
     let windows = board.open || wardrobe.open;
-    let hint = me.filter(|p| !sim.go && !windows && p.stun <= 0.0).and_then(|p| action_hint(&sim, p));
-    let count = if sim.all_ready() && !sim.go { (sim.door_t.ceil() as i32).to_string() } else { String::new() };
+    let hint = sim.player(net.slot).filter(|_| !sim.go && !windows).and_then(|p| action_hint(&sim, p));
     if let Some((icon, color)) = hint {
         for mut i in &mut hint_icon {
             i.set_if_neq(Ico(icon, color));
@@ -1000,13 +1185,16 @@ fn hud(
             q.set_if_neq(Cue { down, ..*q });
         }
     }
+    for mut v in &mut hint_box {
+        v.set_if_neq(if hint.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
     for (mut t, sc, to, dc) in &mut texts {
         let s = if sc.is_some() {
             if sim.score == [0, 0] { String::new() } else { format!("{} : {}", sim.score[1], sim.score[0]) }
         } else if to.is_some() {
             if toast.1 > 0.0 { toast.0.clone() } else { String::new() }
         } else if dc.is_some() {
-            count.clone()
+            if sim.all_ready() && !sim.go { (sim.door_t.ceil() as i32).to_string() } else { String::new() }
         } else {
             continue;
         };
@@ -1014,52 +1202,45 @@ fn hud(
             t.0 = s;
         }
     }
-    // имена над головами: мировая точка → пиксели интерфейса
-    let Ok((cam, cgt)) = cams.single() else { return };
-    let k = ui_scale.0.max(0.01);
-    for (mut node, mut vis, computed) in &mut hint_box {
-        let Some(p) = me.filter(|_| hint.is_some()) else {
-            *vis = Visibility::Hidden;
+}
+
+/// Имена над головами, рядом — галочка, если отметился. За стеной, убитого и издалека в темноте не видно; своего нет.
+#[allow(clippy::type_complexity)]
+fn tags(
+    mut commands: Commands,
+    (sim, net, sight): (Res<LobbySim>, Res<Net>, Res<view::Sight>),
+    (ui_scale, look): (Res<UiScale>, Res<crate::look::Look>),
+    cams: Query<&Camera, With<Camera2d>>,
+    bodies: Query<(&Avatar, &Transform)>,
+    mut tags: Query<(Entity, &NameTag, &mut Node, &mut Visibility)>,
+) {
+    let Ok(cam) = cams.single() else { return };
+    // камеру этого кадра ещё не разнесли по `GlobalTransform`
+    let (from, eye, k) = (GlobalTransform::from(sight.cam), sight.cam.translation, ui_scale.0.max(0.01));
+    let others = || sim.players.iter().filter(|p| p.slot != net.slot);
+    for p in others().filter(|p| !tags.iter().any(|t| t.1.0 == p.slot && t.1.1 == p.name)) {
+        let node = Node { position_type: PositionType::Absolute, ..hbox(5.0) };
+        commands.spawn((node, NameTag(p.slot, p.name.clone()), UiTransform::from_translation(Val2::percent(-50.0, -100.0)), Visibility::Hidden, ZIndex(-2), DespawnOnExit(AppState::Lobby))).with_children(|c| {
+            c.spawn((tick(26.0), Show::Tick(p.slot)));
+            c.spawn(hud_text(p.name.clone(), SMALL, HUD_TEXT));
+        });
+    }
+    for (e, tag, mut node, mut vis) in &mut tags {
+        let Some(p) = others().find(|p| p.slot == tag.0 && p.name == tag.1) else {
+            commands.entity(e).despawn();
             continue;
         };
-        *vis = Visibility::Inherited;
-        let size = computed.size() * computed.inverse_scale_factor();
-        let screen_h = cam.logical_viewport_size().map_or(720.0, |s| s.y) / k;
-        // под кольцом у ног (без прыжка, чтобы не скакала); у нижнего края экрана — над именем
-        let below = cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y - 3.0, 0.0)).ok().map(|v| (v, v.y / k + 2.0));
-        let above = || cam.world_to_viewport(cgt, Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 41.0, 0.0)).ok().map(|v| (v, v.y / k - size.y - 2.0));
-        if let Some((v, top)) = below.filter(|(_, top)| top + size.y < screen_h - 2.0).or_else(above) {
-            let width = cam.logical_viewport_size().map_or(1280.0, |s| s.x) / k;
-            node.left = Val::Px((v.x / k - size.x / 2.0).clamp(4.0, (width - size.x - 4.0).max(4.0)));
-            node.top = Val::Px(top);
-        }
-    }
-    // над своим имени нет: его видно по контуру и стрелке
-    for (e, tag, _, _) in &tags {
-        if sim.player(tag.0).is_none() || tag.0 == net.slot {
-            commands.entity(e).despawn();
-        }
-    }
-    for p in sim.players.iter().filter(|p| p.slot != net.slot) {
-        if !tags.iter().any(|(_, t, _, _)| t.0 == p.slot) {
-            commands.spawn((
-                Node { position_type: PositionType::Absolute, ..default() },
-                UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-                hud_text(p.name.clone(), SMALL, HUD_TEXT),
-                NameTag(p.slot),
-                DespawnOnExit(AppState::Lobby),
-            ));
-        }
-    }
-    for (_, tag, mut node, mut text) in &mut tags {
-        let Some(p) = sim.player(tag.0) else { continue };
-        if text.0 != p.name {
-            text.0 = p.name.clone();
-        }
-        let world = Vec3::new(p.pos.x, p.pos.y + LobbySim::hop_height(p) + 30.0, 0.0);
-        if let Ok(v) = cam.world_to_viewport(cgt, world) {
-            node.left = Val::Px(v.x / k);
-            node.top = Val::Px(v.y / k);
+        let head = bodies.iter().find(|b| b.0.0 == p.slot).map(|b| b.1.translation + Vec3::Z * p.m.tall(21.0)).filter(|_| p.dead <= 0.0);
+        let at = head
+            .filter(|&at| {
+                let (to, far) = ((at - eye).normalize_or_zero(), at.distance(eye));
+                strike(&SOLIDS, eye, to, far).is_none() && !(sim.dark && far > 60.0)
+            })
+            .and_then(|at| cam.world_to_viewport(&from, at).ok());
+        vis.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let (Some(v), Some(screen)) = (at, cam.logical_viewport_size()) {
+            let v = look.bent(v, screen);
+            (node.left, node.top) = (Val::Px(v.x / k), Val::Px(v.y / k));
         }
     }
 }
@@ -1092,12 +1273,12 @@ fn hud_heads(
                     HeadFace(slot),
                 ))
                 .with_children(|p| {
-                    p.spawn((face_tick(44.0), Mark::Tick(slot)));
+                    p.spawn((face_tick(44.0), Show::Tick(slot)));
                     if host {
                         p.spawn((Ico(Icon::Star, T_GOLD), corner([Some(-8.0), Some(-8.0), None, None], 18.0, Display::Flex)));
                     }
-                    p.spawn((Ico(Icon::Clock, T_RED), BackgroundColor(T_INK), corner([Some(-7.0), None, None, Some(-7.0)], 18.0, Display::None), Mark::Lag(slot)));
-                    p.spawn((Ico(Icon::Pause, CHALK), corner([Some(11.0), Some(11.0), None, None], 22.0, Display::None), Mark::Away(slot)));
+                    p.spawn((Ico(Icon::Clock, T_RED), BackgroundColor(T_INK), corner([Some(-7.0), None, None, Some(-7.0)], 18.0, Display::None), Show::Lag(slot)));
+                    p.spawn((Ico(Icon::Pause, CHALK), corner([Some(11.0), Some(11.0), None, None], 22.0, Display::None), Show::Away(slot)));
                 });
             }
         });
@@ -1119,39 +1300,27 @@ fn paint_marks(
     time: Res<Time>,
     mut copied: ResMut<Copied>,
     mut learned: ResMut<Learned>,
-    mut marks: Query<(&Mark, &mut Node)>,
+    mut marks: Query<(&Show, &mut Node)>,
 ) {
     copied.0 -= time.delta_secs();
     let me = sim.player(net.slot);
     if let Some(p) = me {
         learned.0 |= p.moving;
-        learned.1 |= p.cd > 0.0;
+        learned.1 |= p.cd > 0.0 || p.hits > 0;
     }
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     for (m, mut node) in &mut marks {
         let on = match *m {
-            Mark::Copy(done) => (copied.0 > 0.0) == done,
-            Mark::Keys => !(learned.0 && learned.1),
-            Mark::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
-            Mark::Lag(s) => (150..u16::MAX).contains(&ping(s)),
-            Mark::Away(s) => ping(s) == u16::MAX,
+            Show::Copy(done) => (copied.0 > 0.0) == done,
+            Show::Keys => !(learned.0 && learned.1),
+            Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
+            Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
+            Show::Away(s) => ping(s) == u16::MAX,
         };
         let d = if on { Display::Flex } else { Display::None };
         if node.display != d {
             node.display = d;
         }
-    }
-}
-
-/// Свет из двери, пока идёт отсчёт.
-#[derive(Component, Clone)]
-struct DoorGlow;
-
-fn door_glow(sim: Res<LobbySim>, time: Res<Time>, mut glow: Query<(&mut Sprite, &mut Visibility), With<DoorGlow>>) {
-    for (mut s, mut v) in &mut glow {
-        let on = sim.all_ready() && !sim.go;
-        *v = if on { Visibility::Visible } else { Visibility::Hidden };
-        s.color = s.color.with_alpha(0.25 + 0.12 * (time.elapsed_secs() * 6.0).sin());
     }
 }
 
@@ -1220,8 +1389,8 @@ fn board(
         lobby.night = sim.night;
     }
     if !ui.open {
-        let near = me.is_some_and(|p| p.pos.distance(BOARD) < NEAR && p.stun <= 0.0);
-        if near && input.confirm && !paused.0 {
+        let near = me.is_some_and(|p| p.spot() == Some(Spot::Board));
+        if near && input.take && !paused.0 {
             ui.open = true;
             ui.draft = sim.night;
             sel.0 = B0;
@@ -1268,7 +1437,7 @@ fn board(
         out.0.push(Cmd::Night { bots: n.bots, difficulty: n.difficulty, rounds: n.rounds, repeats: n.repeats });
         sfx.write(Sfx::Click);
     }
-    if input.back || (input.confirm && sel.0 == B0 + B_ROWS - 1) {
+    if input.back || input.take || (input.confirm && sel.0 == B0 + B_ROWS - 1) {
         ui.open = false;
         for e in &roots {
             commands.entity(e).despawn();
@@ -1317,12 +1486,8 @@ fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
 
 /// Ряды гардероба (чушпаны, шапки) — с 300, чтобы не путаться с доской и меню паузы.
 const W0: usize = 300;
-/// Масштаб спрайта в зеркале и в клетках.
-const BIG: f32 = 8.0;
+/// Масштаб спрайта в клетках.
 const SMALL_K: f32 = 3.0;
-/// Прыжок при смене чушпана — как `Anim::Win`, кадр 0,13 с.
-const HOP: [f32; 10] = [0., 3., 5., 6., 6., 5., 3., 0., 0., 0.];
-const GLASS: Color = Color::srgb(0.55, 0.72, 0.80);
 const ROW_BG: Color = Color::srgba(0.35, 0.64, 0.62, 0.22);
 
 /// Окно гардероба у зеркала (у каждого своё).
@@ -1331,11 +1496,8 @@ pub struct WardrobeUi {
     pub open: bool,
     /// Свой выбор: в окне виден сразу, в подвал идёт командой `Cmd::Look`.
     draft: (u8, u8),
-    left: bool,
-    /// Сколько идёт прыжок после смены чушпана (< 0 — стоит).
-    hop: f32,
-    /// Что нарисовано: ряд, выбор, поворот, чужие чушпаны с номером цвета. Другое — окно собирается заново.
-    shown: Option<(usize, (u8, u8), bool, Vec<(u8, usize)>)>,
+    /// Что нарисовано: ряд, выбор, чужие чушпаны с номером цвета. Другое — окно собирается заново.
+    shown: Option<(usize, (u8, u8), Vec<(u8, usize)>)>,
 }
 
 #[derive(Component, Clone)]
@@ -1344,36 +1506,32 @@ struct WardrobeRoot;
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
 struct WardrobePanel;
-/// Чушпан в зеркале: подпрыгивает и дышит.
-#[derive(Component, Clone)]
-struct WardrobeFigure;
 
 #[allow(clippy::too_many_arguments)]
 fn wardrobe(
     mut commands: Commands,
     (input, paused, board): (Res<crate::flow::MenuInput>, Res<crate::flow::Paused>, Res<BoardUi>),
     (mouse, touches): (Res<ButtonInput<MouseButton>>, Res<Touches>),
-    (art, time, sim, net): (Res<Art>, Res<Time>, Res<LobbySim>, Res<Net>),
+    (art, sim, net): (Res<Art>, Res<LobbySim>, Res<Net>),
     mut ui: ResMut<WardrobeUi>,
     mut sel: ResMut<Sel>,
     mut out: ResMut<Outbox>,
     roots: Query<Entity, With<WardrobeRoot>>,
     panels: Query<&bevy::ui::RelativeCursorPosition, With<WardrobePanel>>,
-    mut figure: Query<&mut Node, With<WardrobeFigure>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
     let Some(me) = sim.player(net.slot) else { return };
     if !ui.open {
-        let near = me.pos.distance(MIRROR) < NEAR && me.stun <= 0.0;
-        if !(near && input.confirm && !paused.0 && !board.open) {
+        let near = me.spot() == Some(Spot::Mirror);
+        if !(near && input.take && !paused.0 && !board.open) {
             return;
         }
-        *ui = WardrobeUi { open: true, draft: (me.character, me.hat), left: me.face_left, hop: -1.0, shown: None };
+        *ui = WardrobeUi { open: true, draft: (me.character, me.hat), shown: None };
         sel.0 = W0;
         sfx.write(Sfx::Click);
     } else {
         let click = mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed();
-        if input.confirm || input.back || (click && !panels.iter().any(|r| r.cursor_over())) {
+        if input.confirm || input.back || input.take || me.lying() || (click && !panels.iter().any(|r| r.cursor_over())) {
             ui.open = false;
             for e in &roots {
                 commands.entity(e).despawn();
@@ -1397,10 +1555,7 @@ fn wardrobe(
         };
         if let Some(to) = to.filter(|&t| t != cur) {
             if chars {
-                // поворачивается туда, куда листаешь
-                ui.left = if d != 0 { d < 0 } else { to < cur };
                 ui.draft.0 = to;
-                ui.hop = 0.0;
             } else {
                 ui.draft.1 = to;
             }
@@ -1408,19 +1563,8 @@ fn wardrobe(
             out.0.push(Cmd::Look { character: ui.draft.0, hat: ui.draft.1 });
         }
     }
-    // чушпан в зеркале: прыжок после смены, иначе дышит, как `Anim::Idle`
-    if ui.hop >= 0.0 {
-        ui.hop += time.delta_secs();
-        if ui.hop >= 1.3 {
-            ui.hop = -1.0;
-        }
-    }
-    let up = if ui.hop >= 0.0 { HOP[(ui.hop / 0.13) as usize % 10] } else if (time.elapsed_secs() / 0.13) as u32 % 8 < 4 { 0.0 } else { -1.0 };
-    for mut n in &mut figure {
-        n.top = Val::Px(-up * BIG);
-    }
     let others: Vec<(u8, usize)> = sim.players.iter().enumerate().filter(|(_, p)| p.slot != net.slot).map(|(i, p)| (p.character, i)).collect();
-    let key = (sel.0, ui.draft, ui.left, others);
+    let key = (sel.0, ui.draft, others);
     if ui.shown.as_ref() == Some(&key) {
         return;
     }
@@ -1428,28 +1572,18 @@ fn wardrobe(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let (row, c, h, left) = (sel.0 - W0, ui.draft.0 as usize, ui.draft.1 as usize, ui.left);
-    let mine = sim.players.iter().position(|p| p.slot == net.slot).unwrap_or(0);
-    let others = &key.3;
-    commands.spawn((root_center(), WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
-        p.spawn((panel(760.0), WardrobePanel)).with_children(|p| {
-            p.spawn(hbox(24.0)).with_children(|p| {
-                // зеркало, под ним кто это: размеры постоянные, имя и выбор ничего не двигают
-                p.spawn(Node { width: Val::Px(200.0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
-                    p.spawn((
-                        Node { width: Val::Px(176.0), height: Val::Px(232.0), border: UiRect::all(Val::Px(6.0)), padding: UiRect::bottom(Val::Px(8.0)), justify_content: JustifyContent::Center, align_items: AlignItems::FlexEnd, ..default() },
-                        BackgroundColor(GLASS),
-                        BorderColor::all(INK),
-                    ))
-                    .with_children(|p| {
-                        p.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(12.0), top: Val::Px(14.0), width: Val::Px(8.0), height: Val::Px(60.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.35))));
-                        look_node(p, &art, (c, h), BIG, HAT_ROOM, left, Some(palette::player_color(mine)), WardrobeFigure);
-                    });
-                    p.spawn((text_center(CHARACTERS[c].name, 32.0, CHALK), Node { height: Val::Px(34.0), ..default() }));
-                    p.spawn(text_center(CHARACTERS[c].kind, SMALL, PANEL_DIM));
-                });
-                // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
-                p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
+    let (row, c, h) = (sel.0 - W0, ui.draft.0 as usize, ui.draft.1 as usize);
+    let others = &key.2;
+    // сам чушпан — слева, живьём, а за ним его отражение: подвал не затемняем
+    let right = Node { align_items: AlignItems::FlexEnd, padding: UiRect::right(Val::Px(36.0)), ..root_center() };
+    commands.spawn((right, WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby))).with_children(|p| {
+        p.spawn((panel(560.0), WardrobePanel)).with_children(|p| {
+            p.spawn(Node { justify_content: JustifyContent::Center, align_items: AlignItems::Baseline, ..hbox(14.0) }).with_children(|p| {
+                p.spawn(text_center(CHARACTERS[c].name, 32.0, CHALK));
+                p.spawn(text_center(CHARACTERS[c].kind, SMALL, PANEL_DIM));
+            });
+            // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
+            p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
                     wardrobe_row(p, 0, row == 0, (6, Vec2::new(60.0, 60.0)), CHARACTERS.len(), c, |p, i| {
                         p.spawn((art.face(i), Node { width: Val::Px(54.0), height: Val::Px(54.0), ..default() }));
                         // чужой чушпан: квадратик цвета того игрока
@@ -1461,8 +1595,7 @@ fn wardrobe(
                             ));
                         }
                     });
-                    wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM, false, None, ()));
-                });
+                    wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM));
             });
             hints(p, &[(Press::Nav("←→"), "листать"), (Press::Nav("↑↓"), "ряд"), (Press::Do(Ctl::Action), "готово")]);
         });
@@ -1505,28 +1638,21 @@ fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, c
         });
 }
 
-/// Чушпан в шапке из картинок интерфейса: спрайт ×`k`, сверху запас `room` пикселей под шапку, ноги внизу.
-#[allow(clippy::too_many_arguments)]
 /// Чушпан в шапке для интерфейса: `k` — масштаб (px на пиксель старой сетки 16×16), `room` — запас сверху под шапку.
-fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize), k: f32, room: i32, left: bool, ring: Option<Color>, extra: impl Bundle) {
+fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize), k: f32, room: i32) {
     let side = 16.0 * k * 1.3;
     let u = side / crate::art::CELL;
     let top = room as f32 * k * 0.5;
     let (fx, fy) = (side * 0.5, top + side * 307.0 / 320.0);
-    let below = if ring.is_some() { 3.2 * u } else { 0.0 };
     let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x), top: Val::Px(y), width: Val::Px(w), height: Val::Px(h), ..default() };
-    p.spawn((Node { width: Val::Px(side), height: Val::Px(fy + below), flex_shrink: 0.0, ..default() }, extra)).with_children(|p| {
-        if let Some(c) = ring {
-            let (w, h) = (18.0 * u, 6.2 * u);
-            p.spawn((ImageNode::new(art.ring_hd.clone()).with_color(c), at(fx - w / 2.0, fy - h / 2.0, w, h)));
-        }
-        p.spawn((ImageNode { flip_x: left, ..art.figure(ch, crate::art::frame::IDLE) }, at(0.0, top, side, side)));
+    p.spawn(Node { width: Val::Px(side), height: Val::Px(fy), flex_shrink: 0.0, ..default() }).with_children(|p| {
+        p.spawn((art.figure(ch, crate::art::frame::IDLE), at(0.0, top, side, side)));
         for (cell, z) in crate::art::hat_layers(hat) {
-            let (o, rot, w) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, left);
+            let (o, rot, w) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, false);
             let size = w * u;
             let (ax, ay) = (fx + o.x * u, fy - o.y * u);
             p.spawn((
-                ImageNode { flip_x: left, ..art.prop_node(Sheet::Hats, cell) },
+                art.prop_node(Sheet::Hats, cell),
                 at(ax - size / 2.0, ay - size / 2.0, size, size),
                 ZIndex(if z < 0.0 { -1 } else { 1 }),
                 UiTransform::from_rotation(Rot2::radians(-rot)),
@@ -1543,38 +1669,72 @@ mod tests {
         Joined { slot, name: format!("игрок{slot}"), character: slot, hat: 0 }
     }
 
-    #[test]
-    fn shove_points_at_victim_and_respects_cooldown() {
+    const DT: f32 = 1.0 / 60.0;
+
+    /// Подвал с игроками из слотов `0..n`: стоят порознь, каждый — где сказано, смотрит на `yaw`.
+    fn cellar(at: &[(Vec2, f32)]) -> LobbySim {
         let mut sim = LobbySim::new(Night::default());
-        sim.join(&joined(0));
-        sim.join(&joined(1));
-        sim.players[0].pos = Vec2::new(60.0, -50.0);
-        sim.players[1].pos = Vec2::new(48.0, -50.0);
-        let push = |slot| Intent { action: slot == 0, ..default() };
-        let fx = sim.step(push, 1.0 / 60.0);
-        assert!(fx.contains(&Fx::Push { slot: 0, dir: Vec2::NEG_X, hit: true }));
-        assert!(sim.players[1].vel.x < 0.0);
-        assert!(!sim.step(push, 1.0 / 60.0).iter().any(|e| matches!(e, Fx::Push { .. })));
+        for (k, &(pos, yaw)) in at.iter().enumerate() {
+            sim.join(&joined(k as u8));
+            let p = &mut sim.players[k];
+            (p.pos, p.look) = (pos, Vec2::new(yaw, 0.0));
+        }
+        sim
+    }
+    fn idle(_: u8) -> Intent {
+        Intent::default()
+    }
+    fn press(who: u8, it: Intent) -> impl Fn(u8) -> Intent {
+        move |s| if s == who { it } else { Intent::default() }
+    }
+    /// Встаёт так, чтобы смотреть на вещь в упор.
+    fn stand_at(sim: &mut LobbySim, k: usize, what: Spot) {
+        let at = plan::SPOTS.iter().find(|s| s.0 == what).unwrap().1;
+        let room = if at.y > CELLAR.min.y { CELLAR } else { plan::RANGE };
+        let from = if at.y > 0.5 { at.truncate() - Vec2::Y * 14.0 } else if at.y > -1.5 { at.truncate() - Vec2::Y * 12.0 } else { at.truncate() + Vec2::X * 14.0 };
+        let p = &mut sim.players[k];
+        p.pos = from.clamp(room.min + 5.0, room.max - 5.0);
+        let to = at - p.eye();
+        p.look = Vec2::new(to.y.atan2(to.x), to.normalize().z.asin());
+        p.cd = 0.0;
     }
 
     #[test]
-    fn lobby_step_and_snapshot() {
+    fn shove_points_at_victim_and_respects_cooldown() {
+        use std::f32::consts::PI;
+        let mut sim = cellar(&[(Vec2::new(60.0, -50.0), PI), (Vec2::new(48.0, -50.0), 0.0)]);
+        let push = press(0, Intent { action: true, ..default() });
+        let fx = sim.step(&push, DT);
+        assert!(fx.iter().any(|e| matches!(e, Fx::Push { slot: 0, dir, hit: true } if dir.x < -0.99)), "{fx:?}");
+        assert!(sim.players[1].vel.x < 0.0 && sim.players[1].stun > 0.0);
+        assert!(!sim.step(&push, DT).iter().any(|e| matches!(e, Fx::Push { .. })));
+    }
+
+    #[test]
+    fn same_steps_and_snapshot() {
+        use crate::minigames::paintball::pack;
         let mut a = LobbySim::new(Night::default());
         a.join(&joined(0));
         a.join(&joined(3));
-        // бегут к мячу и пинают; оба шага одинаковы на двух копиях
+        a.players[0].own = 7;
+        a.players[0].up = true;
         let mut b = a.clone();
-        let input = |s: u8| Intent { mv: if s == 0 { Vec2::new(-1.0, -0.2) } else { Vec2::new(-0.5, -1.0) }, action: true, ..default() };
-        for _ in 0..240 {
-            a.step(input, 1.0 / 60.0);
-            b.step(input, 1.0 / 60.0);
+        // бегают, крутят головой, прыгают, стреляют: обе копии идут одинаково
+        let input = |t: u32, s: u8| {
+            let k = t as f32 * 0.02 + s as f32;
+            Intent { aim: pack(Vec2::new(k, (k * 0.7).sin() * 0.4), Vec2::new((k * 1.3).sin(), 1.0)), action: t % 7 == 0, action_held: t % 90 < 40, jump: t % 50 == 0, alt: t % 37 == 0, duck: t % 130 > 100, alt_held: t % 200 > 90, ..default() }
+        };
+        for t in 0..900 {
+            assert_eq!(a.step(|s| input(t, s), DT), b.step(|s| input(t, s), DT));
         }
         assert_eq!(a, b);
         // снимок восстанавливается бит в бит и дальше идёт так же
         let mut c = LobbySim::decode(&a.encode()).unwrap();
         assert_eq!(c, a);
-        a.step(input, 1.0 / 60.0);
-        c.step(input, 1.0 / 60.0);
+        for t in 900..1000 {
+            a.step(|s| input(t, s), DT);
+            c.step(|s| input(t, s), DT);
+        }
         assert_eq!(c, a);
         assert!(LobbySim::decode(&a.encode()[1..]).is_none());
         // гардероб: плохие номера обрезаются, повтор и чужой слот ничего не меняют, снимок помнит вид
@@ -1585,61 +1745,171 @@ mod tests {
         assert_eq!(a.look(3, 200, 200), None);
         assert_eq!(a.look(9, 1, 1), None);
         assert_eq!(LobbySim::decode(&a.encode()).unwrap(), a);
-        // у зеркала «действие» больше не переодевает: окно открывается у самого игрока
-        let mut m = LobbySim::new(Night::default());
-        m.join(&joined(1));
-        m.players[0].pos = MIRROR - Vec2::Y * 8.0;
-        let before = (m.players[0].character, m.players[0].hat);
-        m.step(|_| Intent { action: true, alt: true, ..default() }, 1.0 / 60.0);
-        assert_eq!((m.players[0].character, m.players[0].hat), before);
-        // просто стоять у двери — не отметка
-        let mut d = LobbySim::new(Night::default());
-        d.join(&joined(1));
-        d.join(&joined(2));
-        d.join(&joined(3));
-        for p in &mut d.players {
-            p.pos = Vec2::new(122.0, -24.0);
+    }
+
+    /// До каждой вещи можно подойти ногами, и взгляд на неё находит именно её.
+    #[test]
+    fn everything_is_within_reach() {
+        let mut sim = cellar(&[(SPAWN, SPAWN_YAW)]);
+        for (what, _) in plan::SPOTS {
+            stand_at(&mut sim, 0, what);
+            let was = sim.players[0].pos;
+            assert_eq!(sim.players[0].spot(), Some(what));
+            sim.step(idle, DT);
+            assert!(sim.players[0].pos.distance(was) < 1.0, "{what:?}: стоит в стене");
+            let before = (sim.players[0].character, sim.players[0].hat);
+            let fx = sim.step(press(0, Intent { alt: true, ..default() }), DT);
+            // гардероб и доска открываются у самого игрока, остальное слышно всем; и никто не подпрыгнул
+            assert_eq!(fx.is_empty(), matches!(what, Spot::Mirror | Spot::Board), "{what:?}: {fx:?}");
+            assert!(sim.players[0].m.ground && before == (sim.players[0].character, sim.players[0].hat));
+            if let Spot::Gun(gun) = what {
+                assert!(sim.players[0].holds(gun));
+            }
         }
-        let idle = |_| Intent::default();
+        assert_eq!(sim.players[0].own, 7);
+        assert!(sim.dark && sim.players[0].ready && sim.players[0].boost > 0.0);
+        // то же оружие ещё раз — повесил обратно
+        sim.players[0].cd = 0.0;
+        sim.step(press(0, Intent { alt: true, ..default() }), DT);
+        assert!(!sim.players[0].holds(Weapon::Knife) && sim.players[0].own == 3);
+    }
+
+    /// Убитый лежит две секунды, встаёт там же и ещё пять секунд неуязвим.
+    #[test]
+    fn dies_and_rises_on_the_spot() {
+        use std::f32::consts::PI;
+        let mut sim = cellar(&[(Vec2::new(40.0, -60.0), PI), (Vec2::new(0.0, -60.0), 0.0)]);
+        sim.ball = Vec3::new(60.0, -90.0, BALL_R);
+        sim.players[0].arms.take(Weapon::Ak);
+        (sim.players[0].own, sim.players[0].up) = (1, true);
+        let fire = press(0, Intent { action: true, action_held: true, ads: true, ..default() });
+        let mut t = 0;
+        while sim.players[1].dead <= 0.0 {
+            sim.step(&fire, DT);
+            t += 1;
+            assert!(t < 240, "за четыре секунды не попал");
+        }
+        assert!(sim.players[0].hits > 0 && sim.players[1].hp == 0);
+        let at = sim.players[1].pos;
+        // лежачий никуда не идёт и ничего не жмёт
+        let run = press(1, Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO, Vec2::Y), action: true, jump: true, ..default() });
+        let mut lay = 0;
+        while sim.players[1].dead > 0.0 {
+            sim.step(&run, DT);
+            lay += 1;
+        }
+        assert!((lay as f32 * DT - LIE).abs() < 0.05, "лежал {lay} тактов");
+        // такт, в котором встал, уже идёт
+        assert!(sim.players[1].pos.distance(at) < 2.0 && sim.players[1].hp == HP);
+        // пять секунд пули отскакивают, потом снова бьют
+        let (mut safe, mut bounced) = (0, 0);
+        while sim.players[1].safe > 0.0 {
+            bounced += sim.step(&fire, DT).iter().filter(|f| matches!(f, Fx::Hurt { slot: 1, dead: None, .. })).count();
+            assert!(sim.players[1].hp == HP && sim.players[1].dead <= 0.0);
+            safe += 1;
+        }
+        assert!((safe as f32 * DT - SAFE).abs() < 0.05 && bounced > 0, "неуязвим {safe} тактов, отскочило {bounced}");
+        sim.players[0].arms.take(Weapon::Ak);
+        assert!((0..240).any(|_| {
+            sim.step(&fire, DT);
+            sim.players[1].dead > 0.0
+        }));
+    }
+
+    #[test]
+    fn targets_fall_and_rise() {
+        let mut sim = cellar(&[(Vec2::new(-30.0, -165.0), 0.0)]);
+        (sim.players[0].own, sim.players[0].up) = (1, true);
+        sim.players[0].arms.take(Weapon::Rifle);
+        for _ in 0..60 {
+            sim.step(idle, DT); // достал
+        }
+        for k in 0..TARGETS {
+            let mid = |sim: &LobbySim| (plan::target(k, sim.clock)[0] + plan::target(k, sim.clock)[1]) * 0.5;
+            sim.players[0].pos = Vec2::new(if k < plan::JARS { -34.0 } else { [18.0, 24.0, -10.0, 0.0][k - plan::JARS] }, -165.0);
+            // соседняя мишень может заслонить: остальные лежат
+            sim.down = std::array::from_fn(|j| (j != k) as u8 as f32);
+            let to = mid(&sim) - sim.players[0].eye();
+            let hit = sim.ray(0, sim.players[0].eye(), to.normalize()).1;
+            assert!(hit == Mark::Target(k), "мишень {k} не простреливается");
+        }
+        sim.down = [plan::BACK; TARGETS];
+        let t = (0..600).find(|_| {
+            sim.step(idle, DT);
+            sim.down[0] <= 0.0
+        });
+        assert!((t.unwrap() as f32 * DT - plan::BACK).abs() < 0.1);
+    }
+
+    /// Из подвала в тир и обратно ходят ногами; лежачего и дивана хватает, чтобы остановить.
+    #[test]
+    fn walks_through_the_gate() {
+        use crate::minigames::paintball::pack;
+        use std::f32::consts::FRAC_PI_2;
+        let mut sim = cellar(&[(Vec2::new(0.0, -80.0), -FRAC_PI_2)]);
+        sim.ball = Vec3::new(60.0, -90.0, BALL_R);
+        let go = press(0, Intent { aim: pack(Vec2::new(-FRAC_PI_2, 0.0), Vec2::Y), alt_held: true, ..default() });
+        for _ in 0..120 {
+            sim.step(&go, DT);
+        }
+        let y = sim.players[0].pos.y;
+        assert!(y < plan::RANGE.max.y && y > plan::COUNTER.0, "не прошёл в тир: {y}");
+        // мяч в тир не закатывается
+        sim.ball = Vec3::new(0.0, -100.0, BALL_R);
+        sim.ball_v = Vec3::new(0.0, -300.0, 0.0);
+        for _ in 0..60 {
+            sim.step(idle, DT);
+            assert!(CELLAR.contains(sim.ball.truncate()));
+        }
+    }
+
+    #[test]
+    fn ready_at_the_door_starts_the_night() {
+        let mut d = cellar(&[(SPAWN, 0.0); 3]);
+        for k in 0..3 {
+            stand_at(&mut d, k, Spot::Door);
+            d.players[k].pos.x += k as f32 * 6.0 - 6.0;
+        }
+        // просто стоять у двери — не отметка
         for _ in 0..(COUNTDOWN * 60.0) as usize + 2 {
-            d.step(idle, 1.0 / 60.0);
+            d.step(idle, DT);
         }
         assert!(!d.go);
-        // нажали у двери — отмечены; первый ушёл к мячу и толкнули его — отметка на месте
-        let fx = d.step(|s| Intent { action: s != 3, ..default() }, 1.0 / 60.0);
+        let take = |who: &'static [u8]| move |s: u8| Intent { alt: who.contains(&s), ..default() };
+        let fx = d.step(take(&[0, 1]), DT);
         assert_eq!(fx.iter().filter(|e| matches!(e, Fx::Ready(_, true))).count(), 2);
         assert!(d.players[0].ready && d.players[1].ready && !d.players[2].ready);
-        for _ in 0..60 {
-            d.step(|s| Intent { mv: if s == 1 { Vec2::NEG_X } else { Vec2::ZERO }, ..default() }, 1.0 / 60.0);
-        }
-        assert!(!LobbySim::at_door(&d.players[0]) && d.players[0].ready);
-        d.players[0].vel = Vec2::new(-150.0, 0.0);
+        // отметка остаётся, куда бы ни ушёл
+        d.players[0].pos = Vec2::new(0.0, -60.0);
         d.players[0].stun = 0.8;
         // ушёл неотмеченный — отсчёт по оставшимся, снимок помнит отметки
-        d.leave(3);
+        d.leave(2);
         assert_eq!(LobbySim::decode(&d.encode()).unwrap(), d);
         for _ in 0..(COUNTDOWN * 60.0) as usize - 10 {
-            d.step(idle, 1.0 / 60.0);
+            d.step(idle, DT);
         }
         assert!(!d.go && d.players[0].ready);
         // второй передумал у двери — отсчёт заново; отметился снова — дотикал
-        d.step(|s| Intent { action: s == 2, ..default() }, 1.0 / 60.0);
+        d.step(take(&[1]), DT);
         assert!(!d.players[1].ready && d.door_t == COUNTDOWN);
         d.players[1].cd = 0.0;
-        d.step(|s| Intent { action: s == 2, ..default() }, 1.0 / 60.0);
+        d.step(take(&[1]), DT);
         for _ in 0..(COUNTDOWN * 60.0) as usize + 2 {
-            d.step(idle, 1.0 / 60.0);
+            d.step(idle, DT);
         }
         assert!(d.go);
-        assert_eq!(d.host(), Some(1));
-        // новичок не отмечен; после ночи отметки сброшены
+        assert_eq!(d.host(), Some(0));
+        // после ночи отметки сброшены, оружие осталось в тире
         d.regroup();
-        assert!(d.players.iter().all(|p| !p.ready));
-        // гол: мяч в левых воротах
+        assert!(d.players.iter().all(|p| !p.ready && p.own == 0));
+    }
+
+    #[test]
+    fn goals_and_bots() {
         let mut g = LobbySim::new(Night::default());
-        g.ball = Vec2::new(-146.0, -52.0);
-        g.ball_v = Vec2::new(-200.0, 0.0);
-        let fx = g.step(|_| Intent::default(), 1.0 / 60.0);
+        g.ball = Vec3::new(-84.0, -60.0, BALL_R);
+        g.ball_v = Vec3::new(-200.0, 0.0, 0.0);
+        let fx = g.step(idle, DT);
         assert_eq!(g.score, [1, 0]);
         assert!(fx.contains(&Fx::Goal(0)));
         assert_eq!(Night { bots: 9, ..default() }.bots_for(3), 7);
@@ -1650,33 +1920,25 @@ mod tests {
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Avatar>();
-    r.comp::<Pin>();
-    r.comp::<Glow>();
-    r.comp::<NameTag>();
-    r.comp::<BallSprite>();
-    r.comp::<Dark>();
-    r.comp::<LampLight>();
+    r.comp::<BallAt>();
     r.comp::<HudScore>();
     r.comp::<HudToast>();
     r.comp::<HudHead>();
-    r.comp::<CopyLink>();
-    r.comp::<HudHeads>();
-    r.comp::<HeadFace>();
-    r.comp::<Mark>();
     r.comp::<DoorCount>();
-    r.comp::<DoorGlow>();
-    r.comp::<BoardRoot>();
-    r.comp::<BoardValue>();
-    r.comp::<BoardNote>();
     r.comp::<HudHint>();
     r.comp::<HintKey>();
     r.comp::<HintIcon>();
-    r.comp::<ReadyMark>();
-    r.comp::<Reflection>();
+    r.comp::<NameTag>();
+    r.comp::<CopyLink>();
+    r.comp::<HudHeads>();
+    r.comp::<HeadFace>();
+    r.comp::<Show>();
+    r.comp::<BoardRoot>();
+    r.comp::<BoardValue>();
+    r.comp::<BoardNote>();
     r.comp::<WardrobeCell>();
     r.comp::<WardrobeRoot>();
     r.comp::<WardrobePanel>();
-    r.comp::<WardrobeFigure>();
     r.res::<WardrobeUi>();
     r.res::<LobbySim>();
     r.res::<LobbyFx>();

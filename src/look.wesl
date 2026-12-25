@@ -77,8 +77,10 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
         if s.z < film.part.z || any(s.xy < vec2<f32>(0.0)) || any(s.xy > vec2<f32>(1.0)) {
             break;
         }
-        let behind = s.z - film.part.z / far_at(s.xy);
-        if behind > 0.0 && behind < (t - last) * 1.6 + 1.5 {
+        let there = film.part.z / far_at(s.xy);
+        let behind = s.z - there;
+        // ближе — руки и ствол перед глазами: в луже им делать нечего
+        if there > 13.0 && behind > 0.0 && behind < (t - last) * 1.6 + 1.5 {
             var lo = last;
             var hi = t;
             for (var k = 0; k < 5; k++) {
@@ -102,7 +104,9 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
 
 @fragment
 fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let uv = in.uv;
+    let px = 1.0 / (vec2<f32>(textureDimensions(depth)) * film.part.xy);
+    // ровно в середину точки глубины: на границе двух соседняя строка округлялась в ту же, и по полу шли тёмные полосы
+    let uv = (floor(in.uv / px) + 0.5) * px;
     let c = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
     let z = far_at(uv);
     let away = film.part.z / z;
@@ -110,7 +114,6 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let p = place(uv, z);
-    let px = 1.0 / (vec2<f32>(textureDimensions(depth)) * film.part.xy);
     // нормаль — по тому соседу, что на той же поверхности
     let zl = far_at(uv - vec2<f32>(px.x, 0.0));
     let zr = far_at(uv + vec2<f32>(px.x, 0.0));
@@ -154,7 +157,7 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let seen = mirror(p + vec3<f32>(0.0, 0.0, 0.05), dir, 0.4 + away * 0.01 * (0.6 + 0.8 * dot_noise));
         let slant = 0.03 + 0.97 * pow(1.0 - max(dot(-look, m), 0.0), 5.0);
         let k = clamp(slant * mix(0.45, 1.0, wet), 0.0, 0.95) * seen.a * (1.0 - grass);
-        return vec4<f32>(min(seen.rgb, vec3<f32>(6.0)) * k, dim * (1.0 - k));
+        return vec4<f32>(min(seen.rgb, vec3<f32>(3.0)) * k, dim * (1.0 - k));
     }
     return vec4<f32>(0.0, 0.0, 0.0, dim);
 }
