@@ -73,28 +73,6 @@ jobs:
         with:
           tool: trunk@0.22.2
       - run: trunk build --release ${{ matrix.renderer == 'webgpu' && '--no-default-features --features webgpu' || '' }}
-      - name: Validate browser bundle
-        working-directory: dist
-        run: |
-          node <<'JS'
-          const fs = require('node:fs'), assert = require('node:assert/strict');
-          const crypto = require('node:crypto'), { execFileSync } = require('node:child_process');
-          const html = fs.readFileSync('index.html', 'utf8');
-          // Проверяем точки входа Trunk, а не количество файлов в dist.
-          const entries = new Set();
-          for (const tag of html.match(/<link\b[^>]*>/gi) || []) {
-            const name = tag.match(/\bhref=["']\/([^"'?#]+\.(js|wasm))["']/i);
-            const sri = tag.match(/\bintegrity=["'](sha384-[A-Za-z0-9+/=]+)["']/i);
-            if (!name || !sri || !/\brel=["'](?:modulepreload|preload)["']/i.test(tag)) continue;
-            assert(!name[1].startsWith('/') && !name[1].split('/').includes('..'));
-            const data = fs.readFileSync(name[1]);
-            assert.equal(sri[1], 'sha384-' + crypto.createHash('sha384').update(data).digest('base64'));
-            if (name[2] === 'wasm') assert(WebAssembly.validate(data));
-            else execFileSync(process.execPath, ['--input-type=module', '--check'], {input: data});
-            entries.add(name[2]);
-          }
-          assert(entries.has('js') && entries.has('wasm'), 'Missing Trunk entry point');
-          JS
       # игра.wasm.br рядом с игра.wasm: на 40 % меньше gzip, отдаёт nginx (brotli_static, docs/SERVER.md)
       - name: Precompress with brotli
         working-directory: dist
@@ -128,6 +106,30 @@ jobs:
         with:
           pattern: browser-*
       - run: node tools/web-bundle.mjs browser-webgpu browser-webgl2
+      - name: Validate browser bundle
+        working-directory: browser-webgl2
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), assert = require('node:assert/strict');
+          const crypto = require('node:crypto'), { execFileSync } = require('node:child_process');
+          const html = fs.readFileSync('index.html', 'utf8');
+          // Проверяем точки входа Trunk, а не количество файлов в dist.
+          const entries = new Set();
+          for (const tag of html.match(/<link\b[^>]*>/gi) || []) {
+            const name = tag.match(/\bhref=["']\/([^"'?#]+\.(js|wasm))["']/i);
+            const sri = tag.match(/\bintegrity=["'](sha384-[A-Za-z0-9+/=]+)["']/i);
+            if (!name || !sri || !/\brel=["'](?:modulepreload|preload)["']/i.test(tag)) continue;
+            assert(!name[1].startsWith('/') && !name[1].split('/').includes('..'));
+            const data = fs.readFileSync(name[1]);
+            assert.equal(sri[1], 'sha384-' + crypto.createHash('sha384').update(data).digest('base64'));
+            if (name[2] === 'wasm') assert(WebAssembly.validate(data));
+            else execFileSync(process.execPath, ['--input-type=module', '--check'], {input: data});
+            entries.add(name[1]);
+          }
+          for (const ext of ['.js', '.wasm']) {
+            assert.equal([...entries].filter(n => n.endsWith(ext)).length, 2, 'Missing release links for ' + ext);
+          }
+          JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: chushpany-web
