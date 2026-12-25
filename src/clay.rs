@@ -747,6 +747,11 @@ impl Model {
     /// Поза за рулём: ноги вперёд, кулаки на ободе — сжаты, как правая на рукояти (`AIM`), левый — её отражение.
     /// До обода лапы дотягиваются растяжкой: у чушпана они короткие. `at` — кадр покоя: водитель дышит.
     pub fn drive(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, at: f32, d: &Drive) -> Pose {
+        self.board(hat, swing, at, d, [1.; 2])
+    }
+
+    /// При посадке ноги перебираются через порог по очереди: сначала правая, затем левая.
+    pub fn board(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, at: f32, d: &Drive, knees: [f32; 2]) -> Pose {
         let (mut turn, mut place, _) = self.blend(&[(IDLE, at, 1.)]);
         let (aim, spot, _) = self.blend(&[(AIM, 0., 1.)]);
         let (q, p) = (&mut turn[..], &mut place[..]);
@@ -754,9 +759,9 @@ impl Model {
             let pin = p[b];
             self.carry(q, p, b, usize::MAX, pin, pin, r);
         };
-        for leg in ARMS.map(|a| a + 11) {
-            bend(q, p, leg, Quat::from_rotation_x(1.35));
-            bend(q, p, leg + 1, Quat::from_rotation_x(-1.1));
+        for (leg, k) in ARMS.map(|a| a + 11).into_iter().zip(knees) {
+            bend(q, p, leg, Quat::from_rotation_x(1.35 * k));
+            bend(q, p, leg + 1, Quat::from_rotation_x(-1.1 * k));
         }
         // крылья и усики — назад: салон узкий, двери рядом
         for b in (39..q.len()).filter(|&b| self.bones[b].up < 39) {
@@ -990,6 +995,31 @@ impl Material2d for Clay {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS};
+
+    #[test]
+    fn parking_grips_follow_the_door_and_wheel() {
+        use crate::car_entry::{DURATION, Entry, HANDLE, PULL, RADIUS, WHEEL};
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let mut e = Entry::new(Vec2::new(-7., 29.));
+            for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
+                e.time = t;
+                let (base, pose) = e.pose(&m, None, -1.33, t, 1.);
+                assert!(pose.bones.iter().all(|q| q.is_finite()), "{} at {t}", c.key);
+                let wrist = |b: usize| base.transform_point(pose.spot(b, m.bones[b].rest));
+                if (0.5..=0.71).contains(&t) || (2.3..=2.85).contains(&t) {
+                    let handle = e.door().transform_point(if t < 1. { HANDLE } else { PULL });
+                    assert!(wrist(24).distance(handle) < 3., "{} at {t}", c.key);
+                }
+                if e.seated() {
+                    for (b, side) in [(8, -1.), (24, 1.)] {
+                        let rim = WHEEL + Vec3::new(0., side * 0.9165151, 0.4) * RADIUS;
+                        assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
+                    }
+                }
+            }
+        }
+    }
 
     /// Все движения на всех и под каждой шапкой: числа целы, стоит на земле, приседает заметно, шапка едет с головой.
     #[test]
