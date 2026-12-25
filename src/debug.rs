@@ -1,5 +1,5 @@
 //! Отладочное окно (F1 или `~`): любая мини-игра с любым числом ботов, параметры ночи, скорость, время раунда,
-//! облик, хитбоксы и вид от первого лица (`space::Eyes`) — видно сразу: окно стоит сбоку.
+//! облик, хитбоксы, вид от первого лица (`space::Eyes`) и картинка (`look`) — видно сразу: окно стоит сбоку.
 //! Полигон — «Стрелка» без часов и зоны: боты — мишени и встают снова (то же — `--range` в командной строке).
 //! Там же на B выбирают основной ствол (`buy`).
 //! Только без сети. Пока окно открыто, нажатия до экрана под ним не доходят.
@@ -9,6 +9,7 @@ use crate::art::{gun_rect, Art, CHARACTERS, HATS};
 use crate::common::{put_hat, Critter, CritterBody, CritterHat, Intent, Range, Roster, RoundClock, Weapon};
 use crate::flow::{AppState, Config, LobbySettings, MenuInput, Paused};
 use crate::lobby::{LobbySim, Night, MAX_BOTS};
+use crate::look::{Look, KINDS};
 use crate::minigames::{Game, Mode};
 use crate::net::{LocalInput, Net};
 use crate::settings::{Settings, SettingsUi};
@@ -37,9 +38,14 @@ const R_HAT: usize = 11;
 const R_BOXES: usize = 12;
 const R_FOV: usize = 13;
 const R_HANDS: usize = 14;
-const R_START: usize = 17;
-const R_MENU: usize = 18;
-const ROWS: usize = 19;
+const R_LOOK: usize = 17;
+const R_TORCH: usize = 18;
+const R_LENS: usize = 19;
+const R_STOPS: usize = 20;
+const R_GRAIN: usize = 21;
+const R_START: usize = 22;
+const R_MENU: usize = 23;
+const ROWS: usize = 24;
 
 #[derive(Resource)]
 struct Dbg {
@@ -72,7 +78,7 @@ impl Dbg {
         let ok = |b: u8| g.team_count(1 + Night { bots: b, ..self.night }.bots_for(1)).is_some();
         (self.night.bots..=MAX_BOTS).chain((0..self.night.bots).rev()).find(|&b| ok(b)).unwrap_or(self.night.bots)
     }
-    fn value(&self, view: &Eyes, row: usize) -> String {
+    fn value(&self, view: &Eyes, look: &Look, row: usize) -> String {
         match row {
             R_GAME => match self.game() {
                 None => "голосование".into(),
@@ -99,11 +105,16 @@ impl Dbg {
             R_HAT => HATS[self.look.1].name.into(),
             R_BOXES => if view.hitboxes { "видно".into() } else { "нет".into() },
             R_FOV => format!("{}°", view.fov),
-            R_HANDS..R_START => format!("{:+}", view.hands[row - R_HANDS]),
+            R_HANDS..R_LOOK => format!("{:+}", view.hands[row - R_HANDS]),
+            R_LOOK => KINDS[look.kind as usize].1.into(),
+            R_TORCH => if look.torch { "горит".into() } else { "нет".into() },
+            R_LENS => format!("{:.0}%", look.lens * 100.0),
+            R_STOPS => format!("{:+}", look.stops),
+            R_GRAIN => format!("{:.0}%", look.grain * 100.0),
             _ => String::new(),
         }
     }
-    fn step(&mut self, view: &mut Eyes, row: usize, d: i32) {
+    fn step(&mut self, view: &mut Eyes, look: &mut Look, row: usize, d: i32) {
         let wrap = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
         let n = &mut self.night;
         match row {
@@ -121,10 +132,16 @@ impl Dbg {
             R_HAT => self.look.1 = wrap(self.look.1, HATS.len()),
             R_BOXES => view.hitboxes = !view.hitboxes,
             R_FOV => view.fov = (view.fov + d as f32 * 5.0).clamp(30.0, 110.0),
-            R_HANDS..R_START => {
+            R_HANDS..R_LOOK => {
                 let v = &mut view.hands[row - R_HANDS];
                 *v = (*v + d as f32 * 0.25).clamp(-5.0, 5.0);
             }
+            // в браузере другой картинки нет, см. `look`
+            R_LOOK if !cfg!(target_arch = "wasm32") => look.kind = KINDS[wrap(look.kind as usize, KINDS.len())].0,
+            R_TORCH => look.torch = !look.torch,
+            R_LENS => look.lens = (look.lens + d as f32 * 0.05).clamp(0.0, 1.0),
+            R_STOPS => look.stops = (look.stops + d as f32 * 0.5).clamp(-3.0, 3.0),
+            R_GRAIN => look.grain = (look.grain + d as f32 * 0.25).clamp(0.0, 3.0),
             _ => {}
         }
     }
@@ -167,10 +184,13 @@ fn spawn(commands: &mut Commands) {
     let mut side = root_center();
     side.align_items = AlignItems::FlexStart;
     commands.spawn((side, DbgRoot, Modal(40), GlobalZIndex(40))).with_children(|p| {
-        p.spawn(panel(620.0)).with_children(|p| {
-            p.spawn(title("Отладка", 40.0));
-            for (row, label) in ["Мини-игра", "Полигон", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот", "Ствол в «Стрелке»", "Чушпан", "Шапка", "Хитбоксы", "Обзор", "Руки вправо", "Руки вверх", "Руки вперёд"].into_iter().enumerate() {
-                if row == R_WHO {
+        // строк много: плотнее обычного, чтобы влезли в 720 точек
+        let (mut node, face) = panel(620.0);
+        (node.row_gap, node.padding) = (Val::Px(1.0), UiRect::axes(Val::Px(32.0), Val::Px(12.0)));
+        p.spawn((node, face)).with_children(|p| {
+            p.spawn(title("Отладка", 32.0));
+            for (row, label) in ["Мини-игра", "Полигон", "Ботов", "Боты", "Испытаний", "Раундов", "Время раунда", "Скорость", "Я тоже бот", "Ствол в «Стрелке»", "Чушпан", "Шапка", "Хитбоксы", "Обзор", "Руки вправо", "Руки вверх", "Руки вперёд", "Картинка", "Фонарик", "Рыбий глаз", "Выдержка", "Зерно"].into_iter().enumerate() {
+                if row == R_WHO || row == R_LOOK {
                     p.spawn(rule());
                 }
                 p.spawn(setting_row(row, 4.0)).with_children(|p| {
@@ -199,7 +219,7 @@ fn debug_input(
     mut cfg: ResMut<Config>,
     mut lobby: ResMut<LobbySettings>,
     settings: Res<Settings>,
-    (net, sui, paused, state, mut view, mut inside): (Res<Net>, Res<SettingsUi>, Res<Paused>, Res<State<AppState>>, ResMut<Eyes>, ResMut<Inside>),
+    (net, sui, paused, state, mut view, mut inside, mut look): (Res<Net>, Res<SettingsUi>, Res<Paused>, Res<State<AppState>>, ResMut<Eyes>, ResMut<Inside>, ResMut<Look>),
     (mut roster, sim): (ResMut<Roster>, Option<ResMut<LobbySim>>),
     mut time: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<AppState>>,
@@ -241,9 +261,9 @@ fn debug_input(
     }
     let d = input.right as i32 - input.left as i32;
     if d != 0 {
-        dbg.step(&mut view, sel.0, d);
+        dbg.step(&mut view, &mut look, sel.0, d);
     } else if input.confirm && sel.0 < R_START {
-        dbg.step(&mut view, sel.0, 1);
+        dbg.step(&mut view, &mut look, sel.0, 1);
     }
     if dbg.look != (lobby.character, lobby.hat) {
         (lobby.character, lobby.hat) = dbg.look;
@@ -362,12 +382,12 @@ fn wear(mut commands: Commands, dbg: Res<Dbg>, art: Res<Art>, roster: Res<Roster
     }
 }
 
-fn paint_values(dbg: Res<Dbg>, view: Res<Eyes>, mut q: Query<(&DbgValue, &mut Text)>) {
-    if !dbg.is_changed() && !view.is_changed() {
+fn paint_values(dbg: Res<Dbg>, view: Res<Eyes>, look: Res<Look>, mut q: Query<(&DbgValue, &mut Text)>) {
+    if !dbg.is_changed() && !view.is_changed() && !look.is_changed() {
         return;
     }
     for (v, mut t) in &mut q {
-        let s = dbg.value(&view, v.0);
+        let s = dbg.value(&view, &look, v.0);
         if t.0 != s {
             t.0 = s;
         }

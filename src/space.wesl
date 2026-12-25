@@ -3,6 +3,7 @@
 // изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина (0.9675 — её стёкла), 0.98 — вещь в руках,
 // от 0.992 до 0.998 — лепное без рисунка, 1 — вещь во дворе.
 // Чушпан (`clay.rs`) и вода «Лужи» (`minigames::luzha`) — в конце, под `@if(CLAY)` и `@if(WATER)`.
+// Картинка «как с нагрудной камеры» (`look.rs`) — в самом конце, под `@if(REAL)`.
 import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
@@ -217,7 +218,7 @@ fn solid(base: vec3<f32>, normal: vec3<f32>, at: vec2<f32>, p: vec3<f32>, away: 
     return c + gloss * smoothstep(0.955, 0.97, shine) * vec3<f32>(0.95, 0.9, 0.8);
 }
 
-@if(!CLAY && !WATER)
+@if(!CLAY && !WATER && !REAL)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
@@ -422,6 +423,8 @@ struct Shown {
     // цвет и прядь шерсти; открытость, блеск, без света, шерсть
     @location(2) color: vec4<f32>,
     @location(3) extra: vec4<f32>,
+    // место на неподвижном чушпане: шерсть не плывёт, когда он бежит
+    @if(REAL) @location(4) rest: vec3<f32>,
 }
 
 @if(CLAY)
@@ -505,6 +508,9 @@ fn vertex(in: Skin) -> Shown {
         out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
     }
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
+    @if(REAL) {
+        out.rest = in.place.xyz * 32.767;
+    }
     out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
     out.extra = vec4<f32>(in.place.w, in.extra.yzw);
     // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
@@ -603,7 +609,7 @@ fn gun(n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, base: vec3<f32>, sheen: f32, pa
     return vec4<f32>(c, 1.0);
 }
 
-@if(CLAY)
+@if(CLAY && !REAL)
 @fragment
 fn fragment(in: Shown) -> @location(0) vec4<f32> {
     let ink = vec3<f32>(0.011, 0.0075, 0.0065);
@@ -650,5 +656,375 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         // краска ярче единицы (зелёнка) ложится ровно на любую шерсть, хоть на рыжую
         c = mix(c, vec3<f32>(dot(c, vec3<f32>(0.4, 0.5, 0.1))), clamp((tint.g - 1.0) * 1.6, 0.0, 0.8)) * tint.rgb;
         return vec4<f32>(misty(c, away), tint.a);
+    }
+}
+
+// ---------------------------------------------------------------- «бодикам» (`look.rs`)
+// Тот же двор без туши и ступеней: фонари светят с убыванием, у поверхностей шероховатость и бугры, цвет не упирается
+// в единицу — до экрана его доводит `look.wesl`. Работает только на компьютере, поэтому циклы можно.
+
+@if(REAL)
+const SODIUM = vec3<f32>(1.0, 0.57, 0.24);
+// На какой высоте висит фонарь.
+@if(REAL)
+const POLE = 46.0;
+
+@if(REAL)
+fn bright(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Те же `hash` и `noise`, но без синусов: здесь их десятки на точку экрана.
+@if(REAL)
+fn dice(p: vec2<f32>) -> f32 {
+    let q = fract(p.xyx * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+@if(REAL)
+fn grain(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dice(i), dice(i + vec2<f32>(1.0, 0.0)), u.x), mix(dice(i + vec2<f32>(0.0, 1.0)), dice(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+}
+
+@if(REAL)
+fn fbm(p: vec2<f32>) -> f32 {
+    return grain(p) * 0.6 + grain(p * 2.3 + 17.0) * 0.28 + grain(p * 5.7 + 5.0) * 0.12;
+}
+
+// Небо в сумерки без облаков; им же освещено всё, на что не светит фонарь. Копия — в `look.wesl`.
+@if(REAL)
+fn heaven(v: vec3<f32>) -> vec3<f32> {
+    let h = max(v.z, 0.0);
+    let c = mix(vec3<f32>(0.27, 0.27, 0.30), vec3<f32>(0.055, 0.085, 0.145), sqrt(smoothstep(0.0, 0.8, h)));
+    return c + vec3<f32>(0.34, 0.14, 0.045) * exp(-h * 8.0) * (0.25 + 0.75 * smoothstep(-0.3, 1.0, v.y));
+}
+
+@if(REAL)
+fn firmament(v: vec3<f32>) -> vec3<f32> {
+    let h = max(v.z, 0.0);
+    let n = fbm(v.xy / (h + 0.2) * 0.9 + 3.0);
+    let under = mix(vec3<f32>(0.075, 0.08, 0.095), vec3<f32>(0.25, 0.17, 0.13), exp(-h * 5.0));
+    return mix(heaven(v), under, smoothstep(0.36, 0.7, n) * 0.85 * smoothstep(0.0, 0.12, h));
+}
+
+// Свет источников: рассеянный и блик.
+@if(REAL)
+struct Lit {
+    wide: vec3<f32>,
+    spark: vec3<f32>,
+}
+
+@if(REAL)
+fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
+    let a = max(rough * rough, 0.03);
+    let a2 = a * a;
+    let nv = max(dot(n, v), 0.0);
+    var wide = 0.0;
+    var spark = 0.0;
+    for (var i = 0; i < 6; i++) {
+        // фонари лежат подряд, дальше пусто
+        if light.r[i].x > 1.0 {
+            break;
+        }
+        let x = light.x[i] - p.x;
+        let y = light.y[i] - p.y;
+        let z = POLE - p.z;
+        let d2 = x * x + y * y + z * z;
+        // дальше полутора радиусов пятна фонарь не достаёт
+        let q = d2 * light.r[i] * light.r[i] * 0.4;
+        let reach = clamp(1.0 - q * q, vec4<f32>(0.0), vec4<f32>(1.0));
+        let inv = inverseSqrt(d2);
+        let nl = (x * n.x + y * n.y + z * n.z) * inv;
+        let e = reach * reach * 2000.0 / (d2 + 300.0) * clamp(nl, vec4<f32>(0.0), vec4<f32>(1.0));
+        let nh = (nl + nv) * inverseSqrt(max(2.0 + 2.0 * (x * v.x + y * v.y + z * v.z) * inv, vec4<f32>(0.01)));
+        let k = nh * nh * (a2 - 1.0) + 1.0;
+        wide += dot(e, vec4<f32>(1.0));
+        spark += dot(e * a2 / (k * k), vec4<f32>(1.0));
+    }
+    return Lit(SODIUM * wide * 1.7, SODIUM * min(spark * 0.4, 6.0));
+}
+
+// Фонарик у камеры: белый, с горячей серединой; ствол и лапы перед самым носом не выжигает.
+@if(REAL)
+fn torch(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
+    @if(TORCH) {
+        let to = view.world_position + view.world_from_view[0].xyz * 1.6 - view.world_from_view[1].xyz * 1.4 - p;
+        let d2 = dot(to, to);
+        let l = to * inverseSqrt(d2);
+        let c = dot(l, view.world_from_view[2].xyz);
+        let e = (smoothstep(0.84, 0.97, c) * 0.35 + smoothstep(0.95, 0.992, c)) * 9500.0 / (d2 + 1500.0) * smoothstep(4.0, 30.0, sqrt(d2)) * max(dot(n, l), 0.0);
+        let a = max(rough * rough, 0.03);
+        let nh = max(dot(n, normalize(l + v)), 0.0);
+        let k = nh * nh * (a * a - 1.0) + 1.0;
+        return Lit(vec3<f32>(0.90, 0.97, 1.0) * e, vec3<f32>(0.90, 0.97, 1.0) * e * 0.24 * a * a / (k * k));
+    }
+    @else {
+        return Lit(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+}
+
+// Свет на поверхность: небо сверху, фонари, фонарик и фары; к краю всё понемногу зеркалит.
+@if(REAL)
+fn surface(base: vec3<f32>, n: vec3<f32>, p: vec3<f32>, away: vec3<f32>, rough: f32, f0: f32, ao: f32) -> vec3<f32> {
+    let v = -normalize(away);
+    let a = lamps(p, n, v, rough);
+    let b = torch(p, n, v, rough);
+    let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let sky = mix(vec3<f32>(0.045, 0.040, 0.038), vec3<f32>(0.125, 0.140, 0.175), n.z * 0.5 + 0.5);
+    let r = reflect(-v, n);
+    // у горизонта вместо неба — тёмные дома
+    let around = mix(vec3<f32>(0.045, 0.042, 0.044), heaven(r), smoothstep(0.12, 0.34, r.z));
+    let beam = vec3<f32>(1.0, 0.93, 0.78) * beams(p) * 1.6;
+    return base * (sky * ao + (a.wide + beam) * mix(ao, 1.0, 0.5) + b.wide) + (around * (1.0 - rough * 0.6) * ao + a.spark + b.spark) * fres;
+}
+
+// Воздух: даль тает в цвет неба у горизонта, вокруг фонарей светится сырость.
+@if(REAL)
+fn air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    let far = length(away);
+    let dir = away / far;
+    var halo = 0.0;
+    for (var i = 0; i < 6; i++) {
+        if light.r[i].x > 1.0 {
+            break;
+        }
+        let x = light.x[i] - view.world_position.x;
+        let y = light.y[i] - view.world_position.y;
+        let z = POLE - view.world_position.z;
+        let b = x * dir.x + y * dir.y + z * dir.z;
+        let inv = inverseSqrt(max(x * x + y * y + z * z - b * b, vec4<f32>(9.0)));
+        // вместо арктангенса — похожее без него
+        let s = (far - b) * inv;
+        let t = b * inv;
+        halo += dot((s * inverseSqrt(1.0 + s * s) + t * inverseSqrt(1.0 + t * t)) * 1.5 * inv * step(light.r[i], vec4<f32>(1.0)), vec4<f32>(1.0));
+    }
+    let haze = heaven(normalize(vec3<f32>(dir.xy, 0.1))) * 0.38;
+    return veiled(mix(c, haze, 1.0 - exp(-far * 1.1 / light.fog.y)) + SODIUM * halo * 0.07, away + view.world_position);
+}
+
+// Бугры по высоте `h`: рисунок листа и зерно становятся рельефом.
+@if(REAL)
+fn relief(n: vec3<f32>, p: vec3<f32>, h: f32) -> vec3<f32> {
+    let x = dpdx(p);
+    let y = dpdy(p);
+    let r1 = cross(y, n);
+    let r2 = cross(n, x);
+    let det = dot(x, r1);
+    let slope = (dpdx(h) * r1 + dpdy(h) * r2) / select(min(det, -1e-7), max(det, 1e-7), det > 0.0);
+    // круче не бывает: иначе швы рисунка сверкают
+    return normalize(n - slope * min(1.0, 0.8 / max(length(slope), 1e-4)));
+}
+
+@if(REAL)
+fn hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+@if(REAL)
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p) + 200.0;
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let e = vec2<f32>(0.0, 1.0);
+    let a = mix(mix(hash3(i), hash3(i + e.yxx), u.x), mix(hash3(i + e.xyx), hash3(i + e.yyx), u.x), u.y);
+    let b = mix(mix(hash3(i + e.xxy), hash3(i + e.yxy), u.x), mix(hash3(i + e.xyy), hash3(i + e.yyy), u.x), u.y);
+    return mix(a, b, u.z);
+}
+
+// Листва: ближайший листок — какой он (0..1) и как далеко его середина.
+@if(REAL)
+fn leafage(q: vec2<f32>) -> vec2<f32> {
+    let i = floor(q);
+    var best = vec2<f32>(0.0, 9.0);
+    for (var k = 0; k < 9; k++) {
+        let c = i + vec2<f32>(f32(k % 3), f32(k / 3)) - 1.0;
+        let id = dice(c);
+        let a = id * 6.2831853;
+        let d = q - c - vec2<f32>(id, dice(c + 7.3));
+        // листок вытянут и повёрнут как попало
+        let r = length(vec2<f32>(d.x * cos(a) + d.y * sin(a), (d.y * cos(a) - d.x * sin(a)) * 1.7)) - id * 0.25;
+        if r < best.y {
+            best = vec2<f32>(id, r);
+        }
+    }
+    return best;
+}
+
+// Зерно по той плоскости, в которую смотрит грань; мельче точки экрана — ровное.
+@if(REAL)
+fn grit(p: vec3<f32>, n: vec3<f32>, f: f32) -> f32 {
+    let a = abs(n);
+    let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y)) * f;
+    return mix(grain(q), 0.5, smoothstep(0.4, 1.1, max(fwidth(q.x), fwidth(q.y))));
+}
+
+@if(!CLAY && !WATER && REAL)
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    var p = in.world_position.xyz;
+    let away = p - view.world_position;
+    let v = -normalize(away);
+    let mark = in.color.a;
+    let flood = light.fog.w > 0.0;
+    if mark < 0.5 {
+        return vec4<f32>(firmament(vec3<f32>(-v.xy, select(-v.z, abs(v.z), flood))), 1.0);
+    }
+    if mark < 0.9 {
+        discard;
+    }
+    let car = mark > 0.96 && mark < 0.97;
+    let clay = mark > 0.99 && mark < 0.9995;
+    let plain = clay || (mark > 0.93 && mark < 0.94);
+    // у коробок нормали нет — берём у самой грани
+    let face = cross(dpdx(p), dpdy(p));
+    let near = face * -sign(dot(face, away));
+    // а на изнанке нормаль смотрит от нас: свет считаем с той стороны, которую видно
+    var n = normalize(select(near, in.world_normal * select(1.0, -1.0, dot(in.world_normal, near) < 0.0), dot(in.world_normal, in.world_normal) > 0.5));
+    var t = paint(in.uv);
+    let soft = textureSampleBias(sheet, sheet_sampler, in.uv, 3.5).rgb;
+    let cover = select(clamp((t.a - select(0.5, 0.12, car)) / max(fwidth(t.a), 0.002) + 0.5, 0.0, 1.0), 1.0, plain);
+    if cover < 0.1 {
+        discard;
+    }
+    // тушь на рисунке — то, что намного темнее своего окружения: закрашиваем окружением
+    let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
+    // трещины в асфальте — тоже тушь, но они к месту
+    let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground);
+    var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
+    var h = bright(base) * 0.5;
+    base *= in.color.rgb;
+    base = mix(vec3<f32>(bright(base)), base, 0.74);
+
+    var tone = vec3<f32>(1.0);
+    if flood && p.z < light.fog.z - 0.05 {
+        p.z = 2.0 * light.fog.z - p.z;
+        n.z = -n.z;
+        tone = vec3<f32>(0.42, 0.55, 0.60);
+    }
+    let fine = grit(p, n, 5.0) * 0.5 + grit(p, n, 13.0) * 0.5;
+    var rough = 0.72;
+    var f0 = 0.04;
+    var ao = 1.0;
+    var glow = vec3<f32>(0.0);
+    var seen = cover;
+    if car {
+        let painted = smoothstep(0.35, 0.9, t.a);
+        base *= mix(vec3<f32>(1.0), tint.rgb, painted);
+        // лак, под ним пыль по низу
+        let dust = smoothstep(9.0, 1.0, p.z) * (0.4 + 0.6 * grit(p, n, 0.8));
+        base = mix(base * 0.8, vec3<f32>(0.10, 0.085, 0.07), dust * 0.5);
+        rough = mix(0.16, 0.6, dust);
+        f0 = 0.06;
+        if mark > 0.966 {
+            return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
+        }
+    } else if clay {
+        rough = mix(0.72, 0.18, (mark - 0.992) / 0.006);
+        n = relief(n, p, fine * 0.05);
+    } else if mark < 0.93 {
+        // крона: листья пятнами, край рваный, внутри темно
+        let a = abs(n);
+        let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y));
+        let one = leafage(q * 0.62);
+        let small = smoothstep(0.5, 1.6, max(fwidth(q.x), fwidth(q.y)));
+        let leaf = mix(smoothstep(0.55, 0.0, one.y) * (0.45 + 0.55 * one.x), 0.42, small) * (0.55 + 0.9 * grain(q * 0.16));
+        let facing = abs(dot(n, v));
+        seen = smoothstep(0.0, 0.10, leaf - (0.42 - facing * 0.9));
+        if seen < 0.1 {
+            discard;
+        }
+        // каждый листок смотрит чуть в свою сторону
+        n = normalize(n + (vec3<f32>(one.x, fract(one.x * 7.7), fract(one.x * 13.1)) - 0.5) * 1.3 * (1.0 - small));
+        base = mix(vec3<f32>(bright(in.color.rgb)), in.color.rgb, 0.7) * (0.25 + 1.5 * leaf);
+        ao = smoothstep(0.02, 0.5, leaf) * (0.45 + 0.55 * smoothstep(-0.6, 0.6, n.z));
+        rough = 0.6;
+    } else if mark > 0.97 && mark < 0.99 {
+        rough = 0.45;
+        glow = base * 0.12;
+    } else {
+        // шов листа тоже полупрозрачен, но прозрачность там меняется за одну точку; горящее окно — ровное
+        let shine = select(smoothstep(0.95, 0.86, t.a) * smoothstep(0.09, 0.03, fwidth(t.a)), 0.0, plain);
+        glow = t.rgb * shine * 3.2;
+        base *= 1.0 - shine;
+        if ground {
+            let grass = smoothstep(0.0, 0.02, base.g - max(base.r, base.b) * 1.08);
+            // асфальт: щебень, а в низинах стоит вода (та же формула — в `look.wesl`)
+            let wet = smoothstep(0.50, 0.60, fbm(p.xy * 0.022)) * (1.0 - grass);
+            let tar = mix(vec3<f32>(bright(base)), base, 0.45) * (0.55 + 0.9 * fine) * mix(0.8, 0.3, wet);
+            let turf = grit(p, n, 1.7) * 0.5 + fine * 0.5;
+            base = mix(tar, base * (0.2 + 1.3 * turf), grass);
+            rough = mix(mix(0.78, 0.09, wet), 0.9, grass);
+            h = mix((fine * 0.16 + h) * (1.0 - wet), turf * 0.8, grass);
+        } else if mark > 0.94 && mark < 0.96 {
+            // панель: потёки сверху вниз; тёмные окна — стекло
+            let along = select(p.x, p.y, abs(n.x) > abs(n.y));
+            let pane = smoothstep(0.030, 0.012, bright(soft)) * (1.0 - shine);
+            base = mix(base * (0.55 + 0.75 * fbm(vec2<f32>(along * 0.35, p.z * 0.035))), base, pane) * 0.9;
+            rough = mix(0.85, 0.12, pane);
+            h *= 0.6;
+        } else {
+            // ржавчина и грязь пятнами
+            base *= 0.6 + 0.65 * fbm(vec2<f32>(p.x + p.y, p.z) * 0.35);
+            rough = 0.62;
+            h = h * 0.6 + fine * 0.015;
+        }
+        n = relief(n, p, h * smoothstep(260.0, 60.0, length(away)));
+    }
+    return vec4<f32>(air((surface(base, n, p, away, rough, f0, ao) + glow) * tone, away), seen * tint.a);
+}
+
+@if(CLAY && REAL)
+@fragment
+fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let away = in.world - view.world_position;
+    let v = -normalize(away);
+    let fur = in.extra.w;
+    var n = normalize(in.normal);
+    let fine = max(length(fwidth(in.color.rg)), 0.012);
+    // пряди: тонкие поперёк, длинные вдоль тела
+    let q = (in.rest + vec3<f32>(0.0, 0.0, grain(in.rest.xy * 0.9 + 50.0))) * vec3<f32>(8.0, 8.0, 3.2);
+    let blur = smoothstep(0.5, 1.5, length(fwidth(q)));
+    let strand = mix(noise3(q) * 0.55 + noise3(q * 2.2 + 9.0) * 0.45, 0.5, blur);
+    @if(INK) {
+        // оболочка туши становится ворсом: торчит только по краю чушпана
+        if in.extra.x < 0.0 || fur < 0.35 || abs(dot(n, v)) > 0.6 {
+            discard;
+        }
+        let side = normalize(n - v * dot(n, v));
+        return vec4<f32>(air(surface(in.color.rgb * (0.5 + strand), side, in.world, away, 0.8, 0.04, 0.8), away), smoothstep(0.35, 0.72, mix(strand, 0.55, blur)) * tint.a);
+    }
+    @else {
+        if in.extra.x < 0.0 {
+            let c = gun(n, v, in.extra.yzw, in.color.rgb, in.color.a, -in.extra.x - 1.0, fine);
+            if c.a < 0.5 {
+                discard;
+            }
+            let part = -in.extra.x - 1.0;
+            let ao = select(0.0, clamp(part - floor(part * 0.5) * 2.0, 0.0, 1.0), front);
+            let a = lamps(in.world, n, v, 0.4);
+            let b = torch(in.world, n, v, 0.4);
+            return vec4<f32>(air(c.rgb * 1.3 + (c.rgb * 1.5 * (a.wide + b.wide) + (a.spark + b.spark) * 0.10) * ao, away), tint.a);
+        }
+        // изнанка (`Clay::specialize`): в рукаве и на срезе у самого глаза темно, но не дыра
+        if !front {
+            return vec4<f32>(air(in.color.rgb * tint.rgb * 0.04, away), tint.a);
+        }
+        n = relief(n, in.world, strand * 0.06 * fur);
+        let base = in.color.rgb * mix(1.0, 0.45 + 1.0 * strand, fur * 0.85);
+        let ao = mix(0.2, 1.0, smoothstep(0.05, 0.7, in.extra.x)) * mix(1.0, smoothstep(0.1, 0.6, strand), fur * 0.4);
+        let gloss = clamp(in.extra.y * 1.6, 0.0, 1.0);
+        var c = surface(base, n, in.world, away, mix(mix(0.6, 0.82, fur), 0.10, gloss), 0.04, ao);
+        // ворс по краю ловит свет
+        let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * fur * ao;
+        c += rim * (base * heaven(vec3<f32>(n.xy, abs(n.z))) + c * 0.8);
+        c = mix(c, in.color.rgb, in.extra.z);
+        c = mix(c, vec3<f32>(dot(c, vec3<f32>(0.4, 0.5, 0.1))), clamp((tint.g - 1.0) * 1.6, 0.0, 0.8)) * tint.rgb;
+        return vec4<f32>(air(c, away), tint.a);
     }
 }

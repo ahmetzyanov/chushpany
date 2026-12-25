@@ -16,6 +16,7 @@ mod common;
 mod debug;
 mod flow;
 mod lobby;
+mod look;
 mod minigames;
 mod motor;
 mod net;
@@ -221,6 +222,7 @@ fn main() {
         settings::SettingsPlugin { persist: !autoplay },
         space::SpacePlugin,
         sharp::SharpPlugin,
+        look::LookPlugin,
         flow::FlowPlugin,
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,

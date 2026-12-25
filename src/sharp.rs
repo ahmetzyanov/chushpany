@@ -143,9 +143,9 @@ impl FromWorld for Stretch {
     }
 }
 
-fn extract(mut to: ResMut<Stretch>, sharp: Extract<Res<Sharp>>, cams: Extract<Query<&Projection, With<Camera2d>>>) {
+fn extract(mut to: ResMut<Stretch>, sharp: Extract<Res<Sharp>>, look: Extract<Res<crate::look::Look>>, cams: Extract<Query<&Projection, With<Camera2d>>>) {
     let deep = cams.iter().any(|p| matches!(p, Projection::Perspective(_)));
-    to.part = if deep { sharp.part } else { 1. };
+    to.part = if deep { sharp.part * look.part() } else { 1. };
 }
 
 fn small(full: UVec2, part: f32) -> UVec2 {

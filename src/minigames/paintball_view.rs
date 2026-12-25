@@ -724,7 +724,7 @@ const MARK: f32 = 28.;
 fn mates(
     arena: Res<Arena>,
     sight: Res<Sight>,
-    ui_scale: Res<UiScale>,
+    (ui_scale, look): (Res<UiScale>, Res<crate::look::Look>),
     cams: Query<&Camera, With<Camera2d>>,
     bodies: Query<(&Body, &Transform)>,
     mut marks: Query<(&Mate, &mut Node, &mut Visibility)>,
@@ -737,7 +737,8 @@ fn mates(
         let shown = *i != sight.who.0 && arena.players[*i].out.is_none() && !arena.end.over();
         let at = bodies.iter().find(|b| b.0.i == *i).filter(|_| shown).and_then(|b| cam.world_to_viewport(&from, pos(b.1).extend(26.)).ok());
         vis.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(v) = at {
+        if let (Some(v), Some(screen)) = (at, cam.logical_viewport_size()) {
+            let v = look.bent(v, screen);
             (node.left, node.top) = (Val::Px(v.x / k - MARK * 0.5), Val::Px(v.y / k - MARK));
         }
     }
@@ -950,12 +951,14 @@ fn screen(
                 // на бегу и с занятыми лапами не выстрелить: перекрестья нет
                 if !playing || f.m.run > 0. || !arms.idle() { Color::NONE } else { paint.with_alpha(1. - irons) }
             }
-            // отдача подбросила ствол — точка гаснет, пока тот не вернётся
             Hud::Dot => {
+                // отдача подбросила пистолет — точка гаснет, пока тот не вернётся; у калаша стекло почти на месте, а очередь
+                // чаще отдачи: точки не было бы видно вовсе
+                let lost = if gun == Weapon::Pistol { troupe.gait[i].kick * 4. } else { 0. };
                 // красная точка коллиматора; на чужом разгорается
                 let size = Val::Px(if on_foe { 11. } else { 7. });
                 (node.width, node.height) = (size, size);
-                Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - troupe.gait[i].kick * 4.).max(0.) } else { 0. })
+                Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - lost).max(0.) } else { 0. })
             }
             Hud::Mark => {
                 // в голову — крупнее и жёлтым

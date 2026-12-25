@@ -8,7 +8,7 @@ use bevy::{
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat},
     prelude::*,
     reflect::TypePath,
-    render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureFormat},
     shader::ShaderRef,
     sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline},
 };
@@ -962,7 +962,10 @@ impl Material2d for Clay {
                 defs.push("INK".into());
             }
         }
-        d.primitive.cull_mode = Some(if ink { Face::Front } else { Face::Back });
+        // тушь заодно закрывает дыры: сквозь рукав видна она, а не двор. В картинке без туши (`look.rs`, только ей нужен
+        // запас яркости) вместо неё — изнанка самого чушпана
+        let real = key.mesh_key.target_format() == TextureFormat::Rgba16Float;
+        d.primitive.cull_mode = if ink { Some(Face::Front) } else if real { None } else { Some(Face::Back) };
         d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1;
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
             t.write_mask = ColorWrites::COLOR;
