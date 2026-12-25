@@ -86,6 +86,20 @@ pub(super) fn shelf(previous: &[ShopItem], voting: bool, rng: &mut GameRng) -> V
     items
 }
 
+/// Полка на каждого: своя случайная, двух одинаковых наборов нет.
+pub(super) fn shelves(previous: &[Vec<ShopItem>], n: usize, voting: bool, rng: &mut GameRng) -> Vec<Vec<ShopItem>> {
+    let mut all: Vec<Vec<ShopItem>> = vec![];
+    for i in 0..n {
+        let previous = previous.get(i).map_or(&[][..], Vec::as_slice);
+        let mut items = shelf(previous, voting, rng);
+        while all.iter().any(|other| items.iter().all(|x| other.contains(x))) {
+            items = shelf(previous, voting, rng);
+        }
+        all.push(items);
+    }
+    all
+}
+
 /// Что вышло из покупки: записи на ставне ларька и журнал на карточке правил.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fate {
