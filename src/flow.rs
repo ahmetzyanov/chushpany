@@ -107,6 +107,7 @@ impl Default for LobbySettings {
     }
 }
 
+mod players;
 mod shop;
 pub use shop::{Fate, Outcome, ShopItem};
 
@@ -521,6 +522,7 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, shop_reveal.after(walk_voters).run_if(in_state(AppState::Shop)))
             .add_systems(OnEnter(AppState::Podium), enter_podium)
             .add_systems(Update, podium_update.after(after_input()).run_if(in_state(AppState::Podium)))
+            .add_systems(Update, players::overlay.after(GameSet::Logic).before(crate::ui::dress_brushes))
             .add_systems(Update, tick_state_timers);
     }
 }
@@ -1013,7 +1015,7 @@ fn spawn_help(commands: &mut Commands) {
                         (Press::Pause, "пауза"),
                     ],
                 );
-                p.spawn(text_center("Клавиши меняются в настройках. В меню работает и мышь.", SMALL, PANEL_DIM));
+                p.spawn(text_center("Удерживай Tab, чтобы увидеть игроков. Клавиши меняются в настройках. В меню работает и мышь.", SMALL, PANEL_DIM));
                 primary_button(p, "Понятно", ());
             });
         });
