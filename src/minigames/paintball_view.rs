@@ -13,7 +13,7 @@ use crate::{
     },
     net::LocalInput,
     palette,
-    settings::{Ctl, scope_held},
+    settings::Ctl,
     space::{self, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires},
     ui::{self, Ico, Icon, Modal, Press, ico},
 };
@@ -67,6 +67,7 @@ struct Sight {
     held: bool,
     /// Держит прицел; насколько ствол уже у глаза; во сколько раз из-за этого медленнее мышь.
     zoom: bool,
+    restored:bool,
     ads: f32,
     slow: f32,
     /// За кем камера и как стоит, взгляд, где камера сейчас, откуда и сколько уже переезжает.
@@ -482,6 +483,8 @@ fn take_aim(
     state: Res<State<AppState>>,
     modals: Query<(), With<Modal>>,
     time: Res<Time<Real>>,
+    (mut prefs,mut filter):(ResMut<crate::settings::Settings>,Local<Vec2>),
+    (mut wheel,mut zoom):(MessageReader<bevy::input::mouse::MouseWheel>,Local<(bool,bool)>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     (inside, effects): (Res<Inside>, Res<Effects>),
@@ -503,27 +506,39 @@ fn take_aim(
     }
     // под гипнозом кнопки мыши меняются местами: стреляет правая — она же второе действие, целится левая
     let swap = effects.0.get(me).is_some_and(|e| e.swap > 0.);
-    sight.zoom = on && scope_held(&mouse, &pads, swap);
+    let roll=wheel.read().map(|m|m.y).sum::<f32>();
+    let aiming=on;
+    if !aiming{*zoom=default();}
+    sight.zoom=aiming && crate::settings::hold(&mut zoom,prefs.aim(&keys,&mouse,&pads,swap),prefs.on(crate::settings::Opt::Zoom));
     if !on {
         return;
     }
     let dt = time.delta_secs();
     let it = &mut local.it;
-    let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt) * sight.slow;
+    let arms=&arena.players[me].arms;
+    if !sight.restored{
+        sight.restored=true;
+        if prefs.on(crate::settings::Opt::Remember)&&!it.main&&!it.knife&&!it.side{
+            (it.main,it.side,it.knife)=(prefs.last_hand==0,prefs.last_hand==1,prefs.last_hand==2);
+        }
+    }
+    if prefs.on(crate::settings::Opt::Remember) && arms.idle() && prefs.last_hand!=arms.hand && !it.main&&!it.side&&!it.knife {prefs.last_hand=arms.hand;}
+    arms.assist(it,&prefs,7,roll);
+    let turn = space::turn_head(&prefs,&mut filter,if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt) * sight.slow * prefs.zoom_speed(sight.ads,arms.gun()==Weapon::Rifle);
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-        it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
+
     }
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom || swap;
     if swap {
-        it.alt |= mouse.just_pressed(MouseButton::Right);
-        it.alt_held |= mouse.pressed(MouseButton::Right);
+        it.alt |= prefs.active(crate::settings::Bind::Aim,&keys,&mouse,true);
+        it.alt_held |= prefs.active(crate::settings::Bind::Aim,&keys,&mouse,false);
     } else {
-        it.action |= mouse.just_pressed(MouseButton::Left);
-        it.action_held |= mouse.pressed(MouseButton::Left);
+        it.action |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,true);
+        it.action_held |= prefs.active(crate::settings::Bind::Fire,&keys,&mouse,false);
     }
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
@@ -705,6 +720,7 @@ fn camera(
 /// Круги, тени, метки своих и стены зоны.
 #[allow(clippy::type_complexity)]
 fn stand(
+    settings:Res<crate::settings::Settings>,
     clock: Res<RoundClock>,
     arena: Res<Arena>,
     troupe: Res<Troupe>,
@@ -724,7 +740,7 @@ fn stand(
     }
     for (Tag(i, part), mut tf, mut vis) in &mut tags {
         let shade = troupe.shade(*i, at[*i]).filter(|_| *part == Part::Shadow);
-        let on = arena.players[*i].out.is_none() || shade.is_some();
+        let on = (arena.players[*i].out.is_none() || shade.is_some()) && (*part!=Part::Shadow||settings.shadow(cam,at[*i]));
         vis.set_if_neq(if on && troupe.hide != Some(*i) { Visibility::Visible } else { Visibility::Hidden });
         *tf = match part {
             Part::Shadow => Transform::from_translation(shade.unwrap_or(at[*i]).with_z(0.6)),
@@ -792,7 +808,7 @@ pub(crate) fn fiddle(troupe: &mut Troupe, i: usize, arms: &Arms, busy: bool, ask
 
 /// Ствол в лапах у того, чьими глазами смотрим.
 #[allow(clippy::too_many_arguments)]
-fn hold(
+fn hold((opts,mouse):(Res<crate::settings::Settings>,Res<ButtonInput<MouseButton>>),
     arena: Res<Arena>,
     view: Res<Eyes>,
     time: Res<Time>,
@@ -820,7 +836,7 @@ fn hold(
         (true, Some(i), Some(_)) => {
             let f = &arena.players[i];
             let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || arena.end.over();
-            fiddle(&mut troupe, i, &f.arms, busy, keys.just_pressed(KeyCode::KeyF), time.delta_secs())
+            fiddle(&mut troupe, i, &f.arms, busy, opts.active(crate::settings::Bind::Inspect,&keys,&mouse,true), time.delta_secs())
         }
         _ => default(),
     };
@@ -829,7 +845,7 @@ fn hold(
     }
     let hands = Hands { weapon, pull, run, swing, ads: sight.ads, trick };
     let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag);
-    troupe.grip = on.then_some(grip);
+    troupe.grip = (on && opts.on(crate::settings::Opt::Model)).then_some(grip);
 }
 
 /// Дымок у дула и гильза из окна; `k` — во сколько раз мельче ствол перед глазами.
@@ -900,12 +916,12 @@ fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Are
     }
 }
 
-pub(crate) fn bits(mut commands: Commands, time: Res<Time>, cams: Query<&Transform, With<Camera2d>>, mut list: Query<(Entity, &mut Bit, &mut Transform, &mut Sprite), Without<Camera2d>>) {
+pub(crate) fn bits(settings:Res<crate::settings::Settings>,mut commands: Commands, time: Res<Time>, cams: Query<&Transform, With<Camera2d>>, mut list: Query<(Entity, &mut Bit, &mut Transform, &mut Sprite), Without<Camera2d>>) {
     let Ok(cam) = cams.single() else { return };
     let dt = time.delta_secs();
     for (e, mut b, mut tf, mut s) in &mut list {
         b.age += dt;
-        if b.age >= b.life {
+        if b.age >= b.life || !settings.particle(e) {
             commands.entity(e).despawn();
             continue;
         }
@@ -987,20 +1003,21 @@ impl Aimer<'_> {
         c.set_if_neq(TextColor(if left * 4 <= mag { palette::RED } else { palette::CREAM }));
     }
     /// Одна часть экрана: размер, поворот, картинка — и цвет, если его надо сменить.
-    pub fn part(&self, h: &Hud, node: &mut Mut<Node>, img: Option<&mut Mut<ImageNode>>, icon: Option<Mut<Ico>>, turn: Option<Mut<UiTransform>>) -> Option<Color> {
+    pub fn part(&self,options:&crate::settings::Settings,reticles:&crate::settings::reticle::Reticles, h: &Hud, node: &mut Mut<Node>, img: Option<&mut Mut<ImageNode>>, icon: Option<Mut<Ico>>, turn: Option<Mut<UiTransform>>) -> Option<Color> {
         let gun = self.gun();
         let (blade, playing) = (gun == Some(Weapon::Knife), self.playing);
-        let paint = if self.on_foe { Color::srgb(1., 0.3, 0.14) } else { palette::CREAM };
+        use crate::settings::Opt;
         // с калашом и пистолетом у глаза целятся точкой в стекле, а не перекрестьем
         let irons = if self.eyes && gun != Some(Weapon::Rifle) { self.ads } else { 0. };
         let mut square = |size: f32| (node.width, node.height) = (Val::Px(size), Val::Px(size));
         Some(match h {
             Hud::Cross => {
                 let Some(arms) = self.arms else { return Some(Color::NONE) };
-                // раскрыто настолько, насколько сейчас разлетается
-                square(if blade { 18. } else { 30. + arms.wide(self.shaky) * 900. });
-                // на бегу и с занятыми лапами не выстрелить: перекрестья нет
-                if !playing || self.run || !arms.idle() { Color::NONE } else { paint.with_alpha(1. - irons) }
+                if let Some(img)=img{img.image=reticles.cross.clone();}
+                let spread=if options.on(Opt::Dynamic)&&!blade{arms.wide(self.shaky)*15.}else{0.};
+                square(112.*(1.+spread));
+                let opacity=options.factor(Opt::Opacity)*if options.on(Opt::Hide){1.-self.ads}else{1.};
+                if !playing || self.run || !arms.idle(){Color::NONE}else{Color::WHITE.with_alpha(opacity)}
             }
             Hud::Dot if gun.is_none() => {
                 square(6.);
@@ -1015,9 +1032,9 @@ impl Aimer<'_> {
                 Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - lost).max(0.) } else { 0. })
             }
             Hud::Mark => {
-                // в голову — крупнее и жёлтым
-                square(if self.head { 88. } else { 62. });
-                if self.head { Color::srgb(1., 0.8, 0.15) } else { Color::WHITE }.with_alpha(if playing { (self.mark / 0.12).clamp(0., 1.) } else { 0. })
+                if let Some(img)=img{img.image=reticles.marks[self.head as usize].clone();}
+                square(if self.head {88.}else{62.});
+                Color::WHITE.with_alpha(if playing{(self.mark/0.12).clamp(0.,1.)}else{0.})
             }
             Hud::Slot(side) => {
                 let on = if self.own >> side & 1 > 0 { Display::Flex } else { Display::None };
@@ -1066,6 +1083,7 @@ impl Aimer<'_> {
 /// Перекрестье, метка попадания, жизни и кто ещё в игре.
 #[allow(clippy::type_complexity)]
 fn screen(
+    (options,reticles):(Res<crate::settings::Settings>,Res<crate::settings::reticle::Reticles>),
     time: Res<Time>,
     arena: Res<Arena>,
     troupe: Res<Troupe>,
@@ -1127,7 +1145,7 @@ fn screen(
                 }
                 continue;
             }
-            _ => aimer.part(h, &mut node, img.as_mut(), icon, turn),
+            _ => aimer.part(&options,&reticles,h, &mut node, img.as_mut(), icon, turn),
         };
         if let (Some(color), Some(mut img)) = (color, img.filter(|i| Some(i.color) != color)) {
             img.color = color;
@@ -1178,6 +1196,8 @@ fn right_button_aims() {
         w.insert_resource(Inside(true));
         w.insert_resource(Effects(vec![PlayerEffects { swap, ..default() }]));
         w.insert_resource(Sight { slow: 1., ..default() });
+        w.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        w.init_resource::<crate::settings::Settings>();
         w.init_resource::<AccumulatedMouseMotion>();
         w.init_resource::<ButtonInput<KeyCode>>();
         let mut mouse = ButtonInput::default();

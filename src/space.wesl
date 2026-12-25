@@ -67,9 +67,12 @@ fn paint(uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(sheet));
     let at = uv * size;
     let step = fwidth(at);
-    let far = textureSampleBias(sheet, sheet_sampler, uv, 0.3);
+    var bias = 0.3;
+    @if(MEDIUM_DETAIL) { bias = 0.9; }
+    @if(LOW_DETAIL) { bias = 1.6; }
+    let far = textureSampleBias(sheet, sheet_sampler, uv, bias);
     let blur = smoothstep(0.55, 1.1, max(step.x, step.y));
-    if blur >= 1.0 {
+    if blur >= 1.0 || bias > 1.0 {
         return far;
     }
     let p = at - 0.5;

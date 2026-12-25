@@ -76,14 +76,7 @@ impl Look {
         let r = (0..6).fold(far, |r, _| r - (r + k * r * r * r - far) / (1. + 3. * k * r * r));
         (d * (r / far.max(1e-6)) / wide + 1.) * 0.5 * screen
     }
-    /// Во сколько раз мельче рисовать сцену: дорогая, а под линзой и зерном разницы не видно.
-    pub fn part(&self) -> f32 {
-        match self.kind {
-            Kind::Toon => 1.,
-            Kind::Real => 0.8,
-            Kind::Bodycam => 0.7,
-        }
-    }
+
 }
 
 fn deep(p: &Projection) -> bool {
@@ -94,12 +87,12 @@ pub struct LookPlugin;
 
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Look>();
+        app.init_resource::<Look>().add_systems(Update,switch);
         if !SUPPORTED {
             return;
         }
         bevy::asset::embedded_asset!(app, "look.wesl");
-        app.add_systems(Update, switch).add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<Film>()
@@ -110,18 +103,20 @@ impl Plugin for LookPlugin {
 }
 
 /// Другая картинка — другие ветки шейдеров двора; камере нужен запас яркости выше единицы.
-fn switch(mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Vec<Handle<Shader>>>) {
+fn switch(settings:Res<crate::settings::Settings>,mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Vec<Handle<Shader>>>) {
     if yard.is_empty() {
         *yard = vec![bevy::asset::load_embedded_asset!(&*server, "space.wesl"), bevy::asset::load_embedded_asset!(&*server, "space_depth.wesl")];
     }
-    let want: Vec<ShaderDefVal> = [("REAL", look.on()), ("TORCH", look.on() && look.torch)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
+    let detail=settings.val(crate::settings::Opt::Detail);
+    let real=look.on() && SUPPORTED && settings.on(crate::settings::Opt::Msaa);
+    let want: Vec<ShaderDefVal> = [("REAL", real), ("TORCH", real && look.torch),("MEDIUM_DETAIL",detail==1),("LOW_DETAIL",detail==0)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
     for h in &yard {
         if shaders.get(h).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(h) {
             s.shader_defs = want.clone();
         }
     }
     for (e, p, hdr) in &cams {
-        match (look.on() && deep(p), hdr) {
+        match (real && deep(p), hdr) {
             (true, false) => _ = commands.entity(e).insert(Hdr),
             (false, true) => _ = commands.entity(e).remove::<Hdr>(),
             _ => {}
@@ -175,8 +170,8 @@ impl FromWorld for Film {
     }
 }
 
-fn extract(mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<Sharp>>, time: Extract<Res<Time<Real>>>, cams: Extract<Query<&Projection, With<Camera2d>>>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
-    let on = look.on() && cams.iter().any(deep);
+fn extract(settings:Extract<Res<crate::settings::Settings>>,mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<Sharp>>, time: Extract<Res<Time<Real>>>, cams: Extract<Query<&Projection, With<Camera2d>>>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
+    let on = settings.on(crate::settings::Opt::Msaa) && look.on() && cams.iter().any(deep);
     let fresh = on && !film.on;
     film.on = on;
     if !on {
@@ -193,7 +188,7 @@ fn extract(mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<
             world_from_clip: clip_from_world.inverse(),
             was,
             eye: view.world_from_view.translation().extend(time.elapsed_secs_wrapped()),
-            part: Vec4::new(sharp.part * look.part(), sharp.part * look.part(), view.clip_from_view.w_axis.z, bodycam as u8 as f32),
+            part: Vec4::new(sharp.part.min(1.), sharp.part.min(1.), view.clip_from_view.w_axis.z, bodycam as u8 as f32),
             knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, 0.),
         };
     }

@@ -700,7 +700,7 @@ fn logic(
         let free = f.m.run <= 0.;
         let cue = f.cue && free;
         f.cue &= !free;
-        if !f.arms.step(&it, cue, free, dt) {
+        if !f.arms.tick(&it, cue, free, dt, roster.players[i].is_bot) {
             continue;
         }
         f.last_shot = Some(clock.elapsed);

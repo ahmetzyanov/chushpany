@@ -136,8 +136,30 @@ impl Arms {
         self.load.map(|l| (l, l.t / make(self.gun()).reload[l.dry as usize]))
     }
 
+    /// Автоматические действия отправляем как обычный ввод. Решение принимает только владелец.
+    pub fn assist(&self,it:&mut Intent,options:&crate::settings::Settings,own:u8,scroll:f32){
+        use crate::settings::Opt;
+        if it.main||it.side||it.knife||it.reload||self.swap>0.{return}
+        if scroll!=0. && options.on(Opt::Wheel){
+            let delta=if scroll>0.{2}else{1};
+            if let Some(slot)=(1..3).map(|n|(self.hand+n*delta)%3).find(|i|own & (1<<i)!=0){
+                (it.main,it.side,it.knife)=(slot==0,slot==1,slot==2);
+            }
+        }else if self.left()==0 && self.idle(){
+            let other=1-self.hand;
+            if options.on(Opt::Switch) && own & (1<<other)!=0 && self.ammo[other as usize]>0{
+                (it.main,it.side)=(other==0,other==1);
+            }else if options.on(Opt::Reload) && self.cd<=0.{
+                it.reload=true;
+            }
+        }
+    }
+
     /// Такт. `free` — ствол не опущен на бегу: можно стрелять и целиться; `cue` — щёлкнул раньше, чем поднял. true — выстрелил.
-    pub fn step(&mut self, it: &Intent, cue: bool, free: bool, dt: f32) -> bool {
+    #[cfg(test)]
+    pub fn step(&mut self, it: &Intent, cue: bool, free: bool, dt: f32) -> bool { self.tick(it,cue,free,dt,true) }
+
+    pub fn tick(&mut self, it: &Intent, cue: bool, free: bool, dt: f32, bot:bool) -> bool {
         // остывает, только когда не стреляет: между пулями одной очереди не успеть
         if self.cd <= 0. {
             self.heat = (self.heat - COOL * dt).max(0.);
@@ -190,7 +212,7 @@ impl Arms {
             return true;
         }
         lift(&mut self.ads, idle && free && it.ads, gun, dt);
-        if idle && left < m.mag && (it.reload || left == 0 && self.cd <= 0.) {
+        if idle && left < m.mag && (it.reload || bot && left == 0 && self.cd <= 0.) {
             self.loads += 1;
             self.load = Some(Load { t: 0., dry: left == 0, n: self.loads });
             return false;

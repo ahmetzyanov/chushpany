@@ -184,6 +184,7 @@ pub struct Eyes {
     pub fov: f32,
     /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
     pub hands: Vec3,
+    pub left:bool,
     /// Чем стреляют в «Стрелке»: меняется прямо в лапах.
     pub gun: Weapon,
     pub range: Range,
@@ -191,7 +192,7 @@ pub struct Eyes {
 
 impl Default for Eyes {
     fn default() -> Self {
-        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, gun: Weapon::Ak, range: Range::Off }
+        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, left:false, gun: Weapon::Ak, range: Range::Off }
     }
 }
 
@@ -211,9 +212,9 @@ fn face_as_voted(mstate: Res<MatchState>, mut inside: ResMut<Inside>) {
 }
 
 /// V (на геймпаде Y) — в глаза и обратно.
-fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<Modal>>, mstate: Res<MatchState>, roster: Res<Roster>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
+fn peek(settings:Res<crate::settings::Settings>,mouse:Res<ButtonInput<MouseButton>>,keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<Modal>>, mstate: Res<MatchState>, roster: Res<Roster>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
     // кадр экрана может пройти без свежих нажатий или дважды с одними, поэтому край ловим сами
-    let now = crate::settings::view_held(&keys, &pads);
+    let now = settings.view(&keys,&mouse,&pads);
     if now && !*held && modals.is_empty() && mstate.can_peek(&roster) {
         inside.0 = !inside.0;
     }
@@ -221,15 +222,18 @@ fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<()
 }
 
 /// Насколько повернули голову за кадр: мышь, стрелки (без мыши: они поворачивают, а не водят боком) и правый стик.
-pub fn turn_head(mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
-    let mut turn = mouse * -0.0023;
+pub fn turn_head(s:&crate::settings::Settings,filter:&mut Vec2,mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
+    use crate::settings::Opt;
+    let mut turn = s.motion(mouse,filter,dt) * -0.0023;
     let arrows = keys.pressed(KeyCode::ArrowLeft) as i8 - keys.pressed(KeyCode::ArrowRight) as i8;
     if arrows != 0 {
         turn.x += arrows as f32 * 2.6 * dt;
         mv.x = 0.;
     }
-    for s in pads.iter().map(|p| p.right_stick()).filter(|s| s.length() > 0.15) {
-        turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt;
+    let settings_zone=s.factor(Opt::RightZone);
+    let speed=s.factor(Opt::Pad);
+    for s in pads.iter().map(|p| p.right_stick()).filter(|s| s.length() > settings_zone) {
+        turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt * speed;
     }
     turn
 }
