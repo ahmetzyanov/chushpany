@@ -88,6 +88,19 @@ pub static GROUND: LazyLock<Ground> = LazyLock::new(|| {
     Ground::new(walls, |w| tops[w.cell], SOLIDS.to_vec(), Vec2::splat(500.))
 });
 
+/// Где бродят боты: сам подвал и тир до прилавка.
+pub const STROLL: [Rect; 2] = [Rect { min: Vec2::new(-83., -103.), max: Vec2::new(83., 3.) }, Rect { min: Vec2::new(-55., -163.), max: Vec2::new(55., -129.) }];
+
+/// Пройдёт ли чушпан напрямик: ни стены, ни мебели, ни шины.
+pub fn clear(a: Vec2, b: Vec2) -> bool {
+    let (dir, far) = ((b - a).normalize_or_zero(), a.distance(b));
+    // чуть у́же чушпана: стоящий у стены лучами в неё не попадает
+    let free = |side: f32| super::strike(&SOLIDS, (a + dir.perp() * side).extend(2.), dir.extend(0.), far + 5.).is_none();
+    let near = a + dir * (TYRE.0 - a).dot(dir).clamp(0., far);
+    let round = TYRE.1 + 5.;
+    free(4.5) && free(-4.5) && (near.distance(TYRE.0) > round || a.distance(TYRE.0) < round)
+}
+
 // ---------------------------------------------------------------- чем пользуются
 
 /// Чем можно воспользоваться, если стоишь рядом и смотришь на это.

@@ -17,8 +17,8 @@ use crate::common::*;
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
 use crate::minigames::{
     balkon::{BODY, pierce, touch, view::{bullet, flat_off}},
-    moves::{Act as Gait, Beat, Moves, RAISE, SPRINT},
-    paintball::{look_dir, shove, strike, unpack},
+    moves::{Act as Gait, Beat, Moves, RAISE, SPEED, SPRINT},
+    paintball::{look_dir, shove, strike, unpack, wrap},
     weapons::Arms,
     yard::{Bits, GOLD, rgb},
 };
@@ -34,7 +34,6 @@ mod plan;
 mod room;
 mod view;
 
-const SPEED: f32 = 76.0;
 /// Куда встают пришедшие: у лестницы, лицом в подвал.
 const SPAWN: Vec2 = Vec2::new(60.0, -22.0);
 const SPAWN_YAW: f32 = 3.45;
@@ -74,6 +73,19 @@ impl Default for Night {
         // темп ночи (docs/TEMPO.html): 6 испытаний по 2 раунда — ~13 минут
         Night { bots: 5, difficulty: 1, rounds: 6, repeats: 2 }
     }
+}
+
+/// Слоты ботов — с этого: на сервере таких нет.
+const BOT: u8 = 100;
+/// Бот бродит вполшага.
+const AMBLE: f32 = 0.5;
+
+/// Случайная доля 0..1: одинаковая у всех, кто считает этот подвал.
+fn dice(luck: &mut u32) -> f32 {
+    *luck ^= *luck << 13;
+    *luck ^= *luck >> 17;
+    *luck ^= *luck << 5;
+    (*luck >> 8) as f32 / (1 << 24) as f32
 }
 
 /// Ботов не больше, чем мест в подвале без хозяина.
@@ -127,9 +139,41 @@ pub struct LPlayer {
     /// Сколько раз попал и сколько из них в голову: по счётчикам вспыхивает метка у прицела.
     hits: u32,
     heads: u32,
+    /// Бот: куда бредёт, сколько ещё на это даёт и сколько ещё стоит.
+    goal: Vec2,
+    legs: f32,
+    rest: f32,
 }
 
 impl LPlayer {
+    pub fn bot(&self) -> bool {
+        self.slot >= BOT
+    }
+    /// Бот бродит: выбрал точку, дошёл, постоял. Возвращает шаг, как `unpack`: вбок и вперёд от взгляда.
+    fn stroll(&mut self, luck: &mut u32, dt: f32) -> Vec2 {
+        if self.rest > 0.0 {
+            self.rest -= dt;
+            return Vec2::ZERO;
+        }
+        if self.legs <= 0.0 {
+            // по одной точке за такт, пока к ней не найдётся прямая дорога
+            let room = plan::STROLL[(dice(luck) < 0.3) as usize];
+            let at = room.min + room.size() * Vec2::new(dice(luck), dice(luck));
+            let far = at.distance(self.pos);
+            if far > 25.0 && plan::clear(self.pos, at) {
+                (self.goal, self.legs) = (at, far / (SPEED * AMBLE) + 1.5);
+            }
+            return Vec2::ZERO;
+        }
+        self.legs -= dt;
+        let to = self.goal - self.pos;
+        let turn = wrap(to.y.atan2_x(to.x) - self.look.x);
+        self.look = Vec2::new(wrap(self.look.x + turn.clamp(-4.0 * dt, 4.0 * dt)), 0.0);
+        if to.length() < 6.0 || self.legs <= 0.0 {
+            (self.legs, self.rest) = (0.0, 0.4 + dice(luck) * 4.0);
+        }
+        if turn.abs() < 0.5 { Vec2::Y * AMBLE } else { Vec2::ZERO }
+    }
     fn eye(&self) -> Vec3 {
         self.m.eye(self.pos, self.look.x)
     }
@@ -159,12 +203,13 @@ impl LPlayer {
     fn stand(&mut self, k: usize) {
         let (slot, name, character, hat) = (self.slot, std::mem::take(&mut self.name), self.character, self.hat);
         let pos = SPAWN - Vec2::new((k % 4) as f32 * 12.0, (k / 4) as f32 * 14.0);
-        *self = LPlayer { slot, name, character, hat, pos, look: Vec2::new(SPAWN_YAW, 0.0), m: Moves { ground: true, ..default() }, shot: 9.0, hp: HP, ..default() };
+        *self = LPlayer { slot, name, character, hat, pos, look: Vec2::new(SPAWN_YAW, 0.0), m: Moves { ground: true, ..default() }, shot: 9.0, hp: HP, ready: slot >= BOT, ..default() };
     }
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct LobbySim {
+    /// Сперва люди, за ними боты.
     pub players: Vec<LPlayer>,
     pub ball: Vec3,
     pub ball_v: Vec3,
@@ -180,6 +225,8 @@ pub struct LobbySim {
     clock: f32,
     /// Сбитые мишени тира: через сколько поднимутся.
     down: [f32; TARGETS],
+    /// Случай для ботов.
+    luck: u32,
 }
 
 /// Что случилось за шаг: звуки и частицы. У всех одинаково, но в снимок не входит.
@@ -218,12 +265,35 @@ enum Mark {
 }
 
 impl LobbySim {
-    pub fn new(night: Night) -> Self {
-        LobbySim { ball: BALL_START, night, door_t: COUNTDOWN, ..default() }
+    /// `luck` — от него зависит, какие боты придут и куда пойдут.
+    pub fn new(night: Night, luck: u32) -> Self {
+        LobbySim { ball: BALL_START, night, door_t: COUNTDOWN, luck: luck | 1, ..default() }
+    }
+
+    /// Люди, без ботов.
+    pub fn people(&self) -> impl Iterator<Item = &LPlayer> {
+        self.players.iter().filter(|p| !p.bot())
     }
 
     pub fn host(&self) -> Option<u8> {
-        self.players.first().map(|p| p.slot)
+        self.people().next().map(|p| p.slot)
+    }
+
+    /// Ботов столько, сколько просит доска: они уже в подвале, бродят и готовы идти.
+    fn crowd(&mut self) {
+        let people = self.people().count();
+        let all = if people == 0 { 0 } else { people + self.night.bots_for(people) };
+        self.players.truncate(all);
+        for k in self.players.len()..all {
+            // чушпаны, которых ещё никто не взял: их больше, чем мест
+            let free: Vec<usize> = (0..CHARACTERS.len()).filter(|&c| self.players.iter().all(|p| p.character as usize != c)).collect();
+            let c = free[(dice(&mut self.luck) * free.len() as f32) as usize];
+            let hat = (dice(&mut self.luck) * HATS.len() as f32) as u8;
+            let mut p = LPlayer { slot: BOT + (k - people) as u8, name: CHARACTERS[c].name.to_string(), character: c as u8, hat, ..default() };
+            p.stand(k);
+            p.rest = dice(&mut self.luck) * 2.0;
+            self.players.push(p);
+        }
     }
 
     pub fn player(&self, slot: u8) -> Option<&LPlayer> {
@@ -241,13 +311,16 @@ impl LobbySim {
             hat: j.hat.min(HATS.len() as u8 - 1),
             ..default()
         };
-        p.stand(self.players.len());
-        self.players.push(p);
+        let k = self.people().count();
+        p.stand(k);
+        self.players.insert(k, p);
+        self.crowd();
         self.door_t = COUNTDOWN;
     }
 
     pub fn leave(&mut self, slot: u8) {
         self.players.retain(|p| p.slot != slot);
+        self.crowd();
     }
 
     /// После ночи все снова у лестницы.
@@ -272,7 +345,7 @@ impl LobbySim {
         Some(p.pos)
     }
 
-    /// Все люди отметились у двери (ботов не ждут).
+    /// Все отметились у двери; боты готовы всегда.
     pub fn all_ready(&self) -> bool {
         !self.players.is_empty() && self.players.iter().all(|p| p.ready)
     }
@@ -329,6 +402,9 @@ impl LobbySim {
             let mut way = Vec2::ZERO;
             if let Some(it) = unpack(it.aim).filter(|_| p.dead <= 0.0) {
                 (p.look, way) = it;
+            }
+            if p.bot() && !p.lying() {
+                way = p.stroll(&mut self.luck, dt);
             }
             let ahead = p.ahead();
             it.mv = ahead * way.y - ahead.perp() * way.x;
@@ -616,6 +692,7 @@ impl LobbySim {
             w.bool(p.moving).bool(p.ready).bool(p.up).bool(p.cue).bool(p.blow.head).u8(p.own).u8(p.hp).u32(p.hits).u32(p.heads);
             p.m.save(&mut w);
             p.arms.save(&mut w);
+            w.f32(p.goal.x).f32(p.goal.y).f32(p.legs).f32(p.rest);
         }
         for v in [self.ball, self.ball_v] {
             w.f32(v.x).f32(v.y).f32(v.z);
@@ -627,6 +704,7 @@ impl LobbySim {
         for d in self.down {
             w.f32(d);
         }
+        w.u32(self.luck);
         w.0
     }
 
@@ -665,6 +743,7 @@ impl LobbySim {
             (p.own, p.hp, p.hits, p.heads) = (r.u8()? & 7, r.u8()?, r.u32()?, r.u32()?);
             p.m = Moves::load(r)?;
             p.arms = Arms::load(r)?;
+            (p.goal, p.legs, p.rest) = (two(r)?, r.f32()?, r.f32()?);
         }
         (s.ball, s.ball_v) = (three(r)?, three(r)?);
         s.score = [r.u8()?, r.u8()?];
@@ -676,6 +755,7 @@ impl LobbySim {
         for d in &mut s.down {
             *d = r.f32()?;
         }
+        s.luck = r.u32()?;
         r.0.is_empty().then_some(s)
     }
 }
@@ -776,7 +856,7 @@ fn roster_events(
 
 /// Одиночная игра: подвал с одним собой.
 pub fn solo(lobby: &LobbySettings, s: &Settings) -> LobbySim {
-    let mut sim = LobbySim::new(lobby.night);
+    let mut sim = LobbySim::new(lobby.night, rand::random());
     let name = if s.name.trim().is_empty() { CHARACTERS[lobby.character].name.to_string() } else { s.name.clone() };
     sim.join(&Joined { slot: 0, name, character: lobby.character as u8, hat: lobby.hat as u8 });
     pose(&mut sim);
@@ -788,6 +868,9 @@ fn pose(sim: &mut LobbySim) {
     let Ok(s) = std::env::var("CHUSHPANY_SPOT") else { return };
     let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     let get = |k: usize| v.get(k).copied().unwrap_or(0.0);
+    if get(5) > 0.0 {
+        sim.night.bots = 0;
+    }
     for k in 1..=(get(5) as u8).min(7) {
         sim.join(&Joined { slot: k, name: CHARACTERS[k as usize].name.to_string(), character: k, hat: k });
     }
@@ -840,17 +923,18 @@ fn step(
             }
             Cmd::Night { bots, difficulty, rounds, repeats } => {
                 sim.night = Night { bots: bots.min(MAX_BOTS), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9) };
+                sim.crowd();
             }
             // сервер пропускает старт только от хозяина
             Cmd::Start => {
                 *sent = false;
-                let humans: Vec<crate::flow::Human> = sim
+                let guests: Vec<crate::flow::Guest> = sim
                     .players
                     .iter()
-                    .map(|p| crate::flow::Human { slot: p.slot, name: p.name.clone(), character: p.character as usize, hat: p.hat as usize })
+                    .map(|p| crate::flow::Guest { slot: (!p.bot()).then_some(p.slot), name: p.name.clone(), character: p.character as usize, hat: p.hat as usize })
                     .collect();
                 let night = sim.night;
-                start.start(&humans, &night, net.slot, net.online.then(|| net.seed ^ (tick.tick as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+                start.start(&guests, &night, net.slot, net.online.then(|| net.seed ^ (tick.tick as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
                 return;
             }
             _ => {}
@@ -858,7 +942,7 @@ fn step(
     }
     // хозяин: отсчёт у двери прошёл — стартуем (один раз)
     let host = sim.host() == Some(net.slot);
-    let auto = (cfg.autoplay || cfg.only_game.is_some() || cfg.quick) && timer.iter().any(|t| t.0 <= 0.0) && sim.players.len() >= cfg.net_players.max(1);
+    let auto = (cfg.autoplay || cfg.only_game.is_some() || cfg.quick) && timer.iter().any(|t| t.0 <= 0.0) && sim.people().count() >= cfg.net_players.max(1);
     if !sim.go && !auto {
         *sent = false;
     } else if host && !*sent {
@@ -1035,7 +1119,7 @@ struct NameTag(u8, String);
 #[derive(Component, Clone)]
 #[require(bevy::ui::RelativeCursorPosition)]
 struct CopyLink(String);
-/// Головы людей в углу: кто в подвале и кто отметился. Хранит, по какому составу построены.
+/// Головы в углу: кто в подвале, кто из них бот и кто отметился. Хранит, по какому составу построены.
 #[derive(Component, Clone)]
 struct HudHeads(Vec<(u8, u8, bool)>);
 #[derive(Component, Clone)]
@@ -1222,6 +1306,9 @@ fn tags(
         let node = Node { position_type: PositionType::Absolute, ..hbox(5.0) };
         commands.spawn((node, NameTag(p.slot, p.name.clone()), UiTransform::from_translation(Val2::percent(-50.0, -100.0)), Visibility::Hidden, ZIndex(-2), DespawnOnExit(AppState::Lobby))).with_children(|c| {
             c.spawn((tick(26.0), Show::Tick(p.slot)));
+            if p.bot() {
+                c.spawn(ico(Icon::Bot, 20.0, HUD_TEXT));
+            }
             c.spawn(hud_text(p.name.clone(), SMALL, HUD_TEXT));
         });
     }
@@ -1245,8 +1332,7 @@ fn tags(
     }
 }
 
-/// Головы людей в углу. Состав сменился — построить заново; каждый кадр — кто отметился и как связь.
-/// В одиночной игре голов нет: ждать некого.
+/// Головы в углу. Состав сменился — построить заново; каждый кадр — кто отметился и как связь.
 #[allow(clippy::type_complexity)]
 fn hud_heads(
     mut commands: Commands,
@@ -1257,7 +1343,8 @@ fn hud_heads(
     mut faces: Query<(&HeadFace, &mut ImageNode)>,
 ) {
     let host = sim.host();
-    let want: Vec<(u8, u8, bool)> = if net.online { sim.players.iter().map(|p| (p.slot, p.character, Some(p.slot) == host)).collect() } else { vec![] };
+    // звезда хозяина — только в компании
+    let want: Vec<(u8, u8, bool)> = sim.players.iter().map(|p| (p.slot, p.character, net.online && Some(p.slot) == host)).collect();
     for (e, mut heads) in &mut roots {
         if heads.0 == want {
             continue;
@@ -1276,6 +1363,9 @@ fn hud_heads(
                     p.spawn((face_tick(44.0), Show::Tick(slot)));
                     if host {
                         p.spawn((Ico(Icon::Star, T_GOLD), corner([Some(-8.0), Some(-8.0), None, None], 18.0, Display::Flex)));
+                    }
+                    if slot >= BOT {
+                        p.spawn((Ico(Icon::Bot, CHALK), BackgroundColor(T_INK), corner([None, None, Some(-7.0), Some(-7.0)], 22.0, Display::Flex)));
                     }
                     p.spawn((Ico(Icon::Clock, T_RED), BackgroundColor(T_INK), corner([Some(-7.0), None, None, Some(-7.0)], 18.0, Display::None), Show::Lag(slot)));
                     p.spawn((Ico(Icon::Pause, CHALK), corner([Some(11.0), Some(11.0), None, None], 22.0, Display::None), Show::Away(slot)));
@@ -1445,7 +1535,7 @@ fn board(
         return;
     }
     let n = if host { ui.draft } else { sim.night };
-    let humans = sim.players.len();
+    let humans = sim.people().count();
     let bots = n.bots_for(humans);
     let values = [
         if bots as u8 == n.bots { format!("{bots} (всего {})", humans + bots) } else { format!("{bots} (просил {}, всего {})", n.bots, humans + bots) },
@@ -1563,7 +1653,7 @@ fn wardrobe(
             out.0.push(Cmd::Look { character: ui.draft.0, hat: ui.draft.1 });
         }
     }
-    let others: Vec<(u8, usize)> = sim.players.iter().enumerate().filter(|(_, p)| p.slot != net.slot).map(|(i, p)| (p.character, i)).collect();
+    let others: Vec<(u8, usize)> = sim.people().enumerate().filter(|(_, p)| p.slot != net.slot).map(|(i, p)| (p.character, i)).collect();
     let key = (sel.0, ui.draft, others);
     if ui.shown.as_ref() == Some(&key) {
         return;
@@ -1673,12 +1763,14 @@ mod tests {
 
     /// Подвал с игроками из слотов `0..n`: стоят порознь, каждый — где сказано, смотрит на `yaw`.
     fn cellar(at: &[(Vec2, f32)]) -> LobbySim {
-        let mut sim = LobbySim::new(Night::default());
+        let mut sim = LobbySim::new(Night { bots: 0, ..default() }, 1);
         for (k, &(pos, yaw)) in at.iter().enumerate() {
             sim.join(&joined(k as u8));
             let p = &mut sim.players[k];
             (p.pos, p.look) = (pos, Vec2::new(yaw, 0.0));
         }
+        // одному подвал приводит бота — тут он только мешал бы
+        sim.players.truncate(at.len());
         sim
     }
     fn idle(_: u8) -> Intent {
@@ -1713,7 +1805,7 @@ mod tests {
     #[test]
     fn same_steps_and_snapshot() {
         use crate::minigames::paintball::pack;
-        let mut a = LobbySim::new(Night::default());
+        let mut a = LobbySim::new(Night::default(), 7);
         a.join(&joined(0));
         a.join(&joined(3));
         a.players[0].own = 7;
@@ -1904,9 +1996,52 @@ mod tests {
         assert!(d.players.iter().all(|p| !p.ready && p.own == 0));
     }
 
+    /// Боты приходят, как только их попросили: готовы, бродят, не застревают, а люди вытесняют их с мест.
+    #[test]
+    fn bots_stroll_ready_and_give_way() {
+        let mut s = LobbySim::new(Night { bots: 5, ..default() }, 3);
+        assert!(s.players.is_empty());
+        s.join(&joined(4));
+        assert_eq!((s.players.len(), s.host()), (6, Some(4)));
+        assert!(s.players[1..].iter().all(|p| p.bot() && p.ready) && !s.all_ready());
+        // за каждые полминуты каждый успевает куда-то сходить; толчки не мешают
+        let mut far = vec![0.0f32; 6];
+        let mut hall = false;
+        for lap in 0..6 {
+            let from: Vec<Vec2> = s.players.iter().map(|p| p.pos).collect();
+            far.fill(0.0);
+            for t in 0..1800 {
+                if t == 900 {
+                    s.players[1 + lap % 5].vel = Vec2::new(150.0, -90.0);
+                }
+                s.step(idle, DT);
+                for (k, p) in s.players.iter().enumerate() {
+                    far[k] = far[k].max(p.pos.distance(from[k]));
+                    hall |= p.pos.y < plan::RANGE.max.y;
+                    assert!(p.pos.is_finite() && p.pos.y > plan::COUNTER.0, "{} ушёл за прилавок: {}", p.name, p.pos);
+                }
+            }
+            assert!(far[1..].iter().all(|d| *d > 25.0), "круг {lap}: кто-то стоит: {far:?}");
+        }
+        assert!(hall, "в тир никто не зашёл");
+        // человек отметился — ботов ждать не надо
+        s.players[0].ready = true;
+        assert!(s.all_ready());
+        // людей прибавилось — боты уступают места, хозяин прежний; ушли все — уходят и боты
+        for k in [0, 1, 2, 3, 5, 6, 7] {
+            s.join(&joined(k));
+        }
+        assert_eq!((s.players.len(), s.people().count(), s.host()), (MAX_PLAYERS, 8, Some(4)));
+        assert!(s.players[..8].iter().all(|p| !p.bot()));
+        for k in 0..8 {
+            s.leave(k);
+        }
+        assert!(s.players.is_empty());
+    }
+
     #[test]
     fn goals_and_bots() {
-        let mut g = LobbySim::new(Night::default());
+        let mut g = LobbySim::new(Night::default(), 1);
         g.ball = Vec3::new(-84.0, -60.0, BALL_R);
         g.ball_v = Vec3::new(-200.0, 0.0, 0.0);
         let fx = g.step(idle, DT);

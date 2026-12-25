@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use super::kit::{StunStars, STUN};
+use super::moves::SPEED;
 use super::yard::Bits;
 use super::{on_screen, playing, Game};
 use crate::audio::Sfx;
@@ -16,7 +17,6 @@ const G: Game = Game::Luzha;
 /// Пятачок — эллипс, по x шире во столько раз.
 const ASPECT: f32 = 1.55;
 /// Скорость бега.
-const SPEED: f32 = 52.0;
 /// Рывок: длительность, скорость, откат.
 const DASH_T: f32 = 0.2;
 const DASH_V: f32 = 165.0;

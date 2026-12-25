@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 
 use super::kit::*;
+use super::moves::SPEED;
 use super::yard::Bits;
 use super::{on_screen, playing, Game};
 use crate::audio::{Hush, Sfx};
@@ -13,7 +14,6 @@ use crate::common::*;
 mod view;
 
 const G: Game = Game::Taburetki;
-const SPEED: f32 = 62.0;
 const MIN: Vec2 = Vec2::new(-112.0, -50.0);
 const MAX: Vec2 = Vec2::new(112.0, 50.0);
 const SIT_R: f32 = 7.0;

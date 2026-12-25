@@ -4,7 +4,7 @@
 //! только настоящие, и все они видны.
 //!
 //! Двор — в `dvoyniki_town.rs`. Кто где, решает `Yard`, показывает `view` в `dvoyniki_view.rs`.
-use super::{Game, kit::End, playing};
+use super::{Game, kit::End, moves::{SPEED, SPRINT}, playing};
 use crate::{
     art::{CHARACTERS, HATS},
     audio::Sfx,
@@ -25,8 +25,6 @@ const G: Game = Game::Dvoyniki;
 const CROWD_ID: usize = 100;
 /// Сколько всего фигур на старте вместе с игроками.
 const DOLLS: usize = 28;
-const SPEED: f32 = 100.;
-const RUN: f32 = 150.;
 const GHOST: f32 = 230.;
 /// Первые секунды не стукаемся: дать разойтись.
 const PEACE: f32 = 3.;
@@ -329,7 +327,7 @@ impl Yard {
             };
             let old = d.pos;
             let limp = if i < n && now < self.reals[i].exposed { LIMP } else { 1. };
-            d.pos = town.walk(old, mv * if run { RUN } else { SPEED } * limp * dt);
+            d.pos = town.walk(old, mv * SPEED * if run { SPRINT } else { 1. } * limp * dt);
             d.moving = old.distance_squared(d.pos) > 0.0001;
             d.running = run && d.moving;
             if mv.length_squared() > 0.04 {

@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use super::kit::*;
-use super::moves::{Act, Beat, Ground, Moves, RAISE, SPRINT};
+use super::moves::{Act, Beat, Ground, Moves, RAISE, SPEED, SPRINT};
 use super::vyshibaly::aim;
 use super::yard::Bits;
 use super::zelenka::HALF_BODY;
@@ -18,7 +18,6 @@ use crate::palette;
 pub(crate) mod view;
 
 const G: Game = Game::Futbol;
-const SPEED: f32 = 64.0;
 /// Половина хоккейной коробки, просторной и для десятерых; лицевые борта — по линиям ворот.
 const HALF: Vec2 = Vec2::new(204.0, 90.0);
 /// Полуширина створа: ворота посередине борта.
@@ -473,7 +472,7 @@ fn slide_kicks_the_ball_and_fells_for_half_as_long() {
         step(&mut w, false);
     }
     let at = step(&mut w, false);
-    assert!(at[0].1 > at[2].1 * 1.3, "бег быстрее шага: {at:?}");
+    assert!(at[0].1 > at[2].1 * 1.2, "бег быстрее шага: {at:?}");
     assert_eq!(w.get::<BallC>(ball).unwrap().last, None, "бегом мяч не бьют");
     let mut stun = 0f32;
     for _ in 0..40 {

@@ -1021,9 +1021,9 @@ fn spawn_help(commands: &mut Commands) {
 
 // ================================================================= старт ночи
 
-/// Человек из подвала, который идёт в ночь.
-pub struct Human {
-    pub slot: u8,
+/// Кто из подвала идёт в ночь. Без слота — бот.
+pub struct Guest {
+    pub slot: Option<u8>,
     pub name: String,
     pub character: usize,
     pub hat: usize,
@@ -1046,47 +1046,26 @@ pub struct StartMatch<'w> {
 
 impl StartMatch<'_> {
     /// `me` — слот игрока за этим экраном; `seed` — по сети общий, чтобы у всех вышла одна ночь.
-    pub fn start(&mut self, humans: &[Human], night: &Night, me: u8, seed: Option<u64>) {
+    pub fn start(&mut self, guests: &[Guest], night: &Night, me: u8, seed: Option<u64>) {
         if let Some(seed) = seed {
             self.rng.0 = StdRng::seed_from_u64(seed);
         }
         let human_is_bot = self.cfg.autoplay && !self.cfg.monkey;
-        let mut players: Vec<PlayerInfo> = humans
+        let players: Vec<PlayerInfo> = guests
             .iter()
             .enumerate()
             .map(|(i, h)| PlayerInfo {
                 name: h.name.clone(),
                 character: h.character,
                 hat: h.hat,
-                is_bot: human_is_bot,
+                is_bot: human_is_bot || h.slot.is_none(),
                 caps: 0,
                 mess: 0,
                 color: palette::player_color(i),
-                slot: Some(h.slot),
-                you: h.slot == me && !human_is_bot,
+                slot: h.slot,
+                you: h.slot == Some(me) && !human_is_bot,
             })
             .collect();
-        // боты — зверьки, которых не выбрали люди
-        let mut chars: Vec<usize> = (0..CHARACTERS.len()).filter(|c| !humans.iter().any(|h| h.character == *c)).collect();
-        if chars.is_empty() {
-            chars = (0..CHARACTERS.len()).collect();
-        }
-        self.rng.shuffle(&mut chars);
-        for k in 0..night.bots_for(humans.len()) {
-            let i = players.len();
-            let c = chars[k % chars.len()];
-            players.push(PlayerInfo {
-                name: CHARACTERS[c].name.to_string(),
-                character: c,
-                hat: self.rng.int(0, HATS.len() as i32) as usize,
-                is_bot: true,
-                caps: 0,
-                mess: 0,
-                color: palette::player_color(i),
-                slot: None,
-                you: false,
-            });
-        }
         let n = players.len();
         let base = match night.difficulty {
             0 => 0.35,
@@ -1107,7 +1086,7 @@ impl StartMatch<'_> {
         // на полигоне (времени без конца) ни голосования за вид, ни правил: сразу 3·2·1 и во двор, вид — на V
         let view = self.cfg.limit.is_some_and(f32::is_infinite).then_some(false);
         *self.mstate = MatchState { schedule, total, view, repeats: night.repeats.max(1) as usize, matches_played: played, ..default() };
-        info!("Новый матч: {} игроков ({} людей), {} испытаний по {} раунда", n, humans.len(), total, self.mstate.repeats);
+        info!("Новый матч: {} игроков ({} людей), {} испытаний по {} раунда", n, guests.iter().filter(|g| g.slot.is_some()).count(), total, self.mstate.repeats);
         self.next.set(self.mstate.next_screen());
     }
 }
@@ -1132,14 +1111,14 @@ fn admit_late(
     // командную игру уже выбрали: опоздавшие ждут следующей, если с ними команды не делятся поровну
     if *state.get() != AppState::Vote {
         let max = crate::net::proto::MAX_PLAYERS;
-        let new = sim.players.iter().filter(|p| roster.index_of(p.slot).is_none()).count();
+        let new = sim.people().filter(|p| roster.index_of(p.slot).is_none()).count();
         let n = (roster.len() + new).min(max).max(roster.len());
         if n != roster.len() && mstate.current().team_count(n).is_none() {
             return;
         }
     }
     let is_bot = cfg.autoplay && !cfg.monkey;
-    for p in &sim.players {
+    for p in sim.people() {
         if roster.index_of(p.slot).is_some() {
             continue;
         }
@@ -4105,7 +4084,7 @@ mod tests {
         let p = |slot: Option<u8>, caps| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: slot.is_none(), caps, mess: 0, color: Color::NONE, slot, you: false };
         let world = |players: Vec<PlayerInfo>, state, sub| {
             let mut w = World::new();
-            let mut sim = crate::lobby::LobbySim::new(Night::default());
+            let mut sim = crate::lobby::LobbySim::new(Night::default(), 1);
             for s in [0u8, 3] {
                 sim.join(&crate::net::proto::Joined { slot: s, name: format!("и{s}"), character: s, hat: 0 });
             }

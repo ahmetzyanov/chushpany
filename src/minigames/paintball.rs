@@ -5,7 +5,7 @@ use super::{
     Game,
     balkon::{BODY, Prop, pierce, touch},
     kit::*,
-    moves::{Act, Beat, EYE, Ground, LOW_WALL, Moves, RAISE, SPRINT},
+    moves::{Act, Beat, EYE, Ground, LOW_WALL, Moves, RAISE, SPEED, SPRINT},
     playing,
     weapons::{Arms, make},
     zelenka::{HALF_BODY, START, Wall, ray, steer, yard},
@@ -21,7 +21,6 @@ use std::{
 pub(crate) mod view;
 
 const G: Game = Game::Paintball;
-const SPEED: f32 = 76.;
 /// Сколько после попадания экран красный, а бот помнит, что досталось. Неуязвимости нет: каждая пуля снимает жизнь.
 const SORE: f32 = 0.3;
 /// Сколько лежит упавший на полигоне.

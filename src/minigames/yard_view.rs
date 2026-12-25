@@ -76,9 +76,9 @@ pub(super) struct Sight {
     /// Насколько пригнулся: сидит под машиной.
     dip: f32,
     cam: Option<(Vec3, Vec3, f32)>,
-    /// Обход победителя; круги шага и где был: качается взгляд.
+    /// Обход победителя; походка и где был: качается взгляд.
     spin: f32,
-    step: f32,
+    stride: super::paintball::view::Stride,
     at: Vec2,
 }
 
@@ -343,7 +343,7 @@ fn camera<A: Scene>(
     let Some(p) = at(me) else { return };
     let run = sight.at.distance(p).min(3.);
     sight.at = p;
-    sight.step += run * 0.115;
+    sight.stride.walk(run / dt.max(0.001), dt);
     // в глаза — туда же, куда смотрит сам
     if !inside.0 || sight.cam.is_none() {
         sight.look = Vec2::new(arena.vel(me).to_angle(), -0.12);
@@ -358,7 +358,7 @@ fn camera<A: Scene>(
             let turn = (arena.vel(me).to_angle() - sight.look.x + PI).rem_euclid(TAU) - PI;
             sight.look.x += turn * ease(5.);
         }
-        let bob = sight.step.sin().abs() * 0.45;
+        let bob = sight.stride.eyes(0., 0.).y;
         let flat = Vec2::from_angle(sight.look.x);
         let low = if arena.low(me) { 4.5 } else { 0. };
         sight.dip += (low - sight.dip) * ease(if low > sight.dip { 26. } else { 9. });

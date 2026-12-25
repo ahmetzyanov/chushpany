@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 /// Высота глаз стоящего.
 pub(crate) const EYE: f32 = 14.5;
+/// Шаг, единиц в секунду, — один на подвал и все игры в объёме, где ходят ногами. Рост чушпана — 17,5.
+pub(crate) const SPEED: f32 = 70.;
 /// Бег: во сколько раз быстрее и сколько секунд ствол вскидывают вверх, а потом обратно — пока не опущен, стрелять нельзя.
-pub(crate) const SPRINT: f32 = 1.5;
+pub(crate) const SPRINT: f32 = 1.35;
 pub(crate) const RAISE: f32 = 0.2;
 const GRAVITY: f32 = 333.;
 /// Прыжок с места: чуть выше колена, на низкое укрытие хватает. Нырок ниже, зато далеко.
@@ -20,10 +22,10 @@ const JUMP: f32 = 101.;
 const DIVE: f32 = 92.;
 /// Подкат: сколько длится, во сколько раз быстрее шага в начале и в конце, пауза до следующего.
 pub(crate) const SLIDE_T: f32 = 0.75;
-const SLIDE_V: [f32; 2] = [2., 0.75];
+const SLIDE_V: [f32; 2] = [1.8, 0.75];
 const SLIDE_REST: f32 = 0.35;
 /// Нырок: во сколько раз быстрее шага летит и сколько потом лежит на пузе.
-const DIVE_V: f32 = 1.85;
+const DIVE_V: f32 = 1.65;
 pub(crate) const BELLY_T: f32 = 0.42;
 /// С какой доли разбега годится подкат и нырок.
 const FAST: f32 = 0.6;
@@ -284,7 +286,6 @@ mod tests {
     use super::*;
 
     const DT: f32 = 1. / 60.;
-    const SPEED: f32 = 76.;
 
     fn yard(size: Vec2, at: Vec2, top: f32) -> Ground {
         let rect = Rect::from_center_size(at, size);

@@ -20,8 +20,9 @@ use crate::flow::AppState;
 const FLOOR: f32 = 0.4;
 /// Во сколько раз сцена мельче на каждом шаге.
 const STEP: f32 = 0.75;
-/// Кадр длиннее — видеокарта не успевает.
-const SLOW: f32 = 1. / 50.;
+/// Кадр длиннее — видеокарта не успевает. Впритык к экрану 60 Гц: в среднем 51 кадр в секунду — это каждый четвёртый
+/// кадр вдвое дольше соседей, и картинка дёргается.
+const SLOW: f32 = 1. / 56.;
 
 /// Какую долю ширины и высоты занимает сцена и как мы к этому пришли.
 #[derive(Resource, Debug)]
@@ -60,7 +61,7 @@ impl Sharp {
         let avg = self.time / self.frames as f32;
         (self.time, self.frames) = (0., 0);
         let more = avg > slow && self.part * STEP > FLOOR;
-        if let Some((was, part)) = self.before.take_if(|b| avg > b.0 * 0.92) {
+        if let Some((was, part)) = self.before.take_if(|b| avg > slow && avg > b.0 * 0.92) {
             // экран показывает кадры через 1/60 с: 32 мс работы и 18 снаружи одинаковы, поэтому пробуем два шага подряд
             if more && self.part > part * STEP * STEP {
                 self.part *= STEP;
@@ -114,7 +115,7 @@ fn watch(
         sharp.fixed &= deep;
         return;
     }
-    let cap = if settings.fps_cap > 0 { 1.2 / settings.fps_cap as f32 } else { 0. };
+    let cap = if settings.fps_cap > 0 { 1.07 / settings.fps_cap as f32 } else { 0. };
     sharp.frame(time.delta_secs(), SLOW.max(cap));
 }
 
@@ -235,6 +236,16 @@ mod tests {
         assert!(!s.fixed && dt < SLOW, "{s:?} {dt}");
         let (s, _) = play(0.3, 0.004, 60.);
         assert!(s.part >= FLOOR && s.part < 0.5 && !s.fixed, "{s:?}");
+    }
+
+    /// 51 кадр в секунду: в среднем сносно, а каждый шестой — двойной. Шаг вниз — и ровно.
+    #[test]
+    fn uneven_frames_get_smaller_picture() {
+        let mut s = Sharp::default();
+        for k in 0..900 {
+            s.frame(if s.part == 1. && k % 6 == 0 { 2. } else { 1. } / 60., SLOW);
+        }
+        assert!(s.part == STEP && !s.fixed, "{s:?}");
     }
 
     #[test]

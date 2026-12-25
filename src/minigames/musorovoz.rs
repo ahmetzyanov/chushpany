@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use super::kit::{pos, pushes, sorted, stun_stars, walk, Body, End};
+use super::moves::SPEED;
 use super::yard::Bits;
 use super::{on_screen, playing, Game};
 use crate::audio::Sfx;
@@ -27,7 +28,6 @@ const TRUCK_LEN: f32 = 72.0;
 /// Длина тени укрытия (за ним безопасно).
 const SHADOW_LEN: f32 = 26.0;
 /// Скорость чушпана.
-const SPEED: f32 = 52.0;
 /// Радиус чушпана для толкотни.
 const R: f32 = 4.5;
 /// Сколько пойманный летит в кузов.

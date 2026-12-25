@@ -15,6 +15,7 @@ use crate::{
         Game,
         balkon::view::{Cast, Scope, Skin, Stage, Troupe, act, aimed, dress, flash, flashes, fly, lift, narrow, recoil, smooth, sprite},
         paintball::{
+            view::Stride,
             pack,
             view::{Aimer, Bit, Hud, away, bits as smoke, chase, converge, fiddle, head, puffs, shell, sights},
             wrap,
@@ -57,8 +58,7 @@ pub(super) struct Sight {
     pub cam: Transform,
     from: Transform,
     move_t: f32,
-    step: f32,
-    go: f32,
+    stride: Stride,
     drag: Vec2,
     mark: f32,
     hits: u32,
@@ -355,23 +355,21 @@ fn camera(
     sight.spot = plan::spot(eye, look_dir(sight.shot)).filter(|_| !f.lying() && !sim.go);
     // завал: в подкате и нырке, а выглядывая — в ту сторону
     let tip = match f.m.act {
-        Gait::Slide => 0.075,
-        Gait::Dive => -0.05,
-        Gait::Belly => 0.03,
-        Gait::Walk => (body.scale.y - 1.) * 11.,
+        Gait::Slide => 0.04,
+        Gait::Dive => -0.03,
+        Gait::Belly => 0.02,
+        Gait::Walk => (body.scale.y - 1.) * 5.,
     };
-    sight.roll += (tip - sight.roll) * ease(11.);
+    sight.roll += (tip - sight.roll) * ease(8.);
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.look);
     let far = strike(&SOLIDS, eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
-    let fast = f.go.length();
-    sight.go += ((fast > 6. && f.m.act == Gait::Walk && f.m.ground) as u8 as f32 - sight.go) * ease(10.);
-    sight.step += fast * dt * 0.115;
+    sight.stride.walk(if f.m.act == Gait::Walk && f.m.ground { f.go.length() } else { 0. }, dt);
     let goal = match how {
         Cam::Back => chase(eye, sight.look, sight.back),
         Cam::Eyes => {
-            let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + sim.run(me) * 0.8 - sight.ads * 0.6);
+            let sway = sight.stride.eyes(sim.run(me), sight.ads);
             let side = dir.cross(Vec3::Z).normalize_or(Vec3::X);
             let mut at = Transform::from_translation(eye + side * sway.x + Vec3::Z * sway.y).looking_to(dir, Vec3::Z);
             at.rotation *= Quat::from_rotation_z(-sight.roll);
@@ -505,9 +503,9 @@ fn hold(
         return;
     }
     // шаг качает оружие, рывок мышью его заносит
-    let step = Vec2::new(sight.step.sin() * 0.36, -(sight.step * 2.).cos().abs() * 0.27) * sight.go;
-    let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing: sight.step.sin() * sight.go, ads: sight.ads, trick };
-    troupe.grip = Some(aimed(&sight.cam, &view, 0.41, time.elapsed_secs(), hands, step * (1. + run), sight.drag));
+    let (step, swing) = sight.stride.hands(run);
+    let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick };
+    troupe.grip = Some(aimed(&sight.cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag));
 }
 
 /// Кто стоит перед зеркалом — в зеркале, и сам себя видишь, хоть и смотришь из глаз.

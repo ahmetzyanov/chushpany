@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use super::balkon::Prop;
 use super::kit::*;
+use super::moves::{SPEED, SPRINT};
 use super::paintball::unpack;
 use super::{playing, Game};
 use crate::audio::Sfx;
@@ -40,14 +41,12 @@ const COVERS: [(Prop, Vec2); 12] = [
 const DROPS: [Vec2; 7] = [Vec2::new(0., 8.), Vec2::new(-80., -20.), Vec2::new(80., 20.), Vec2::new(-50., 85.), Vec2::new(50., -85.), Vec2::new(150., 95.), Vec2::new(-150., -95.)];
 const ROOM: f32 = 60.;
 // Числа игры — крутить здесь.
-const WALK: f32 = 55.;
-const SPRINT: f32 = 1.5;
 /// Запас бега, секунды.
 const STAMINA: f32 = 2.5;
 /// Сколько запаса возвращается за секунду шага.
 const REST: f32 = 0.35;
 /// Во сколько раз бомба быстрее шага: шаг < бомба < бег.
-const BOMB: f32 = 1.35;
+const BOMB: f32 = 1.2;
 /// Пауза после взрыва.
 const BETWEEN: f32 = 1.5;
 /// Сколько секунд держать ЛКМ, чтобы отодрать.
@@ -55,8 +54,8 @@ const RIP: f32 = 1.2;
 const CROUCH: f32 = 0.35;
 const LEAP_T: f32 = 0.3;
 const LEAP_FROM: f32 = 28.;
-/// Дальше не допрыгнет: от неё можно убежать, если есть силы.
-const LEAP_FAR: f32 = 56.;
+/// Дальше не допрыгнет: от неё можно убежать, если есть силы, а шагом — нет. Держится за `SPEED`.
+const LEAP_FAR: f32 = 71.;
 const DAZE: f32 = 1.;
 /// Бросившего не замечает столько секунд после того, как встала.
 const IGNORE: f32 = 1.5;
@@ -258,7 +257,7 @@ impl Arena {
                     let way = (self.goal - p).normalize_or_zero();
                     // злее с каждым выбывшим, с фитилём и чем дольше гонится
                     let gone = (self.players.len() - alive.len()) as f32;
-                    let speed = WALK * BOMB * (1. + 0.3 * self.heat() + (self.t * 0.05).min(0.4) + (gone * 0.06).min(0.3));
+                    let speed = SPEED * BOMB * (1. + 0.3 * self.heat() + (self.t * 0.05).min(0.4) + (gone * 0.06).min(0.3));
                     self.at = slide(p, way * speed * dt, 3.5).extend(0.);
                     self.step += speed * dt / 14.;
                     turn(self, way);
@@ -609,7 +608,7 @@ fn logic(
         }
     }
     let (who, face) = (a.who, a.s == S::Face);
-    walk(&mut list, &intents, dt, WALK, -YARD, YARD, |i, _| match who {
+    walk(&mut list, &intents, dt, SPEED, -YARD, YARD, |i, _| match who {
         // с бомбой на лице идёшь медленнее, а пока отдираешь — еле-еле
         Some(w) if w == i && face => if intents.get(i).action_held { 0.45 } else { 0.75 },
         _ if a.players[i].run => SPRINT,
@@ -785,7 +784,7 @@ mod tests {
         for _ in 0..200 {
             a.tick(&[(0, p)], false, false, DT);
             if a.s == S::Leap {
-                p.x += WALK * SPRINT * DT * 1.5;
+                p.x += SPEED * SPRINT * DT * 1.5;
             }
             if a.s == S::Daze {
                 return;

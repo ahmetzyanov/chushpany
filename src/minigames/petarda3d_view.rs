@@ -20,6 +20,7 @@ use crate::{
         },
         on_screen,
         paintball::{
+            view::Stride,
             pack, strike,
             view::{away, behind},
         },
@@ -100,8 +101,8 @@ struct Sight {
     cam: Transform,
     from: Transform,
     move_t: f32,
-    /// Круги шага: качается взгляд.
-    step: f32,
+    /// Походка: качается взгляд.
+    stride: Stride,
 }
 
 impl Sight {
@@ -383,11 +384,11 @@ fn camera(
     let (back, long) = away(sight.soft);
     let far = strike(boxes(), p.extend(EYE + 3.), back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
-    sight.step += f.vel.length() * dt * 0.115;
+    sight.stride.walk(f.vel.length(), dt);
     let goal = match who.1 {
         Cam::Back => behind(p, sight.soft, sight.back),
         Cam::Eyes => {
-            let bob = sight.step.sin().abs() * 0.5 * (f.vel.length() > 6.) as u8 as f32;
+            let bob = sight.stride.eyes(0., 0.).y;
             Transform::from_translation(p.extend(EYE + bob)).looking_to(look_dir(sight.soft), Vec3::Z)
         }
         Cam::Round => {
@@ -416,7 +417,7 @@ fn camera(
     troupe.hide = near.then_some(who.0);
     // свои лапы перед глазами — только когда в них что-то есть
     troupe.grip = (sight.inside(arena.who) && arena.carries(who.0).is_some()).then(|| {
-        let hands = Hands { swing: sight.step.sin(), ..default() };
+        let hands = Hands { swing: sight.stride.hands(0.).1, ..default() };
         aimed(&tf, &view, 0.41, t, hands, Vec2::ZERO, Vec2::ZERO)
     });
     let eyes = who.1 == Cam::Eyes;

@@ -171,12 +171,12 @@ async function karga() {
   const mask = decodeURIComponent(css.match(/mask:url\("data:image\/svg\+xml,([^"]+)"\)/)[1]);
   await svg(mask, out('brush.webp'), 1000, 180);
 
-  // пиктограммы из <defs> демо: 8 в ряд по 96 px, порядок = ui::Icon. Белые красит игра, цветные (check и всё от stick) — как есть
+  // пиктограммы из <defs> демо: 8 в ряд по 96 px, порядок = ui::Icon. Белые красит игра, цветные (check и всё от stick до behind) — как есть
   const html = fs.readFileSync(path.join(root, 'docs/DESIGN.html'), 'utf8');
   const defs = html.match(/<defs>([\s\S]*?)<\/defs>/)[1];
   const icons = ['star', 'cap', 'play', 'solo', 'people', 'book', 'gear', 'next', 'back', 'check', 'close', 'audio',
     'mute', 'full', 'pause', 'skull', 'duel', 'teams', 'heart', 'clock', 'menu', 'copy',
-    'stick', 'dpad', 'arrow', 'undo', 'hanger', 'bolt', 'bulb', 'jump', 'ball', 'push', 'eye', 'behind'];
+    'stick', 'dpad', 'arrow', 'undo', 'hanger', 'bolt', 'bulb', 'jump', 'ball', 'push', 'eye', 'behind', 'bot'];
   const strip = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 192 ${Math.ceil(icons.length / 8) * 24}"><defs>${defs}</defs>` +
     icons.map((id, i) => `<use href="#${id}" x="${(i % 8) * 24}" y="${Math.floor(i / 8) * 24}" width="24" height="24" fill="#fff"/>`).join('') + '</svg>';
   await svg(strip, out('icons.webp'), 768, Math.ceil(icons.length / 8) * 96);

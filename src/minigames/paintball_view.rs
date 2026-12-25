@@ -75,9 +75,8 @@ struct Sight {
     cam: Transform,
     from: Transform,
     move_t: f32,
-    /// Круги шага и разбег: качается взгляд; пистолет отстаёт от мыши.
-    step: f32,
-    go: f32,
+    /// Походка: качается взгляд; пистолет отстаёт от мыши.
+    stride: Stride,
     drag: Vec2,
     /// Сколько ещё видна метка попадания; сколько попаданий было.
     mark: f32,
@@ -563,6 +562,30 @@ pub(crate) fn head(tf: &Transform, yaw: f32) -> Vec3 {
     Moves { z: tf.translation.z, lean: (tf.scale.y - 1.) * 100., sink: (tf.scale.z - 1.) * 100., ..default() }.eye(pos(tf), yaw)
 }
 
+/// Походка от первого лица: шаг качает камеру и оружие. Одна на все игры «из глаз».
+/// Размах идёт за скоростью, без порога: у стены и с места не дёргает, а на бегу почти не растёт — не укачивает.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stride {
+    go: f32,
+    step: f32,
+}
+
+impl Stride {
+    /// `fast` — с какой скоростью идёт; в воздухе, подкате и нырке — ноль.
+    pub fn walk(&mut self, fast: f32, dt: f32) {
+        self.go += ((fast / SPEED).min(1.) - self.go) * (1. - (-7. * dt).exp());
+        self.step += fast * dt * 0.085;
+    }
+    /// На сколько сдвинуты глаза: вбок и вверх.
+    pub fn eyes(&self, run: f32, ads: f32) -> Vec2 {
+        Vec2::new(self.step.sin() * 0.16, (self.step * 2.).sin() * 0.13) * self.go * (1. + run * 0.25 - ads * 0.6)
+    }
+    /// На сколько сдвинуто оружие и как оно качается, −1..1.
+    pub fn hands(&self, run: f32) -> (Vec2, f32) {
+        (Vec2::new(self.step.sin() * 0.2, (self.step * 2.).cos() * -0.1) * self.go * (1. + run * 0.3), self.step.sin() * self.go * 0.5)
+    }
+}
+
 /// Куда целиться чушпану с глазами в `eye`, чтобы шарик попал туда, где перекрестье камеры со спины (`cam`).
 /// `gaze` — сколько от точки до первого на пути. Ближе вытянутой лапы не сводим: пистолет уехал бы вбок.
 pub(crate) fn converge(eye: Vec3, cam: Vec3, look: Vec2, gaze: impl FnOnce(Vec3, Vec3) -> f32) -> Vec2 {
@@ -617,12 +640,12 @@ fn camera(
     let eye = sight.eye;
     // завал: в подкате и нырке, а выглядывая — в ту сторону
     let tip = match f.m.act {
-        Act::Slide => 0.075,
-        Act::Dive => -0.05,
-        Act::Belly => 0.03,
-        Act::Walk => (body.scale.y - 1.) * 11.,
+        Act::Slide => 0.04,
+        Act::Dive => -0.03,
+        Act::Belly => 0.02,
+        Act::Walk => (body.scale.y - 1.) * 5.,
     };
-    sight.roll += (tip - sight.roll) * ease(11.);
+    sight.roll += (tip - sight.roll) * ease(8.);
     if !mine {
         sight.shot = sight.soft;
     }
@@ -630,14 +653,12 @@ fn camera(
     let (back, long) = away(sight.soft);
     let far = strike(&arena.boxes, eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
-    let fast = f.vel.length();
-    sight.go += ((fast > 6. && f.m.act == Act::Walk && f.m.ground) as u8 as f32 - sight.go) * ease(10.);
-    sight.step += fast * dt * 0.115;
+    sight.stride.walk(if f.m.act == Act::Walk && f.m.ground { f.vel.length() } else { 0. }, dt);
     let goal = if who.1 == Cam::Back {
         chase(eye, sight.soft, sight.back)
     } else if who.1 == Cam::Eyes {
         let dir = look_dir(sight.soft);
-        let sway = Vec2::new(sight.step.sin() * 0.35, (sight.step * 2.).sin() * 0.3) * sight.go * (1. + arena.run(who.0) * 0.8 - sight.ads * 0.6);
+        let sway = sight.stride.eyes(arena.run(who.0), sight.ads);
         let side = dir.cross(Vec3::Z).normalize_or(Vec3::X);
         let mut at = Transform::from_translation(eye + side * sway.x + Vec3::Z * sway.y).looking_to(dir, Vec3::Z);
         at.rotation *= Quat::from_rotation_z(-sight.roll);
@@ -789,9 +810,9 @@ fn hold(
     }
     let pull = troupe.hide.map_or(0., |i| troupe.gait[i].kick);
     sight.drag *= (-11. * time.delta_secs()).exp();
-    // шаг качает оружие, рывок мышью его заносит
-    let step = Vec2::new(sight.step.sin() * 0.36, -(sight.step * 2.).cos().abs() * 0.27) * sight.go;
     let run = troupe.hide.map_or(0., |i| arena.run(i));
+    // шаг качает оружие, рывок мышью его заносит
+    let (step, swing) = sight.stride.hands(run);
     let weapon = troupe.hide.and_then(|i| arena.weapon(i));
     // трюк начинается, когда лапы уже видно, а не пока грузится модель
     let seen = on && troupe.hide.is_some_and(|i| troupe.gait[i].look.is_some());
@@ -806,8 +827,8 @@ fn hold(
     if let Some(sound) = sound {
         sfx.write(sound);
     }
-    let hands = Hands { weapon, pull, run, swing: sight.step.sin() * sight.go, ads: sight.ads, trick };
-    let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step * (1. + run), sight.drag);
+    let hands = Hands { weapon, pull, run, swing, ads: sight.ads, trick };
+    let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag);
     troupe.grip = on.then_some(grip);
 }
 

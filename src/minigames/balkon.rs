@@ -1,7 +1,7 @@
 //! «Балкон». Один с винтовкой на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
 //! Правила считаются на асфальте (x, y — вглубь двора) плюс высота; объём — только картинка (`space`).
 use super::{Game, kit::*, playing};
-use super::paintball::shove;
+use super::{moves::SPEED, paintball::shove};
 use crate::{audio::Sfx, clay::doll::Blow, common::*, flow::MatchState};
 use bevy::prelude::*;
 
@@ -20,7 +20,6 @@ const NEST: Vec3 = Vec3::new(0., DEEP - 7.2, 54.5);
 const DOOR: (f32, f32) = (-23., 25.);
 /// Куда убраны отыгравшие.
 const AWAY: f32 = 1000.;
-const SPEED: f32 = 47.;
 /// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
 fn reload(runners: usize) -> f32 {
     0.72 + 1.68 / runners.max(1) as f32

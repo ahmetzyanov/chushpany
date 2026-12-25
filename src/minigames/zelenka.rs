@@ -1,6 +1,6 @@
 //! «Зелёнка». Лопнул пузырёк, кто-то позеленел и заражает касанием. Весь квартал и все чушпаны живут в мировых
 //! координатах, свой обзор влияет только на картинку (`view`). Ходьба вдоль стен и взгляд общие со «Стрелкой».
-use super::{Game, kit::End, paintball, playing};
+use super::{Game, kit::End, moves::SPEED, paintball, playing};
 use crate::{audio::Sfx, common::*};
 use bevy::prelude::*;
 
@@ -294,7 +294,7 @@ impl Arena {
             if now + EPS < p.frozen_until {
                 continue;
             }
-            let speed = if p.zombie { 115. } else { 100. };
+            let speed = SPEED * if p.zombie { 1.15 } else { 1. };
             let old = p.pos;
             p.pos = walk(&self.walls, EDGE, old, intents.get(i).mv * speed * dt);
             p.moving = old.distance_squared(p.pos) > 0.0001;
