@@ -10,6 +10,7 @@ use super::kit::*;
 use super::paintball::unpack;
 use super::{playing, Game};
 use crate::audio::Sfx;
+use crate::clay::doll::Blow;
 use crate::common::*;
 
 #[path = "petarda3d_view.rs"]
@@ -103,6 +104,8 @@ struct Fighter {
     tired: bool,
     run: bool,
     out: Option<f32>,
+    /// Куда отбросило взрывом.
+    blow: Blow,
     // для ботов: куда идёт, насколько мажет, когда думать снова
     dir: Vec2,
     miss: f32,
@@ -627,8 +630,11 @@ fn logic(
     for (b, _, c) in &mut list {
         if hit == Some(b.i) {
             (b.out, c.anim) = (true, Anim::Fail);
-            a.players[b.i].out = Some(clock.elapsed);
-            a.players[b.i].vel = Vec2::ZERO;
+            let f = &mut a.players[b.i];
+            f.out = Some(clock.elapsed);
+            f.vel = Vec2::ZERO;
+            // рвануло перед мордой — летит назад и вверх
+            f.blow = Blow { push: (dir(f.look.x) * -130.).extend(190.), head: true };
             if roster.me() == Some(b.i) {
                 sfx.write(Sfx::Fail);
             }

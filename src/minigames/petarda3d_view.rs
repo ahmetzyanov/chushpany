@@ -14,7 +14,10 @@ use crate::{
     clay::{self, Hands},
     flow::AppState,
     minigames::{
-        balkon::view::{Cast, Leaves, Stage, Troupe, act, aimed, around, cover, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, stamp, tree},
+        balkon::{
+            solids,
+            view::{Cast, Leaves, Stage, Troupe, act, aimed, around, cover, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, stamp, tree},
+        },
         on_screen,
         paintball::{
             pack, strike,
@@ -59,6 +62,13 @@ impl Stage for Arena {
     }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].vel
+    }
+    fn fallen(&self, i: usize) -> Option<Blow> {
+        let f = &self.players[i];
+        f.out.map(|_| f.blow)
+    }
+    fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
+        boxes().iter().copied()
     }
     fn tint(&self, _i: usize) -> LinearRgba {
         LinearRgba::WHITE
@@ -149,8 +159,7 @@ fn boxes() -> &'static [[Vec3; 2]] {
             let (mid, half) = (d * (YARD + 2.), d.abs() * 2. + d.perp().abs() * (YARD + 4.));
             [(mid - half).extend(0.), (mid + half).extend(FENCE)]
         });
-        let things = COVERS.iter().flat_map(|(c, at)| c.boxes().iter().map(|b| [Vec3::new(b[0], b[2], b[4]) + at.extend(0.), Vec3::new(b[1], b[3], b[5]) + at.extend(0.)]));
-        things.chain(fence).collect()
+        solids(&COVERS).chain(fence).collect()
     })
 }
 
@@ -385,7 +394,9 @@ fn camera(
             // со стороны: сзади-сверху, медленно вокруг; стена не заслоняет
             let since = clock.elapsed - f.out.or(arena.end.at).unwrap_or(clock.elapsed);
             let a = sight.soft.x + since * 0.35 + 0.5;
-            let (head, back) = (p.extend(11.), Vec3::new(-a.cos(), -a.sin(), 0.55).normalize());
+            // смотрит на своё тело, куда бы оно ни отлетело
+            let head = troupe.corpse(who.0).map_or(p.extend(11.), |c| c + Vec3::Z * 3.);
+            let back = Vec3::new(-a.cos(), -a.sin(), 0.55).normalize();
             let far = strike(boxes(), head, back, 48.).map_or(48., |h| (h.0 - 2.5).max(6.));
             Transform::from_translation(head + back * far).looking_at(head, Vec3::Z)
         }
@@ -435,12 +446,13 @@ fn stand(
         }
     }
     for (Tag(i, ring), mut tf, mut vis) in &mut tags {
+        let shade = i.filter(|_| !ring).and_then(|i| troupe.shade(i, at[i]));
         let on = match i {
-            Some(i) => troupe.hide != Some(*i) && (!ring || arena.players[*i].out.is_none()),
+            Some(i) => troupe.hide != Some(*i) && (arena.players[*i].out.is_none() || shade.is_some()),
             None => arena.s != S::Gone && !arena.held(),
         };
         vis.set_if_neq(if on { Visibility::Visible } else { Visibility::Hidden });
-        let p = i.map_or(spot.translation, |i| at[i]);
+        let p = shade.unwrap_or(i.map_or(spot.translation, |i| at[i]));
         *tf = Transform::from_translation(p.truncate().extend(if *ring { 0.7 } else { 0.6 })).with_scale(Vec3::splat(if i.is_none() { 0.7 } else { 1. }));
     }
 }

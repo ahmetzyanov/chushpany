@@ -15,6 +15,8 @@ use bevy::{
 
 use crate::{common::Weapon, space::Light};
 
+pub mod doll;
+
 /// Движения в том порядке, в каком их кладёт `cast-game.mjs`.
 pub const IDLE: usize = 0;
 pub const RUN: usize = 1;

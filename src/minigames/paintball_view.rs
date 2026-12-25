@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     art::{Art, ArtLoader, gun_rect},
-    clay::{Hands, Trick},
+    clay::{Hands, Trick, doll::Blow},
     flow::AppState,
     minigames::{
         tricks,
@@ -111,7 +111,8 @@ impl Stage for Arena {
         self.players[i].out.is_none() && !self.end.over()
     }
     fn weapon(&self, i: usize) -> Option<Weapon> {
-        self.armed(i).then(|| self.players[i].arms.gun())
+        // у выбывшего ствол падает рядом
+        (self.armed(i) || self.players[i].out.is_some()).then(|| self.players[i].arms.gun())
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         let f = &self.players[i];
@@ -137,6 +138,13 @@ impl Stage for Arena {
     }
     fn moves(&self, i: usize) -> Option<&Moves> {
         Some(&self.players[i].m)
+    }
+    fn fallen(&self, i: usize) -> Option<Blow> {
+        let f = &self.players[i];
+        f.out.map(|_| f.blow)
+    }
+    fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
+        self.boxes.iter().copied()
     }
     fn tint(&self, _: usize) -> LinearRgba {
         LinearRgba::WHITE
@@ -634,7 +642,9 @@ fn camera(
         // со стороны: сзади-сверху, медленно вокруг; стена не заслоняет
         let since = clock.elapsed - f.out.or(arena.end.at).unwrap_or(clock.elapsed);
         let a = sight.soft.x + since * 0.35 + 0.5;
-        let (head, back) = (p.extend(11.), Vec3::new(-a.cos(), -a.sin(), 0.55).normalize());
+        // смотрит на своё тело, куда бы оно ни упало
+        let head = troupe.corpse(who.0).map_or(p.extend(11.), |c| c + Vec3::Z * 3.);
+        let back = Vec3::new(-a.cos(), -a.sin(), 0.55).normalize();
         let far = strike(&arena.boxes, head, back, 48.).map_or(48., |h| (h.0 - 2.5).max(6.));
         Transform::from_translation(head + back * far).looking_at(head, Vec3::Z)
     };
@@ -688,10 +698,11 @@ fn stand(
         }
     }
     for (Tag(i, part), mut tf, mut vis) in &mut tags {
-        let on = arena.players[*i].out.is_none() || *part == Part::Shadow;
+        let shade = troupe.shade(*i, at[*i]).filter(|_| *part == Part::Shadow);
+        let on = arena.players[*i].out.is_none() || shade.is_some();
         vis.set_if_neq(if on && troupe.hide != Some(*i) { Visibility::Visible } else { Visibility::Hidden });
         *tf = match part {
-            Part::Shadow => Transform::from_translation(at[*i].with_z(0.6)),
+            Part::Shadow => Transform::from_translation(shade.unwrap_or(at[*i]).with_z(0.6)),
             Part::Ring => Transform::from_translation(at[*i] + Vec3::Z * 0.7),
         };
     }

@@ -10,7 +10,7 @@ use super::{
     weapons::{Arms, make},
     zelenka::{HALF_BODY, START, Wall, ray, steer, yard},
 };
-use crate::{audio::Sfx, common::*};
+use crate::{audio::Sfx, clay::doll::Blow, common::*};
 use bevy::prelude::*;
 use std::{
     f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI},
@@ -25,7 +25,7 @@ const SPEED: f32 = 76.;
 /// Сколько после попадания экран красный, а бот помнит, что досталось. Неуязвимости нет: каждая пуля снимает жизнь.
 const SORE: f32 = 0.3;
 /// Сколько лежит упавший на полигоне.
-const REST: f32 = 1.2;
+const REST: f32 = 2.;
 /// Выше этой доли роста — голова.
 const HEAD: f32 = 0.74;
 /// За краем зоны минус жизнь раз в столько секунд.
@@ -53,6 +53,8 @@ struct Fighter {
     /// Сколько уже стоит за краем зоны.
     burn: f32,
     out: Option<f32>,
+    /// Последняя пуля: куда и как сильно толкнула. От неё падает тело, на игру не влияет.
+    blow: Blow,
     /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
     look: Vec2,
     vel: Vec2,
@@ -722,6 +724,7 @@ fn logic(
         if let Some(j) = victim {
             let head = arena.head(j, eye.z + dir.z * far);
             hits[j].push((i, hurt + head as u8, head));
+            arena.players[j].blow = Blow { push: dir * shove(gun), head };
         }
         if knife {
             if roster.me() == Some(i) {
@@ -753,6 +756,8 @@ fn logic(
         if f.hp == 0 {
             b.out = true;
             f.out = Some(clock.elapsed);
+            // добила зона — никто не толкал
+            f.blow = if hits[b.i].is_empty() { default() } else { f.blow };
             f.vel = Vec2::ZERO;
             f.m = default();
             (t.translation.z, t.scale) = (0., Vec3::ONE);
@@ -772,6 +777,16 @@ fn logic(
             }
         }
         arena.end.mark(&clock);
+    }
+}
+
+/// Как сильно пуля толкает убитого, единиц в секунду.
+pub(super) fn shove(gun: Weapon) -> f32 {
+    match gun {
+        Weapon::Rifle => 140.,
+        Weapon::Ak => 95.,
+        Weapon::Pistol => 80.,
+        Weapon::Knife => 55.,
     }
 }
 

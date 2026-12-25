@@ -1,7 +1,8 @@
 //! «Балкон». Один с винтовкой на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
 //! Правила считаются на асфальте (x, y — вглубь двора) плюс высота; объём — только картинка (`space`).
 use super::{Game, kit::*, playing};
-use crate::{audio::Sfx, common::*, flow::MatchState};
+use super::paintball::shove;
+use crate::{audio::Sfx, clay::doll::Blow, common::*, flow::MatchState};
 use bevy::prelude::*;
 
 #[path = "balkon_view.rs"]
@@ -125,8 +126,9 @@ const COVERS: [(Prop, Vec2); 15] = [
 
 #[derive(Clone, Default)]
 struct Runner {
-    /// Когда выбыл: хватает одного попадания.
+    /// Когда выбыл: хватает одного попадания. И как его толкнуло.
     out: Option<f32>,
+    blow: Blow,
     /// Добежал: когда и каким по счёту.
     home: Option<(f32, usize)>,
     /// Скорость за прошлый такт: в какую сторону смотрит и куда упреждать.
@@ -199,14 +201,16 @@ fn ray(from: Vec3, dir: Vec3, far: f32) -> (f32, bool) {
     strike(from, dir, far, &COVERS)
 }
 
+/// Коробки всех предметов: нижний и верхний угол.
+pub(super) fn solids(things: &[(Prop, Vec2)]) -> impl Iterator<Item = [Vec3; 2]> {
+    things.iter().flat_map(|&(p, at)| p.boxes().iter().map(move |b| [Vec3::new(b[0], b[2], b[4]) + at.extend(0.), Vec3::new(b[1], b[3], b[5]) + at.extend(0.)]))
+}
+
 fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, bool) {
     let mut best = (if dir.z < -1e-4 { (-from.z / dir.z).min(far) } else { far }, false);
-    for (p, at) in covers {
-        for b in p.boxes() {
-            let (lo, hi) = (Vec3::new(at.x + b[0], at.y + b[2], b[4]), Vec3::new(at.x + b[1], at.y + b[3], b[5]));
-            if let Some((near, _)) = pierce(from, dir, lo, hi, best.0) {
-                best = (near, true);
-            }
+    for [lo, hi] in solids(covers) {
+        if let Some((near, _)) = pierce(from, dir, lo, hi, best.0) {
+            best = (near, true);
         }
     }
     best
@@ -489,7 +493,9 @@ fn logic(
         if let Some(k) = victim {
             let (b, _, c) = &mut list[k];
             c.anim = Anim::Fail;
-            arena.players[b.i].out = Some(clock.elapsed);
+            let r = &mut arena.players[b.i];
+            r.out = Some(clock.elapsed);
+            r.blow = Blow { push: dir * shove(Weapon::Rifle), head: EYE.z + dir.z * t > r.tall() * 0.7 };
             b.out = true;
             sfx.write(Sfx::Thud);
         }
