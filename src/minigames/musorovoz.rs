@@ -241,6 +241,9 @@ struct BotMind {
     wander_t: f32,
     /// Ошибся с выбором в этой волне.
     sloppy: bool,
+    /// За кем гонится, чтобы толкнуть; сколько после толчка ещё не задирается.
+    prey: Option<usize>,
+    rest: f32,
 }
 
 #[derive(Resource, Default, Clone)]
@@ -591,6 +594,12 @@ fn bots(
     let others: Vec<Vec2> = st.alive().map(|i| st.players[i].at).collect();
     let mut list: Vec<&Body> = bodies.iter().collect();
     list.sort_by_key(|b| b.i);
+    // кто где и лежит ли уже
+    let foes: Vec<(usize, Vec2, bool)> = list.iter().filter(|b| st.players[b.i].out.is_none()).map(|b| (b.i, st.players[b.i].at, b.stun > 0.0)).collect();
+    // проедут ли здесь вот-вот
+    let hot = |q: Vec2, margin: f32| dl.iter().any(|(l, lead)| l.contains(q, margin) && *lead < l.s(q) + R);
+    // первые секунды и машины ни в кого не целятся (`waves`)
+    let cruel = now > 8.0;
     for body in list {
         let i = body.i;
         if !roster.players[i].is_bot {
@@ -618,6 +627,7 @@ fn bots(
         let in_danger: Vec<&(Lane, f32)> = dl.iter().filter(|(l, lead)| l.contains(p, R + 2.0) && *lead < l.s(p) + R).collect();
         let mut target: Option<Vec2> = None;
         let mut speed = 1.0;
+        m.rest = (m.rest - dt).max(0.0);
         if aware && !in_danger.is_empty() {
             m.replan_t -= dt;
             if m.plan.is_none() || m.replan_t <= 0.0 {
@@ -635,11 +645,25 @@ fn bots(
                     target = Some(l.point(l.s(p), l.c + side * (LANE_HALF + R + 9.0)));
                 }
             }
+            // рядом кто-то стоит у самой полосы — зайти со спины, чтобы столкнуть под колёса
+            if cruel && m.rest <= 0.0 {
+                let behind = |q: Vec2| {
+                    dl.iter().find(|(l, _)| l.contains(q, 20.0)).and_then(|(l, _)| {
+                        let side = if l.lat(q) >= l.c { 1.0 } else { -1.0 };
+                        let spot = clamp_yard(l.point(l.s(q), l.lat(q) + side * 9.0));
+                        ((l.lat(p) - l.c) * side > 0.0 && !hot(spot, R + 6.0) && !hot(p.lerp(spot, 0.5), R + 6.0)).then_some(spot)
+                    })
+                };
+                let near = foes.iter().filter(|f| f.0 != i && !f.2 && !hot(f.1, 0.0) && f.1.distance(p) < 60.0).filter_map(|f| behind(f.1));
+                target = near.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p))).or(target);
+            }
         } else {
-            // спокойное время: бродим у укрытий
+            // спокойное время: бродим у укрытий или гоняемся за кем-нибудь
             m.wander_t -= dt;
             if m.wander.is_none() || m.wander_t <= 0.0 {
                 m.wander_t = rng.range(2.0, 4.5);
+                let others: Vec<usize> = foes.iter().map(|f| f.0).filter(|&j| j != i).collect();
+                m.prey = if rng.chance(0.45 + 0.4 * sk) { rng.pick(&others) } else { None };
                 let intact: Vec<(Vec2, Vec2)> = st.covers.iter().filter(|c| c.hp > 0).map(|c| (c.pos, c.half())).collect();
                 m.wander = if !intact.is_empty() && rng.chance(0.4 + 0.5 * sk) {
                     let (cp, h) = rng.pick(&intact).unwrap_or_default();
@@ -655,18 +679,31 @@ fn bots(
                     Some(Vec2::new(rng.range(YX0 + 10.0, YX1 - 10.0), rng.range(YY0 + 8.0, YY1 - 8.0)))
                 };
             }
-            target = m.wander;
-            speed = 0.6;
+            let prey = foes.iter().find(|f| m.rest <= 0.0 && Some(f.0) == m.prey).map(|f| f.1);
+            target = prey.or(m.wander);
+            speed = if prey.is_some() { 1.0 } else { 0.6 };
         }
         let mv = match target {
             Some(t) if t.distance(p) > 2.0 => avoid(p, bot_steer(&mut rng, p, t, sk), t, &solid) * speed,
             _ => Vec2::ZERO,
         };
-        // спасаясь: далеко до места — рывок; место занято — столкнуть того, кто там
+        // спасаясь: далеко до места — рывок; место занято — столкнуть того, кто там; в покое толкаем любого, кто под лапой,
+        // а у полосы — если улетит на неё. Лежачего не бьют, и после толчка передышка: иначе не дадут встать
         let rush = aware && !in_danger.is_empty();
         let alt = rush && body.cd <= 0.0 && target.is_some_and(|t| t.distance(p) > 40.0) && rng.chance(0.05 + 0.15 * sk);
         let blocker = target.is_some_and(|t| others.iter().any(|o| o.distance(t) < 8.0 && o.distance(p) < 13.0 && o.distance(p) > 0.5));
-        let action = rush && body.push_cd <= 0.0 && blocker && rng.chance(0.05 + 0.2 * sk);
+        let near = foes.iter().filter(|f| f.0 != i).map(|f| (f.1 - p, f.2)).filter(|(d, _)| d.length() < 13.0 && (d.length() < 9.5 || d.dot(body.face) > 0.0));
+        let near = near.min_by(|a, b| a.0.length().total_cmp(&b.0.length())).filter(|n| !n.1).map(|n| n.0);
+        let eager = match near {
+            _ if rush => if blocker { 0.05 + 0.2 * sk } else { 0.0 },
+            Some(d) if aware && cruel && hot(p + d + d.normalize_or_zero() * 20.0, 0.0) => 0.02 + 0.04 * sk,
+            Some(_) if !aware && m.rest <= 0.0 => 0.06 + 0.12 * sk,
+            _ => 0.0,
+        };
+        let action = body.push_cd <= 0.0 && body.stun <= 0.0 && eager > 0.0 && rng.chance(eager);
+        if action {
+            m.rest = rng.range(0.6, 1.6);
+        }
         intents.set(i, Intent { mv, action, alt, ..default() });
     }
 }
@@ -760,4 +797,65 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<St>();
     r.res::<Bots>();
     view::sim_types(r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::kit::STUN, *};
+
+    /// Боты задираются весь раунд, а не только спасаясь, и под колёса иногда попадают от толчка; но двор не пустеет сразу.
+    #[test]
+    fn bots_push_each_other() {
+        let (mut hits, mut doomed, mut lived, mut left, mut length) = (0, 0, 0.0f32, 0.0f32, 0.0f32);
+        const ROUNDS: u64 = 24;
+        for seed in 0..ROUNDS {
+            let n = [3, 5, 8, 10][seed as usize % 4];
+            let mut app = App::new();
+            let player = |i: usize| PlayerInfo { name: String::new(), character: i, hat: 0, is_bot: true, caps: 0, mess: 0, color: Color::WHITE, slot: None, you: false };
+            app.add_message::<Sfx>().add_message::<RoundOver>();
+            app.insert_resource(Roster { players: (0..n).map(player).collect() })
+                .insert_resource(BotSkill { skill: (0..n).map(|i| 0.3 + 0.6 * i as f32 / n as f32).collect() })
+                .insert_resource(GameRng(rand::SeedableRng::seed_from_u64(seed)))
+                .insert_resource(RoundClock { limit: G.info().limit, ..default() })
+                .init_resource::<Intents>()
+                .init_resource::<Time>()
+                .add_systems(Startup, setup)
+                .add_systems(Update, (bots, move_players, waves, trucks, riders, finish).chain());
+            app.update();
+            for i in 0..n {
+                let at = app.world().resource::<St>().players[i].at;
+                app.world_mut().spawn((Body::new(i), Transform::from_translation(at.extend(0.)), Critter::test(i)));
+            }
+            let (mut felt, mut at12) = (vec![-9.0f32; n], None);
+            while !app.world().resource::<St>().end.over() {
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                app.world_mut().resource_mut::<RoundClock>().elapsed += 1.0 / 60.0;
+                app.update();
+                let now = app.world().resource::<RoundClock>().elapsed;
+                let down: Vec<(usize, f32)> = app.world_mut().query::<&Body>().iter(app.world()).map(|b| (b.i, b.stun)).collect();
+                let st = app.world().resource::<St>();
+                for (i, stun) in down {
+                    if stun > STUN - 1.5 / 60.0 {
+                        (felt[i], hits) = (now, hits + 1);
+                    }
+                    if st.players[i].out.is_some() && felt[i] > -9.0 {
+                        doomed += (now - felt[i] < 2.0) as u32;
+                        felt[i] = -9.0;
+                    }
+                }
+                let share = st.alive().count() as f32 / n as f32;
+                lived += share * n as f32 / 60.0;
+                if now >= 12.0 {
+                    at12.get_or_insert(share);
+                }
+            }
+            left += at12.unwrap_or(0.0) / ROUNDS as f32;
+            length += app.world().resource::<RoundClock>().elapsed / ROUNDS as f32;
+        }
+        let rate = hits as f32 * 60.0 / lived;
+        println!("толчков на живого бота в минуту {rate:.1}, под колёса после толчка {doomed}, на 12-й секунде цело {left:.2}, раунд {length:.0} с");
+        assert!(rate > 6.0, "боты не толкаются: {rate:.1} в минуту");
+        assert!(doomed > 0, "под колёса никого не столкнули");
+        assert!(left > 0.4, "двор пустеет слишком рано: на 12-й секунде цело {left:.2}");
+    }
 }
