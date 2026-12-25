@@ -127,7 +127,8 @@ struct Stretch {
     part: f32,
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
-    ready: Option<(CachedRenderPipelineId, Sampler)>,
+    // «Мультик» и HDR пишут в разные форматы, при смене картинки нужен свой конвейер.
+    ready: std::collections::HashMap<TextureFormat, (CachedRenderPipelineId, Sampler)>,
 }
 
 impl FromWorld for Stretch {
@@ -139,7 +140,7 @@ impl FromWorld for Stretch {
                 (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<Vec4>(false)),
             ),
         );
-        Stretch { part: 1., shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "stretch.wesl"), layout, ready: None }
+        Stretch { part: 1., shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "stretch.wesl"), layout, ready: default() }
     }
 }
 
@@ -158,20 +159,21 @@ fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, mut to: ResMut<S
         return;
     }
     let (mut camera, target) = view.into_inner();
-    let Some((pipeline, _)) = &to.ready else {
+    let format = target.main_texture_format();
+    let Some((pipeline, _)) = to.ready.get(&format) else {
         let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("stretch".into()),
             layout: vec![to.layout.clone()],
             vertex: full.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: to.shader.clone(),
-                targets: vec![Some(ColorTargetState { format: target.main_texture_format(), blend: None, write_mask: ColorWrites::ALL })],
+                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
                 ..default()
             }),
             ..default()
         });
         let smooth = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
-        to.ready = Some((pipeline, smooth));
+        to.ready.insert(format, (pipeline, smooth));
         return;
     };
     // ещё собирается — этот кадр в полном размере
@@ -186,7 +188,7 @@ fn stretch(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, to: Res<Stretch
     if to.part >= 1. {
         return;
     }
-    let (Some(_), Some(size), Some((pipeline, smooth))) = (camera.viewport.take(), camera.physical_target_size, &to.ready) else { return };
+    let (Some(_), Some(size), Some((pipeline, smooth))) = (camera.viewport.take(), camera.physical_target_size, to.ready.get(&target.main_texture_format())) else { return };
     let Some(pipeline) = cache.get_render_pipeline(*pipeline) else { return };
     let part = small(size, to.part).as_vec2();
     let mut uniform = UniformBuffer::from((part / size.as_vec2()).extend((part.x - 0.5) / size.x as f32).extend((part.y - 0.5) / size.y as f32));
