@@ -4,10 +4,12 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::{
-    car_entry::{DURATION, Entry, HANDLE, HINGE, PULL, RADIUS, SEAT, WHEEL},
+    car_entry::{DURATION, Entry, HANDLE, HINGE, METRE, SCALE, SEAT},
     clay::Clay,
+    zhiguli_car as car,
+    art::ArtLoader,
     minigames::{
-        balkon::view::{Cast, Skin, Troupe},
+        balkon::view::{Cast, Skin, Troupe, sprite},
         moves::Ground,
         zelenka::Wall,
     },
@@ -15,7 +17,7 @@ use crate::{
 };
 use bevy::camera::visibility::NoFrustumCulling;
 
-const CAR: [[Vec3; 2]; 1] = [[Vec3::new(-34., -15., 0.), Vec3::new(34., 15., 24.)]];
+const CAR: [[Vec3; 2]; 1] = [[Vec3::new(-41., -16., 0.), Vec3::new(41., 16., 27.)]];
 static LOT: LazyLock<Ground> = LazyLock::new(|| {
     let rect = Rect { min: CAR[0][0].truncate(), max: CAR[0][1].truncate() };
     let wall = Wall { rect, sprite: rect, cell: 0, vertical: false };
@@ -62,9 +64,7 @@ impl Lot {
     }
 
     pub fn hint(self, p: &LPlayer) -> Option<Icon> {
-        if self.driver.is_some() {
-            return self.entry(p.slot).filter(|e| e.seated()).map(|_| Icon::Undo);
-        }
+        // В салоне подсказка по центру закрывала бы приборы.
         self.can_enter(p).then_some(Icon::Next)
     }
 
@@ -128,12 +128,49 @@ pub(super) fn light() -> Light {
 #[derive(Component)]
 pub(super) struct Door;
 
-pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, image: Handle<Image>) {
-    let sheet = sheets.add(Sheet3d { light: light(), ..Sheet3d::new(image) });
-    let mut put = |s: Shape| (Mesh2d(meshes.add(s.mesh())), MeshMaterial2d(sheet.clone()), NoFrustumCulling, DespawnOnExit(AppState::Lobby));
-    let [lot, door] = shapes();
-    commands.spawn(put(lot));
-    commands.spawn((put(door), Transform::from_translation(HINGE), Door));
+#[derive(Component)]
+pub(super) struct Glass;
+
+pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, ld: &mut ArtLoader, images: &mut Assets<Image>, shadow: &Handle<Image>) {
+    let scope = DespawnOnExit(AppState::Lobby);
+    let sheet = sheets.add(Sheet3d { light: light(), tint: car::enamel(8).into(), image: ld.load("zhiguli-car.webp", true) });
+    let put = |mesh: Handle<Mesh>| (Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, scope.clone());
+    commands.spawn(put(meshes.add(ground().mesh())));
+    commands.spawn((sprite(shadow, Vec2::new(110., 56.), Color::BLACK), Transform::from_xyz(0., 0., 0.12), scope.clone()));
+
+    let body = Transform::from_scale(Vec3::splat(SCALE));
+    let mut door = car::Door::new();
+    let [shell, glass] = car::shell(Some(&mut door));
+    let cabin = car::cabin(Some(&mut door));
+    commands.spawn((put(meshes.add(shell.mesh())), body));
+    commands.spawn((put(meshes.add(glass.mesh())), body, Glass));
+    commands.spawn((put(meshes.add(cabin.mesh())), body));
+    commands.spawn((put(meshes.add(car::helm().mesh())), body * car::wheel_at()));
+    commands.spawn((put(meshes.add(car::pine().mesh())), body * Transform::from_translation(car::at([0.19, 1.245, 0.]))));
+    let tire = meshes.add(car::wheel().mesh());
+    for hub in car::WHEELS {
+        commands.spawn((put(tire.clone()), body.with_translation(hub.extend(car::RIM) * METRE)));
+    }
+    for (mut part, pane) in [(door.panel, false), (door.glass, true)] {
+        part.place(0, &body.with_translation(-HINGE));
+        let mut entity = commands.spawn((put(meshes.add(part.mesh())), Transform::from_translation(HINGE), Door));
+        if pane {
+            entity.insert(Glass);
+        }
+    }
+
+    let dial = ld.load("zhiguli-dial.webp", true);
+    let needle = ld.load("zhiguli-needle.webp", true);
+    let blank = images.add(car::gauge());
+    let face = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X));
+    for (k, (p, r)) in car::DIALS.into_iter().enumerate() {
+        let size = Vec2::splat(2. * r * METRE);
+        let tf = Transform::from_translation(car::at(p) * SCALE).with_rotation(face);
+        commands.spawn((sprite(if k == 0 { &dial } else { &blank }, size, Color::WHITE), tf, scope.clone()));
+        let angle = std::f32::consts::PI * [-0.75, -0.75, 0.18, 0.][k];
+        let hand = tf.with_translation(tf.translation - Vec3::X * 0.12).with_rotation(face * Quat::from_rotation_z(angle));
+        commands.spawn((sprite(&needle, size, Color::WHITE), hand, scope.clone()));
+    }
 }
 
 /// У общей труппы уже есть шапка, контур и сетка одних лап для вида из глаз.
@@ -145,11 +182,18 @@ pub(super) fn animate(
     mut clays: ResMut<Assets<Clay>>,
     mut fit: Local<Option<(usize, usize, f32)>>,
     mut doors: Query<&mut Transform, With<Door>>,
+    mut glass: Query<&mut Visibility, (With<Glass>, Without<Skin>)>,
     mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility), Without<Door>>,
 ) {
     let Some(lot) = sim.parking else { return };
     for mut tf in &mut doors {
         *tf = lot.driver.map_or(Transform::from_translation(HINGE), |(_, e)| e.door());
+    }
+    // Из салона убираем растр стёкол только у самого водителя, как в гонке.
+    let eyes = troupe.hide.and_then(|i| sim.players.get(i)).and_then(|p| lot.entry(p.slot));
+    let inside = eyes.is_some_and(|e| e.position().y < HINGE.y);
+    for mut vis in &mut glass {
+        vis.set_if_neq(if inside { Visibility::Hidden } else { Visibility::Visible });
     }
     let Some((slot, e)) = lot.driver else { return };
     let Some(i) = sim.players.iter().position(|p| p.slot == slot) else { return };
@@ -167,7 +211,7 @@ pub(super) fn animate(
     let scale = match *fit {
         Some((c, h, scale)) if (c, h) == (who, cap) => scale,
         _ => {
-            let scale = ((23.3 - SEAT.z) / model.crown(hat)).min(1.);
+            let scale = ((1.385 * METRE - SEAT.z) / model.crown(hat)).min(1.);
             *fit = Some((who, cap, scale));
             scale
         }
@@ -187,64 +231,20 @@ pub(super) fn animate(
     }
 }
 
-fn shapes() -> [Shape; 2] {
+fn ground() -> Shape {
     let mut lot = Shape::new(Vec2::ONE);
-    let mut door = Shape::new(Vec2::ONE);
-    let paint = Vec3::new(0.85, 0.13, 0.045);
     let trim = Vec3::new(0.55, 0.61, 0.65);
-    let black = Vec3::new(0.026, 0.031, 0.046);
-    let seat = Vec3::new(0.11, 0.14, 0.18);
+    let asphalt = Vec3::new(0.11, 0.14, 0.18);
     let bar = |s: &mut Shape, at, size, color| s.bar(&Transform::from_translation(at), size, color, SOLID, 0.);
-    let rod = |s: &mut Shape, a, b, r, color| s.rod(a, b, (r, r), 16, color, SOLID, 0.);
     let v = Vec3::new;
     lot.sky();
-    bar(&mut lot, v(0., 0., -1.), v(480., 480., 2.), seat);
+    bar(&mut lot, v(0., 0., -1.), v(480., 480., 2.), asphalt);
     for i in -2..=2 {
         let y = i as f32 * 54.;
         bar(&mut lot, v(0., y + 27., 0.), v(88., 1., 0.2), trim);
         bar(&mut lot, v(45., y, 1.), v(4., 34., 2.), trim);
     }
-    // Кузов с открытым проёмом. Руль и сиденье привязаны к тем же точкам, что и поза.
-    bar(&mut lot, v(0., 0., 2.8), v(68., 29., 1.6), black);
-    for (x, length) in [(-22., 24.), (22.5, 23.)] {
-        bar(&mut lot, v(x, 0., 8.), v(length, 31., 10.), paint);
-        bar(&mut lot, v(x.signum() * 34., 0., 5.), v(2., 32., 2.), trim);
-        for y in [-11., 11.] {
-            let lamp = if x > 0. { v(1., 0.81, 0.41) } else { v(0.6, 0.015, 0.01) };
-            bar(&mut lot, v(x.signum() * 34., y, 9.), v(1., 6., 3.), lamp);
-            let hub = v(x, y.signum() * 14., 5.6);
-            let axis = Vec3::Y * y.signum();
-            rod(&mut lot, hub - axis * 2., hub + axis * 3., 5.6, black);
-            rod(&mut lot, hub + axis * 3., hub + axis * 3.4, 3.2, trim);
-        }
-    }
-    for y in [-14., 14.] {
-        rod(&mut lot, v(14., y, 12.), v(9., y, 24.), 0.85, paint);
-        rod(&mut lot, v(-20., y, 12.), v(-15., y, 24.), 1.2, paint);
-        let at = SEAT.with_y(y * 0.5);
-        bar(&mut lot, at + Vec3::Z * 2., v(11., 11., 2.6), seat);
-        bar(&mut lot, at + v(-5.5, 0., 7.), v(2., 11., 12.), seat);
-    }
-    bar(&mut lot, v(-3., 0., 24.5), v(25., 30., 1.5), paint);
-    bar(&mut lot, v(11., 0., 11.), v(3., 29., 4.), black);
-    rod(&mut lot, v(11., 7., 10.), WHEEL, 0.9, black);
-    let rim = |i: usize| {
-        let p = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.) * RADIUS;
-        WHEEL + v(0., p.x, p.y)
-    };
-    for i in 0..24 {
-        rod(&mut lot, rim(i), rim(i + 1), 0.42, black);
-        if i % 12 == 0 || i == 18 {
-            rod(&mut lot, WHEEL, rim(i), 0.45, trim);
-        }
-    }
-    for (s, origin) in [(&mut lot, HINGE.with_y(-15.)), (&mut door, Vec3::ZERO)] {
-        bar(s, origin + v(-10.5, 0., 8.), v(20.9, 1.5, 10.), paint);
-        bar(s, origin + v(-10.5, 0., 13.), v(20.9, 1.6, 0.6), trim);
-        bar(s, origin + HANDLE, v(4., 0.95, 1.), trim);
-        bar(s, origin + PULL, v(5., 1.2, 1.), black);
-    }
-    [lot, door]
+    lot
 }
 
 #[cfg(test)]
@@ -319,6 +319,12 @@ mod tests {
         assert!(lot.entry(3).is_some());
         assert!(lot.entry(7).is_none());
         assert!(lot.hint(&sim.players[1]).is_none());
+        for _ in 0..200 {
+            sim.step(idle, DT);
+        }
+        let seated = sim.parking.unwrap();
+        assert!(seated.entry(3).unwrap().seated());
+        assert!(sim.players.iter().all(|p| seated.hint(p).is_none()));
         let mut snapshot = sim.encode();
         snapshot.pop();
         assert!(LobbySim::decode(&snapshot).is_none());

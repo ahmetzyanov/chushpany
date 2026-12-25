@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn parking_grips_follow_the_door_and_wheel() {
-        use crate::car_entry::{DURATION, Entry, HANDLE, PULL, RADIUS, WHEEL};
+        use crate::car_entry::{DURATION, Entry, HANDLE, PULL, rim};
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
             let mut e = Entry::new(Vec2::new(-7., 29.));
@@ -1013,7 +1013,7 @@ mod tests {
                 }
                 if e.seated() {
                     for (b, side) in [(8, -1.), (24, 1.)] {
-                        let rim = WHEEL + Vec3::new(0., side * 0.9165151, 0.4) * RADIUS;
+                        let rim = rim(side);
                         assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
                     }
                 }

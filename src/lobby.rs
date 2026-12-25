@@ -1433,10 +1433,11 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Pause
         learned.1 |= p.cd > 0.0 || p.hits > 0;
     }
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
+    let driving = sim.parking.and_then(|lot| lot.entry(net.slot)).is_some();
     for (m, mut node) in &mut marks {
         let on = match *m {
             Show::Code => !paused.0,
-            Show::Keys => !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
+            Show::Keys => !driving && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Show::Away(s) => ping(s) == u16::MAX,

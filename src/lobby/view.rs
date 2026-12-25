@@ -219,7 +219,7 @@ fn setup(
     }
     if lot {
         commands.insert_resource(Scene::default());
-        parking::setup(&mut commands, &mut meshes, &mut sheets, art.soft_shadow.clone());
+        parking::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, &art.soft_shadow);
         for i in 0..MAX_PLAYERS {
             commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), Visibility::Hidden, scope.clone()));
         }

@@ -5,14 +5,25 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 
+use crate::zhiguli_car as car;
 use crate::clay::{self, Drive, Model, Pose};
 
-pub const HINGE: Vec3 = Vec3::new(11., 15., 0.);
-pub const HANDLE: Vec3 = Vec3::new(-16., 1., 10.);
-pub const PULL: Vec3 = Vec3::new(-9., -1., 10.);
-pub const WHEEL: Vec3 = Vec3::new(6., 7., 13.);
-pub const RADIUS: f32 = 3.6;
-pub const SEAT: Vec3 = Vec3::new(-2., 7., 2.8);
+// На парковке сохраняем рост пешего чушпана. В гонке меньше и водитель, и машина.
+pub const METRE: f32 = 19.;
+pub const SCALE: f32 = METRE / car::U;
+pub const HINGE: Vec3 = Vec3::new(car::HINGE_X * METRE, 0.8 * METRE, 0.);
+const fn on_door([x, h, z]: [f32; 3]) -> Vec3 {
+    Vec3::new(x * METRE - HINGE.x, z * METRE - HINGE.y, h * METRE)
+}
+pub const HANDLE: Vec3 = on_door(car::HANDLE);
+pub const PULL: Vec3 = on_door(car::PULL);
+pub const SEAT: Vec3 = Vec3::new(car::SEAT * METRE, car::HELM[2] * METRE, 0.36 * METRE);
+
+pub fn rim(side: f32) -> Vec3 {
+    let (sin, cos) = (1.2 * side).sin_cos();
+    car::wheel_at().transform_point(car::at([0., car::RING * cos, car::RING * sin])) * SCALE
+}
+
 pub const DURATION: f32 = 3.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,9 +62,9 @@ impl Entry {
         let at = self
             .from
             .extend(0.)
-            .lerp(Vec3::new(-8., 23., 0.), ease(t, 0., 0.46))
-            .lerp(Vec3::new(-11., 33., 0.), ease(t, 0.48, 0.92))
-            .lerp(Vec3::new(-4., 20., 0.), ease(t, 1.02, 1.64))
+            .lerp(Vec3::new(-6., 24., 0.), ease(t, 0., 0.46))
+            .lerp(Vec3::new(-9., 33., 0.), ease(t, 0.48, 0.92))
+            .lerp(Vec3::new(-1., 20., 0.), ease(t, 1.02, 1.64))
             .lerp(SEAT, ease(t, 1.55, 2.28));
         let step = ease(t, 1.26, 1.84) * (1. - ease(t, 1.84, 2.28));
         at + Vec3::Z * (3.1 * step - 0.45 * ease(t, 2.18, 2.31) * (1. - ease(t, 2.31, 2.54)))
@@ -80,15 +91,22 @@ impl Entry {
         let pos = self.position();
         let target = if behind {
             let focus = pos.lerp(SEAT, 0.32).with_z(11.);
-            let eye = Vec3::new(-36., 72., 32.).lerp(Vec3::new(-29., 64., 24.), ease(t, 1., 2.6));
+            let eye = Vec3::new(-44., 81., 36.).lerp(Vec3::new(-22., 69., 24.), ease(t, 1., 2.6));
             Transform::from_translation(eye).looking_at(focus, Vec3::Z)
         } else {
             let duck = self.duck();
             let pull = ease(t, 1.96, 2.32) * (1. - ease(t, 2.55, 3.18));
-            let eye = pos + Vec3::new(1.8 * duck, 1.3 * pull, 14.5 - 4. * duck - 0.7 * pull);
+            let height = Vec3::Z * 14.5;
+            let seated = car::at(car::EYE) * SCALE - SEAT;
+            let eye = pos + height.lerp(seated, ease(t, 1.86, 2.54)) + Vec3::new(1.8 * duck, 1.3 * pull, -3. * duck - 0.7 * pull);
             let handle = self.door().transform_point(HANDLE);
             let ahead = Vec3::new(1., 0., -0.19);
-            let dir = (handle - eye).normalize_or(ahead).lerp(ahead, ease(t, 0.81, 1.85)).lerp(Vec3::new(0.54, 0.8, -0.44), pull);
+            let wheel = (car::at(car::HELM) * SCALE - eye).normalize_or(ahead);
+            let dir = (handle - eye)
+                .normalize_or(ahead)
+                .lerp(wheel, ease(t, 0.88, 1.55))
+                .lerp(ahead, ease(t, 1.72, 2.17))
+                .lerp(Vec3::new(0.54, 0.8, -0.44), pull);
             let mut cam = Transform::from_translation(eye).looking_to(dir, Vec3::Z);
             cam.rotation *= Quat::from_rotation_z(0.11 * duck - 0.055 * pull);
             cam
@@ -109,7 +127,7 @@ impl Entry {
         let door = self.door();
         let local = |p: Vec3| rotation.inverse() * (p - base.translation) / scale;
         let hands = [-1., 1.].map(|side: f32| {
-            let rim = local(WHEEL + Vec3::new(0., side * 0.9165151, 0.4) * RADIUS);
+            let rim = local(rim(side));
             let ready = Vec3::new(-side * 4.8, 3., 6.8);
             let target = if side < 0. {
                 ready.lerp(rim, ease(t, 1.68, 2.24))
@@ -169,7 +187,7 @@ mod tests {
             // Между осью корпуса и полотном остаётся место и на замахе, и у порога.
             let door = entry.door();
             let p = door.rotation.inverse() * (entry.position() - door.translation);
-            let closest = Vec2::new(p.x.clamp(-21., 0.), 0.);
+            let closest = Vec2::new(p.x.clamp(car::POST * METRE - HINGE.x, 0.), 0.);
             assert!(p.truncate().distance(closest) > 6., "door at {}", entry.time);
             if i == 0 || i == 192 {
                 assert!(entry.door().transform_point(HANDLE).distance(HINGE + HANDLE) < 0.001);

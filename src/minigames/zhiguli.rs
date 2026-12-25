@@ -1,7 +1,7 @@
 //! «Жигули». Гонка на заднеприводных «шестёрках» вокруг двора. Физика — в метрах, секундах и килограммах;
 //! объём — только картинка (`view`): место машины в мире — метры, умноженные на `U`.
 use super::{Game, kit::*, on_screen, playing};
-use crate::{audio::Sfx, common::*, flow::{HudLine, MatchState}, space::Wires};
+use crate::{audio::Sfx, zhiguli_car::U, common::*, flow::{HudLine, MatchState}, space::Wires};
 use bevy::prelude::*;
 use std::{f32::consts::PI, sync::OnceLock};
 
@@ -9,8 +9,6 @@ use std::{f32::consts::PI, sync::OnceLock};
 mod view;
 
 const G: Game = Game::Zhiguli;
-/// Единиц мира в метре: машина ростом со двор «Балкона».
-const U: f32 = 12.;
 /// Кругов за каждый раунд из настроек ночи: серии заездов нет, есть один подлиннее.
 const LAPS: i32 = 2;
 /// Половина асфальта и расстояние до ограды.
