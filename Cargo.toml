@@ -26,6 +26,11 @@ tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 wtransport = { version = "0.7", default-features = false, features = ["ring"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
 
+# Windows: шейдеры для DirectX 12 собирает современный DXC, вшитый в .exe, а не старый системный FXC.
+# Условие — как у wgpu: на ARM и в сборке GNU вшитого DXC нет, и с этой фичей игра упала бы на старте
+[target.'cfg(all(windows, target_env = "msvc", not(target_arch = "aarch64")))'.dependencies]
+bevy = { version = "0.20", default-features = false, features = ["statically-linked-dxc"] }
+
 # Веб (WASM): время и задачи Bevy через браузер, случайность из crypto.getRandomValues
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.20", default-features = false, features = ["web"] }
