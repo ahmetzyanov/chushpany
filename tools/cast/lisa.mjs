@@ -1,5 +1,5 @@
 // Фифа — лиса с пустыря: высокие уши, длинная морда, хитрая ухмылка, хвост больше неё самой, бомбер нараспашку.
-import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, shag, flip, side, only, bend, chain, along, curve, stripe, hairs, SPIKE, skeleton, paws, feet, tails, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, shag, flip, side, only, bend, chain, along, curve, stripe, hairs, SPIKE, skeleton, paws, feet, tails, PISTOL, MAT } from './kit.mjs';
 
 // ---------------------------------------------------------------- суставы
 
@@ -115,14 +115,15 @@ const WHISKERS = [
 
 const ring = (x, y, rx, ry) => (hypot(x / rx, y / ry) - 1) * min(rx, ry);
 const trunk = (x, y, z) => melt(egg(x, y, z, 0, 0.15, 6.9, 2.6, 2.2, 2.3), egg(x, y, z, 0, 0, 8.85, 2.35, 1.85, 1.5), 1.2);
-// горловина закрыта и не выше своей коробки: сверху в неё глядит он сам
-const shirt = (x, y, z) => max(melt(trunk(x, y, z), cone(x, y, z, [0, 0.1, 8.6], [0, 0.1, 9.1], 1.75, 1.5), 0.5) - 0.05 * exp(-(((z - 6) / 0.8) ** 2)) * sin(atan2(x, y) * 9), 5.0 - z);
+// горловина закрыта и не выше своей коробки: сверху в неё глядит он сам; до подмышек не доходит — там куртка тонкая
+const shirt = (x, y, z) => max(melt(trunk(x, y, z), cone(x, y, z, [0, 0.1, 8.6], [0, 0.1, 9.1], 1.75, 1.5), 0.5) - 0.05 * exp(-(((z - 6) / 0.8) ** 2)) * sin(atan2(x, y) * 9), 5.0 - z, abs(x) - 1.95);
 const ARM = [[1.1, 0, 9.7], SHOULDER, ELBOW, WRIST], CUFF = add(WRIST, F, -0.55);
 const sleeve = (x, y, z) => min(cone(x, y, z, SHOULDER, ELBOW, 1.38, 1.22), melt(cone(x, y, z, ELBOW, CUFF, 1.24, 1.16), cone(x, y, z, CUFF, add(WRIST, F, 0.1), 0.94, 0.92), 0.12));
 const fold = (t, at, wide, n, a, k) => exp(-(((t - at) / wide) ** 2)) * sin((t - at) * n + k * cos(a));
 /// Полы куртки расходятся: половина ширины просвета на высоте z.
 const flap = (z) => 1.0 + 0.55 * ((z - 7.3) / 2.2) ** 2;
 const coat = (x, y, z) => trunk(x, y, z) - 0.32 - 0.2 * step(7.4, 5.3, z);
+const PIT = armpit({ trunk: coat, arm: sleeve, shoulder: SHOULDER, elbow: ELBOW, wide: 0.75 });
 const jacket = (x, y, z) => {
   const a = abs(x);
   let t = coat(x, y, z), s = sleeve(a, y, z);
@@ -135,8 +136,7 @@ const jacket = (x, y, z) => {
   t = -melt(-t, z - hem, 0.15);
   // резинка по низу чуть уже
   t = min(t, max(ring(x, y - 0.08, 2.98, 2.66), abs(z - hem) - 0.42) - 0.06);
-  // у подола рукав отдельно: поднятая рука не тянет его за собой
-  t = melt(t, s, 0.05 + 0.6 * step(6.6, 7.7, z));
+  t = PIT.slit(melt(t, s, 0.05 + 0.6 * step(6.6, 7.7, z)), x, y, z);
   return carve(t, max(a - flap(z), 0.2 - y), 0.14);
 };
 /// Отложной воротник лежит на куртке: сзади полоса, спереди два острых конца. Край — меньше нуля внутри.
@@ -191,9 +191,7 @@ const CLAWS = FEET.claws(0.9, 0.15).concat(HAND.claws(0.9, 0.13));
 
 const spineW = (p, k = 1) => chain(p, ['hips', 'spine', 'chest'], [[0, 0, 6.0], [0, 0, 7.6]], [[0, 0, 1], [0, 0, 1]], [0.8, 0.9]).map(([n, w]) => [n, w * k]);
 const jacketW = (p) => {
-  const q = [abs(p[0]), p[1], p[2]], s = side(p), out = norm(sub(ELBOW, SHOULDER));
-  // у подола граница рука — тело резкая: иначе рука поднимает бок куртки и открывает срез
-  const w = mix(0.1, 0.75, step(5.9, 7.1, p[2])), k = step(-w, w, coat(...q) - sleeve(...q)) * step(-1.1, 0.9, dot(sub(q, SHOULDER), out));
+  const q = [abs(p[0]), p[1], p[2]], s = side(p), k = PIT.share(q);
   // подол идёт за бедром
   const up = 0.6 * step(6.1, 4.9, p[2]) * step(0.2, 1.6, q[0]);
   return spineW(p, (1 - k) * (1 - up)).concat([['thigh' + s, (1 - k) * up]], chain(q, ['arm' + s, 'fore' + s], [ELBOW], [bend(SHOULDER, ELBOW, WRIST)], [0.7]).map(([n, w]) => [n, w * k]));

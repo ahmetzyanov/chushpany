@@ -300,7 +300,8 @@ fn screenshots(
 struct Offscreen(Handle<Image>);
 
 fn offscreen_camera(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut ui_scale: ResMut<UiScale>, mut cams: Query<(Entity, &mut Projection), With<Camera2d>>) {
-    let k: u32 = if settings::perf_on() { 2 } else { 1 };
+    // вдвое, как на экране с Retina: на мелком снимке не разглядеть того, что видит игрок
+    let k: u32 = 2;
     ui_scale.0 = k as f32;
     let img = Image::new_target_texture(1280 * k, 720 * k, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
     let h = images.add(img);

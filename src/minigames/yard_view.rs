@@ -14,7 +14,7 @@ use bevy::{
 
 use super::{
     Game,
-    balkon::view::{Cast, Leaves, SUN, Stage, Troupe, act, around, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, tree},
+    balkon::view::{Cast, Leaves, SUN, Stage, Troupe, act, around, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, bare, tree},
     kit::add_stun_stars,
     on_screen,
 };
@@ -383,6 +383,7 @@ fn camera<A: Scene>(
     let (eye, to, fov) = sight.cam.map_or(goal, |c| (c.0.lerp(goal.0, k), c.1.lerp(goal.1, k), c.2 + (goal.2 - c.2) * k));
     sight.cam = Some((eye, to, fov));
     *tf = Transform::from_translation(eye).looking_at(to, Vec3::Z);
+    troupe.grip = peek.then(|| bare(&tf, &view, time.elapsed_secs(), &sight.stride));
     space::set_fov(&mut lens, fov);
     if let Projection::Perspective(p) = &mut *lens {
         p.near = if peek { 1. } else { 4. };

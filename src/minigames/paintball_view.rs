@@ -3,12 +3,12 @@
 use super::*;
 use crate::{
     art::{Art, ArtLoader, gun_rect},
-    clay::{Hands, Trick, doll::Blow},
+    clay::{Hands, doll::Blow},
     flow::AppState,
     minigames::{
         tricks,
         weapons::SWAP,
-        balkon::view::{Cast, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, lift, narrow, part, recoil, shades, smooth, sprite, stamp, tree, tube, LENS, Scope},
+        balkon::view::{Cast, Gait, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, lift, narrow, part, recoil, shades, smooth, sprite, stamp, tree, tube, LENS, Scope},
         on_screen,
     },
     net::LocalInput,
@@ -116,15 +116,6 @@ impl Stage for Arena {
     fn aim(&self, i: usize) -> Option<Vec3> {
         let f = &self.players[i];
         self.armed(i).then(|| look_dir(f.look))
-    }
-    fn trick(&self, i: usize) -> Trick {
-        let a = &self.players[i].arms;
-        match a.loading() {
-            Some((l, k)) => tricks::reload(a.gun(), l.dry, l.n, k),
-            None if a.swap > 0. => tricks::stow(1. - (a.swap / SWAP * 2. - 1.).abs()),
-            None if a.cut.is_some() => a.cut.map(|(kind, t)| tricks::cut(kind, t)).unwrap_or_default(),
-            None => default(),
-        }
     }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].vel
@@ -566,7 +557,8 @@ pub(crate) fn head(tf: &Transform, yaw: f32) -> Vec3 {
 /// Размах идёт за скоростью, без порога: у стены и с места не дёргает, а на бегу почти не растёт — не укачивает.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Stride {
-    go: f32,
+    /// Насколько разошёлся, 0..1.
+    pub go: f32,
     step: f32,
 }
 
@@ -769,28 +761,31 @@ fn mates(
     }
 }
 
-/// Что лапы делают со стволом перед глазами: перезаряжают, меняют, режут, крутят от скуки. И с каким звуком.
-pub(crate) fn fiddle(troupe: &mut Troupe, i: usize, arms: &Arms, busy: bool, ask: bool, dt: f32) -> (Trick, Option<Sfx>) {
+/// Что лапы чушпана делают со стволом: перезаряжают, меняют, режут, крутят от скуки. Кладёт в `Gait::trick` — его видно
+/// и своими глазами, и со стороны, — а звук отдаёт: свой слышно, чужие нет.
+pub(crate) fn fiddle(g: &mut Gait, arms: &Arms, busy: bool, dt: f32) -> Option<Sfx> {
     let gun = arms.gun();
     // В середине смены ствол уже новый — даём доиграть его доставание.
     let stowing = arms.swap > SWAP * 0.5 || (gun == Weapon::Knife && arms.swap > 0.);
-    let pull = troupe.gait[i].kick;
+    // меньше стало — оружие другое, счёт заново
+    let ask = arms.shows > std::mem::replace(&mut g.shows, arms.shows);
     // от скуки не перезаряжает: патроны настоящие
-    troupe.flair.shots = 0;
+    g.flair.shots = 0;
     let (mut k, sound) = match arms.loading() {
-        Some((l, k)) => troupe.flair.reload(i, gun, (l.dry, l.n, k)),
+        Some((l, k)) => g.flair.reload(gun, (l.dry, l.n, k)),
         None => match arms.cut {
-            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (troupe.flair.strike(i, gun, tricks::cut(kind, t)), None),
-            _ => troupe.flair.step(dt, i, gun, pull, busy || stowing, ask, rand::random()),
+            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (g.flair.strike(gun, tricks::cut(kind, t)), None),
+            _ => g.flair.step(dt, gun, g.kick, busy || stowing, ask, rand::random()),
         },
     };
     // при смене один ствол уходит вниз, а другой достаёт уже трюк
     let down = tricks::stow((2. - arms.swap / SWAP * 2.) * (arms.swap > SWAP * 0.5) as u8 as f32);
     (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
-    (k, sound)
+    g.trick = k;
+    sound
 }
 
-/// Ствол в лапах у того, чьими глазами смотрим.
+/// Ствол в лапах у того, чьими глазами смотрим; трюки — у всех.
 #[allow(clippy::too_many_arguments)]
 fn hold(
     arena: Res<Arena>,
@@ -800,36 +795,37 @@ fn hold(
     mut troupe: ResMut<Troupe>,
     bodies: Query<&Body>,
     cams: Query<&Transform, With<Camera2d>>,
-    (clock, keys, mut sfx): (Res<RoundClock>, Res<ButtonInput<KeyCode>>, MessageWriter<Sfx>),
+    (clock, mut sfx): (Res<RoundClock>, MessageWriter<Sfx>),
 ) {
     let Ok(cam) = cams.single() else { return };
+    let (dt, over) = (time.delta_secs(), arena.end.over());
     let on = sight.who.1 == Cam::Eyes && sight.aiming() && !sight.scoped(arena.players[sight.who.0].arms.gun()) && troupe.hide.is_some_and(|i| arena.players[i].out.is_none());
     for b in &bodies {
-        let shot = arena.players[b.i].last_shot;
-        troupe.gait[b.i].kick = if b.out || arena.end.over() || arena.players[b.i].arms.gun() == Weapon::Knife { 0. } else { shot.map_or(0., |t| recoil(clock.elapsed - t)) };
-    }
-    let pull = troupe.hide.map_or(0., |i| troupe.gait[i].kick);
-    sight.drag *= (-11. * time.delta_secs()).exp();
-    let run = troupe.hide.map_or(0., |i| arena.run(i));
-    // шаг качает оружие, рывок мышью его заносит
-    let (step, swing) = sight.stride.hands(run);
-    let weapon = troupe.hide.and_then(|i| arena.weapon(i));
-    // трюк начинается, когда лапы уже видно, а не пока грузится модель
-    let seen = on && troupe.hide.is_some_and(|i| troupe.gait[i].look.is_some());
-    let (trick, sound) = match (seen, troupe.hide, weapon) {
-        (true, Some(i), Some(_)) => {
-            let f = &arena.players[i];
-            let busy = run > 0. || sight.ads > 0. || f.m.act != Act::Walk || arena.end.over();
-            fiddle(&mut troupe, i, &f.arms, busy, keys.just_pressed(KeyCode::KeyF), time.delta_secs())
+        let (f, g) = (&arena.players[b.i], &mut troupe.gait[b.i]);
+        g.kick = if b.out || over || f.arms.gun() == Weapon::Knife { 0. } else { f.last_shot.map_or(0., |t| recoil(clock.elapsed - t)) };
+        if f.out.is_some() {
+            (g.flair, g.trick) = default();
+            continue;
         }
-        _ => default(),
-    };
-    if let Some(sound) = sound {
-        sfx.write(sound);
+        // трюк начинается, когда лапы уже видно, а не пока грузится модель или летит камера
+        let mine = b.i == sight.who.0;
+        if g.look.is_none() || mine && sight.who.1 == Cam::Eyes && !on {
+            g.trick = default();
+            continue;
+        }
+        let busy = f.m.run > 0. || f.arms.ads > 0. || f.m.act != Act::Walk || over;
+        if let Some(sound) = fiddle(g, &f.arms, busy, dt).filter(|_| mine) {
+            sfx.write(sound);
+        }
     }
-    let hands = Hands { weapon, pull, run, swing, ads: sight.ads, trick };
-    let grip = aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag);
-    troupe.grip = on.then_some(grip);
+    sight.drag *= (-11. * dt).exp();
+    troupe.grip = troupe.hide.filter(|_| on).map(|i| {
+        let (run, g) = (arena.run(i), &troupe.gait[i]);
+        // шаг качает оружие, рывок мышью его заносит
+        let (step, swing) = sight.stride.hands(run);
+        let hands = Hands { weapon: arena.weapon(i), pull: g.kick, run, swing, ads: sight.ads, trick: g.trick, ..default() };
+        aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag)
+    });
 }
 
 /// Дымок у дула и гильза из окна; `k` — во сколько раз мельче ствол перед глазами.

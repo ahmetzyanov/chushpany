@@ -16,7 +16,7 @@ use crate::{
     minigames::{
         balkon::{
             solids,
-            view::{Cast, Leaves, Stage, Troupe, act, aimed, around, cover, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, stamp, tree},
+            view::{Cast, Leaves, Stage, Troupe, act, aimed, around, cover, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, stamp, bare, tree},
         },
         on_screen,
         paintball::{
@@ -415,11 +415,13 @@ fn camera(
     // камера у самой головы — фигуру не рисуем
     let near = who.1 != Cam::Round && sight.cam.translation.distance(p.extend(EYE)) < 9.;
     troupe.hide = near.then_some(who.0);
-    // свои лапы перед глазами — только когда в них что-то есть
-    troupe.grip = (sight.inside(arena.who) && arena.carries(who.0).is_some()).then(|| {
+    // свои лапы перед глазами: держат петарду или пустые
+    troupe.grip = if sight.inside(arena.who) && arena.carries(who.0).is_some() {
         let hands = Hands { swing: sight.stride.hands(0.).1, ..default() };
-        aimed(&tf, &view, 0.41, t, hands, Vec2::ZERO, Vec2::ZERO)
-    });
+        Some(aimed(&tf, &view, 0.41, t, hands, Vec2::ZERO, Vec2::ZERO))
+    } else {
+        (who.1 == Cam::Eyes && near).then(|| bare(&tf, &view, t, &sight.stride))
+    };
     let eyes = who.1 == Cam::Eyes;
     // из глаз пошире: бомба на лице закрывает почти всё, но не всё
     space::set_fov(&mut lens, if eyes { view.fov.to_radians().max(1.2) } else { view.fov.to_radians() });

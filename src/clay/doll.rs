@@ -323,7 +323,8 @@ impl Doll {
         for _ in 0..n as usize {
             self.tick(&boxes, dt / n);
         }
-        let calm = self.parts.iter().all(|p| p.v.length() < 5. && p.w.length() < 1.);
+        // сидя не затихает: заваливается он медленно
+        let calm = self.parts.iter().all(|p| p.v.length() < 5. && p.w.length() < 1.) && (self.parts[1].q * Vec3::Z).z < 0.65;
         self.still = if self.busy > 7. { 1. } else if calm { self.still + dt } else { 0. };
     }
 
@@ -336,7 +337,10 @@ impl Doll {
         }
         let up = self.parts[1].q * Vec3::Z;
         if up.z > 0.4 {
-            let tip = Vec3::Z.cross((up.truncate() * 2. + self.way).normalize_or_zero().extend(0.)) * TIP * h * h;
+            // не лёг сразу — упёрся головой или стволом, тогда набок
+            let lean = up.truncate();
+            let to = lean * 2. + self.way + lean.perp() * 8. * ss(0.6, 1.2, self.t);
+            let tip = Vec3::Z.cross(to.normalize_or_zero().extend(0.)) * TIP * h * h;
             self.parts[..3].iter_mut().for_each(|p| p.turn(tip));
         }
         let k = ss(0., 0.25, self.t);
@@ -540,8 +544,8 @@ mod tests {
                 assert!(doll.calm(), "{} {n}: не затих", who.key);
                 let gun = &doll.parts[GUN];
                 assert!(gun.x.z < 9. && gun.x.distance(at.translation) < 36., "{} {n}: ствол не рядом: {}", who.key, gun.x - at.translation);
-                // у стены может и сесть, а в поле только лежит
-                assert!(!boxes.is_empty() || (doll.parts[1].q * Vec3::Z).z < 0.6, "{} {n}: сидит", who.key);
+                // у стены может и сесть, а в поле только лежит: полулёжа, на хвосте или шапке, выходит до 0,65, сидя — от 0,8
+                assert!(!boxes.is_empty() || (doll.parts[1].q * Vec3::Z).z < 0.7, "{} {n}: сидит", who.key);
                 if !boxes.is_empty() {
                     let deep = ends().filter_map(|p| out(p, doll.parts[0].x, wall)).map(|o| o.1).fold(0., f32::max);
                     assert!(deep < 0.6, "{} {n}: в стене на {deep}", who.key);

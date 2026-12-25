@@ -433,6 +433,13 @@ fn turned(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+/// Лапа упёрлась в оружие и дальше почти не идёт. Совсем останавливать нельзя: длинный коготь
+/// сплющится в лист, и сквозь него полосами полезет изнанка.
+@if(CLAY)
+fn press(x: f32, wall: f32) -> f32 {
+    return min(x, mix(wall, x, 0.05));
+}
+
 @if(CLAY)
 @vertex
 fn vertex(in: Skin) -> Shown {
@@ -480,15 +487,15 @@ fn vertex(in: Skin) -> Shown {
         if left && pose.gun > 0 {
             // Ладонь под цевьём, пальцы ложатся по бокам.
             let around = smoothstep(4.52, 5.38, hand.y);
-            hand.x = mix(min(hand.x, -0.74), hand.x, around);
-            hand.z = min(hand.z, 0.1 + 1.02 * smoothstep(0.51, 0.84, abs(hand.x)));
+            hand.x = mix(press(hand.x, -0.74), hand.x, around);
+            hand.z = press(hand.z, 0.1 + 1.02 * smoothstep(0.51, 0.84, abs(hand.x)));
         } else if right || (abs(hand.x) < 2.5 && abs(hand.y) < 2.8) {
-            hand.z = min(hand.z, -0.07 + 0.39 * smoothstep(0.6, 0.91, abs(hand.x)));
+            hand.z = press(hand.z, -0.07 + 0.39 * smoothstep(0.6, 0.91, abs(hand.x)));
             let fore = hand.y - 0.25 * hand.z;
             let side = 0.55 * (1.0 - smoothstep(0.4, 0.74, fore));
-            hand.x = select(min(hand.x, -side), max(hand.x, side), right);
+            hand.x = select(press(hand.x, -side), -press(-hand.x, -side), right);
             if pose.gun > 0 {
-                hand.y = min(hand.y, 2.24);
+                hand.y = press(hand.y, 2.24);
             }
         }
         p = origin + turned(rot, mix(hand, loose, select(0.0, pose.free, left)));

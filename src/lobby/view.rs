@@ -10,18 +10,16 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use super::{plan::*, *};
 use crate::{
     art::ArtLoader,
-    clay::{self, Clay, Hands, Trick},
+    clay::{self, Clay, Hands},
     minigames::{
         Game,
-        balkon::view::{Cast, Scope, Skin, Stage, Troupe, act, aimed, dress, flash, flashes, fly, lift, narrow, recoil, smooth, sprite},
+        balkon::view::{Cast, Scope, Skin, Stage, Troupe, act, aimed, bare, dress, flash, flashes, fly, lift, narrow, recoil, smooth, sprite},
         paintball::{
             view::Stride,
             pack,
             view::{Aimer, Bit, Hud, away, bits as smoke, chase, converge, fiddle, head, puffs, shell, sights},
             wrap,
         },
-        tricks,
-        weapons::SWAP,
         yard::{Bits, Painted, relight, show},
     },
     net::LocalInput,
@@ -116,14 +114,6 @@ impl Stage for LobbySim {
     fn aim(&self, i: usize) -> Option<Vec3> {
         self.players.get(i).filter(|p| !p.lying()).map(|p| look_dir(p.look))
     }
-    fn trick(&self, i: usize) -> Trick {
-        let a = &self.players[i].arms;
-        match a.loading() {
-            Some((l, k)) => tricks::reload(a.gun(), l.dry, l.n, k),
-            None if a.swap > 0. => tricks::stow(1. - (a.swap / SWAP * 2. - 1.).abs()),
-            None => a.cut.map(|(kind, t)| tricks::cut(kind, t)).unwrap_or_default(),
-        }
-    }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].go
     }
@@ -160,7 +150,8 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(AppState::Lobby), setup)
         .add_systems(OnExit(AppState::Lobby), (space::leave, cleanup, |look: Option<ResMut<crate::look::Look>>| look.into_iter().for_each(|mut l| l.dim = 0.)))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
-        .add_systems(EachFrame, ((seat, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, flash, mirror), (dim, sparks, smoke, fly, paint, screen, super::tags)).chain().run_if(on));
+        // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
+        .add_systems(EachFrame, (seat, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, flash, mirror, dim, sparks, smoke, fly, paint, screen, super::tags).chain().run_if(on));
 }
 
 /// Свет в подвале приглушён: на столько ступеней темнее, чем камера выбрала бы сама; погасили лампы — ещё темнее.
@@ -225,7 +216,7 @@ fn setup(
         commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), hidden()));
         commands.spawn((Under(i, true), sprite(&art.ring_hd, Vec2::splat(15.), palette::player_color(i).with_alpha(0.8)), hidden()));
         for ink in [false, true] {
-            let skin = clays.add(Clay { tint: LinearRgba::WHITE, light, pose: pose.clone(), ink });
+            let skin = clays.add(Clay { tint: LinearRgba::WHITE, light, pose: pose.clone(), ink, open: false });
             commands.spawn((Twin(i, ink as usize), Mesh2d(none.clone()), MeshMaterial2d(skin), clay::bounds(), hidden()));
         }
     }
@@ -456,7 +447,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     let Some(guns) = cast.models.get("guns").cloned() else { return cast.want("guns", &mut ld) };
     let (_, pose) = clay::blank();
     for ink in [false, true] {
-        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink }));
+        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: false }));
     }
     for (spot, at) in SPOTS {
         let Spot::Gun(gun) = spot else { continue };
@@ -473,39 +464,36 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     }
 }
 
-/// Ствол в лапах у меня; отдача — у всех.
-#[allow(clippy::too_many_arguments)]
-fn hold(
-    (sim, view, time): (Res<LobbySim>, Res<Eyes>, Res<Time>),
-    mut sight: ResMut<Sight>,
-    mut troupe: ResMut<Troupe>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut sfx: MessageWriter<Sfx>,
-) {
-    for (p, g) in sim.players.iter().zip(&mut troupe.gait) {
-        g.kick = if p.dead > 0. || !p.up || p.arms.gun() == Weapon::Knife { 0. } else { recoil(p.shot) };
-    }
+/// Лапы у меня перед глазами, со стволом или пустые; отдача и трюки — у всех.
+fn hold((sim, net, view, time): (Res<LobbySim>, Res<Net>, Res<Eyes>, Res<Time>), mut sight: ResMut<Sight>, mut troupe: ResMut<Troupe>, mut sfx: MessageWriter<Sfx>) {
     let dt = time.delta_secs();
+    for (i, (p, g)) in sim.players.iter().zip(&mut troupe.gait).enumerate() {
+        g.kick = if p.dead > 0. || !p.up || p.arms.gun() == Weapon::Knife { 0. } else { recoil(p.shot) };
+        if g.look.is_none() || p.lying() || sim.weapon(i).is_none() {
+            (g.flair, g.trick) = default();
+            continue;
+        }
+        let busy = p.m.run > 0. || p.arms.ads > 0. || p.m.act != Gait::Walk;
+        if let Some(sound) = fiddle(g, &p.arms, busy, dt).filter(|_| p.slot == net.slot) {
+            sfx.write(sound);
+        }
+    }
     sight.drag *= (-11. * dt).exp();
     troupe.grip = None;
     let Some((i, p)) = troupe.hide.and_then(|i| Some((i, sim.players.get(i)?))) else { return };
     let weapon = sim.weapon(i);
-    if sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || weapon.is_none() || troupe.gait[i].look.is_none() {
+    if sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || troupe.gait[i].look.is_none() || weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
         return;
     }
-    let run = sim.run(i);
-    let busy = run > 0. || sight.ads > 0. || p.m.act != Gait::Walk;
-    let (trick, sound) = fiddle(&mut troupe, i, &p.arms, busy, keys.just_pressed(KeyCode::KeyF), dt);
-    if let Some(sound) = sound {
-        sfx.write(sound);
-    }
-    if weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
-        return;
-    }
-    // шаг качает оружие, рывок мышью его заносит
-    let (step, swing) = sight.stride.hands(run);
-    let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick };
-    troupe.grip = Some(aimed(&sight.cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag));
+    let (run, t) = (sim.run(i), time.elapsed_secs());
+    troupe.grip = Some(if weapon.is_none() {
+        bare(&sight.cam, &view, t, &sight.stride)
+    } else {
+        // шаг качает оружие, рывок мышью его заносит
+        let (step, swing) = sight.stride.hands(run);
+        let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick: troupe.gait[i].trick, ..default() };
+        aimed(&sight.cam, &view, 0.41, t, hands, step, sight.drag)
+    });
 }
 
 /// Кто стоит перед зеркалом — в зеркале, и сам себя видишь, хоть и смотришь из глаз.
@@ -676,4 +664,17 @@ fn screen(
             img.color = color;
         }
     }
+}
+
+/// Камера, потом лапы, потом тело: у кого порядок не задан, тот на бегу отстаёт от глаз на кадр.
+#[cfg(test)]
+#[test]
+fn frame_goes_in_order() {
+    use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
+    let mut app = App::new();
+    app.init_schedule(EachFrame);
+    plugin(&mut app);
+    let mut frame = app.world_mut().resource_mut::<Schedules>().remove(EachFrame).unwrap();
+    frame.set_build_settings(ScheduleBuildSettings { ambiguity_detection: LogLevel::Error, ..default() });
+    frame.initialize(app.world_mut()).unwrap();
 }

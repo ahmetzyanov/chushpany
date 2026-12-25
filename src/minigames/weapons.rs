@@ -66,6 +66,8 @@ pub(crate) struct Arms {
     pub ads: f32,
     heat: f32,
     shots: u32,
+    /// Сколько раз просил покрутить то, что в лапах: сам трюк — дело экрана (`tricks::Flair`).
+    pub shows: u32,
 }
 
 impl Default for Arms {
@@ -82,7 +84,7 @@ impl Arms {
             Weapon::Knife => (Weapon::Ak, 2),
             _ => (gun, 0),
         };
-        Self { main, hand, want: hand, last: 0, cut: None, ammo: [make(main).mag, make(Weapon::Pistol).mag], cd: 0.4, load: None, loads: 0, swap: 0., ads: 0., heat: 0., shots: 0 }
+        Self { main, hand, want: hand, last: 0, cut: None, ammo: [make(main).mag, make(Weapon::Pistol).mag], cd: 0.4, load: None, loads: 0, swap: 0., ads: 0., heat: 0., shots: 0, shows: 0 }
     }
     /// Взял со стенда (или поднял вновь): этот в лапах, магазины полные, остальное своё.
     pub fn take(&mut self, gun: Weapon) {
@@ -92,7 +94,7 @@ impl Arms {
     }
     /// Снимок для новичка в подвале.
     pub fn save(&self, w: &mut W) {
-        w.u8(self.main as u8).u8(self.hand).u8(self.want).u8(self.last).u8(self.ammo[0]).u8(self.ammo[1]).u32(self.loads).u32(self.shots);
+        w.u8(self.main as u8).u8(self.hand).u8(self.want).u8(self.last).u8(self.ammo[0]).u8(self.ammo[1]).u32(self.loads).u32(self.shots).u32(self.shows);
         w.f32(self.cd).f32(self.swap).f32(self.ads).f32(self.heat);
         w.bool(self.cut.is_some()).bool(self.load.is_some());
         if let Some((kind, t)) = self.cut {
@@ -106,12 +108,12 @@ impl Arms {
         let main = *Weapon::ALL.get(r.u8()? as usize)?;
         let mut hand = || r.u8().filter(|h| *h < 3);
         let (hand, want, last) = (hand()?, hand()?, hand()?);
-        let (ammo, loads, shots) = ([r.u8()?, r.u8()?], r.u32()?, r.u32()?);
+        let (ammo, loads, shots, shows) = ([r.u8()?, r.u8()?], r.u32()?, r.u32()?, r.u32()?);
         let (cd, swap, ads, heat) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
         let (cut, load) = (r.bool()?, r.bool()?);
         let cut = if cut { Some((r.u8()?, r.f32()?)) } else { None };
         let load = if load { Some(Load { t: r.f32()?, dry: r.bool()?, n: r.u32()? }) } else { None };
-        Some(Self { main, hand, want, last, cut, ammo, cd, load, loads, swap, ads, heat, shots })
+        Some(Self { main, hand, want, last, cut, ammo, cd, load, loads, swap, ads, heat, shots, shows })
     }
     pub fn gun(&self) -> Weapon {
         [self.main, Weapon::Pistol, Weapon::Knife][self.hand as usize]
@@ -149,6 +151,7 @@ impl Arms {
                 self.cut = None;
             }
         }
+        self.shows = self.shows.wrapping_add(it.show as u32);
         // обе сразу (Q) — тот, что не в лапах; из ножа — тот, что был до него
         let ask = match (it.knife, it.main, it.side) {
             (true, ..) => Some(2),
@@ -284,6 +287,19 @@ mod tests {
         go(&mut a, default());
         go(&mut a, Intent { main: true, side: true, ..default() });
         assert_eq!(a.gun(), Weapon::Pistol);
+    }
+
+    /// Просьбы покрутить оружие считает игра, и вошедший посреди матча получает тот же счёт.
+    #[test]
+    fn shows_survive_a_snapshot() {
+        let mut a = Arms::new(Weapon::Ak);
+        for show in [true, true, false, true] {
+            a.step(&Intent { show, ..default() }, false, true, DT);
+        }
+        let mut w = W::default();
+        a.save(&mut w);
+        let r = &mut R(&w.0);
+        assert_eq!((a.shows, Arms::load(r).unwrap().shows, r.0.len()), (3, 3, 0));
     }
 
     /// Длинная очередь разлетается шире короткой, пауза её успокаивает, в прицеле кучнее, снайперка в оптике бьёт точно.

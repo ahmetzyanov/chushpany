@@ -111,8 +111,9 @@ pub struct Intent {
     pub reload: bool,
     pub main: bool,
     pub side: bool,
-    /// Там же: достать нож.
+    /// Там же: достать нож; покрутить то, что в лапах, — это видят все.
     pub knife: bool,
+    pub show: bool,
     pub ads: bool,
     /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
     pub aim: Vec2,
@@ -135,7 +136,7 @@ impl Intent {
     }
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
-        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, knife: false, ..self }
+        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, knife: false, show: false, ..self }
     }
     /// Новый кадр поверх прошлого: зажатое — из нового, а нажатия копятся, пока их не заберёт такт.
     pub fn after(self, was: Self) -> Self {
@@ -147,12 +148,13 @@ impl Intent {
             main: self.main || was.main,
             side: self.side || was.side,
             knife: self.knife || was.knife,
+            show: self.show || was.show,
             ..self
         }
     }
     /// Нажато ли или зажато хоть что-то, кроме хода.
     pub fn any(&self) -> bool {
-        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.knife || self.ads
+        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.knife || self.show || self.ads
     }
 }
 

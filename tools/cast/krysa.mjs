@@ -42,13 +42,15 @@ export const lockAt = (p, list, base) => {
   for (const s of list) { if (hypot(...sub(p, s.mid)) > s.far + near) continue; for (let i = 0; i < 4; i++) { const d = cone(...p, s.p[i], s.p[i + 1], s.w[i], s.w[i + 1]); if (d < near) { near = d; best = s; } } }
   return best && [best, step(0.05, 0.35, d0)];
 };
-/// Клок целиком держится за свой корень, иначе рука и бедро растягивают его в нитку. Клоки с пометкой `coat` — по весам `coat`.
-export const tuftBones = ({ list, base, skin, coat = skin }) => (p) => {
+/// Клок целиком держится за свой корень, иначе рука и бедро растягивают его в нитку. Клоки с пометкой `coat` гнутся вместе со спиной, по весам `coat`.
+export const tuftBones = ({ list, base, skin, pit, coat }) => (p) => {
   const on = lockAt(p, list, base), own = skin(p);
   if (!on) return own;
-  const [s, k] = on, sum = {};
+  const [s, k] = on, sum = {}, arm = (p) => pit ? pit.share([abs(p[0]), p[1], p[2]]) : 0, root = arm(s.p[1]);
+  // щель отрезала кончик клока: он уже на другой стороне. А на самом плече клоки тянутся вместе с кожей
+  if (arm(p) > 0.5 !== root > 0.5 || root > 0.02 && root < 0.98) return own;
   for (const [n, v] of own) sum[n] = (sum[n] ?? 0) + v * (1 - k);
-  for (const [n, v] of (s.coat ? coat : skin)(s.p[1])) sum[n] = (sum[n] ?? 0) + v * k;
+  for (const [n, v] of (s.coat ? coat(p) : skin(s.p[1]))) sum[n] = (sum[n] ?? 0) + v * k;
   return Object.entries(sum);
 };
 /// Ухо — тарелка: ось вверх и вбок, чаша смотрит вперёд. `R` — радиус, `up` — от корня до середины.
@@ -85,9 +87,9 @@ export const nakedTail = (pts, r0, r1) => {
 };
 
 /// Веса голого тела: туловище — позвоночник и шея, руки и ноги — по своим цепочкам.
-export const bodyBones = ({ trunk, arm, shoulder, elbow, wrist, hip, knee, ankle, low = [5.6, 3.9], neck = [9.4, 10.6] }) => (p) => {
+export const bodyBones = ({ trunk, arm, shoulder, elbow, wrist, hip, knee, ankle, pit, low = [5.6, 3.9], neck = [9.4, 10.6] }) => (p) => {
   const q = [abs(p[0]), p[1], p[2]], s = side(p), out = norm(sub(elbow, shoulder));
-  const a = step(-0.4, 0.5, trunk(...q) - arm(...q)) * step(-0.9, 0.7, dot(sub(q, shoulder), out));
+  const a = pit ? pit.share(q) : step(-0.4, 0.5, trunk(...q) - arm(...q)) * step(-0.9, 0.7, dot(sub(q, shoulder), out));
   const l = (1 - a) * step(low[0], low[1], p[2] - 0.12 * q[0]), right = step(-0.45, 0.45, p[0]), up = step(neck[0], neck[1], p[2]);
   const t = (1 - a - l);
   return [

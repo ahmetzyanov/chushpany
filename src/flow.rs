@@ -310,7 +310,7 @@ pub(crate) fn read_input(
         it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
         if game == Game::Paintball {
             (it.jump, it.reload, it.main, it.side) = (rng.0.chance(0.02), rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
-            it.knife = rng.0.chance(0.005);
+            (it.knife, it.show) = (rng.0.chance(0.005), rng.0.chance(0.01));
         }
         // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
         if std::env::var_os("CHUSHPANY_PAD").is_some() {
@@ -375,6 +375,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
             main: keys.any_just_pressed([KeyCode::Digit1, KeyCode::KeyQ]),
             side: keys.any_just_pressed([KeyCode::Digit2, KeyCode::KeyQ]),
             knife: keys.just_pressed(KeyCode::Digit3),
+            show: keys.just_pressed(KeyCode::KeyF),
             ..default()
         };
     }

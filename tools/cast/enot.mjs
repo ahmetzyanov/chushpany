@@ -1,5 +1,5 @@
 // Шнырь — енот с теплотрассы: маска, полосатый хвост, косынка, спортивный костюм с лампасами. Образец для остальных чушпанов.
-import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, shag, SPIKE, blade, box, flip, side, only, bend, chain, along, curve, stripe, hairs, skeleton, paws, feet, TOES, tails, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, shag, SPIKE, blade, box, flip, side, only, bend, chain, along, curve, stripe, hairs, skeleton, paws, feet, TOES, tails, PISTOL, MAT } from './kit.mjs';
 
 // ---------------------------------------------------------------- суставы
 
@@ -124,6 +124,7 @@ const trunk = (x, y, z) => {
   d = melt(d, hypot(max(ring(x, y - 0.1, 3.5, 2.95) + 0.5, 0), max(abs(z - 6.05) - 0.3, 0)) - 0.5, 0.9);
   return melt(d, hypot(max(ring(x, y - 0.05, 3.42, 2.85) + 0.2, 0), max(abs(z - 4.98) - 0.3, 0)) - 0.2, 0.12);
 };
+const PIT = armpit({ trunk, arm: sleeve, shoulder: SHOULDER, elbow: ELBOW, wide: 0.75 });
 /// Складки: гребни поперёк рукава у локтя и манжеты.
 const fold = (t, at, wide, n, a, k) => exp(-(((t - at) / wide) ** 2)) * sin((t - at) * n + k * cos(a));
 const jacket = (x, y, z) => {
@@ -139,7 +140,7 @@ const jacket = (x, y, z) => {
   }
   // воротник стойкой, спереди распахнут
   const zc = z + 0.13 * y, wall = max(abs(ring(x, y, 2.35 + (zc - 9.5) * 0.42, 2.15 + (zc - 9.5) * 0.4)) - 0.14, abs(zc - 9.75) - 0.85, y * 0.75 - a * 0.62 - 0.35);
-  return melt(melt(t, s, 0.75), wall, 0.22);
+  return melt(PIT.slit(melt(t, s, 0.75), x, y, z), wall, 0.22);
 };
 const leg = (x, y, z) => {
   let d = melt(cone(x, y, z, [1.42, 0, 5.3], KNEE, 1.5, 1.46), cone(x, y, z, KNEE, [1.95, -0.1, 1.55], 1.46, 1.36), 0.3);
@@ -201,8 +202,7 @@ const CLAWS = FEET.claws().concat(HAND.claws());
 const spineW = (p, k = 1) => chain(p, ['hips', 'spine', 'chest'], [[0, 0, 6.0], [0, 0, 7.6]], [[0, 0, 1], [0, 0, 1]], [0.8, 0.9]).map(([n, w]) => [n, w * k]);
 
 const jacketW = (p) => {
-  const q = [abs(p[0]), p[1], p[2]], s = side(p), out = norm(sub(ELBOW, SHOULDER));
-  const k = step(-0.75, 0.75, trunk(...q) - sleeve(...q)) * step(-1.1, 0.9, dot(sub(q, SHOULDER), out));
+  const q = [abs(p[0]), p[1], p[2]], s = side(p), k = PIT.share(q);
   // подол идёт за бедром, иначе поднятая нога протыкает его
   const up = 0.5 * step(5.9, 4.8, p[2]) * step(0.2, 1.6, q[0]);
   return spineW(p, (1 - k) * (1 - up)).concat([['thigh' + s, (1 - k) * up]], chain(q, ['arm' + s, 'fore' + s], [ELBOW], [bend(SHOULDER, ELBOW, WRIST)], [0.75]).map(([n, w]) => [n, w * k]));

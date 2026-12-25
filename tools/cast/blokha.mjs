@@ -1,5 +1,5 @@
 // Блоха — дворняга: лохмы во все стороны, уши разной длины, язык наружу, красный ошейник с пряжкой, репей на боку.
-import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, shag as thatch, blade, box, flip, side, only, bend, chain, along, curve, SPIKE, skeleton, paws, feet, tails, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, shag as thatch, blade, box, flip, side, only, bend, chain, along, curve, SPIKE, skeleton, paws, feet, tails, PISTOL, MAT } from './kit.mjs';
 import { tipOf } from "./krysa.mjs";
 
 // ---------------------------------------------------------------- суставы
@@ -175,7 +175,8 @@ const COAT = [];
     ring(HIP, KNEE, 0.25, 7, 1.6, 0.5, 0.2); ring(HIP, KNEE, 0.85, 8, 1.4, 0.46, 0.2, 0.4); ring(KNEE, ANKLE, 0.4, 8, 1.2, 0.42, 0.2); ring(KNEE, ANKLE, 0.75, 9, 0.95, 0.4, 0.1, 0.3);
   }
 }
-const body = (x, y, z) => max(tufts(x, y, z, COAT, bare(x, y, z), 0.3), 0.75 - z, hypot(x, y, z - 6.5) - 3.75 - 0.9 * step(2, 3, hypot(x, y)) - 9 * step(9, 8.4, z));
+const PIT = armpit({ trunk: (x, y, z) => min(torso(x, y, z), leg(x, y, z)), arm, shoulder: SHOULDER, elbow: ELBOW, wide: 0.7 });
+const body = (x, y, z) => PIT.slit(max(tufts(x, y, z, COAT, bare(x, y, z), 0.3), 0.75 - z, hypot(x, y, z - 6.5) - 3.75 - 0.9 * step(2, 3, hypot(x, y)) - 9 * step(9, 8.4, z)), x, y, z);
 
 // ---------------------------------------------------------------- кисть, ступня: подушечки выпуклые
 
@@ -225,7 +226,7 @@ const burrs = (x, y, z) => { let d = 1e9; for (const [c, r] of BURRS) { const p 
 
 // ---------------------------------------------------------------- привязка к костям
 
-const armK = (q) => step(-0.7, 0.7, min(torso(...q), leg(...q)) - arm(...q)) * step(-1.1, 0.9, dot(sub(q, SHOULDER), norm(sub(ELBOW, SHOULDER))));
+const armK = PIT.share;
 const bodyW = (p) => {
   const q = [abs(p[0]), p[1], p[2]], s = side(p), k = armK(q);
   const right = step(-0.6, 0.6, p[0]), low = step(5.6, 3.7, p[2] - 0.12 * q[0]) * (1 - k);

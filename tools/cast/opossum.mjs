@@ -1,5 +1,5 @@
 // Дохлик — опоссум с помойки: белая острая морда, пасть нараспашку, язык набок, лохматая туша и банановая кожура на горбу.
-import { min, max, abs, hypot, sin, cos, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, shag, SPIKE, flip, side, only, chain, along, curve, hairs, skeleton, paws, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, hypot, sin, cos, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, shag, SPIKE, flip, side, only, chain, along, curve, hairs, skeleton, paws, PISTOL, MAT } from './kit.mjs';
 import { slimFeet, bodyBones, SKIN, each, rooted, tipOf, comb, dish, nakedTail, lockAt, tuftBones } from './krysa.mjs';
 
 // ---------------------------------------------------------------- суставы
@@ -145,19 +145,20 @@ for (let i = 0; i < 8; i++) {
 }
 SHAG.push(...each([
   [[2.9, -0.2, 9.2], [4.1, -0.9, 9.0], [5.2, -1.5, 8.0], 0.66], [[3.2, 0.3, 8.6], [4.3, 0.1, 8.2], [5.2, -0.2, 7.0], 0.6], [[2.9, 0.6, 8.6], [3.7, 1.0, 8.0], [4.3, 1.0, 6.8], 0.55],
-  [[3.4, -0.7, 7.9], [4.3, -1.5, 7.4], [5.0, -2.2, 6.3], 0.6], [[2.6, -0.8, 9.8], [3.7, -1.7, 9.8], [4.7, -2.6, 9.0], 0.66],
+  [[3.4, -0.7, 7.9], [4.3, -1.5, 7.4], [5.0, -2.2, 6.3], 0.6],
   [[4.0, -0.7, 6.8], [4.5, -1.3, 6.3], [4.8, -1.8, 5.5], 0.45], [[4.8, -0.4, 5.8], [5.15, -0.85, 5.2], [5.3, -1.1, 4.5], 0.36],
   [[2.1, 0.0, 3.1], [2.65, -0.4, 2.6], [2.95, -0.8, 1.9], 0.42], [[2.0, -0.2, 2.7], [2.0, -0.9, 2.2], [2.05, -1.4, 1.5], 0.4],
 ]));
+const PIT = armpit({ trunk: (x, y, z) => min(trunk(x, y, z), leg(x, y, z)), arm, shoulder: SHOULDER, elbow: ELBOW, wide: 0.45, from: [-0.9, 0.7] });
 const body = (x, y, z) => {
   const a = abs(x);
   let d = melt(trunk(x, y, z), arm(a, y, z), 0.5);
   d = melt(d, melt(leg(x, y, z), leg(-x, y, z), 0.3), 0.5);
-  return tufts(x, y, z, SHAG, d, 0.22);
+  return PIT.slit(tufts(x, y, z, SHAG, d, 0.22), x, y, z);
 };
-const skinW = bodyBones({ trunk, arm, shoulder: SHOULDER, elbow: ELBOW, wrist: WRIST, hip: HIP, knee: KNEE, ankle: ANKLE, low: [4.9, 3.4], neck: [10.6, 12.2] });
+const skinW = bodyBones({ trunk, arm, pit: PIT, shoulder: SHOULDER, elbow: ELBOW, wrist: WRIST, hip: HIP, knee: KNEE, ankle: ANKLE, low: [4.9, 3.4], neck: [10.6, 12.2] });
 const bareAt = (p) => { const q = [abs(p[0]), p[1], p[2]]; return min(trunk(...p), arm(...q), leg(...q)); }, lock = (p) => lockAt(p, SHAG, bareAt);
-const coat = (r) => chain(r, ['hips', 'spine', 'chest'], [[0, 0, 5.9], [0, 0, 7.5]], [[0, 0, 1], [0, 0, 1]], [0.8, 0.9]), bodyW = tuftBones({ list: SHAG, base: bareAt, skin: skinW, coat });
+const coat = (r) => chain(r, ['hips', 'spine', 'chest'], [[0, 0, 5.9], [0, 0, 7.5]], [[0, 0, 1], [0, 0, 1]], [0.8, 0.9]), bodyW = tuftBones({ list: SHAG, base: bareAt, skin: skinW, pit: PIT, coat });
 /// Чёрные рукава и штаны: 0 — серый мех, 1 — чёрный.
 const sooty = (p) => {
   const q = [abs(p[0]), p[1], p[2]], t = along(q, [SHOULDER, ELBOW, WRIST])[1], on = lock(p);

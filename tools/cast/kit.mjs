@@ -101,6 +101,16 @@ export const chain = (p, names, joints, dirs, wide) => {
   out.push([names[joints.length], left]);
   return out;
 };
+/// Подмышка: рука в покое лежит на боку. Ниже неё между ними щель — у бока своя кожа, у рукава своя, и поднятая рука
+/// не тянет бок за собой. `slit` режет форму, `share` — сколько в коже руки: у плеча переход мягкий, у щели резкий.
+export const armpit = ({ trunk, arm, shoulder, elbow, wide, from = [-1.1, 0.9] }) => {
+  const out = norm(sub(elbow, shoulder)), down = (q) => dot(sub(q, shoulder), out), under = (u) => step(0.4, 1, u);
+  const gap = (q) => trunk(...q) - arm(...q);
+  return {
+    slit: (d, x, y, z) => { if (d > 0.6) return d; const q = [abs(x), y, z], u = under(down(q)); return max(d, 0.22 - abs(gap(q)) * 0.5 - 2 * (1 - u)); },
+    share: (q) => { const u = down(q), w = mix(wide, 0.3, under(u)); return step(-w, w, gap(q)) * step(...from, u); },
+  };
+};
 /// Ближайшее на ломаной: [расстояние, место вдоль (0..n), точка, направление].
 export const along = (p, pts) => {
   let best = [1e9, 0, null];

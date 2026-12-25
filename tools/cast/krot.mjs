@@ -1,5 +1,5 @@
 // Очкарик — крот из погреба: бархатная туша без шеи, круглые очки с трещиной, нос-хобот, лапы-лопаты, жилет на пуговицах и земля на плечах.
-import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, box, flip, side, only, chain, along, curve, hairs, skeleton, paws, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, hypot, sin, cos, exp, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, box, flip, side, only, chain, along, curve, hairs, skeleton, paws, PISTOL, MAT } from './kit.mjs';
 import { slimFeet, bodyBones, SKIN, each, tipOf, comb, nakedTail, tuftBones } from './krysa.mjs';
 
 // ---------------------------------------------------------------- суставы
@@ -104,14 +104,15 @@ const SHAG = each([
   [[4.6, 0.6, 9.2], [5.6, 0.4, 8.8], [6.4, 0.0, 7.9], 0.5], [[4.0, -0.9, 9.4], [5.0, -1.6, 9.3], [5.8, -2.3, 8.6], 0.52],
   [[3.3, 0.4, 3.6], [4.1, 0.1, 3.2], [4.7, -0.3, 2.4], 0.5], [[2.8, -0.9, 3.4], [3.3, -1.7, 2.8], [3.6, -2.2, 1.9], 0.5], [[3.6, 0.6, 2.4], [4.1, 0.3, 1.9], [4.4, 0.0, 1.3], 0.4], [[1.6, -2.4, 4.0], [1.9, -3.3, 3.4], [2.1, -3.9, 2.5], 0.55], [[2.9, -1.9, 4.6], [3.6, -2.6, 4.1], [4.0, -3.1, 3.2], 0.52],
 ]);
+const PIT = armpit({ trunk: (x, y, z) => min(trunk(x, y, z), leg(x, y, z)), arm, shoulder: SHOULDER, elbow: ELBOW, wide: 0.45, from: [-0.9, 0.7] });
 const body = (x, y, z) => {
   const a = abs(x);
   let d = melt(trunk(x, y, z), arm(a, y, z), 0.7);
   d = melt(d, melt(leg(x, y, z), leg(-x, y, z), 0.4), 0.7);
-  return tufts(x, y, z, SHAG, d, 0.35);
+  return tufts(x, y, z, SHAG, PIT.slit(d, x, y, z), 0.35);
 };
 const spine = (p) => chain(p, ['hips', 'spine', 'chest'], [[0, 0, 5.2], [0, 0, 6.6]], [[0, 0, 1], [0, 0, 1]], [0.9, 0.9]);
-const skinW = bodyBones({ trunk, arm, shoulder: SHOULDER, elbow: ELBOW, wrist: WRIST, hip: HIP, knee: KNEE, ankle: ANKLE, low: [5.0, 3.4], neck: [9.6, 10.8] });
+const skinW = bodyBones({ trunk, arm, pit: PIT, shoulder: SHOULDER, elbow: ELBOW, wrist: WRIST, hip: HIP, knee: KNEE, ankle: ANKLE, low: [5.0, 3.4], neck: [9.6, 10.8] });
 const bodyW = tuftBones({ list: SHAG, skin: skinW, base: (p) => { const q = [abs(p[0]), p[1], p[2]]; return min(trunk(...p), arm(...q), leg(...q)); } });
 
 // ---------------------------------------------------------------- жилет: клин на груди, два мыска внизу, пуговицы
@@ -268,17 +269,18 @@ export default {
     },
     /// Когти длинные: в кулак не сжать, ладонь всегда приоткрыта.
     tune(p) { return { ...p, cR: p.cR * 0.42, cL: p.cL * 0.42, gz: p.gz - 0.8 }; },
-    /// С пистолетом когти не сжать: правая обнимает рукоять плашмя, когтями вперёд, левая — ковшом под стволом.
-    drive(put, { Q, B, p, actor }) {
+    /// Держит, как все, но кулак не до конца: длинные когти обхватывают ствол, а не протыкают ладонь.
+    drive(put, { Q, B, actor }) {
       const g = actor.gun; if (!g) return;
-      const { F, N, S } = actor.rig.mesh.hand;
+      const { F, N } = actor.rig.mesh.hand;
       for (const s of 'RL') {
-        const ax = cross(mir(F, s), mir(N, s)), h = Q[B['hand' + s]], c = mix(p['c' + s], s === 'R' ? 0.13 : 0.12, g);
-        for (const f of ['idx', 'mid', 'pin']) { put(B[f + '1' + s], qmul(h, turn(ax, c * 1.45 - 0.1))); put(B[f + '2' + s], qmul(Q[B[f + '1' + s]], turn(ax, c * 1.75))); }
-        put(B['thu1' + s], qmul(h, turn(mir(F, s), (s === 'R' ? 1 : -1) * -0.35 * g))); put(B['thu2' + s], Q[B['thu1' + s]]);
+        const ax = cross(mir(F, s), mir(N, s)), [near, far] = s === 'R' ? [1.15, 0.8] : [0.85, 0.55];
+        for (const f of ['idx', 'mid', 'pin']) {
+          const k = f === 'idx' && s === 'R' ? 0.75 : 1, one = B[f + '1' + s], two = B[f + '2' + s];
+          put(one, slerp(Q[one], qmul(Q[B['hand' + s]], turn(ax, near * k)), g)); put(two, slerp(Q[two], qmul(Q[one], turn(ax, far * k)), g));
+        }
       }
     },
-    grip: { R: [[-0.1, 1, -0.2], [-1, -0.1, 0], [1.45, -1.75, -0.75]], L: [[0.95, 0.3, -0.08], [0.08, 0, 1], [-2.0, 2.2, -0.5]] },
     eye: [0, 1.2, 2.5],
     own(q, p, gun) { return { ...q, gy: q.gy + 1.8, gx: q.gx + 0.7, gz: q.gz + 0.1, ARx: q.ARx + 0.9, ALx: q.ALx + 0.9, ARy: q.ARy + 1.6, ALy: q.ALy + 1.6 }; },
   },

@@ -1,5 +1,5 @@
 // Пушок — моль из бабушкиного шкафа: шар пуха, чёрные глаза с луной внутри, перистые усы и четыре крыла плащом. Не ходит, а порхает.
-import { min, max, abs, sqrt, hypot, sin, cos, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, egg, cone, tuft, tufts, SPIKE, flip, side, only, bend, chain, along, curve, hairs, skeleton, paws, feet, PISTOL, MAT } from './kit.mjs';
+import { min, max, abs, sqrt, hypot, sin, cos, atan2, PI, clamp, mix, step, add, sub, dot, cross, norm, melt, carve, armpit, egg, cone, tuft, tufts, SPIKE, flip, side, only, bend, chain, along, curve, hairs, skeleton, paws, feet, PISTOL, MAT } from './kit.mjs';
 
 // ---------------------------------------------------------------- суставы
 
@@ -114,7 +114,8 @@ const trunk = (x, y, z) => {
 const arm = (a, y, z) => melt(cone(a, y, z, SHOULDER, ELBOW, 0.9, 0.7), cone(a, y, z, ELBOW, WRIST, 0.7, 0.58), 0.3);
 /// Штанина — отдельная часть, шаром внутри живота: в рывке нога уходит назад и шуба на бедре не рвётся.
 const leg = (a, y, z) => max(tufts(a, y, z, LEGFUR, melt(cone(a, y, z, [1.4, 0, 4.7], [1.9, 0.45, 3.0], 1.45, 1.05), cone(a, y, z, KNEE, [ANKLE[0], ANKLE[1], 1.0], 0.56, 0.46), 0.35), 0.18), 0.85 - z);
-const body = (x, y, z) => tufts(x, y, z, ARMFUR, tufts(x, y, z, BELLY, melt(trunk(x, y, z), arm(abs(x), y, z), 0.5), 0.2), 0.18);
+const PIT = armpit({ trunk, arm, shoulder: SHOULDER, elbow: ELBOW, wide: 0.6, from: [-0.9, 0.7] });
+const body = (x, y, z) => PIT.slit(tufts(x, y, z, ARMFUR, tufts(x, y, z, BELLY, melt(trunk(x, y, z), arm(abs(x), y, z), 0.5), 0.2), 0.18), x, y, z);
 
 const cape = (x, y, z) => tufts(x, y, z, RUFF, egg(x, y, z, 0, 0.1, 8.5, 2.25, 2.0, 1.85), 0.2);
 
@@ -135,7 +136,7 @@ const wingW = (w, a) => (p) => { const [h] = inWing(w, p), k = step(w.L * 0.2, w
 
 // ---------------------------------------------------------------- привязка к костям, шерсть
 
-const armK = (q) => step(-0.6, 0.6, trunk(...q) - arm(...q)) * step(-0.9, 0.7, dot(sub(q, SHOULDER), norm(sub(ELBOW, SHOULDER))));
+const armK = PIT.share;
 /// Ближайшая прядь: куда лежит и место вдоль неё (0 — корень, 1 — кончик).
 const nearest = (p, list, far) => { let best = far, v = null; for (const s of list) { if (hypot(...sub(p, s.mid)) - s.far > best) continue; for (let i = 0; i < 4; i++) { const d = cone(...p, s.p[i], s.p[i + 1], s.w[i], s.w[i + 1]); if (d < best) { const e = sub(s.p[i + 1], s.p[i]); best = d; v = [norm(e), (i + clamp(dot(sub(p, s.p[i]), e) / dot(e, e))) / 4]; } } } return v; };
 const tip = (list, bare) => (p) => [nearest(p, list, 0.4)?.[1] ?? bare, 0];
