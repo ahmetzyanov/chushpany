@@ -1,6 +1,6 @@
 //! Картинка «Табуреток»: дискотека у гаражей. Играет магнитола — мигает гирлянда и по ковру ползают цветные пятна;
 //! стихла — всё гаснет, с неба летят табуретки.
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::*;
 use crate::{
@@ -9,9 +9,9 @@ use crate::{
     minigames::{
         balkon::{
             Prop,
-            view::{Leaves, Stage, around, cover, eyes, flip, hedge, lay, leaf, part, sprite, stamp},
+            view::{Leaves, Stage, Troupe, around, cover, eyes, flip, hedge, lay, leaf, part, sprite, stamp},
         },
-        yard::{self, CREAM, GOLD, Painted, Scene, Sight, Yard, canvas, decal, fence, here, lawn, quarter, show},
+        yard::{self, CREAM, GOLD, Painted, Scene, Sight, Yard, canvas, decal, fence, here, hoop, lawn, quarter, show},
     },
     palette,
     space::{Light, Shape, Sheet3d, mark},
@@ -25,7 +25,12 @@ const BOOMBOX: Vec3 = Vec3::new(0., 66., 11.);
 const SEAT: f32 = 9.6;
 /// Ударов музыки в секунду: под них прыгают, мигает гирлянда и вздрагивает магнитола.
 const BEAT: f32 = 2.2;
-const BELL_DOTS: usize = 8;
+/// Точек у колокола столько же, сколько секунд до звонка: гаснут под «тук».
+const BELL_DOTS: usize = GRAB_T as usize;
+/// Сколько колокол звенит.
+const RING_T: f32 = 0.8;
+/// Место занято насовсем.
+const LOCKED: Vec3 = Vec3::new(0.16, 0.75, 0.22);
 const COLORS: [Vec3; 5] = [Vec3::new(1., 0.13, 0.07), Vec3::new(1., 0.62, 0.06), Vec3::new(0.16, 0.75, 0.22), Vec3::new(0.10, 0.42, 1.), Vec3::new(0.95, 0.17, 0.62)];
 
 impl St {
@@ -105,9 +110,9 @@ enum Spot {
     Stool(usize, bool),
     Disco(usize),
 }
-/// Колокол до звонка и точки вокруг: гаснут по одной.
+/// Плашка со звонком и сам колокол на ней (`true`), рядом точки: гаснут по одной.
 #[derive(Component, Clone)]
-struct Bell;
+struct Bell(bool);
 #[derive(Component, Clone)]
 struct BellDot(usize);
 /// Магнитола вздрагивает: её лепим заново каждый кадр.
@@ -271,31 +276,62 @@ pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>) {
     // колокол под мордами: сколько осталось до звонка
     let row = Node { position_type: PositionType::Absolute, width: Val::Percent(100.), top: Val::Px(146.), justify_content: JustifyContent::Center, ..default() };
     y.commands.spawn((row, ZIndex(-1), scope)).with_children(|c| {
-        c.spawn((Bell, Node { width: Val::Px(84.), height: Val::Px(84.), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }, UiTransform::default(), Visibility::Hidden)).with_children(|c| {
-            c.spawn((art.prop_node(Sheet::Signals, 10), Node { width: Val::Px(60.), height: Val::Px(60.), ..default() }));
+        let plate = Node { height: Val::Px(70.), padding: UiRect::axes(Val::Px(16.), Val::Px(4.)), column_gap: Val::Px(9.), align_items: AlignItems::Center, border: UiRect::all(Val::Px(4.)), border_radius: BorderRadius::all(Val::Px(18.)), ..default() };
+        c.spawn((Bell(false), plate, BackgroundColor(palette::INK), BorderColor::all(palette::CREAM), UiTransform::default(), Visibility::Hidden)).with_children(|c| {
+            c.spawn((Bell(true), art.prop_node(Sheet::Signals, 10), Node { width: Val::Px(62.), height: Val::Px(62.), ..default() }, UiTransform::default()));
             for k in 0..BELL_DOTS {
-                let at = Vec2::from_angle(k as f32 / BELL_DOTS as f32 * TAU - FRAC_PI_2) * 38. + 36.;
-                let dot = Node { position_type: PositionType::Absolute, left: Val::Px(at.x), top: Val::Px(at.y), width: Val::Px(12.), height: Val::Px(12.), border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::MAX, ..default() };
-                c.spawn((BellDot(k), dot, BackgroundColor(palette::LAMP), BorderColor::all(palette::INK)));
+                let dot = Node { width: Val::Px(24.), height: Val::Px(24.), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::MAX, ..default() };
+                c.spawn((BellDot(k), dot, BackgroundColor(palette::LAMP), BorderColor::all(palette::CREAM)));
             }
         });
     });
 }
 
-/// Колокол, пока можно садиться: точки по кругу гаснут, к концу он качается.
-fn bell(time: Res<Time>, st: Res<St>, mut bell: Query<(&mut UiTransform, &mut Visibility), With<Bell>>, mut dots: Query<(&BellDot, &mut BackgroundColor)>) {
-    let Ok((mut tf, mut vis)) = bell.single_mut() else { return };
-    let on = st.phase == Phase::Grab && !st.end.over();
-    vis.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
-    let left = (st.len - st.t).max(0.);
-    tf.rotation = Rot2::radians(if left < 1.5 { (time.elapsed_secs() * 30.).sin() * 0.3 } else { 0. });
-    let lit = (left / GRAB_T * BELL_DOTS as f32).ceil() as usize;
+/// Колокол, пока можно садиться и сгонять: точка в секунду гаснет, под конец он дрожит. Прозвенел — раскачался, точки зелёные.
+fn bell(time: Res<Time>, st: Res<St>, mut bell: Query<(&Bell, &mut UiTransform, &mut Visibility)>, mut dots: Query<(&BellDot, &mut BackgroundColor)>) {
+    let rings = st.phase == Phase::Rest && st.t < RING_T;
+    let on = (st.phase == Phase::Grab || rings) && !st.end.over();
+    let (t, left) = (time.elapsed_secs(), (st.len - st.t).max(0.));
+    let loud = if rings { 1. - st.t / RING_T } else { 0. };
+    for (Bell(icon), mut tf, mut vis) in &mut bell {
+        vis.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+        if *icon {
+            tf.rotation = Rot2::radians(if rings { (t * 44.).sin() * 0.6 * loud } else if left < 1. { (t * 30.).sin() * 0.2 } else { 0. });
+        } else {
+            tf.scale = Vec2::splat(1. + 0.35 * loud);
+        }
+    }
     for (d, mut color) in &mut dots {
-        color.0 = if d.0 < lit { palette::LAMP } else { palette::INK };
+        color.0 = if rings { Color::linear_rgb(LOCKED.x, LOCKED.y, LOCKED.z) } else if (d.0 as f32) < left { palette::LAMP } else { palette::INK };
     }
 }
 
-/// Тени табуреток растут, круги-мишени сходятся; у свободной круг зовёт сесть. Под музыку по двору ползают цветные пятна.
+/// Прозвенело: кто сел на эту табуретку, тот остаётся.
+pub(super) fn locked(bits: &mut Bits, at: Vec2) {
+    bits.paper(at.extend(SEAT + 8.), 12, &[LOCKED, CREAM, GOLD]);
+}
+
+/// Вокруг табуретки — сколько до звонка: дуга тает, в последнюю секунду красная; у свободной дышит — зовёт сесть.
+/// Прозвенело — вокруг севшего защёлкивается зелёное кольцо.
+fn dial(s: &mut Shape, st: &St, k: usize) {
+    let (at, taken) = (st.stools[k], st.taken[k].is_some());
+    match st.phase {
+        Phase::Grab => {
+            let left = (st.len - st.t).max(0.);
+            // вздрагивает под каждый «тук»
+            let knock = (-9. * (1. - left.fract())).exp();
+            let r = 13. + if taken { 0. } else { 0.9 * (st.t * 9.).sin() };
+            hoop(s, at, r, 2.4 + 1.6 * knock, left / GRAB_T, if left <= 1. { COLORS[0] } else { GOLD });
+        }
+        Phase::Rest if taken => {
+            let k = (st.t / 0.14).min(1.);
+            hoop(s, at, 24. - 11.5 * k, 2. + 1.6 * k, 1., LOCKED);
+        }
+        _ => {}
+    }
+}
+
+/// Тени табуреток растут, круги-мишени сходятся. Под музыку по двору ползают цветные пятна.
 fn spots(time: Res<Time>, st: Res<St>, mut q: Query<(&Spot, &mut Transform, &mut Sprite, &mut Visibility)>) {
     let t = time.elapsed_secs();
     let grown = st.shadow().unwrap_or(0.);
@@ -312,11 +348,11 @@ fn spots(time: Res<Time>, st: Res<St>, mut q: Query<(&Spot, &mut Transform, &mut
                     (tf.translation, tf.scale) = (p.extend(0.36), Vec3::splat(0.3 + 0.7 * grown));
                     true
                 }
-                Some(p) if st.taken[k].is_none() && !st.end.over() => {
-                    let wide = if st.phase == Phase::Music { 1. + 1.6 * (1. - grown) } else { 1. + 0.1 * (t * 9.).sin() };
-                    (tf.translation, tf.scale) = (p.extend(0.44), Vec3::splat(wide));
-                    s.color.set_alpha(if st.phase == Phase::Music { grown } else { 0.95 });
-                    st.phase != Phase::Rest
+                Some(p) => {
+                    (tf.translation, tf.scale) = (p.extend(0.44), Vec3::splat(1. + 1.6 * (1. - grown)));
+                    s.color.set_alpha(grown);
+                    // дальше — `dial`
+                    st.phase == Phase::Music
                 }
                 _ => false,
             },
@@ -328,9 +364,8 @@ fn spots(time: Res<Time>, st: Res<St>, mut q: Query<(&Spot, &mut Transform, &mut
 #[allow(clippy::too_many_arguments)]
 fn paint(
     time: Res<Time>,
-    clock: Res<RoundClock>,
     roster: Res<Roster>,
-    (st, sight, hush): (Res<St>, Res<Sight>, Option<ResMut<Hush>>),
+    (st, sight, troupe, hush): (Res<St>, Res<Sight>, Res<Troupe>, Option<ResMut<Hush>>),
     mut bits: ResMut<Bits>,
     mut note: Local<f32>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -372,14 +407,13 @@ fn paint(
         for (i, p) in st.stools.iter().enumerate() {
             let yaw = i as f32 * 2.4;
             let turn = Quat::from_rotation_z(yaw) * Quat::from_euler(EulerRot::XYZ, k * 1.1 * yaw.sin(), k * 1.3 * yaw.cos(), k * 2.);
+            dial(&mut s, &st, i);
             stool(&mut s, p.extend(k * (0.4 + 0.6 * k) * 130.), turn, squash, [COLORS[0] * 0.75, COLORS[3] * 0.7, CREAM, COLORS[2] * 0.7, COLORS[1] * 0.8][i % 5]);
         }
     }
     let me = eyes(&roster);
-    if sight.eyes.is_none() && clock.elapsed < 3. {
-        for (_, tf) in critters.iter().filter(|c| c.0.player == me) {
-            here(&mut s, tf.translation, time.elapsed_secs());
-        }
+    for (_, tf) in critters.iter().filter(|c| c.0.player == me) {
+        here(&mut s, &*st, &sight, &troupe, me, tf.translation, time.elapsed_secs());
     }
     bits.draw(&mut s, cam);
     show(s, &mut meshes, &canvases);

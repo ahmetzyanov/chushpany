@@ -17,7 +17,7 @@ use crate::{
     minigames::{
         balkon::{
             Prop,
-            view::{Stage, chance, cover, eyes, flip, leaf, part},
+            view::{Stage, Troupe, chance, cover, eyes, flip, leaf, part},
         },
         yard::{self, CREAM, INK, Painted, Scene, Sight, Yard, canvas, decal, fence, here, lawn, quarter, show},
     },
@@ -287,7 +287,7 @@ fn paint(
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     pud: Res<Puddle>,
-    (pond, sight): (Res<Pond>, Res<Sight>),
+    (pond, sight, troupe): (Res<Pond>, Res<Sight>, Res<Troupe>),
     mut bits: ResMut<Bits>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
     cams: Query<&Transform, With<Camera2d>>,
@@ -346,8 +346,8 @@ fn paint(
         if pud.out(c.player) && beat(t) != beat(t - dt) && bits.rings.len() < 6 {
             bits.ring(p, 0.5);
         }
-        if c.player == me && sight.eyes.is_none() && clock.elapsed < 3. && !pud.out(me) {
-            here(&mut s, tf.translation, time.elapsed_secs());
+        if c.player == me {
+            here(&mut s, &*pud, &sight, &troupe, me, tf.translation, time.elapsed_secs());
         }
     }
     bits.draw(&mut s, cam);

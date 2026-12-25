@@ -107,7 +107,7 @@ fn kickoff(rng: &mut GameRng, to: u8) -> BallC {
 impl St {
     fn new(team: Vec<u8>) -> Self {
         let n = team.len();
-        let face = team.iter().map(|&t| Vec2::X * -side(t)).collect();
+        let face = (0..n).map(|i| fresh(&team, i).face).collect();
         // стен нет: подкат упирается только в борта
         let on = Ground::new(vec![], |_| 0.0, vec![], HALF + HALF_BODY);
         St { team, score: [0; 2], goals: vec![0; n], kicks: vec![0; n], cheer: 0.0, ball: Vec2::ZERO, face, on, moves: vec![afoot(); n], felled: vec![0; n], end: End::default() }
@@ -136,9 +136,9 @@ fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) 
     commands.insert_resource(Brains(vec![0.0; n]));
 }
 
-/// Вышел на поле: лицом к чужим воротам.
+/// Вышел на поле: лицом к мячу, он в центре.
 fn fresh(team: &[u8], i: usize) -> Body {
-    Body { face: Vec2::X * -side(team[i]), ..Body::new(i) }
+    Body { face: -spot(team, i).normalize(), ..Body::new(i) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,9 +206,10 @@ fn logic(
             let runs = it.alt_held && it.mv.length() > 0.3 && m.act == Act::Walk;
             m.run = (m.run + if runs { dt } else { -dt }).clamp(0.0, RAISE);
             // без разбега Ctrl ничего не делает: приседать на поле незачем
-            let slide = it.duck && !m.duck && m.fast();
+            let slide = it.duck && !m.duck && m.fast() && m.rest <= 0.0;
             let (to, beat) = m.step(on, from, Vec2::ZERO, b.face, &Intent { mv: it.mv, duck: slide, ..default() }, SPEED, dt);
-            m.duck = it.duck;
+            // нажал чуть раньше разбега — покатится, как разгонится; одно нажатие — один подкат
+            m.duck = it.duck && (m.duck || beat == Some(Beat::Slide));
             let mv = if m.act == Act::Walk { it.mv * (1.0 + (SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
             feet.set(b.i, Intent { mv, ..it });
             if beat == Some(Beat::Slide) {
@@ -439,6 +440,7 @@ fn goal_counts_for_attackers() {
         for i in 0..n {
             assert!(at[i].x * side(team[i]) > 0.0 && at[i].abs().cmplt(HALF).all(), "{n}: на розыгрыше все на своей половине");
             assert!((0..i).all(|j| at[i].distance(at[j]) > 30.0), "{n}: на розыгрыше никто никому не мешает");
+            assert!(fresh(&team, i).face.dot(-at[i].normalize()) > 0.999, "{n}: на розыгрыше все лицом к мячу");
         }
     }
 }
@@ -459,7 +461,7 @@ fn slide_kicks_the_ball_and_fells_for_half_as_long() {
     }
     let ball = w.spawn((BallC { last: None, lock: 0.0, vel: Vec2::ZERO }, Transform::from_xyz(60.0, 0.0, 0.0))).id();
     let go = Intent { mv: Vec2::X, ..default() };
-    let mut step = |w: &mut World, duck: bool| {
+    let step = |w: &mut World, duck: bool| {
         w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
         w.insert_resource(Intents(vec![Intent { alt_held: true, duck, ..go }, default(), go]));
         w.run_system_once(logic).unwrap();

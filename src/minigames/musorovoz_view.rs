@@ -650,10 +650,8 @@ fn paint(
         }
     }
     let me = eyes(&roster);
-    if sight.eyes.is_none() && clock.elapsed < 3. {
-        for (_, tf) in critters.iter().filter(|c| c.0.player == me) {
-            here(&mut s, tf.translation, t);
-        }
+    for (_, tf) in critters.iter().filter(|c| c.0.player == me) {
+        here(&mut s, &*st, &sight, &troupe, me, tf.translation, t);
     }
     bits.draw(&mut s, &cams);
     show(s, &mut meshes, &canvases);

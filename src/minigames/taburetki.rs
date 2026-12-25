@@ -21,9 +21,8 @@ const SIT_R: f32 = 7.0;
 const MUSIC_T: f32 = 3.0;
 const SHADOW_T: f32 = 1.5;
 const FALL_T: f32 = 0.5;
-/// До звонка; заняли все табуретки — остаётся `LAST_CALL`, чтобы успеть согнать.
-const GRAB_T: f32 = 4.0;
-const LAST_CALL: f32 = 1.5;
+/// От падения табуреток до звонка: всегда ровно «три, два, один», расселись все или нет, — к звонку можно подгадать.
+const GRAB_T: f32 = 3.0;
 const REST_T: f32 = 1.0;
 /// Табуретки не падают на лежащих.
 const CORPSE_R: f32 = 14.0;
@@ -208,12 +207,8 @@ fn logic(
                     sfx.write(Sfx::Cap);
                 }
             }
-            // все расселись — звонок скоро, последний шанс согнать
-            if st.taken.iter().all(|t| t.is_some()) {
-                st.len = st.len.min(st.t + LAST_CALL);
-            }
             let left = st.len - st.t;
-            if left > 0.0 && left <= 3.0 && (left + dt).ceil() > left.ceil() {
+            if left > 0.0 && (left + dt).ceil() > left.ceil() {
                 sfx.write(Sfx::Beep);
             }
             if st.t >= st.len {
@@ -222,8 +217,11 @@ fn logic(
                     if b.out {
                         continue;
                     }
-                    if st.seat[b.i].is_some() {
+                    if let Some(k) = st.seat[b.i] {
                         c.anim = Anim::Win;
+                        if let Some(b) = &mut bits {
+                            view::locked(b, st.stools[k]);
+                        }
                     } else {
                         b.out = true;
                         b.dash = 0.0;
@@ -233,7 +231,7 @@ fn logic(
                         sfx.write(Sfx::Fail);
                     }
                 }
-                sfx.write(Sfx::Coin);
+                sfx.write(Sfx::Bell);
                 st.phase = Phase::Rest;
                 st.t = 0.0;
                 st.len = REST_T;

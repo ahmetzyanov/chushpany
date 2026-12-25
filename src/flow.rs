@@ -347,14 +347,16 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
     if game != Game::Raid && k(Bind::Down) {
         mv.y -= 1.0;
     }
+    // подкат; в браузере Ctrl вместе с W закроет вкладку, там C
+    let duck = matches!(game, Game::Paintball | Game::Futbol) && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC]);
     if game == Game::Paintball {
-        // стреляют мышью, а пробел — прыжок; в браузере Ctrl вместе с W закроет вкладку, там C
+        // стреляют мышью, а пробел — прыжок
         return Intent {
             mv: mv.clamp_length_max(1.0),
             alt: kj(Bind::Alt),
             alt_held: k(Bind::Alt),
             jump: kj(Bind::Action),
-            duck: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC]),
+            duck,
             reload: keys.just_pressed(KeyCode::KeyR),
             // Q — тот, что не в лапах
             main: keys.any_just_pressed([KeyCode::Digit1, KeyCode::KeyQ]),
@@ -373,6 +375,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>)
             Game::Balkon => keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) || cfg!(target_arch = "wasm32") && k(Bind::Alt),
             _ => k(Bind::Alt),
         },
+        duck,
         ..default()
     }
 }
@@ -3728,6 +3731,12 @@ mod tests {
         keys.release(KeyCode::KeyW);
         keys.press(KeyCode::Space);
         assert!(keyboard_intent(Game::Raid, &settings, &keys).action);
+        // подкат «Футбола» и «Стрелки»: Ctrl или C
+        for code in [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC] {
+            let mut keys = ButtonInput::default();
+            keys.press(code);
+            assert_eq!([Game::Futbol, Game::Paintball, Game::Luzha].map(|g| keyboard_intent(g, &settings, &keys).duck), [true, true, false], "{code:?}");
+        }
         // «Балкон»: приседает Ctrl, а не Shift; в других играх Shift держат по-прежнему
         for (code, balkon, paintball) in [(KeyCode::ShiftLeft, false, true), (KeyCode::ControlLeft, true, false)] {
             let mut keys = ButtonInput::default();

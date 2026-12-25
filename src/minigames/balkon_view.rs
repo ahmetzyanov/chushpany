@@ -74,6 +74,10 @@ pub(in crate::minigames) trait Stage: Resource {
         default()
     }
     fn vel(&self, i: usize) -> Vec2;
+    /// Куда смотрит, пока стоит; ноль — куда смотрел.
+    fn face(&self, _i: usize) -> Vec2 {
+        Vec2::ZERO
+    }
     /// Подкаты, прыжки и наклоны — в играх, где они есть.
     fn moves(&self, _i: usize) -> Option<&Moves> {
         None
@@ -251,6 +255,8 @@ enum Part {
     Ring,
     Shadow,
     Danger,
+    /// Стрелка «это ты».
+    You,
 }
 /// Куда смотрит стрелок: видно всем, кроме него.
 #[derive(Component, Clone)]
@@ -1019,6 +1025,8 @@ pub(super) fn setup(
         commands.spawn((Tag(i, Part::Shadow), shadow, FOOT, hidden()));
         if mine {
             commands.spawn((Tag(i, Part::Danger), art.prop(Sheet::Signals, 7, 10.), hidden()));
+            // золотая: светлая висит над подъездом
+            commands.spawn((Tag(i, Part::You), Sprite { color: palette::LAMP, ..art.prop(Sheet::Signals, 8, 11.) }, hidden()));
         }
     }
     flashes(&mut commands, &mut images, G, [arena.shooter]);
@@ -1392,6 +1400,7 @@ pub(in crate::minigames) fn act<A: Stage>(
             Some((dir, _)) => dir,
             _ if c.anim == Anim::Win => cam.translation.truncate() - at,
             _ if matches!(c.anim, Anim::Run | Anim::Hidden) => arena.vel(i),
+            _ if c.anim == Anim::Idle => arena.face(i),
             _ => Vec2::ZERO,
         };
         let goal = if to.length() > 0.1 { to.to_angle() - FRAC_PI_2 } else { g.yaw.unwrap_or(0.) };
@@ -1542,7 +1551,7 @@ fn stand(
     time: Res<Time>,
     roster: Res<Roster>,
     arena: Res<Arena>,
-    troupe: Res<Troupe>,
+    (troupe, sight): (Res<Troupe>, Res<Sight>),
     cams: Query<&Transform, With<Camera2d>>,
     mut critters: Query<(&Critter, &mut Transform, &Children), Without<Camera2d>>,
     parts: Query<(&Sprite, Has<CritterBody>), With<ChildOf>>,
@@ -1585,10 +1594,12 @@ fn stand(
             (tf.translation, tf.rotation) = (p, cast);
             continue;
         }
+        let danger = !r.done() && !arena.end.over() && hit.truncate().distance(critters_at(&seen, *i)) < 21.;
         let place = seen[*i].filter(|_| match part {
             Part::Shadow => true,
             Part::Ring => !r.done(),
-            Part::Danger => !r.done() && !arena.end.over() && hit.truncate().distance(critters_at(&seen, *i)) < 21.,
+            Part::Danger => danger,
+            Part::You => sight.eyes.is_none(),
         });
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((p, (frame, flip))) = place else { continue };
@@ -1603,6 +1614,8 @@ fn stand(
                 }
             }
             Part::Danger => (tf.translation, tf.rotation) = (p + Vec3::Z * (27.5 + (t * 16.).sin() * 0.6), turn),
+            // под прицелом — над красной меткой
+            Part::You => (tf.translation, tf.rotation) = (p + Vec3::Z * (if danger { 38. } else if r.out.is_some() { 16. } else { 28. } + (t * 4.).sin()), turn * Quat::from_rotation_z(-FRAC_PI_2)),
         }
     }
     for (mut tf, mut s, mut vis) in &mut spot {

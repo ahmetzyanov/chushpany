@@ -862,9 +862,7 @@ fn paint(
             sight_on(&mut s, &cams, at(j), t);
         }
     }
-    if sight.eyes.is_none() && now < PEACE {
-        here(&mut s, at(me), t);
-    }
+    here(&mut s, &*yard, &sight, &troupe, me, at(me), t);
     bits.draw(&mut s, &cams);
     show(s, &mut meshes, &canvases);
 

@@ -69,7 +69,7 @@ pub(super) trait Scene: Stage {
 /// Взгляд этого экрана: на игру не влияет.
 #[derive(Resource, Clone, Default)]
 pub(super) struct Sight {
-    look: Vec2,
+    pub look: Vec2,
     held: bool,
     /// Чьими глазами смотрим.
     pub eyes: Option<usize>,
@@ -479,9 +479,24 @@ pub(super) fn canvas() -> Shape {
     s
 }
 
-/// Стрелка «это ты» над головой: покачивается.
-pub(super) fn here(s: &mut Shape, at: Vec3, t: f32) {
-    pin(s, at + Vec3::Z * 27., 1., GOLD, t);
+/// Плоское кольцо на земле в тушевой обводке: `share` — какая доля дуги видна, от верха по часовой.
+pub(super) fn hoop(s: &mut Shape, at: Vec2, r: f32, wide: f32, share: f32, color: Vec3) {
+    let n = (share.clamp(0., 1.) * 40.).ceil() as usize;
+    for (grow, z, color) in [(0.55, 0.2, INK), (0., 0.3, color)] {
+        let [a, b] = [r - wide * 0.5 - grow, r + wide * 0.5 + grow];
+        for i in 0..n {
+            let [p, q] = [i as f32, (i + 1) as f32].map(|i| Vec2::from_angle(FRAC_PI_2 - (i / 40.).min(share) * TAU));
+            s.skin([p * a, p * b, q * b, q * a].map(|v| (at + v).extend(z)), [Vec2::ZERO; 4], Vec3::Z, color, mark::HELD);
+        }
+    }
+}
+
+/// Стрелка «это ты» над своим чушпаном, пока смотрим не из глаз: всю игру, и над лежащим тоже.
+pub(super) fn here(s: &mut Shape, arena: &impl Scene, sight: &Sight, troupe: &Troupe, me: usize, at: Vec3, t: f32) {
+    if let Some(p) = troupe.shade(me, at + arena.lift(me)).filter(|_| sight.eyes.is_none()) {
+        let up = if troupe.corpse(me).is_some() { 15. } else { 27. };
+        pin(s, p + Vec3::Z * up, 1.25, GOLD, t);
+    }
 }
 /// Стрелка остриём вниз: висит и крутится.
 pub(super) fn pin(s: &mut Shape, at: Vec3, size: f32, color: Vec3, t: f32) {

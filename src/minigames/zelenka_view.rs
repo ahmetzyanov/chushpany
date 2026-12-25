@@ -419,9 +419,7 @@ fn paint(
         let at = if sight.eyes.is_some() { cams.translation + (cams.forward().as_vec3() * Vec3::new(1., 1., 0.)).normalize_or_zero() * 34. - Vec3::Z * 11. } else { eye + Vec3::Z * 1.2 };
         hint(&mut s, at, mine.hint, t);
     }
-    if sight.eyes.is_none() && now < 3. {
-        here(&mut s, eye, t);
-    }
+    here(&mut s, &*arena, &sight, &troupe, me, eye, t);
     bits.draw(&mut s, &cams);
     show(s, &mut meshes, &canvases);
 

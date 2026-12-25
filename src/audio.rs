@@ -34,6 +34,8 @@ pub enum Sfx {
     Thud,
     Splat,
     Coin,
+    /// Звонок «Табуреток»: кто сел, тот сел.
+    Bell,
     // «Петарда»: топот, фитиль, лапа отлипла, взвизг перед прыжком, взрыв, одышка
     Patter,
     Hiss,
@@ -57,8 +59,8 @@ pub struct SfxAt {
     pub gain: f32,
 }
 
-const ALL: [Sfx; 42] = [
-    Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
+const ALL: [Sfx; 43] = [
+    Sfx::Bell, Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
     Sfx::Whoosh, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
     Sfx::Patter, Sfx::Hiss, Sfx::Rip, Sfx::Screech, Sfx::Boom, Sfx::Pant, Sfx::HandleGun, Sfx::CatchGun,
@@ -236,6 +238,13 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
                 add(&mut v, &bell(hz(n), 4.0, 0.5, 0.12), t, 0.3);
             }
             (room(v, 0.35, 0.4), 0.18)
+        }
+        // школьный звонок: молоточек дребезжит по двум чашкам
+        Sfx::Bell => {
+            for i in 0..10 {
+                add(&mut v, &bell(hz(90.0 + (i % 2) as f32 * 3.0), 2.76, 1.4, 0.1), i as f32 * 0.055, 0.8);
+            }
+            (room(v, 0.4, 0.35), 0.2)
         }
         // проигрыш: труба с сурдиной вниз, последняя нота с вибрато
         Sfx::Fail => {
@@ -418,7 +427,7 @@ fn play(
             last.push((*s, now));
         }
         // шумы чуть меняют высоту от раза к разу, чтобы не звучать пулемётом; музыкальные — нет
-        let musical = matches!(s, Sfx::Beep | Sfx::Go | Sfx::Win | Sfx::Fail | Sfx::Coin | Sfx::Cap | Sfx::Honk);
+        let musical = matches!(s, Sfx::Beep | Sfx::Go | Sfx::Win | Sfx::Fail | Sfx::Coin | Sfx::Cap | Sfx::Honk | Sfx::Bell);
         let speed = if musical { 1.0 } else { 1.0 + (rand::random::<f32>() - 0.5) * 0.12 };
         if let Some((_, h)) = bank.0.iter().find(|(k, _)| k == s) {
             commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx))).with_speed(speed)));

@@ -11,7 +11,7 @@ use crate::{
             Prop,
             view::{Stage, cover, eyes, hedge, lay, leaf, part, sprite},
         },
-        yard::{self, CREAM, GOLD, INK, Painted, Scene, Sight, STEEL, Yard, canvas, fence, lawn, pin, quarter, rgb, show},
+        yard::{self, CREAM, GOLD, INK, Painted, Scene, Sight, STEEL, Yard, canvas, fence, hoop, lawn, pin, quarter, rgb, show},
     },
     space::{Cut, Ghost3d, Light, Shape, mark},
     ui,
@@ -54,6 +54,9 @@ impl Stage for St {
     fn vel(&self, i: usize) -> Vec2 {
         self.face[i]
     }
+    fn face(&self, i: usize) -> Vec2 {
+        self.face[i]
+    }
     fn moves(&self, i: usize) -> Option<&Moves> {
         Some(&self.moves[i])
     }
@@ -94,6 +97,8 @@ struct Roll {
     up: f32,
     vz: f32,
     fast: f32,
+    /// Радуются голу.
+    cheer: bool,
 }
 /// При мяче: светлый круг и тень под ним, силуэт сквозь тех, кто его закрыл.
 #[derive(Component, Clone, PartialEq)]
@@ -380,16 +385,13 @@ fn mine(s: &mut Shape, at: Vec2, ball: Vec2, t: f32) {
     let mut flat = |v: [Vec2; 4], z: f32, color: Vec3| s.skin(v.map(|p| (at + p).extend(z)), [Vec2::ZERO; 4], Vec3::Z, color, mark::HELD);
     // тушь чуть шире золота и под ним
     for (grow, z, color) in [(0.55, 0.2, INK), (0., 0.3, GOLD)] {
-        for i in 0..40 {
-            let [a, b] = [i, i + 1].map(|i| Vec2::from_angle(i as f32 / 40. * TAU));
-            flat([a * (r - 0.9 - grow), a * (r + 0.9 + grow), b * (r + 0.9 + grow), b * (r - 0.9 - grow)], z, color);
-        }
         if to.length() > r + 9. {
             let (d, w) = (to.normalize(), 3.4 + grow * 1.6);
             let (root, tip) = (d * (r + 1.6 - grow), d * (r + 7.6 + grow * 2.));
             flat([root - d.perp() * w, tip, tip, root + d.perp() * w], z, color);
         }
     }
+    hoop(s, at, r, 1.8, 1., GOLD);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,7 +399,7 @@ fn paint(
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
-    sight: Res<Sight>,
+    (st, mut sight): (Res<St>, ResMut<Sight>),
     (mut roll, mut bits, mut meshes): (ResMut<Roll>, ResMut<Bits>, ResMut<Assets<Mesh>>),
     balls: Single<(&BallC, &Transform), (Without<Critter>, Without<Spot>)>,
     critters: Query<(&Critter, &Transform), (Without<BallC>, Without<Spot>)>,
@@ -407,6 +409,10 @@ fn paint(
 ) {
     let (cam, dt) = (*cams, time.delta_secs());
     bits.step(dt, |_| false);
+    // розыгрыш после гола: и из глаз смотрим на мяч
+    if std::mem::replace(&mut roll.cheer, st.cheer > 0.) && !roll.cheer {
+        sight.look = Vec2::new((-spot(&st.team, eyes(&roster))).to_angle(), -0.12);
+    }
     let p = balls.1.translation.truncate();
     // катится без проскальзывания; с центра начинает заново
     let d = p - roll.at;
