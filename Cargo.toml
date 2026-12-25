@@ -38,22 +38,31 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 
+# Сама игра без оптимизации: пересборка в разы дешевле, а FPS почти тот же — тяжёлое считают библиотеки (ниже, opt-level 3)
 [profile.dev]
-opt-level = 1
+opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Тестам оптимизация нужна: без неё они идут 65 с вместо 4
+[profile.test]
+opt-level = 1
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 
-# Замеры и частые проверки: как релиз, но без LTO и с инкрементальной сборкой — минута вместо трёх с половиной
+# Замеры FPS: как релиз, но без LTO и с инкрементальной сборкой — минута вместо трёх с половиной
 [profile.perf]
 inherits = "release"
 lto = false
 incremental = true
 codegen-units = 16
+
+# игру — мелкими кусками: при шестнадцати одно изменённое число пересобирало её наполовину
+[profile.perf.package.chushpany]
+codegen-units = 256
 
 # Веб: меньше .wasm (trunk собирает с этим профилем, см. index.html). Полный LTO одним куском собирается
 # дольше, зато файл на пятую часть меньше, а его качает каждый игрок

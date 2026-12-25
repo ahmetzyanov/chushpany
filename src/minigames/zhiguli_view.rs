@@ -104,8 +104,8 @@ struct Show {
     /// Насколько повёрнуты рули, радианы (плюс — влево), и как раскачалась ёлочка: угол и скорость.
     helm: Vec<f32>,
     pine: [Vec2; 2],
-    /// Кто сидит (чушпан, шапка) и где у него макушка.
-    crown: Vec<((usize, usize), f32)>,
+    /// Кто сидит (чушпан, шапка) и где у него макушка: в шапке и без. Считается по всем вершинам — не каждый кадр.
+    crown: Vec<((usize, usize), [f32; 2])>,
     // следы шин: где каждое колесо чертило, вершины, куда писать дальше
     last: Vec<[Option<Vec2>; 4]>,
     ink: Vec<Vec<[f32; 3]>>,
@@ -999,7 +999,7 @@ pub(super) fn setup(
     if settings.enabled {
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
-    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), 0.); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
+    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
     panel(&mut commands, &art, &roster, race.laps, &mut images, [dial, needle]);
 }
 
@@ -1210,10 +1210,11 @@ fn seat(
         let m = &cast.models[CHARACTERS[who].key];
         let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
         if show.crown[i].0 != (who, cap) {
-            show.crown[i] = ((who, cap), m.crown(hat));
+            show.crown[i] = ((who, cap), [m.crown(hat), m.crown(None)]);
         }
         // макушка под крышей; высокая шапка — чушпан мельче, чтобы глаза остались в окне
-        let (tall, eyes) = (show.crown[i].1, m.crown(None) - 4.5);
+        let [tall, bare] = show.crown[i].1;
+        let eyes = bare - 4.5;
         let (roof, sill) = (1.385 * U, 1.1 * U);
         let size = ((roof - sill) / (tall - eyes)).min(0.62);
         // из салона плечи ниже и дальше: край лап не виден, а кулаки всё равно на руле
