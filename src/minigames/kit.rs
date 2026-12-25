@@ -123,6 +123,7 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         if it.mv.length() > 0.2 {
             b.face = it.mv.normalize();
         }
+        b.face = it.facing().unwrap_or(b.face);
         let v = if b.dash > 0.0 {
             if b.dash == DASH_T {
                 c.shove(b.dash_dir);
@@ -307,6 +308,26 @@ mod tests {
         };
         assert_eq!(run(0), []);
         assert_eq!(run(10), [(0, 1)]);
+    }
+
+    /// Из глаз толкает туда, куда смотрит, хотя сам пятится; со стороны — куда идёт.
+    #[test]
+    fn push_goes_where_you_look() {
+        let run = |look: u8| {
+            let mut w = World::new();
+            for (i, x) in [0.0, 12.0, -12.0].into_iter().enumerate() {
+                w.spawn((Body::new(i), Transform::from_xyz(x, 0.0, 0.0), Critter::test(i)));
+            }
+            let mut intents = Intents::default();
+            intents.set(0, Intent { mv: -Vec2::X, action: true, look, ..default() });
+            let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
+            let mut q = s.get_mut(&mut w).unwrap();
+            let mut list = sorted(&mut q);
+            walk(&mut list, &intents, 1.0 / 60.0, 50.0, Vec2::splat(-500.0), Vec2::splat(500.0), |_, _| 1.0);
+            pushes(&mut list, &intents)
+        };
+        assert_eq!(run(Intent::look(0.0)), [(0, 1)]);
+        assert_eq!(run(0), [(0, 2)]);
     }
 
     /// Толкнутый секунду не управляется и видно, что оглушён; потом бежит сам.

@@ -236,8 +236,8 @@ fn logic(
         .map(|x| x.0);
     let mut push_in = intents.clone();
     if let Some(h) = kicker {
-        let (mv, slide) = (intents.get(h).mv, slides(&st, h));
-        let dir = slide.unwrap_or(if mv.length() > 0.2 { mv.normalize() } else { list[h].0.face });
+        let (it, slide) = (intents.get(h), slides(&st, h));
+        let dir = slide.or(it.facing()).unwrap_or(if it.mv.length() > 0.2 { it.mv.normalize() } else { list[h].0.face });
         let mouth = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| Vec2::new(-side(st.team[h]) * HALF.x, k * (GOAL_H - 5.0)));
         ball.vel = aim(dir, p, &mouth) * KICK_V;
         ball.last = Some(h);

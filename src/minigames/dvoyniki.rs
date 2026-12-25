@@ -349,8 +349,13 @@ impl Yard {
             return;
         }
         let n = self.reals.len();
-        let hits: Vec<(usize, Option<usize>)> = (0..n)
-            .filter(|&i| self.reals[i].out.is_none() && now >= self.reals[i].ready && intents.get(i).action)
+        let ready: Vec<usize> = (0..n).filter(|&i| self.reals[i].out.is_none() && now >= self.reals[i].ready && intents.get(i).action).collect();
+        // из глаз бьёт туда, куда смотрит; до удара взгляд не видно: болванчики головой не крутят
+        for &i in &ready {
+            self.dolls[i].face = intents.get(i).facing().unwrap_or(self.dolls[i].face);
+        }
+        let hits: Vec<(usize, Option<usize>)> = ready
+            .into_iter()
             .map(|i| (i, self.target(i, now, intents.get(i).lag)))
             .collect();
         for &(i, target) in &hits {

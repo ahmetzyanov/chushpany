@@ -479,7 +479,7 @@ fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Int
             (f.look, way) = seen;
         }
         let ahead = dir(f.look.x);
-        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, ..it });
+        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, look: 0, ..it });
     }
 }
 

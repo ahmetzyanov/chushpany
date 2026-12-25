@@ -274,6 +274,7 @@ fn logic(
         if it.mv.length() > 0.2 && pl.lock <= 0.0 {
             pl.face = it.mv.normalize();
         }
+        pl.face = it.facing().unwrap_or(pl.face);
         // рывок — Shift: только перемещение, в конце проскальзывает
         if it.alt && pl.cd <= 0.0 && pl.dash <= 0.0 && pl.lock <= 0.0 {
             let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };

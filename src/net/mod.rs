@@ -267,6 +267,7 @@ fn to_intent(i: &NetInput) -> Intent {
         side: !knife && i.pressed & BTN_SIDE != 0,
         ads: i.pressed & BTN_ADS != 0,
         aim: Vec2::new(i.mx as f32 * 8.0 + (i.held >> 2 & 7) as f32, i.my as f32 * 8.0 + (i.held >> 5) as f32) / 800.0,
+        look: i.held >> 2,
         lag: 0,
     }
 }
@@ -283,7 +284,7 @@ fn to_net(it: &Intent) -> NetInput {
         let fine = (a.x.rem_euclid(8) << 2 | a.y.rem_euclid(8) << 5) as u8;
         return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed, seq: 0, view: 0 };
     }
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held), pressed, seq: 0, view: 0 }
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held) | it.look << 2, pressed, seq: 0, view: 0 }
 }
 
 /// Сервер повторил прошлое нажатие (новое опоздало): всё то же, только `pressed` пуст. Присед и прицел при этом не отпускали.
@@ -919,6 +920,11 @@ mod tests {
         // одинаковые байты — одинаковое намерение у всех
         assert_eq!(to_intent(&to_net(&Intent { aim: Vec2::ZERO, ..back })).mv, back.mv);
         // прицел: мельче пикселя экрана 1280, кнопки не портит
+        for yaw in [0.0, 1.0, 3.1, -2.0, 6.2] {
+            let it = to_intent(&to_net(&Intent { mv: Vec2::new(-0.6, 0.8), look: Intent::look(yaw), alt_held: true, ..default() }));
+            assert!(it.facing().unwrap().dot(Vec2::from_angle(yaw)) > 0.998 && it.alt_held && !it.action_held && it.mv == Vec2::new(-0.6, 0.8), "{yaw}");
+        }
+        assert_eq!(to_intent(&to_net(&Intent { mv: Vec2::X, ..default() })).facing(), None);
         for aim in [Vec2::new(0.3337, -0.7123), Vec2::new(-1.0, 1.0), Vec2::new(-0.0013, 0.0)] {
             let n = to_net(&Intent { aim, action_held: true, ..default() });
             let back = to_intent(&n);

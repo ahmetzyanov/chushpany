@@ -116,11 +116,23 @@ pub struct Intent {
     pub ads: bool,
     /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
     pub aim: Vec2,
+    /// Куда смотрит из глаз, пока ходит через `mv`: 1..=63 по кругу, 0 — вид со стороны. Туда толкает и бьёт (`facing`).
+    /// Едет в свободных битах, где у `aim` доли, поэтому с ним не бывает: игры с `aim` его не читают.
+    pub look: u8,
     /// Чужих игрок видел столько тактов назад (по сети; без сети и у ботов 0). См. `Trail`.
     pub lag: u8,
 }
 
 impl Intent {
+    /// Поворот головы → `look`.
+    pub fn look(yaw: f32) -> u8 {
+        (yaw / std::f32::consts::TAU * 63.0).round().rem_euclid(63.0) as u8 + 1
+    }
+    /// Куда смотрит из глаз; со стороны — никуда, там толкают, куда шли.
+    pub fn facing(&self) -> Option<Vec2> {
+        let a = self.look.checked_sub(1)? as f32 / 63.0 * std::f32::consts::TAU;
+        Some(Vec2::new(a.cos_x(), a.sin_x()))
+    }
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
         Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, knife: false, ..self }

@@ -320,6 +320,7 @@ fn take_aim<A: Scene>(
         local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
         local.moved = local.it.mv;
     }
+    local.it.look = Intent::look(sight.look.x);
 }
 
 /// Со стороны, из глаз, а в конце — вокруг победителя.
