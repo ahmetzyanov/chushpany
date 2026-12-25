@@ -1314,6 +1314,134 @@ item('PATCH', 40, 28, (g, W, H) => {
   for (let i = 0; i < 10; i++) g.spot(g.r(40, W - 40), g.r(40, H - 40), g.r(8, 22), g.r(6, 12), i % 2 ? '#3d4749' : '#5a6769');
 });
 
+// ---------------------------------------------------------------- «Лужа», «Футбол», «Табуретки»
+
+const rhomb = (g, x, y, a, b, c, w = 2.4) => g.shape([[x - a, y], [x, y - b], [x + a, y], [x, y + b]], c, w);
+// бабушкин ковёр плашмя
+item('RUG', 62, 40, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), C.redD, { amp: 0 });
+  g.box(20, 14, W - 40, H - 28, C.cream, 3);
+  g.box(30, 24, W - 60, H - 48, C.blueD, 3);
+  // кайма ромбами
+  for (let x = 56; x < W - 40; x += 32) for (const y of [36, H - 36]) rhomb(g, x, y, 12, 8, C.lit, 2);
+  for (let y = 60; y < H - 44; y += 30) for (const x of [42, W - 42]) rhomb(g, x, y, 8, 11, C.lit, 2);
+  g.box(54, 48, W - 108, H - 96, C.red, 3);
+  const [cx, cy] = [W / 2, H / 2];
+  for (const [a, b, c] of [[178, 104, C.redD], [150, 86, C.cream], [120, 68, C.blueD], [84, 48, C.cream], [56, 32, C.red]]) rhomb(g, cx, cy, a, b, c, 3);
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * 2 * Math.PI;
+    g.oval(cx + Math.cos(a) * 24, cy + Math.sin(a) * 15, 7, 5, C.lit, 2);
+  }
+  g.oval(cx, cy, 9, 7, C.cream, 2.2);
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const [x, y] = [cx + sx * 158, cy + sy * 76];
+    rhomb(g, x, y, 30, 20, C.lit);
+    rhomb(g, x, y, 17, 11, C.blueD, 2);
+    for (const k of [-1, 1]) g.ink([[x + k * 34, y - 14], [x + k * 44, y], [x + k * 34, y + 14]], 3, { c: C.cream });
+  }
+  // вытерт посередине, пятно от чая, бахрома
+  g.spot(cx - 60, cy + 40, 70, 24, C.cream, { op: 0.14 });
+  g.spot(cx + 120, cy - 10, 26, 18, '#5a2a18', { op: 0.35 });
+  for (let i = 0; i < 26; i++) for (const x of [0, W - 17]) g.box(x, 6 + i * (H - 12) / 26, 17, 6, i % 2 ? C.cream : C.creamD, 1.8);
+  g.rim(rect(1, 1, W - 2, H - 2), 3.6);
+});
+// двухкассетник
+item('BOOMBOX', 28, 15, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), '#3a4146', { amp: 0 });
+  g.fill([[0, H * 0.7], [W * 0.5, H * 0.78], [W, H * 0.66], [W, H], [0, H]], '#2a2f33', { amp: 2 });
+  for (const x of [60, W - 60]) {
+    g.oval(x, 112, 50, 50, C.steelL, 3.6);
+    g.oval(x, 112, 43, 43, '#23272a', 3);
+    g.oval(x, 112, 27, 27, C.steelD, 2.6);
+    g.oval(x, 112, 11, 11, C.lit, 2.6);
+    for (let i = 0; i < 10; i++) g.ink([[x + Math.cos(i * 0.628) * 30, 112 + Math.sin(i * 0.628) * 30], [x + Math.cos(i * 0.628) * 40, 112 + Math.sin(i * 0.628) * 40]], 2.4, { c: C.steelD });
+  }
+  // шкала горит
+  g.box(16, 12, W - 32, 34, C.steelL, 3);
+  g.box(24, 18, W - 116, 22, C.lit, 2.6, { lit: true });
+  for (let i = 0; i < 12; i++) g.ink([[34 + i * 17, 22], [34 + i * 17, i % 3 ? 29 : 34]], 2, { c: C.redD, lit: true });
+  g.ink([[128, 18], [128, 40]], 4, { c: C.red, lit: true, taper: 1 });
+  for (const x of [W - 74, W - 46]) g.oval(x, 29, 11, 11, C.steelD, 2.6);
+  for (const y of [58, 112]) {
+    g.box(W / 2 - 49, y, 98, 46, C.cream, 3);
+    g.box(W / 2 - 38, y + 9, 76, 24, C.glass, 2.4);
+    for (const k of [-1, 1]) {
+      g.oval(W / 2 + k * 20, y + 21, 9, 9, C.cream, 2.2);
+      g.oval(W / 2 + k * 20, y + 21, 3, 3, INK, 0);
+    }
+  }
+  for (let i = 0; i < 6; i++) g.box(W / 2 - 48 + i * 16, 160, 14, 9, i ? C.steelL : C.red, 2);
+  g.rim(rect(1.5, 1.5, W - 3, H - 3), 4);
+}, 12);
+item('BOOMBOX_SIDE', 7, 15, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), '#30363a', { amp: 0 });
+  for (let y = 24; y < H - 16; y += 14) g.ink([[14, y], [W - 14, y]], 3);
+  g.rim(rect(1.5, 1.5, W - 3, H - 3), 4);
+}, 12);
+// борт дворовой коробки: доски в три слоя краски
+for (const [name, c, d, l] of [['BOARD_BLUE', C.blue, C.blueD, C.blueL], ['BOARD_RED', C.red, C.redD, '#dd6b4e']]) item(name, 48, 11, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), C.cream, { amp: 0 });
+  for (let j = 0; j < 3; j++) {
+    const y = 12 + j * 22;
+    g.box(-6, y, W + 12, 22, [C.cream, '#dccfb0', C.creamD][j], 2.6);
+    for (let i = 0; i < 4; i++) {
+      const x = g.r(10, W - 60);
+      g.ink([[x, y + g.r(7, 15)], [x + g.r(30, 70), y + g.r(7, 15)]], 1.7, { c: C.stoneD });
+    }
+  }
+  g.box(-6, -4, W + 12, 17, c, 3);
+  g.fill([[-6, 0], [W + 6, 0], [W + 6, 4], [-6, 3]], l, { amp: 0.6 });
+  g.fill([[-6, H - 11], [W + 6, H - 14], [W + 6, H + 8], [-6, H + 8]], d, { amp: 1.4 });
+  for (const x of [48, W / 2, W - 48]) g.bolts([[x, 22], [x, 44], [x, 66]], 2.6);
+  // следы мяча и сучки
+  for (let i = 0; i < 3; i++) g.oval(g.r(40, W - 40), g.r(28, 60), 13, 13, null, 2.4, { ink: '#a99c80' });
+  g.spot(g.r(60, W - 60), g.r(28, 60), 15, 8, C.woodD, { edge: true });
+  g.ink([[1, -4], [1, H + 4]], 4, { taper: 1 });
+});
+// стриженый и вытоптанный газон: полосы — яркостью плитки
+item('TURF', 60, 60, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), '#6d9450', { amp: 0 });
+  for (let i = 0; i < 20; i++) g.spot(g.r(10, W - 10), g.r(10, H - 10), g.r(26, 60), g.r(16, 34), i % 2 ? '#648a4a' : '#779d58');
+  for (let i = 0; i < 5; i++) g.spot(g.r(30, W - 30), g.r(30, H - 30), g.r(10, 22), g.r(6, 12), '#8d8a58', { op: 0.8 });
+  for (let i = 0; i < 210; i++) {
+    const [x, y] = [g.r(6, W - 6), g.r(10, H - 4)];
+    g.ink([[x, y], [x + g.r(-3, 3), y - g.r(5, 9)]], 2, { c: i % 3 ? '#4f7340' : '#96b868', taper: 0.2 });
+  }
+}, 5);
+// гараж нараспашку: лампочка, полки, постеры
+item('INSIDE', 46, 27, (g, W, H) => {
+  g.fill(rect(-8, -8, W + 16, H + 16), '#6b4a30', { amp: 0 });
+  g.fill([[W * 0.2, -8], [W * 0.8, -8], [W * 0.92, H * 0.75], [W * 0.08, H * 0.75]], '#9a6a3c', { amp: 1.5 });
+  g.fill([[W * 0.33, -8], [W * 0.67, -8], [W * 0.76, H * 0.6], [W * 0.24, H * 0.6]], '#c48a48', { amp: 1.5 });
+  for (let y = 26; y < H * 0.75; y += 27) g.ink([[0, y], [W, y + 2]], 2, { c: '#4d3421', taper: 0.8 });
+  // полка с банками и колонками
+  g.box(20, 92, 104, 9, C.wood, 2.8);
+  for (const [x, w, h, c] of [[28, 17, 24, C.greenL], [50, 14, 19, C.redD], [70, 20, 28, C.cream], [98, 16, 22, C.blueL]]) {
+    g.box(x, 92 - h, w, h, c, 2.6);
+    g.box(x - 1, 90 - h, w + 2, 6, C.steelD, 2);
+  }
+  // постеры: звезда и чушпан
+  g.shape([[30, 118], [96, 113], [99, 182], [34, 186]], C.blueD, 3);
+  g.shape(Array.from({ length: 10 }, (_, i) => [66 + Math.sin(i * 0.6283) * (i % 2 ? 11 : 25), 150 - Math.cos(i * 0.6283) * (i % 2 ? 11 : 25)]), C.lit, 2.6);
+  g.shape([[W - 104, 40], [W - 30, 45], [W - 34, 128], [W - 106, 124]], C.cream, 3);
+  g.oval(W - 68, 88, 23, 21, C.orange, 3);
+  for (const k of [-1, 1]) {
+    g.shape([[W - 68 + k * 9, 70], [W - 68 + k * 24, 54], [W - 68 + k * 22, 80]], C.orangeD, 2.6);
+    g.oval(W - 68 + k * 8, 85, 4, 5, INK, 0);
+  }
+  g.ink([[W - 78, 98], [W - 68, 102], [W - 58, 97]], 3);
+  // шина на гвозде, верстак
+  g.oval(W - 66, 160, 28, 27, C.rubber, 3.4);
+  g.oval(W - 66, 160, 13, 12, '#8a5c34', 3);
+  // лампочка светит сама
+  g.ink([[W / 2, -6], [W / 2, 22]], 3);
+  g.oval(W / 2, 36, 40, 36, C.lit, 0, { op: 0.35 });
+  g.oval(W / 2, 34, 13, 15, C.litL, 3, { lit: true });
+  g.box(W / 2 - 6, 16, 12, 9, C.steelD, 2.4);
+  g.fill([[0, H * 0.93], [W, H * 0.9], [W, H + 8], [0, H + 8]], INK, { op: 0.4 });
+  g.rim(rect(1, 1, W - 2, H - 2), 4);
+});
+
 // ---------------------------------------------------------------- сборка
 
 function pack() {

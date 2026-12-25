@@ -81,6 +81,14 @@ pub(in crate::minigames) trait Stage: Resource {
     fn low(&self, _i: usize) -> bool {
         false
     }
+    /// Какая по счёту фигура у чушпана с номером `id`: в толпе «Двойников» их больше, чем игроков.
+    fn figure(&self, id: usize) -> usize {
+        id
+    }
+    /// Чужая личина, чушпан и шапка; `None` — выглядит собой.
+    fn guise(&self, _i: usize, _roster: &Roster) -> Option<(usize, usize)> {
+        None
+    }
     /// Насколько фигура сдвинута от своего места на земле: сидит на табуретке, качается на воде.
     fn lift(&self, _i: usize) -> Vec3 {
         Vec3::ZERO
@@ -186,7 +194,7 @@ pub(in crate::minigames) struct Gait {
     /// Вблизи и издали; что из них сейчас.
     pub meshes: [Handle<Mesh>; 2],
     pub far: bool,
-    yaw: Option<f32>,
+    pub yaw: Option<f32>,
     at: Vec2,
     anim: Anim,
     t: f32,
@@ -299,7 +307,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, laser, fly, screen, hitboxes).chain().run_if(on_screen(G)));
 }
 
-/// Шейдер двора собираем в меню, а не на первой карточке правил (см. `luzha::warm`).
+/// Шейдер двора собираем в меню, а не на первой карточке правил (см. `luzha::view::warm`).
 fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>, mut sheets: ResMut<Assets<Sheet3d>>, mut depths: ResMut<Assets<Depth3d>>, mut clays: ResMut<Assets<Clay>>) {
     let mut dot = Shape::new(Vec2::ONE);
     dot.quad([Vec3::ZERO; 4], [0.; 4], Vec3::ONE);
@@ -1259,6 +1267,10 @@ pub(in crate::minigames) fn dress<A: Stage>(
     old: Query<(Entity, &Skin)>,
 ) {
     let look = |i: usize| {
+        // под маской и ведро не выдаст
+        if let Some((who, hat)) = arena.guise(i, &roster) {
+            return (who, hat, arena.weapon(i));
+        }
         // ведро-подлянка — на голову поверх своей шапки
         let bucket = effects.0.get(i).is_some_and(|e| e.bucket > 0.);
         let hat = if bucket { HATS.iter().position(|h| h.key == "bucket").unwrap_or(0) } else { roster.players[i].hat };
@@ -1278,7 +1290,7 @@ pub(in crate::minigames) fn dress<A: Stage>(
         cast.wait.remove(key);
         return;
     }
-    if let Some((who, armed)) = troupe.hide.map(|i| (roster.players[i].character, arena.weapon(i))).filter(|w| !cast.paws.contains_key(w))
+    if let Some((who, armed)) = troupe.hide.map(look).map(|l| (l.0, l.2)).filter(|w| !cast.paws.contains_key(w))
         && let Some(m) = cast.models.get(CHARACTERS[who].key)
         && (armed.is_none() || cast.models.contains_key("guns"))
     {
@@ -1356,7 +1368,7 @@ pub(in crate::minigames) fn act<A: Stage>(
     let mut places = vec![None; troupe.gait.len()];
     let (hide, grip) = (troupe.hide, troupe.grip);
     for (c, tf) in &critters {
-        let i = c.player;
+        let i = arena.figure(c.player);
         let Some(g) = troupe.gait.get_mut(i) else { continue };
         let aim = arena.aim(i);
         if g.anim != c.anim {
@@ -1478,7 +1490,7 @@ pub(in crate::minigames) fn act<A: Stage>(
         // стрелок наклоняется вслед за стволом, бегун — вперёд
         let lean = aim.filter(|_| armed).map_or(1.5 * k, |a| (a.z * 0.35).lerp(-0.12, run) + g.kick * 0.09);
         let root = Transform::from_xyz(0., 7. * k, 3.6 * k + (fall * PI).sin() * 3.).with_rotation(Quat::from_rotation_x(lean));
-        let mut base = Transform::from_translation(tf.translation).with_rotation(Quat::from_rotation_z(yaw)) * stand * root;
+        let mut base = Transform::from_translation(tf.translation + arena.lift(i)).with_rotation(Quat::from_rotation_z(yaw)) * stand * root;
         g.nose = armed.then(|| {
             // какого бы роста ни был стрелок, ствол лежит на перилах
             let at = base.transform_point(m.nose(&pose, gun));
@@ -1499,7 +1511,7 @@ pub(in crate::minigames) fn act<A: Stage>(
             })
         } else {
             // сосед вплотную: камера у него в голове — не рисуем, иначе экран чёрный
-            (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 7.).then_some(base)
+            (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 9.5).then_some(base)
         };
         if hide == Some(i) {
             g.nose = places[i].filter(|_| armed).map(|tf| tf.transform_point(m.nose(&pose, gun)));

@@ -227,7 +227,7 @@ fn light(things: &[Thing]) -> Light {
     Light::new(lamps.into_iter().chain([Vec3::new(0., 0., 84.)]).chain(shops).take(24), Vec2::new(420., 1300.))
 }
 
-fn raise(s: &mut Shape, t: &Thing) {
+pub(in crate::minigames) fn raise(s: &mut Shape, t: &Thing) {
     let (from, size) = (s.len(), t.kind.size());
     match t.kind {
         Kind::Prop(p) => cover(s, p, Vec2::ZERO),

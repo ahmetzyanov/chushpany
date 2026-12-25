@@ -114,7 +114,7 @@ Rust (edition 2024) + Bevy 0.20. Нужен Rust не ниже 1.97.1: `rustup u
 cargo run --release                               # игра
 cargo run -- --help                               # все ключи
 cargo run -- --game palych --rounds 1 --bots 3    # сразу в одну мини-игру
-cargo run -- --game zelenka --rounds 1 --bots 7   # погоня в тумане против семи ботов
+cargo run -- --game zelenka --rounds 1 --bots 7   # погоня в темноте против семи ботов
 ```
 
 Первая сборка Bevy — 5–15 минут. На Linux нужны
@@ -157,7 +157,8 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 | `src/flow.rs` | ход ночи: меню, голосование, итоги, ларёк, пьедестал, ввод, таймеры фаз |
 | `src/lobby.rs` | подвал |
 | `src/minigames/` | по файлу на мини-игру, реестр в `mod.rs` |
-| `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками |
+| `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками и лепные |
+| `src/minigames/yard_view.rs` | общая картинка игр во дворе: «Лужа», «Футбол», «Табуретки», «Мусоровоз», «Зелёнка», «Двойники» |
 | `src/clay.rs`, `assets/art/clay/` | объёмные чушпаны и шапки; лепятся в `tools/cast/`, в игру — `GAME=1 node tools/cast.mjs all && node tools/cast-game.mjs`; стволы — `node tools/guns.mjs` |
 | `src/net/` | игра по сети и протокол |
 | `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs`, машина «Жигулей» — `node tools/zhiguli.cjs` |

@@ -258,7 +258,7 @@ pub fn plugin(app: &mut App) {
 // ---------------------------------------------------------------- квартал в объёме
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub(super) enum Kind {
     Prop(Prop),
     Booth,
     Boiler,
@@ -268,7 +268,7 @@ enum Kind {
 
 impl Kind {
     /// Чем стала постройка «Зелёнки» (номер вырезки `zelenka::CELLS`) и какой она высоты.
-    fn of(cell: usize) -> (Kind, f32) {
+    pub(super) fn of(cell: usize) -> (Kind, f32) {
         match cell {
             0 => (Kind::Prop(Prop::Garage), 36.),
             1 => (Kind::Prop(Prop::Kiosk), 36.),
@@ -300,11 +300,11 @@ impl Kind {
 
 /// Предмет во дворе: что, где середина низа, повёрнут ли на четверть, во сколько раз растянут по своим осям.
 #[derive(Clone, Copy, Debug)]
-struct Thing {
-    kind: Kind,
-    at: Vec2,
-    turned: bool,
-    fit: Vec3,
+pub(super) struct Thing {
+    pub(super) kind: Kind,
+    pub(super) at: Vec2,
+    pub(super) turned: bool,
+    pub(super) fit: Vec3,
 }
 
 impl Thing {
@@ -324,7 +324,7 @@ impl Thing {
 }
 
 /// Постройка → предметы вдоль неё. Лишнюю толщину срезаем: в тонкую стену «Зелёнки» упирались бы перед ней.
-fn build(w: &mut Wall) -> Vec<Thing> {
+pub(super) fn build(w: &mut Wall) -> Vec<Thing> {
     let (kind, tall) = Kind::of(w.cell);
     let native = kind.size();
     let k = tall / native.z;

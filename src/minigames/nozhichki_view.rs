@@ -85,7 +85,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup).add_systems(OnExit(G), cleanup).add_systems(EachFrame, (paint, camera, shares).run_if(on_screen(G)));
 }
 
-/// Шейдер земли собираем в меню, а не на первой карточке правил (см. `luzha::warm`).
+/// Шейдер земли собираем в меню, а не на первой карточке правил (см. `luzha::view::warm`).
 fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>, mut lands: ResMut<Assets<Land>>) {
     let land = lands.add(Land { look: Look { colors: [Vec4::ZERO; 11], field: Vec4::ONE, clock: Vec4::ZERO }, cells: art.soft_shadow.clone(), soil: art.soft_shadow.clone() });
     commands.spawn((Mesh2d(meshes.add(Rectangle::from_size(Vec2::ZERO))), MeshMaterial2d(land), bevy::camera::visibility::NoFrustumCulling, DespawnOnExit(AppState::Menu)));

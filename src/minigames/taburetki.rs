@@ -1,21 +1,21 @@
 //! «Табуретки»: музыкальные стулья. Пока играет магнитола — гуляют по двору; к концу музыки на асфальте
 //! растут тени, музыка обрывается — в тени падают табуретки, на одну меньше, чем живых. До звонка сидящего
-//! можно согнать толчком. Не сел к звонку — выбыл и лежит до конца. Последний на табуретке победил.
+//! можно согнать толчком. Не сел к звонку — выбыл и лежит до конца. Последний на табуретке победил. Картинка — `view`.
 use bevy::prelude::*;
 
 use super::kit::*;
+use super::yard::Bits;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art, Sheet};
 use crate::audio::{Hush, Sfx};
 use crate::common::*;
-use crate::flow::HudLine;
-use crate::palette;
-use crate::scenery;
+
+#[path = "taburetki_view.rs"]
+mod view;
 
 const G: Game = Game::Taburetki;
 const SPEED: f32 = 62.0;
-const MIN: Vec2 = Vec2::new(-150.0, -84.0);
-const MAX: Vec2 = Vec2::new(150.0, -18.0);
+const MIN: Vec2 = Vec2::new(-112.0, -50.0);
+const MAX: Vec2 = Vec2::new(112.0, 50.0);
 const SIT_R: f32 = 7.0;
 /// Музыка, и сколько в её конце растут тени (из них последние `FALL_T` падают табуретки).
 const MUSIC_T: f32 = 3.0;
@@ -27,9 +27,6 @@ const LAST_CALL: f32 = 1.5;
 const REST_T: f32 = 1.0;
 /// Табуретки не падают на лежащих.
 const CORPSE_R: f32 = 14.0;
-/// Колокол: точки по кругу гаснут по одной.
-const BELL_AT: Vec2 = Vec2::new(0.0, 40.0);
-const BELL_DOTS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
@@ -48,8 +45,9 @@ struct St {
     out_at: Vec<Option<f32>>,
     stools: Vec<Vec2>,
     taken: Vec<Option<usize>>,
+    /// Куда смотрит каждый: туда повёрнута фигура.
+    face: Vec<Vec2>,
     end: End,
-    note: Handle<Image>,
 }
 
 impl St {
@@ -66,19 +64,6 @@ impl St {
     }
 }
 
-#[derive(Component, Clone)]
-struct Stool;
-#[derive(Component, Clone)]
-struct StoolBody;
-#[derive(Component, Clone)]
-struct StoolShadow;
-#[derive(Component, Clone)]
-struct Boombox;
-#[derive(Component, Clone)]
-struct Bell;
-#[derive(Component, Clone)]
-struct BellDot(usize);
-
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
 
@@ -90,7 +75,7 @@ struct Brain {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(G), setup)
+    app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(OnExit(G), |hush: Option<ResMut<Hush>>| {
             if let Some(mut h) = hush {
                 h.0 = false;
@@ -98,35 +83,29 @@ pub fn plugin(app: &mut App) {
         })
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (stool_fall, notes, bell, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+    view::plugin(app);
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images: ResMut<Assets<Image>>, mut hud: ResMut<HudLine>) {
-    let scope = DespawnOnExit(G);
+fn setup(mut commands: Commands, roster: Res<Roster>) {
     let n = roster.len();
-    scenery::backdrop(&mut commands, G.info().key, scope.clone());
-    // магнитола на сцене гаража (field/0), над ней колокол до звонка
-    commands.spawn((Boombox, art.prop(Sheet::Field, 0, 40.0), Transform::from_xyz(0.0, 12.0, 2.1), scope.clone()));
-    commands
-        .spawn((Bell, Transform::from_translation(BELL_AT.extend(30.0)), Visibility::Hidden, scope.clone()))
-        .with_children(|p| {
-            p.spawn((art.prop(Sheet::Signals, 10, 15.0), Transform::default()));
-            for k in 0..BELL_DOTS {
-                let a = k as f32 / BELL_DOTS as f32 * std::f32::consts::TAU;
-                p.spawn((BellDot(k), Sprite::from_color(palette::LAMP, Vec2::splat(2.0)), Transform::from_xyz(a.sin_x() * 11.0, a.cos_x() * 11.0, 0.1)));
-            }
-        });
-    for i in 0..n {
-        let x = -120.0 + 240.0 * (i as f32 + 0.5) / n as f32;
-        let y = -50.0 + if i % 2 == 0 { 12.0 } else { -12.0 };
-        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y).round());
-        commands.entity(e).insert((Body::new(i), scope.clone()));
-        add_stun_stars(&mut commands, &art, e);
-    }
-    let note = art::make(&mut images, &[".kk", ".k.", ".k.", "kk.", "kk."], &[('k', [0xff, 0xf1, 0xc4])]);
-    commands.insert_resource(St { phase: Phase::Music, t: 0.0, len: MUSIC_T, seat: vec![None; n], out_at: vec![None; n], stools: vec![], taken: vec![], end: End::default(), note });
+    commands.insert_resource(St {
+        phase: Phase::Music,
+        t: 0.0,
+        len: MUSIC_T,
+        seat: vec![None; n],
+        out_at: vec![None; n],
+        stools: vec![],
+        taken: vec![],
+        face: vec![-Vec2::Y; n],
+        end: End::default(),
+    });
     commands.insert_resource(Brains(vec![Brain::default(); n]));
-    hud.0 = String::new();
+}
+
+/// Начинают в два ряда, лицом к зрителю.
+fn camp(i: usize, n: usize) -> Vec2 {
+    Vec2::new(-95.0 + 190.0 * (i as f32 + 0.5) / n as f32, if i % 2 == 0 { 14.0 } else { -14.0 }).round()
 }
 
 /// Места для табуреток: по всему двору, не впритык друг к другу и не на лежащих.
@@ -135,7 +114,7 @@ fn place_stools(k: usize, corpses: &[Vec2], rng: &mut GameRng) -> Vec<Vec2> {
     for _ in 0..k {
         let mut best = Vec2::ZERO;
         for _ in 0..60 {
-            let p = Vec2::new(rng.range(MIN.x + 14.0, MAX.x - 14.0), rng.range(MIN.y + 8.0, MAX.y - 6.0)).round();
+            let p = Vec2::new(rng.range(MIN.x + 8.0, MAX.x - 8.0), rng.range(MIN.y + 8.0, MAX.y - 8.0)).round();
             best = p;
             if v.iter().all(|q| q.distance(p) > 26.0) && corpses.iter().all(|q| q.distance(p) > CORPSE_R) {
                 break;
@@ -148,16 +127,14 @@ fn place_stools(k: usize, corpses: &[Vec2], rng: &mut GameRng) -> Vec<Vec2> {
 
 #[allow(clippy::too_many_arguments)]
 fn logic(
-    mut commands: Commands,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
+    mut bits: Option<ResMut<Bits>>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
-    stools: Query<Entity, With<Stool>>,
-    art: Res<Art>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let mut list = sorted(&mut q);
@@ -179,15 +156,18 @@ fn logic(
                     st.seat[attacker] = Some(k);
                 }
             }
-            burst(&mut commands, &mut rng, pos(&list[victim].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+            if let Some(b) = &mut bits {
+                b.stars(pos(&list[victim].1));
+            }
             sfx.write(Sfx::Hit);
         }
         walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if st.seat[i].is_some() { 0.0 } else { 1.0 });
     }
     // сидящие приклеены к табуреткам
     for (b, tf, c) in list.iter_mut() {
+        st.face[b.i] = b.face;
         if let Some(k) = st.seat[b.i] {
-            let p = st.stools[k] + Vec2::new(0.0, 5.0);
+            let p = st.stools[k];
             tf.translation.x = p.x;
             tf.translation.y = p.y;
             b.knock = Vec2::ZERO;
@@ -204,14 +184,6 @@ fn logic(
                 let corpses: Vec<Vec2> = list.iter().filter(|(b, _, _)| b.out).map(|(_, tf, _)| pos(tf)).collect();
                 st.stools = place_stools(k, &corpses, &mut rng);
                 st.taken = vec![None; k];
-                for (idx, &p) in st.stools.iter().enumerate() {
-                    commands
-                        .spawn((Stool, Transform::from_xyz(p.x, p.y, 9.0), Visibility::default(), YSort { base: 9.5 }, DespawnOnExit(G)))
-                        .with_children(|c| {
-                            c.spawn((StoolShadow, Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.0, 0.0, 0.0, 0.6), custom_size: Some(Vec2::new(20.0, 7.0)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.3).with_scale(Vec3::ZERO)));
-                            c.spawn((art.prop(Sheet::Field, 1, 25.6), Transform::from_xyz(0.0, 70.0 + idx as f32 * 4.0, 0.1), Visibility::Hidden, StoolBody));
-                        });
-                }
             }
             if st.t >= MUSIC_T {
                 st.phase = Phase::Grab;
@@ -219,6 +191,9 @@ fn logic(
                 st.len = GRAB_T;
                 sfx.write(Sfx::Slip);
                 sfx.write(Sfx::Thud);
+                if let Some(b) = &mut bits {
+                    st.stools.iter().for_each(|&p| b.dust(p, 9));
+                }
             }
         }
         Phase::Grab => {
@@ -268,9 +243,6 @@ fn logic(
             if st.alive().len() <= 1 {
                 st.end.mark(&clock);
             } else {
-                for e in &stools {
-                    commands.entity(e).despawn();
-                }
                 st.seat.iter_mut().for_each(|s| *s = None);
                 st.stools.clear();
                 st.taken.clear();
@@ -301,63 +273,6 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
     let mut r = by_survival(&st.out_at, |_| 0.0);
     r.note = Some(format!("Усидел: {}", names(&roster, st.alive())));
     out.write(r);
-}
-
-/// Тень растёт, пока играет музыка; в последние `FALL_T` в неё падает табуретка. И магнитола молчит,
-/// пока табуретки на земле.
-fn stool_fall(
-    st: Option<Res<St>>,
-    hush: Option<ResMut<Hush>>,
-    mut bodies: Query<(&mut Transform, &mut Visibility), (With<StoolBody>, Without<StoolShadow>)>,
-    mut shadows: Query<&mut Transform, (With<StoolShadow>, Without<StoolBody>)>,
-) {
-    let Some(st) = st else { return };
-    if let Some(mut h) = hush {
-        h.0 = st.phase != Phase::Music && !st.end.over();
-    }
-    let g = st.shadow().unwrap_or(0.0);
-    for mut tf in &mut shadows {
-        tf.scale = Vec3::splat(0.3 + 0.7 * g);
-    }
-    // 1 — ещё в небе, 0 — на земле
-    let k = if st.phase == Phase::Music { ((MUSIC_T - st.t) / FALL_T).clamp(0.0, 1.0) } else { 0.0 };
-    for (mut tf, mut vis) in &mut bodies {
-        tf.translation.y = 3.0 + 70.0 * k * k;
-        *vis = if k < 1.0 { Visibility::Inherited } else { Visibility::Hidden };
-    }
-}
-
-/// Колокол над магнитолой, пока можно садиться: точки по кругу гаснут, к концу он качается.
-fn bell(time: Res<Time>, st: Option<Res<St>>, mut bell: Query<(&mut Transform, &mut Visibility), With<Bell>>, mut dots: Query<(&BellDot, &mut Visibility), Without<Bell>>) {
-    let Some(st) = st else { return };
-    let Ok((mut tf, mut vis)) = bell.single_mut() else { return };
-    let on = st.phase == Phase::Grab && !st.end.over();
-    *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
-    let left = (st.len - st.t).max(0.0);
-    let swing = if left < 1.5 { (time.elapsed_secs() * 30.0).sin_x() * 0.3 } else { 0.0 };
-    tf.rotation = Quat::from_rotation_z(swing);
-    let lit = (left / GRAB_T * BELL_DOTS as f32).ceil() as usize;
-    for (d, mut v) in &mut dots {
-        *v = if d.0 < lit { Visibility::Inherited } else { Visibility::Hidden };
-    }
-}
-
-/// Ноты из магнитолы, пока она играет.
-fn notes(mut commands: Commands, time: Res<Time>, st: Option<Res<St>>, mut fx: ResMut<FxRng>, q: Query<&Transform, With<Boombox>>, mut acc: Local<f32>) {
-    let Some(st) = st else { return };
-    *acc += time.delta_secs();
-    if st.phase != Phase::Music || st.end.over() || *acc < 0.35 {
-        return;
-    }
-    *acc = 0.0;
-    for tf in &q {
-        let v = Vec2::new(fx.0.range(-12.0, 12.0), fx.0.range(14.0, 22.0));
-        commands.spawn((
-            Particle { vel: v, life: 1.2, gravity: 0.0 },
-            Sprite { image: st.note.clone(), ..default() },
-            Transform::from_translation((tf.translation.truncate() + Vec2::new(fx.0.range(-5.0, 5.0), 6.0)).extend(30.0)),
-        ));
-    }
 }
 
 /// Боты идут к теням, как только те появились, предпочитают свободные места, занятые отбивают толчком;
@@ -416,7 +331,6 @@ fn bots(
                     .min_by(|a, c| a.1.total_cmp(&c.1))
                     .map(|x| (st.stools[x.0], st.taken[x.0].is_some()));
                 if let Some((s, occupied)) = target {
-                    let s = if occupied { s + Vec2::Y * 5.0 } else { s };
                     it.mv = bot_steer(&mut rng, p, s, sk);
                     let distance = p.distance(s);
                     let rival_near = rivals.iter().any(|r| r.distance(p) < 12.0 && r.distance(s) < p.distance(s));
@@ -440,7 +354,7 @@ fn ten_chushpany_fit_the_limit() {
 #[test]
 fn stools_avoid_corpses() {
     let mut rng = GameRng::default();
-    let corpses = [Vec2::new(0.0, -50.0), Vec2::new(-60.0, -40.0), Vec2::new(70.0, -60.0)];
+    let corpses = [Vec2::new(0.0, -30.0), Vec2::new(-60.0, 20.0), Vec2::new(70.0, 0.0)];
     for _ in 0..20 {
         let v = place_stools(5, &corpses, &mut rng);
         assert_eq!(v.len(), 5);
@@ -450,12 +364,7 @@ fn stools_avoid_corpses() {
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.comp::<Stool>();
-    r.comp::<StoolBody>();
-    r.comp::<StoolShadow>();
-    r.comp::<Boombox>();
-    r.comp::<Bell>();
-    r.comp::<BellDot>();
     r.res::<St>();
     r.res::<Brains>();
+    view::sim_types(r);
 }

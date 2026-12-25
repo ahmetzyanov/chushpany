@@ -1,16 +1,16 @@
-//! «Зелёнка». Весь квартал и все чушпаны живут в мировых координатах.
-//! Свой обзор и камера влияют только на картинку.
-//! Двор, взгляд и ходьба вдоль стен общие с «Стрелкаом».
-use super::{Game, kit::End, playing};
-use crate::{audio::Sfx, common::*, flow::HudLine};
+//! «Зелёнка». Лопнул пузырёк, кто-то позеленел и заражает касанием. Весь квартал и все чушпаны живут в мировых
+//! координатах, свой обзор влияет только на картинку (`view`). Ходьба вдоль стен и взгляд общие со «Стрелкой».
+use super::{Game, kit::End, paintball, playing};
+use crate::{audio::Sfx, common::*};
 use bevy::prelude::*;
+
+#[path = "zelenka_view.rs"]
+mod view;
 
 const G: Game = Game::Zelenka;
 pub(super) const EDGE: Vec2 = Vec2::new(588., 296.);
 const TAG_DISTANCE: f32 = 12.;
-// В симуляции — центр тела. У общего спрайта точка привязки находится у лап.
 pub(super) const HALF_BODY: f32 = 8.;
-const FEET: Vec2 = Vec2::new(0., -HALF_BODY);
 const SIGHT: f32 = 96.;
 const SCATTER: f32 = 5.;
 const SIGNALS: [f32; 4] = [12., 24., 36., 42.];
@@ -196,8 +196,12 @@ pub(super) fn steer(walls: &[Wall], edge: Vec2, pos: Vec2, dir: Vec2, goal: Vec2
 struct Runner {
     pos: Vec2,
     dir: Vec2,
+    /// Куда бежал последним: туда и смотрит.
+    face: Vec2,
     moving: bool,
     zombie: bool,
+    /// Сколько он уже зелёный: краска растекается не сразу.
+    sick: f32,
     frozen_until: f32,
     tags: u32,
     hint: Vec2,
@@ -220,6 +224,8 @@ impl Runner {
 #[derive(Resource, Clone)]
 struct Arena {
     walls: Vec<Wall>,
+    /// Из чего сложены стены: то же, что видно.
+    things: Vec<paintball::Thing>,
     players: Vec<Runner>,
     next_signal: usize,
     end: End,
@@ -234,14 +240,22 @@ impl Arena {
         let players = (0..n)
             .map(|i| {
                 let dir = if i < 8 { DIRS[i * 8 / n.min(8)] } else { Vec2::new(0.9238795, 0.38268343) * if i == 8 { 1. } else { -1. } };
-                Runner { pos: dir * 34., dir, ..default() }
+                Runner { pos: dir * 34., dir, face: dir, ..default() }
             })
             .collect();
-        Self { walls: yard(rng, EDGE, &[START]), players, next_signal: 0, end: default() }
+        let mut walls = yard(rng, EDGE, &[START]);
+        let things = walls.iter_mut().flat_map(paintball::build).collect();
+        Self { walls, things, players, next_signal: 0, end: default() }
     }
 
     fn clean(&self) -> usize {
         self.players.iter().filter(|p| !p.zombie).count()
+    }
+
+    /// Уцелел; а если позеленели все — заразил больше всех.
+    fn wins(&self, i: usize) -> bool {
+        let (p, most) = (&self.players[i], self.players.iter().map(|p| p.tags).max());
+        !p.zombie || self.clean() == 0 && Some(p.tags) == most
     }
 
     fn result(&self) -> RoundOver {
@@ -276,6 +290,7 @@ impl Arena {
         }
         for (i, p) in self.players.iter_mut().enumerate() {
             p.trail.record(p.pos);
+            p.sick += if p.zombie { dt } else { 0. };
             if now + EPS < p.frozen_until {
                 continue;
             }
@@ -283,6 +298,7 @@ impl Arena {
             let old = p.pos;
             p.pos = walk(&self.walls, EDGE, old, intents.get(i).mv * speed * dt);
             p.moving = old.distance_squared(p.pos) > 0.0001;
+            p.face = intents.get(i).mv.try_normalize().unwrap_or(p.face);
         }
         for i in 0..self.players.len() {
             let p = &self.players[i];
@@ -307,11 +323,14 @@ impl Arena {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(G), view::setup)
-        .add_systems(OnExit(G), view::cleanup)
+    view::plugin(app);
+    app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, view::display).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(EachFrame, view::camera.run_if(super::on_screen(G)));
+        .add_systems(Update, (logic, stand).chain().in_set(GameSet::Logic).run_if(playing(G)));
+}
+
+fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
+    commands.insert_resource(Arena::new(roster.len(), &mut rng));
 }
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
@@ -371,7 +390,6 @@ fn logic(
     mut arena: ResMut<Arena>,
     mut rng: ResMut<GameRng>,
     roster: Res<Roster>,
-    mut hud: ResMut<HudLine>,
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
 ) {
@@ -397,330 +415,32 @@ fn logic(
     } else if signal != arena.next_signal && p.zombie {
         sfx.write(Sfx::Whoosh);
     }
-    hud.0 = if p.zombie { format!("Зомби · Заразил {} · Чистых {clean}", p.tags) } else { format!("Чистых {clean}") };
     if clean == 0 || clock.elapsed + EPS >= clock.limit {
         arena.end.mark(&clock);
     }
 }
 
-pub(super) mod view {
-    use super::*;
-    use crate::{
-        art::{self, Art, ArtLoader},
-        palette, ui,
-    };
-    use bevy::image::ImageSampler;
-    use std::f32::consts::{FRAC_PI_2, TAU};
-
-    const LIME: Color = Color::srgb(0.69, 1., 0.28);
-    const MAP: Vec2 = Vec2::new(1280., 720.);
-    const SCREEN: Vec2 = Vec2::new(W, H);
-
-    #[derive(Component, Clone)]
-    pub(super) struct Fog;
-    #[derive(Component, Clone)]
-    pub(super) struct Reflection(Vec2);
-    #[derive(Component, Clone)]
-    pub(super) struct Banner;
-    #[derive(Component, Clone)]
-    pub(super) struct Mark(usize);
-    #[derive(Component, Clone)]
-    pub(super) struct Signal;
-
-    pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
-        r.comp::<Fog>();
-        r.comp::<Reflection>();
-        r.comp::<Banner>();
-        r.comp::<Mark>();
-        r.comp::<Signal>();
-    }
-
-    fn disc(images: &mut Assets<Image>, n: u32, alpha: impl Fn(f32) -> f32) -> Handle<Image> {
-        let mut data = Vec::with_capacity((n * n * 4) as usize);
-        for y in 0..n {
-            for x in 0..n {
-                let d = (Vec2::new(x as f32, y as f32) + 0.5) * (2. / n as f32) - Vec2::ONE;
-                data.extend([255, 255, 255, (255. * alpha(d.length())) as u8]);
-            }
+/// Чушпаны встают на свои места; кого я не вижу, того не видно. После звонка свет горит везде.
+fn stand(roster: Res<Roster>, clock: Res<RoundClock>, arena: Res<Arena>, mut critters: Query<(&mut Critter, &mut Transform)>) {
+    let mine = arena.players[roster.me().unwrap_or(0)].pos;
+    let over = arena.end.over();
+    for (mut c, mut t) in &mut critters {
+        let p = &arena.players[c.player];
+        if p.moving && p.pos.x != t.translation.x {
+            c.facing_left = p.pos.x < t.translation.x;
         }
-        let mut image = art::rgba_image(n, n, data);
-        image.sampler = ImageSampler::linear();
-        images.add(image)
-    }
-
-    fn soft(glow: &Handle<Image>, color: Color, size: Vec2) -> Sprite {
-        Sprite { image: glow.clone(), color, custom_size: Some(size), ..default() }
-    }
-
-    fn icon(art: &Art, icon: ui::Icon, color: Color) -> Sprite {
-        Sprite {
-            image: art.icons.clone(),
-            texture_atlas: Some(TextureAtlas { layout: art.icons_grid.clone(), index: icon as usize }),
-            color,
-            custom_size: Some(Vec2::splat(10.)),
-            ..default()
-        }
-    }
-
-    fn scenery(commands: &mut Commands, ld: &mut ArtLoader, images: &mut Assets<Image>, walls: &[Wall]) -> Handle<Image> {
-        let scope = DespawnOnExit(G);
-        let glow = &disc(images, 128, |r| (1. - r * r).max(0.).powi(4));
-        commands.spawn((Sprite { image: ld.map(G.info().key), custom_size: Some(MAP), ..default() }, scope.clone()));
-        // Общий фон даёт окна и фонари по краям. Для асфальта вблизи — шесть
-        // отражённых участков одной текстуры, почти пиксель в пиксель при 720p.
-        let asphalt = ld.load("zelenka-asphalt.webp", false);
-        let tile = EDGE * Vec2::new(2. / 3., 1.);
-        for x in -1..=1 {
-            for y in [-0.5, 0.5] {
-                let sprite = Sprite {
-                    image: asphalt.clone(),
-                    custom_size: Some(tile),
-                    flip_x: x != 0,
-                    flip_y: y < 0.,
-                    color: Color::WHITE.with_alpha(0.82),
-                    ..default()
-                };
-                commands.spawn((sprite, Transform::from_xyz(x as f32 * tile.x, y * tile.y, 0.05), scope.clone()));
-            }
-        }
-        let chalk = disc(images, 432, |r| (1. - ((54. * r - 52.).abs() - 0.65) * 4.).clamp(0., 1.));
-        commands.spawn((
-            Sprite { image: chalk, custom_size: Some(Vec2::splat(108.)), color: palette::CREAM.with_alpha(0.27), ..default() },
-            Transform::from_xyz(0., 0., 0.1),
-            scope.clone(),
-        ));
-        commands.spawn((Sprite::from_color(palette::CREAM.with_alpha(0.36), Vec2::new(208., 1.5)), Transform::from_xyz(0., 0., 0.1), scope.clone()));
-        for normal in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
-            let length = (normal.perp().abs().dot(EDGE) * 2.) as u32 + 16;
-            // При тройном разрешении даже длинный бордюр укладывается в 4096 пикселей.
-            let mut bytes = Vec::with_capacity(length as usize * 3 * 24 * 4);
-            for y in 0..24 {
-                for x in 0..length * 3 {
-                    let rgb = if y >= 21 {
-                        [255, 218, 133]
-                    } else if y >= 3 && (x + y) % 42 < 18 {
-                        [212, 154, 68]
-                    } else {
-                        [10, 18, 20]
-                    };
-                    bytes.extend([rgb[0], rgb[1], rgb[2], 255]);
-                }
-            }
-            let angle = normal.to_angle() - FRAC_PI_2;
-            let mut curb = art::rgba_image(length * 3, 24, bytes);
-            curb.sampler = ImageSampler::linear();
-            commands.spawn((
-                Sprite { image: images.add(curb), custom_size: Some(Vec2::new(length as f32, 8.)), ..default() },
-                Transform::from_translation((normal * (EDGE + 4.)).extend(2.)).with_rotation(Quat::from_rotation_z(angle)),
-                scope.clone(),
-            ));
-            commands.spawn((
-                Reflection(normal),
-                soft(glow, palette::LAMP, Vec2::new(85., 8.)),
-                Transform::from_rotation(Quat::from_rotation_z(angle)),
-                scope.clone(),
-            ));
-        }
-        let atlas = ld.load("zelenka-props.webp", true);
-        for b in walls {
-            let pos = b.sprite.center();
-            let size = b.sprite.size();
-            let (x, y, w, h) = CELLS[b.cell];
-            let sprite = Sprite {
-                image: atlas.clone(),
-                rect: Some(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32)),
-                custom_size: Some(if b.vertical { Vec2::new(size.y, size.x) } else { size }),
-                ..default()
-            };
-            let angle = if b.vertical { -FRAC_PI_2 } else { 0. };
-            if matches!(b.cell, 1 | 3) {
-                commands.spawn((
-                    soft(glow, Color::srgba(1., 0.55, 0.07, 0.53), Vec2::new(178., 138.)),
-                    Transform::from_xyz(pos.x, b.rect.min.y, 0.4),
-                    scope.clone(),
-                ));
-            }
-            commands.spawn((soft(glow, Color::BLACK.with_alpha(0.86), size * 1.45), Transform::from_xyz(pos.x, pos.y - 5., 1.), scope.clone()));
-            commands.spawn((sprite, Transform::from_translation(pos.extend(3.)).with_rotation(Quat::from_rotation_z(angle)), scope.clone()));
-        }
-        let mut fog = art::rgba_image(160, 90, vec![0; 160 * 90 * 4]);
-        fog.sampler = ImageSampler::linear();
-        commands.spawn((Fog, Sprite { image: images.add(fog), custom_size: Some(SCREEN), ..default() }, Transform::from_xyz(0., 0., 5.), scope));
-        glow.clone()
-    }
-
-    pub(super) fn setup(
-        mut commands: Commands,
-        roster: Res<Roster>,
-        art: Res<Art>,
-        mut ld: ResMut<ArtLoader>,
-        mut images: ResMut<Assets<Image>>,
-        mut rng: ResMut<GameRng>,
-    ) {
-        let arena = Arena::new(roster.len(), &mut rng);
-        let glow = scenery(&mut commands, &mut ld, &mut images, &arena.walls);
-        let me = roster.me().unwrap_or(0);
-        for (i, p) in arena.players.iter().enumerate() {
-            let e = spawn_critter(&mut commands, &art, &roster, i, p.pos + FEET);
-            commands.entity(e).insert(DespawnOnExit(G)).with_children(|c| {
-                c.spawn((Mark(i), soft(&glow, LIME.with_alpha(0.43), Vec2::new(51., 48.)), Transform::from_xyz(0., 8., -3.), Visibility::Hidden));
-                c.spawn((
-                    Mark(i),
-                    icon(&art, ui::Icon::Skull, LIME),
-                    Transform::from_xyz(if i == me { 12. } else { 0. }, 24., 2.),
-                    Visibility::Hidden,
-                ));
-                if i == me {
-                    c.spawn((Signal, icon(&art, ui::Icon::Next, palette::LAMP), Transform::default(), Visibility::Hidden));
-                }
-            });
-        }
-        commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(76.),
-                    width: Val::Percent(100.),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                DespawnOnExit(G),
-            ))
-            .with_child((Banner, ui::hud_title("", 42., palette::LAMP)));
-        commands.insert_resource(arena);
-    }
-
-    pub(super) fn cleanup(mut commands: Commands, mut cameras: Query<&mut Transform, With<Camera2d>>) {
-        for mut t in &mut cameras {
-            t.translation.x = 0.;
-            t.translation.y = 0.;
-        }
-        commands.remove_resource::<Arena>();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn display(
-        clock: Res<RoundClock>,
-        arena: Res<Arena>,
-        roster: Res<Roster>,
-        mut critters: Query<(&mut Critter, &mut Transform)>,
-        mut body: Query<(&ChildOf, &mut Sprite), With<CritterBody>>,
-        mut marks: Query<(&Mark, &mut Visibility)>,
-        mut signal: Query<(&mut Transform, &mut Visibility), (With<Signal>, Without<Mark>, Without<Critter>)>,
-        mut banner: Query<&mut Text, With<Banner>>,
-    ) {
-        let me = roster.me().unwrap_or(0);
-        let mine = &arena.players[me];
-        let now = arena.end.at.unwrap_or(clock.elapsed);
-        for (mut c, mut t) in &mut critters {
-            let p = &arena.players[c.player];
-            if p.moving && p.pos.x != t.translation.x {
-                c.facing_left = p.pos.x < t.translation.x;
-            }
-            t.translation.x = p.pos.x;
-            t.translation.y = p.pos.y + FEET.y;
-
-            c.anim = if c.player != me && !sees(&arena.walls, mine.pos, p.pos) {
-                Anim::Hidden
-            } else if arena.end.over() || !p.moving {
-                Anim::Idle
-            } else {
-                Anim::Run
-            };
-        }
-        for (parent, mut sprite) in &mut body {
-            if let Ok((c, _)) = critters.get(parent.parent())
-                && arena.players[c.player].zombie
-            {
-                sprite.color = Color::srgb(0.48, 1.8, 0.23);
-            }
-        }
-        for (mark, mut v) in &mut marks {
-            v.set_if_neq(if arena.players[mark.0].zombie { Visibility::Inherited } else { Visibility::Hidden });
-        }
-        for (mut t, mut v) in &mut signal {
-            *v = if now < mine.hint_until && !arena.end.over() { Visibility::Inherited } else { Visibility::Hidden };
-            t.translation = (mine.hint * 31. + Vec2::Y * 8.).extend(3.);
-            t.rotation = Quat::from_rotation_z(mine.hint.to_angle());
-        }
-        let message = if arena.end.over() {
-            if arena.clean() == 0 {
-                "ВСЕ ПОЗЕЛЕНЕЛИ!"
-            } else if !mine.zombie {
-                "ТЫ ВЫЖИЛ!"
-            } else {
-                "ЗВОНОК!"
-            }
-        } else if now + EPS < SCATTER {
-            "РАЗБЕГ, ЧУШПАНЫ!"
-        } else if now < SCATTER + 1. {
-            if mine.zombie { "ТЫ ПЕРВЫЙ ЗОМБИ!" } else { "ЗЕЛЁНКА ВО ДВОРЕ!" }
-        } else if now < mine.frozen_until {
-            "ТЕПЕРЬ ТЫ ЗОМБИ!"
+        (t.translation.x, t.translation.y) = (p.pos.x, p.pos.y);
+        c.anim = if !over && p.pos != mine && !sees(&arena.walls, mine, p.pos) {
+            Anim::Hidden
+        } else if over {
+            if arena.wins(c.player) { Anim::Win } else { Anim::Idle }
+        } else if p.zombie && clock.elapsed + EPS < p.frozen_until {
+            Anim::Fail
+        } else if p.moving {
+            Anim::Run
         } else {
-            ""
+            Anim::Idle
         };
-        for mut t in &mut banner {
-            if t.0 != message {
-                t.0 = message.to_owned();
-            }
-        }
-    }
-
-    pub(super) fn camera(
-        roster: Res<Roster>,
-        arena: Res<Arena>,
-        mut images: ResMut<Assets<Image>>,
-        critters: Query<(&Critter, &Transform)>,
-        mut cameras: Query<&mut Transform, (With<Camera2d>, Without<Critter>)>,
-        mut fog: Query<(&Sprite, &mut Transform), (With<Fog>, Without<Camera2d>, Without<Critter>)>,
-        mut edges: Query<(&Reflection, &mut Sprite, &mut Transform), (Without<Fog>, Without<Camera2d>, Without<Critter>)>,
-    ) {
-        let me = roster.me().unwrap_or(0);
-        let Some((_, tf)) = critters.iter().find(|(c, _)| c.player == me) else { return };
-        let pos = tf.translation.truncate() - FEET;
-        let max = (MAP - SCREEN) * 0.5;
-        let center = pos.clamp(-max, max);
-        for mut t in &mut cameras {
-            t.translation = center.extend(t.translation.z);
-        }
-        for (Reflection(n), mut sprite, mut t) in &mut edges {
-            let at = pos * n.perp().abs() + *n * EDGE;
-            t.translation = at.extend(4.);
-            sprite.color = palette::LAMP.with_alpha(((18. - at.distance(pos)) / 12.).clamp(0., 1.));
-        }
-        for (sprite, mut t) in &mut fog {
-            t.translation = center.extend(5.);
-            if let Some(mut img) = images.get_mut(&sprite.image)
-                && let Some(data) = img.data.as_mut()
-            {
-                shade(data, pos, center, &arena.walls);
-            }
-        }
-    }
-
-    // Маска в полразрешения. Два луча на градус, линейная фильтрация смягчает край.
-    fn shade(data: &mut [u8], pos: Vec2, center: Vec2, walls: &[Wall]) {
-        // Свет гаснет на последних 60 единицах и кончается чуть дальше взгляда.
-        let far = SIGHT + 16.;
-        let nearby: Vec<_> = walls.iter().filter(|w| w.rect.inflate(far).contains(pos)).cloned().collect();
-        let mut reach = [0.; 720];
-        for (i, d) in reach.iter_mut().enumerate() {
-            let delta = Vec2::from_angle(i as f32 * TAU / 720.) * far;
-            *d = ray(&nearby, pos, delta, 0.).1 * far;
-        }
-        for (i, px) in data.chunks_exact_mut(4).enumerate() {
-            let d = center - pos + Vec2::new((i % 160) as f32 * 2. - 159., 89. - (i / 160) as f32 * 2.);
-            let r = d.length();
-            let t = ((r - far + 60.) / 60.).clamp(0., 1.);
-            let mut alpha = t * t * (3. - 2. * t) * 0.97;
-            if r < far {
-                let index = (d.to_angle().to_degrees() * 2. + 720.).round() as usize % 720;
-                let shadow = ((r - reach[index] + 2.) / 6.).clamp(0., 1.) * 0.76 * (1. - t * t);
-                alpha += (1. - alpha) * shadow;
-            }
-            px.copy_from_slice(&[4, 16, 21, (alpha * 255.) as u8]);
-        }
     }
 }
 
@@ -738,7 +458,8 @@ mod tests {
         assert_ne!(yard(&mut rng(1), EDGE, &[START]), yard(&mut rng(2), EDGE, &[START]));
         for seed in 0..32 {
             let a = Arena::new(10, &mut rng(seed));
-            assert_eq!(a.walls, yard(&mut rng(seed), EDGE, &[START]));
+            let drawn = yard(&mut rng(seed), EDGE, &[START]);
+            assert!(a.walls.len() == drawn.len() && a.walls.iter().zip(&drawn).all(|(a, b)| a.rect.center().abs_diff_eq(b.rect.center(), EPS) && a.rect.size().cmple(b.rect.size() + EPS).all()));
             assert!(a.walls.len() > 20);
             for w in &a.walls {
                 assert!(w.rect.min.cmpge(-EDGE).all() && w.rect.max.cmple(EDGE).all());

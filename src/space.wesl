@@ -1,7 +1,8 @@
 // Предметы двора в объёме: рисунок с листа, дырки вырезаны, даль тает в цвет неба за ней.
 // Что за поверхность, говорит прозрачность вершины (`space::mark`): 0 — небо, 0.7 — контур тушью (видна только
-// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина (0.9675 — её стёкла), 0.98 — вещь в руках, 1 — вещь во дворе.
-// Чушпан (`clay.rs`) — в конце, под `@if(CLAY)`.
+// изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина (0.9675 — её стёкла), 0.98 — вещь в руках,
+// от 0.992 до 0.998 — лепное без рисунка, 1 — вещь во дворе.
+// Чушпан (`clay.rs`) и вода «Лужи» (`minigames::luzha`) — в конце, под `@if(CLAY)` и `@if(WATER)`.
 import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
@@ -13,8 +14,10 @@ struct Light {
     x: array<vec4<f32>, 6>,
     y: array<vec4<f32>, 6>,
     r: array<vec4<f32>, 6>,
-    beam: vec4<f32>,
+    beam: array<vec4<f32>, 3>,
     fog: vec4<f32>,
+    veil: vec4<f32>,
+    reach: array<vec4<f32>, 64>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> light: Light;
 
@@ -101,13 +104,13 @@ fn pools(p: vec3<f32>) -> f32 {
     return smoothstep(0.02, 0.1, w) * 0.34 + smoothstep(0.32, 0.38, w) * 0.33 + smoothstep(0.62, 0.68, w) * 0.33;
 }
 
-// Свет фар: два клина на асфальте и на всём, что впереди; тоже ступенями.
-fn beams(p: vec3<f32>) -> f32 {
-    let to = light.beam.zw;
+// Свет фар одной машины: два клина на асфальте и на всём, что впереди; тоже ступенями.
+fn cone(p: vec3<f32>, beam: vec4<f32>) -> f32 {
+    let to = beam.zw;
     if dot(to, to) < 0.5 {
         return 0.0;
     }
-    let q = p.xy - light.beam.xy;
+    let q = p.xy - beam.xy;
     let along = dot(q, to);
     let side = abs(dot(q, vec2<f32>(-to.y, to.x)));
     let wide = 1.0 - abs(side - 5.0 - along * 0.1) / (5.0 + along * 0.26);
@@ -119,6 +122,10 @@ fn beams(p: vec3<f32>) -> f32 {
     let n = (noise(p.xy * 0.13 + p.z * 0.2) - 0.5) * 0.16;
     let w = reach + n - max(p.z - 14.0, 0.0) * 0.02;
     return smoothstep(0.04, 0.09, w) * 0.4 + smoothstep(0.4, 0.45, w) * 0.35 + smoothstep(0.72, 0.77, w) * 0.25;
+}
+
+fn beams(p: vec3<f32>) -> f32 {
+    return max(cone(p, light.beam[0]), max(cone(p, light.beam[1]), cone(p, light.beam[2])));
 }
 
 // Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
@@ -160,21 +167,84 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     return c;
 }
 
+// «Зелёнка»: светло только там, куда достаёт взгляд из `veil`, — тремя ступенями, как под фонарём; за стеной тень,
+// дальше синяя темень. Соседние дома чуть светлее: по ним видно, где забор.
+fn veiled(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    if light.veil.z == 0.0 {
+        return c;
+    }
+    // «Двойники», финал: двор погас, светло только под прожекторами
+    if light.veil.z < 0.0 {
+        return mix(c, c * mix(vec3<f32>(0.14, 0.20, 0.33), vec3<f32>(1.36, 1.27, 1.14), pools(p)), -light.veil.z);
+    }
+    let q = p.xy - light.veil.xy;
+    let r = length(q);
+    let a = (atan2(q.y, q.x) / 6.2831853 + 1.0) * 256.0;
+    let i = u32(a) % 256u;
+    let j = (i + 1u) % 256u;
+    let far = mix(light.reach[i / 4u][i % 4u], light.reach[j / 4u][j % 4u], fract(a));
+    let w = 1.0 - r / light.veil.z + (noise(p.xy * 0.11 + p.z * 0.07) - 0.5) * 0.16;
+    let lit = smoothstep(0.0, 0.05, w) * 0.4 + smoothstep(0.16, 0.21, w) * 0.3 + smoothstep(0.34, 0.39, w) * 0.3;
+    let open = 1.0 - smoothstep(0.0, 2.5, r - far);
+    let dark = c * mix(vec3<f32>(0.10, 0.15, 0.21), vec3<f32>(0.34, 0.42, 0.50), smoothstep(200.0, 480.0, r));
+    return mix(dark, c * mix(vec3<f32>(1.45, 1.22, 0.92), vec3<f32>(0.85, 1.6, 0.55), light.veil.w), lit * open);
+}
+
 // Дымка — только на соседних кварталах.
 fn misty(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let fog = smoothstep(light.fog.x, light.fog.y, length(away)) * 0.8;
     let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.2;
-    return mix(c, haze, fog);
+    return veiled(mix(c, haze, fog), away + view.world_position);
 }
 
-@if(!CLAY)
+// Лепная вещь: свет, тень и кант те же, что на чушпане рядом. `at` — место на самой вещи: по нему рвётся край тени.
+fn solid(base: vec3<f32>, normal: vec3<f32>, at: vec2<f32>, p: vec3<f32>, away: vec3<f32>, gloss: f32) -> vec3<f32> {
+    let n = normalize(normal);
+    let v = -normalize(away);
+    let sun = vec3<f32>(-0.5, 0.05, 0.865);
+    let jag = noise(at * vec2<f32>(1.1, 2.6)) - 0.5;
+    let d = dot(n, sun) + jag * 0.16;
+    let lit = smoothstep(-0.03, 0.05, d - 0.06);
+    let warm = pools(vec3<f32>(p.xy, 0.0));
+    let dark = mix(vec3<f32>(0.36, 0.32, 0.42), vec3<f32>(0.36, 0.45, 0.62), smoothstep(-0.7, 0.7, n.z));
+    let day = mix(vec3<f32>(0.92, 0.88, 0.84), vec3<f32>(1.16, 1.02, 0.84), warm) * mix(0.9, 1.04, smoothstep(-0.1, 0.9, d));
+    var c = base * mix(dark, day, lit) * (1.0 + 0.16 * smoothstep(0.72, 0.8, d) * lit);
+    let side = 1.0 - max(dot(n, v), 0.0);
+    let rim = smoothstep(0.5, 0.62, side * side * (0.72 + 0.4 * n.z)) * smoothstep(-0.35, 0.15, n.z);
+    c += rim * mix(vec3<f32>(0.10, 0.16, 0.19), vec3<f32>(0.6, 0.3, 0.08), warm) * (0.25 + 0.9 * dot(c, vec3<f32>(0.4)));
+    c += base * vec3<f32>(0.95, 0.86, 0.6) * beams(p) * 0.7;
+    let shine = max(dot(n, normalize(sun + v)), 0.0);
+    return c + gloss * smoothstep(0.955, 0.97, shine) * vec3<f32>(0.95, 0.9, 0.8);
+}
+
+@if(!CLAY && !WATER)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let p = in.world_position.xyz;
+    var p = in.world_position.xyz;
     let away = p - view.world_position;
     let mark = in.color.a;
+    let flood = light.fog.w > 0.0;
     if mark < 0.5 {
-        return vec4<f32>(linear(sky(normalize(away)) * 0.72), 1.0);
+        var v = normalize(away);
+        if flood {
+            v.z = abs(v.z);
+        }
+        return vec4<f32>(linear(sky(v) * 0.72), 1.0);
+    }
+    var uv = in.uv;
+    var normal = in.world_normal;
+    var tone = vec3<f32>(1.0);
+    if flood && p.z < light.fog.z - 0.05 {
+        // отражение: место и нормаль — настоящей вещи, рисунок рябит там, где взгляд входит в воду
+        let w = view.world_position + away * ((light.fog.z - view.world_position.z) / away.z);
+        let sway = sin(w.y * 1.1 + light.fog.w * 2.1) * sin(w.x * 0.4 - light.fog.w * 1.3) + 0.6 * sin(w.y * 2.7 - light.fog.w * 3.1);
+        // вырезное не трогаем: его края уже легли в глубину (`space::under`)
+        if mark > 0.94 && mark < 0.96 {
+            uv.x += sway * 2.2 / f32(textureDimensions(sheet).x);
+        }
+        p.z = 2.0 * light.fog.z - p.z;
+        normal.z = -normal.z;
+        tone = vec3<f32>(0.50, 0.71, 0.77);
     }
     // контур одного цвета, и видна только изнанка: рисунок с листа ему не нужен
     if mark < 0.9 {
@@ -183,10 +253,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         }
         return vec4<f32>(misty(in.color.rgb, away), tint.a);
     }
-    var t = paint(in.uv);
+    var t = paint(uv);
     let edge = fwidth(t.a);
     let car = mark > 0.96 && mark < 0.97;
-    if mark > 0.93 && mark < 0.94 {
+    let clay = mark > 0.99 && mark < 0.9995;
+    if clay || (mark > 0.93 && mark < 0.94) {
         t = vec4<f32>(1.0);
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
@@ -201,9 +272,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     if car {
         c = coat(t, c, in.world_normal, p, normalize(away));
+    } else if clay {
+        c = solid(c, normal, in.uv, p, away, (mark - 0.992) / 0.006);
     } else if mark < 0.93 {
         // крона: три тона пятнами
-        let sun = dot(normalize(in.world_normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
+        let sun = dot(normalize(normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
         let k = 1.0 + 1.3 * smoothstep(0.08, 0.12, sun) + 2.0 * smoothstep(0.62, 0.66, sun);
         c *= k * mix(vec3<f32>(0.31, 0.43, 0.48), vec3<f32>(0.95, 0.68, 0.4), pools(vec3<f32>(p.xy, 0.0)));
     } else if mark > 0.97 && mark < 0.99 {
@@ -213,7 +286,103 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else {
         c = night(t, c, p, mark);
     }
-    return vec4<f32>(misty(c, away), cover * tint.a);
+    return vec4<f32>(misty(c * tone, away), cover * tint.a);
+}
+
+// ---------------------------------------------------------------- вода «Лужи»
+
+@if(WATER)
+struct Pool {
+    // суша: середина, полуось поперёк, часы
+    dry: vec4<f32>,
+    // волна берега (фазы) и насколько вода прибывает
+    wave: vec4<f32>,
+    // круги от всплесков: место, возраст 0..1, сила
+    rings: array<vec4<f32>, 8>,
+}
+@if(WATER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pool: Pool;
+
+// Сколько до берега; та же формула, что `Puddle::edge`, — по ней игра решает, кто промок.
+@if(WATER)
+fn shore(p: vec2<f32>) -> f32 {
+    let q = (p - pool.dry.xy) / vec2<f32>(1.55, 1.0);
+    let a = atan2(q.y, q.x);
+    return length(q) - pool.dry.z * (1.0 + 0.07 * sin(3.0 * a + pool.wave.x) + 0.05 * sin(5.0 * a + pool.wave.y) + 0.025 * sin(9.0 * a + pool.wave.z + pool.dry.w * 0.9));
+}
+
+@if(WATER)
+fn hoop(d: f32, r: f32, wide: f32, fine: f32) -> f32 {
+    return 1.0 - smoothstep(wide, wide + fine, abs(d - r));
+}
+
+// Капает с крыш и проводов: в каждой клетке своя капля, каждый раз на новом месте.
+@if(WATER)
+fn drop(p: vec2<f32>, cell: f32, seed: f32, fine: f32) -> f32 {
+    let i = floor(p / cell);
+    let beat = pool.dry.w * 0.36 + hash(i + seed) * 7.0;
+    let age = fract(beat);
+    let n = floor(beat);
+    let c = (i + 0.32 + 0.36 * vec2<f32>(hash(i + n * 1.7 + seed), hash(i * 1.3 - n * 2.3 + seed))) * cell;
+    let d = length(p - c);
+    let r = age * cell * 0.31;
+    return (hoop(d, r, 0.16, fine) + 0.6 * hoop(d, r * 0.55, 0.1, fine)) * (1.0 - age) * step(0.35, hash(i - seed + n));
+}
+
+@if(WATER)
+fn wake(p: vec2<f32>, ring: vec4<f32>, fine: f32) -> f32 {
+    let d = length(p - ring.xy);
+    let r = sqrt(ring.z) * 34.0;
+    return (hoop(d, r, 0.45, fine) + 0.7 * hoop(d, r * 0.68, 0.3, fine) + 0.4 * hoop(d, r * 0.4, 0.2, fine)) * (1.0 - ring.z) * ring.w;
+}
+
+@if(WATER)
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let p = in.world_position.xyz;
+    let away = p - view.world_position;
+    let v = normalize(away);
+    let t = pool.dry.w;
+    let d = shore(p.xy);
+    let fine = fwidth(p.x) + fwidth(p.y) + 0.05;
+    // плитка асфальта на дне, через одну отражена
+    let tile = abs(fract(p.xy / vec2<f32>(560.0, 420.0) + 0.25) * 2.0 - 1.0);
+    let bed = textureSample(sheet, sheet_sampler, tile).rgb;
+    let warm = pools(p);
+    // у берега мелко и видно дно, дальше — тёмная глубина
+    var c = mix(bed * vec3<f32>(0.20, 0.33, 0.35), vec3<f32>(0.010, 0.040, 0.050), smoothstep(-2.0, 30.0, d + (noise(p.xy * 0.09) - 0.5) * 14.0));
+    c *= mix(vec3<f32>(1.0), vec3<f32>(2.3, 1.7, 1.15), warm);
+    // чем положе взгляд, тем чище зеркало
+    var a = mix(0.10, 0.62, smoothstep(0.12, 0.85, -v.z));
+    a = mix(max(a, 0.72), a, smoothstep(0.0, 13.0, d));
+    // рябь: длинные мазки поперёк взгляда ловят небо и фонари
+    let across = normalize(vec2<f32>(-v.y, v.x) + vec2<f32>(0.0001, 0.0));
+    let q = vec2<f32>(dot(p.xy, across), dot(p.xy, vec2<f32>(-across.y, across.x)));
+    let n = noise(vec2<f32>(q.x * 0.045 + t * 0.22, q.y * 0.5 - t * 0.35)) * 0.65 + noise(vec2<f32>(q.x * 0.12 - t * 0.3, q.y * 0.9)) * 0.35;
+    let glint = smoothstep(0.70, 0.74, n);
+    let sheen = mix(vec3<f32>(0.10, 0.20, 0.23), vec3<f32>(0.62, 0.36, 0.13), warm);
+    c = mix(c, sheen, glint * 0.8);
+    a = max(a, glint * 0.42);
+    let shade = smoothstep(0.30, 0.25, n);
+    c = mix(c, vec3<f32>(0.006, 0.022, 0.030), shade * 0.7);
+    a = max(a, shade * 0.4);
+    // круги: капли и всплески
+    let spots = max(drop(p.xy, 24.0, 1.0, fine), drop(p.xy + 11.0, 31.0, 5.0, fine));
+    let wakes = max(max(max(wake(p.xy, pool.rings[0], fine), wake(p.xy, pool.rings[1], fine)), max(wake(p.xy, pool.rings[2], fine), wake(p.xy, pool.rings[3], fine))),
+        max(max(wake(p.xy, pool.rings[4], fine), wake(p.xy, pool.rings[5], fine)), max(wake(p.xy, pool.rings[6], fine), wake(p.xy, pool.rings[7], fine))));
+    let hoops = clamp(max(spots * 0.75, wakes), 0.0, 1.0);
+    c = mix(c, mix(vec3<f32>(0.34, 0.55, 0.58), vec3<f32>(0.9, 0.66, 0.36), warm), hoops);
+    a = max(a, hoops * 0.85);
+    // пена: кромка дышит; пока вода прибывает, она шире и бежит волнами
+    let lace = noise(p.xy * 0.42 + vec2<f32>(t * 0.35, -t * 0.2));
+    let rise = pool.wave.w;
+    let edge = 0.55 + 1.5 * lace * (0.7 + 0.3 * sin(t * 1.7 + p.x * 0.05)) + rise * (1.2 + 2.4 * lace);
+    var foam = 1.0 - smoothstep(edge, edge + fine, d);
+    let far = 3.0 + fract(t * mix(0.22, 0.7, rise)) * 7.0;
+    foam = max(foam, hoop(d, far, 0.22 + rise * 0.35, fine) * smoothstep(0.42, 0.5, lace) * (1.0 - (far - 3.0) / 7.0) * 0.8);
+    c = mix(c, mix(vec3<f32>(0.42, 0.56, 0.56), vec3<f32>(0.95, 0.80, 0.56), warm), foam);
+    a = max(a, foam * 0.95);
+    return vec4<f32>(misty(c, away), a * tint.a);
 }
 
 // ---------------------------------------------------------------- лепной чушпан (`clay.rs`)
@@ -474,9 +643,12 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let side = 1.0 - max(dot(n, v), 0.0);
         let rim = smoothstep(0.5, 0.62, side * side * (0.72 + 0.4 * n.z) + jag * 0.08) * smoothstep(-0.35, 0.15, n.z);
         c += rim * mix(vec3<f32>(0.10, 0.16, 0.19), vec3<f32>(0.6, 0.3, 0.08), warm) * smoothstep(0.1, 0.5, ao) * (0.25 + 0.9 * dot(c, vec3<f32>(0.4)));
+        c += in.color.rgb * vec3<f32>(0.95, 0.86, 0.6) * beams(in.world) * 0.7 * smoothstep(0.05, 0.5, ao);
         let shine = max(dot(n, normalize(vec3<f32>(-0.5, 0.05, 0.865) + v)), 0.0);
         c += in.extra.y * smoothstep(0.3, 0.6, ao) * smoothstep(0.965, 0.975, shine) * vec3<f32>(0.95, 0.9, 0.8);
-        c = mix(c, in.color.rgb, in.extra.z) * tint.rgb;
+        c = mix(c, in.color.rgb, in.extra.z);
+        // краска ярче единицы (зелёнка) ложится ровно на любую шерсть, хоть на рыжую
+        c = mix(c, vec3<f32>(dot(c, vec3<f32>(0.4, 0.5, 0.1))), clamp((tint.g - 1.0) * 1.6, 0.0, 0.8)) * tint.rgb;
         return vec4<f32>(misty(c, away), tint.a);
     }
 }

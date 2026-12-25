@@ -1,34 +1,29 @@
 //! «Футбол»: две команды поровну, у кого больше голов к звонку — та и победила.
 //! Мяч не ведут, только пинают: Пробел у мяча — удар туда, куда бежишь (с доводом в ворота), подальше — толчок.
-//! Летящий мяч отскакивает от чушпанов, медленный прокатывается мимо ног. Shift — рывок.
+//! Летящий мяч отскакивает от чушпанов, медленный прокатывается мимо ног. Shift — бег, с разбега Ctrl — подкат,
+//! те же, что в «Стрелке» (`moves`): бьёт по мячу и валит всех на пути. Картинка — `view`.
 use bevy::prelude::*;
 
 use super::kit::*;
+use super::moves::{Act, Beat, Ground, Moves, RAISE, SPRINT};
 use super::vyshibaly::aim;
+use super::yard::Bits;
+use super::zelenka::HALF_BODY;
 use super::{on_screen, playing, Game};
-use crate::art::{Art, ArtLoader};
 use crate::audio::Sfx;
 use crate::common::*;
-use crate::flow::HudLine;
 use crate::palette;
-use crate::scenery;
+
+#[path = "futbol_view.rs"]
+mod view;
 
 const G: Game = Game::Futbol;
 const SPEED: f32 = 64.0;
-const MIN: Vec2 = Vec2::new(-146.0, -80.0);
-const MAX: Vec2 = Vec2::new(146.0, 4.0);
-/// Середина линии ворот и полуширина створа.
-const GOAL_X: f32 = 132.0;
-const GOAL_Y: f32 = -32.0;
-const GOAL_H: f32 = 18.0;
-/// Наклон линии ворот: дальний край поля уже ближнего. Под него нарисованы разметка и ворота.
-const SLANT: f32 = 0.3;
-/// Рисунок ворот; середина — от точки (GOAL_X, GOAL_Y): штанги рисунка встают на края створа.
-const GOAL_SIZE: Vec2 = Vec2::new(32.0, 64.0);
-const GOAL_AT: Vec2 = Vec2::new(8.0, 11.0);
-/// Мяч поверх чушпанов и ворот: в толпе его должно быть видно. Тень остаётся на земле.
-const BALL_Z: f32 = 15.0;
-const KICK_V: f32 = 175.0;
+/// Половина хоккейной коробки, просторной и для десятерых; лицевые борта — по линиям ворот.
+const HALF: Vec2 = Vec2::new(204.0, 90.0);
+/// Полуширина створа: ворота посередине борта.
+const GOAL_H: f32 = 27.0;
+const KICK_V: f32 = 225.0;
 /// Мяч докатится примерно на `KICK_V / FRICTION`: с центра до ворот одним ударом не достать.
 const FRICTION: f32 = 1.4;
 /// Дотягивается до мяча ногой.
@@ -36,8 +31,14 @@ const KICK_R: f32 = 13.0;
 /// Быстрый мяч отскакивает от тела, медленный тело не двигает: иначе его можно вести.
 const BLOCK_R: f32 = 7.0;
 const BLOCK_V: f32 = 50.0;
+/// Подкатом достаёт мяч под собой, но не за спиной.
+const BODY_BACK: f32 = 5.0;
 /// Ударивший не мешает своему же мячу.
 const KICK_CD: f32 = 0.35;
+/// Подкат: до кого достаёт, как сильно толкает и сколько сбитый лежит — вдвое меньше, чем от толчка.
+const TACKLE_R: f32 = 12.0;
+const TACKLE_V: f32 = 100.0;
+const TACKLE_STUN: f32 = STUN * 0.5;
 /// Радуемся голу, потом заново с центра.
 const CHEER: f32 = 1.2;
 /// Цвет команды: круг под ногами, ворота, забитые мячи.
@@ -50,11 +51,7 @@ struct BallC {
     /// Сколько ещё мяч пролетает сквозь пнувшего.
     lock: f32,
     vel: Vec2,
-    roll: f32,
 }
-
-#[derive(Component, Clone)]
-struct BallSprite;
 
 #[derive(Resource, Clone)]
 struct St {
@@ -63,19 +60,26 @@ struct St {
     goals: Vec<u32>,
     kicks: Vec<u32>,
     cheer: f32,
-    ball: Handle<Image>,
+    /// Мяч и куда смотрит каждый: для камеры и фигур.
+    ball: Vec2,
+    face: Vec<Vec2>,
+    on: Ground,
+    moves: Vec<Moves>,
+    /// Кого уже сбил этим подкатом, битами.
+    felled: Vec<u16>,
     end: End,
 }
 
-/// Когда бот снова подумает об ударе или рывке.
+/// Когда бот снова подумает об ударе или подкате.
 #[derive(Resource, Clone)]
 struct Brains(Vec<f32>);
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(G), setup)
+    app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (ball_look, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+    view::plugin(app);
 }
 
 /// Команда 0 слева, её ворота тоже.
@@ -87,71 +91,65 @@ fn side(t: u8) -> f32 {
 fn spot(team: &[u8], i: usize) -> Vec2 {
     let k = (0..i).filter(|&j| team[j] == team[i]).count();
     let m = team.iter().filter(|&&t| t == team[i]).count();
-    Vec2::new(side(team[i]) * (45.0 + (k % 2) as f32 * 40.0), MIN.y + (MAX.y - MIN.y) * (k as f32 + 0.5) / m as f32).round()
-}
-
-/// Линия ворот на высоте `y` (правая; левая — с минусом).
-fn goal_x(y: f32) -> f32 {
-    GOAL_X - (y - GOAL_Y) * SLANT
+    Vec2::new(side(team[i]) * (68.0 + (k % 2) as f32 * 60.0), HALF.y * ((k as f32 * 2.0 + 1.0) / m as f32 - 1.0)).round()
 }
 
 /// Мяч в створе? Команда, которой засчитать.
 fn scored(p: Vec2) -> Option<u8> {
-    (p.x.abs() > goal_x(p.y) && (p.y - GOAL_Y).abs() < GOAL_H).then_some((p.x < 0.0) as u8)
+    (p.x.abs() > HALF.x && p.y.abs() < GOAL_H).then_some((p.x < 0.0) as u8)
 }
 
 /// Мяч в центр, катится к пропустившим.
 fn kickoff(rng: &mut GameRng, to: u8) -> BallC {
-    BallC { last: None, lock: 0.0, vel: Vec2::new(side(to) * 20.0, rng.range(-25.0, 25.0)), roll: 0.0 }
+    BallC { last: None, lock: 0.0, vel: Vec2::new(side(to) * 20.0, rng.range(-25.0, 25.0)) }
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut ld: ResMut<ArtLoader>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
-    let scope = DespawnOnExit(G);
+impl St {
+    fn new(team: Vec<u8>) -> Self {
+        let n = team.len();
+        let face = team.iter().map(|&t| Vec2::X * -side(t)).collect();
+        // стен нет: подкат упирается только в борта
+        let on = Ground::new(vec![], |_| 0.0, vec![], HALF + HALF_BODY);
+        St { team, score: [0; 2], goals: vec![0; n], kicks: vec![0; n], cheer: 0.0, ball: Vec2::ZERO, face, on, moves: vec![afoot(); n], felled: vec![0; n], end: End::default() }
+    }
+
+    /// Игра встала: никто не бежит и не катится.
+    fn settle(&mut self, list: &mut Bodies) {
+        self.moves.fill(afoot());
+        for (_, tf, _) in list {
+            tf.scale = Vec3::ONE;
+        }
+    }
+}
+
+/// Стоит на ногах.
+fn afoot() -> Moves {
+    Moves { ground: true, ..default() }
+}
+
+fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
     let n = roster.len();
-    scenery::backdrop(&mut commands, G.info().key, scope.clone());
     let team = split_teams(n, &mut rng);
-    for i in 0..n {
-        let e = spawn_critter(&mut commands, &art, &roster, i, spot(&team, i));
-        let mut b = Body::new(i);
-        b.face = Vec2::X * -side(team[i]);
-        let left = team[i] == 1;
-        commands.entity(e).insert((b, scope.clone())).with_child((
-            Sprite { image: art.soft_shadow.clone(), color: TEAM[team[i] as usize], custom_size: Some(Vec2::new(24.0, 9.0)), ..default() },
-            Transform::from_xyz(0.0, 0.0, -0.3),
-        ));
-        add_stun_stars(&mut commands, &art, e);
-        commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = left);
-    }
-    let goal = ld.load("futbol-goal.webp", true);
-    for t in [0u8, 1] {
-        commands.spawn((
-            Sprite { image: goal.clone(), color: TEAM[t as usize].mix(&Color::WHITE, 0.6), flip_x: t == 1, custom_size: Some(GOAL_SIZE), ..default() },
-            // глубина по ближней штанге: кто ближе к нам — поверх ворот
-            Transform::from_xyz(side(t) * (GOAL_X + GOAL_AT.x), GOAL_Y + GOAL_AT.y, 10.0 + (100.0 - GOAL_Y + GOAL_H) * 0.01),
-            scope.clone(),
-        ));
-    }
-    let ball = ld.load("futbol-ball.webp", true);
     let to = rng.chance(0.5) as u8;
-    commands.spawn((kickoff(&mut rng, to), Transform::from_xyz(0.0, GOAL_Y, BALL_Z), Visibility::default(), scope.clone())).with_children(|c| {
-        c.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.55), custom_size: Some(Vec2::new(9.0, 3.2)), ..default() }, Transform::from_xyz(0.0, 0.0, 9.9 - BALL_Z)));
-        c.spawn((BallSprite, Sprite { image: ball.clone(), custom_size: Some(Vec2::splat(11.0)), ..default() }, Transform::from_xyz(0.0, 4.0, 0.1)));
-    });
-    commands.insert_resource(St { team, score: [0; 2], goals: vec![0; n], kicks: vec![0; n], cheer: 0.0, ball, end: End::default() });
+    commands.spawn((kickoff(&mut rng, to), Transform::default(), DespawnOnExit(G)));
+    commands.insert_resource(St::new(team));
     commands.insert_resource(Brains(vec![0.0; n]));
-    hud.0 = "0 : 0".into();
+}
+
+/// Вышел на поле: лицом к чужим воротам.
+fn fresh(team: &[u8], i: usize) -> Body {
+    Body { face: Vec2::X * -side(team[i]), ..Body::new(i) }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn logic(
-    mut commands: Commands,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
-    mut hud: ResMut<HudLine>,
+    mut bits: Option<ResMut<Bits>>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter), Without<BallC>>,
     ball: Single<(&mut BallC, &mut Transform), Without<Body>>,
 ) {
@@ -166,6 +164,7 @@ fn logic(
 
     if clock.time_up() {
         st.end.mark(&clock);
+        st.settle(&mut list);
         let lead = st.score[0].cmp(&st.score[1]);
         for (b, _, c) in list.iter_mut() {
             let won = if st.team[b.i] == 0 { lead.is_gt() } else { lead.is_lt() };
@@ -177,67 +176,99 @@ fn logic(
     if st.cheer > 0.0 {
         st.cheer -= dt;
         p += ball.vel * dt;
-        let net = goal_x(p.y) + 10.0;
-        p.x = p.x.clamp(-net, net);
+        p.x = p.x.clamp(-HALF.x - 10.0, HALF.x + 10.0);
         ball.vel *= (-4.0 * dt).exp_x();
         if st.cheer <= 0.0 {
             // начинают пропустившие: мяч сейчас в их воротах
             *ball = kickoff(&mut rng, (p.x > 0.0) as u8);
-            p = Vec2::new(0.0, GOAL_Y);
+            p = Vec2::ZERO;
             for (b, tf, c) in list.iter_mut() {
                 let at = spot(&st.team, b.i);
                 (tf.translation.x, tf.translation.y) = (at.x, at.y);
-                *b.as_mut() = Body { face: Vec2::X * -side(st.team[b.i]), ..Body::new(b.i) };
-                c.facing_left = st.team[b.i] == 1;
+                *b.as_mut() = fresh(&st.team, b.i);
+                st.face[b.i] = b.face;
                 c.anim = Anim::Idle;
             }
         }
-        place(&mut btf, p);
+        st.ball = p;
+        btf.translation = p.extend(0.0);
         return;
     }
 
-    for (b, _, _) in list.iter_mut() {
-        if b.try_dash_alt(&intents) {
-            sfx.write(Sfx::Whoosh);
+    // куда кого несёт: шагом, бегом или в подкате
+    let mut feet = intents.clone();
+    for (b, tf, _) in list.iter_mut() {
+        let St { moves, on, felled, .. } = &mut *st;
+        let (m, it, from) = (&mut moves[b.i], intents.get(b.i), pos(tf));
+        if b.stun > 0.0 {
+            *m = Moves { duck: it.duck, ..afoot() };
+        } else {
+            let runs = it.alt_held && it.mv.length() > 0.3 && m.act == Act::Walk;
+            m.run = (m.run + if runs { dt } else { -dt }).clamp(0.0, RAISE);
+            // без разбега Ctrl ничего не делает: приседать на поле незачем
+            let slide = it.duck && !m.duck && m.fast();
+            let (to, beat) = m.step(on, from, Vec2::ZERO, b.face, &Intent { mv: it.mv, duck: slide, ..default() }, SPEED, dt);
+            m.duck = it.duck;
+            let mv = if m.act == Act::Walk { it.mv * (1.0 + (SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
+            feet.set(b.i, Intent { mv, ..it });
+            if beat == Some(Beat::Slide) {
+                felled[b.i] = 0;
+                sfx.write(Sfx::Whoosh);
+            }
+            if m.act == Act::Slide && let Some(d) = &mut bits {
+                d.dust(from, 1);
+            }
         }
+        tf.scale.z = 1.0 + m.sink * 0.01;
     }
-    // Пробел у мяча — удар, иначе толчок. Жмут двое — бьёт ближний, второй толкается
+    // Пробел у мяча — удар, иначе толчок. Жмут двое — бьёт ближний, второй толкается. Подкат бьёт сам, если мяч не за спиной
+    let slides = |st: &St, j: usize| (st.moves[j].act == Act::Slide).then_some(st.moves[j].dir);
     let kicker = (0..n)
-        .filter(|&j| intents.get(j).action && list[j].0.stun <= 0.0 && list[j].0.push_cd <= 0.0)
+        .filter(|&j| list[j].0.stun <= 0.0)
+        .filter(|&j| match slides(&st, j) {
+            Some(dir) => !(ball.lock > 0.0 && ball.last == Some(j)) && (p - pos(&list[j].1)).dot(dir) > -BODY_BACK,
+            None => intents.get(j).action && list[j].0.push_cd <= 0.0,
+        })
         .map(|j| (j, pos(&list[j].1).distance(p)))
         .filter(|x| x.1 < KICK_R)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|x| x.0);
     let mut push_in = intents.clone();
     if let Some(h) = kicker {
-        push_in.0[h].action = false;
-        let mv = intents.get(h).mv;
-        let dir = if mv.length() > 0.2 { mv.normalize() } else { list[h].0.face };
-        let mouth = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| GOAL_Y + k * (GOAL_H - 5.0)).map(|y| Vec2::new(-side(st.team[h]) * goal_x(y), y));
+        let (mv, slide) = (intents.get(h).mv, slides(&st, h));
+        let dir = slide.unwrap_or(if mv.length() > 0.2 { mv.normalize() } else { list[h].0.face });
+        let mouth = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| Vec2::new(-side(st.team[h]) * HALF.x, k * (GOAL_H - 5.0)));
         ball.vel = aim(dir, p, &mouth) * KICK_V;
         ball.last = Some(h);
         ball.lock = KICK_CD;
         st.kicks[h] += 1;
-        list[h].0.push_cd = KICK_CD;
-        list[h].2.shove(dir);
+        if slide.is_none() {
+            push_in.0[h].action = false;
+            list[h].0.push_cd = KICK_CD;
+            list[h].2.shove(dir);
+        }
         sfx.write(Sfx::Thud);
+        if let Some(b) = &mut bits {
+            b.dust(p, 5);
+        }
     }
     let pushed = pushes(&mut list, &push_in);
     spare_mates(&mut list, &pushed, &st.team);
-    let dashed = shoves(&mut list);
-    for &(_, v) in pushed.iter().chain(&dashed) {
-        burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+    let felled = tackles(&mut list, &mut st, &intents);
+    for &(_, v) in pushed.iter().chain(&felled) {
+        if let Some(b) = &mut bits {
+            b.stars(pos(&list[v].1));
+        }
         sfx.write(Sfx::Hit);
     }
-    walk(&mut list, &intents, dt, SPEED, MIN, MAX, |_, _| 1.0);
-    for (_, tf, _) in list.iter_mut() {
+    walk(&mut list, &feet, dt, SPEED, -HALF, HALF, |_, _| 1.0);
+    for (b, tf, _) in list.iter_mut() {
         // в сетку не влезть
-        let x = goal_x(tf.translation.y) - 5.0;
-        tf.translation.x = tf.translation.x.clamp(-x, x);
+        tf.translation.x = tf.translation.x.clamp(5.0 - HALF.x, HALF.x - 5.0);
+        st.face[b.i] = b.face;
     }
     ball.lock = (ball.lock - dt).max(0.0);
 
-    let before = p;
     p += ball.vel * dt;
     ball.vel *= (-FRICTION * dt).exp_x();
     if ball.vel.length() > BLOCK_V {
@@ -261,36 +292,50 @@ fn logic(
         }
         ball.vel = Vec2::new(side(1 - t) * 40.0, 0.0);
         st.cheer = CHEER;
+        st.settle(&mut list);
         for (b, _, c) in list.iter_mut() {
             c.anim = if st.team[b.i] == t { Anim::Win } else { Anim::Idle };
         }
-        // счёт над полем: забитые мячи от середины в сторону забивших
-        let k = st.score[t as usize] as f32;
-        commands.spawn((
-            Sprite { image: st.ball.clone(), color: TEAM[t as usize], custom_size: Some(Vec2::splat(9.0)), ..default() },
-            Transform::from_xyz(side(t) * (k * 10.0), 26.0, 5.0),
-            DespawnOnExit(G),
-        ));
-        burst(&mut commands, &mut rng, p, TEAM[t as usize], 24, 90.0, 30.0);
+        if let Some(b) = &mut bits {
+            view::cheer(b, t);
+        }
         sfx.write(Sfx::Win);
-        hud.0 = format!("{} : {}", st.score[0], st.score[1]);
     } else {
         // мимо створа — борт
-        let gx = goal_x(p.y);
-        if p.x.abs() > gx {
+        if p.x.abs() > HALF.x {
             ball.vel.x = -p.x.signum() * ball.vel.x.abs() * 0.6;
         }
-        if p.y < MIN.y || p.y > MAX.y {
-            ball.vel.y = if p.y < MIN.y { 1.0 } else { -1.0 } * ball.vel.y.abs() * 0.6;
+        if p.y.abs() > HALF.y {
+            ball.vel.y = -p.y.signum() * ball.vel.y.abs() * 0.6;
         }
-        p = p.clamp(Vec2::new(-gx, MIN.y), Vec2::new(gx, MAX.y));
+        p = p.clamp(-HALF, HALF);
     }
-    ball.roll -= (p.x - before.x) * 0.25;
-    place(&mut btf, p);
+    st.ball = p;
+    btf.translation = p.extend(0.0);
 }
 
-fn place(tf: &mut Transform, p: Vec2) {
-    tf.translation = p.extend(BALL_Z);
+/// Подкаты валят всех на пути, каждого по разу; свой лежит ещё вдвое меньше. Возвращает пары (кто, кого).
+fn tackles(list: &mut Bodies, st: &mut St, intents: &Intents) -> Vec<(usize, usize)> {
+    let mut hits = vec![];
+    for a in 0..list.len() {
+        let (m, at, lag) = (&st.moves[a], pos(&list[a].1), intents.get(a).lag);
+        if m.act != Act::Slide || list[a].0.stun > 0.0 {
+            continue;
+        }
+        let dir = m.dir;
+        for v in (0..list.len()).filter(|&v| v != a) {
+            let d = seen(list, v, lag) - at;
+            if d.length() > TACKLE_R || st.felled[a] >> v & 1 == 1 {
+                continue;
+            }
+            st.felled[a] |= 1 << v;
+            let b = &mut list[v].0;
+            b.knock = (dir * 0.6 + d.normalize_or(dir) * 0.4).normalize_or(dir) * TACKLE_V;
+            b.stun = b.stun.max(if st.team[a] == st.team[v] { TACKLE_STUN * 0.5 } else { TACKLE_STUN });
+            hits.push((a, v));
+        }
+    }
+    hits
 }
 
 fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut out: MessageWriter<RoundOver>) {
@@ -307,16 +352,6 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
         None => format!("{a} : {b} — ничья"),
     });
     out.write(r);
-}
-
-/// Мяч крутится, пока катится.
-fn ball_look(ball: Single<(&BallC, &Children)>, mut q: Query<&mut Transform, With<BallSprite>>) {
-    let (b, kids) = *ball;
-    for &k in kids {
-        if let Ok(mut tf) = q.get_mut(k) {
-            tf.rotation = Quat::from_rotation_z(b.roll);
-        }
-    }
 }
 
 /// Боты: ближний к мячу бежит к нему, самый задний стережёт ворота, остальные открываются впереди.
@@ -347,7 +382,7 @@ fn bots(
         }
         let (sk, t) = (skill.get(i), st.team[i]);
         let s = side(t);
-        let goal = Vec2::new(-s * GOAL_X, GOAL_Y);
+        let goal = Vec2::new(-s * HALF.x, 0.0);
         let think = &mut brains.0[i];
         *think -= dt;
         let mut it = Intent::default();
@@ -365,23 +400,25 @@ fn bots(
         let keeper = mates().count() > 0 && mates().all(|x| (x.1.x * s, x.0) < (p.x * s, i));
         if chaser {
             it.mv = bot_steer(&mut rng, p, bp + bc.vel * 0.25, sk);
-            // рывок к мячу, если соперник к нему ближе
+            it.alt_held = d > 20.0;
+            // подкат, если соперник к мячу ближе; к своим воротам — нет: мяч полетит туда же
             let late = at.iter().any(|x| st.team[x.0] != t && x.1.distance(bp) < d);
-            if *think <= 0.0 && late && d < 45.0 {
+            if *think <= 0.0 && late && (18.0..50.0).contains(&d) && (bp.x - p.x) * s < 0.0 {
                 *think = rng.range(0.3, 0.6) + (1.0 - sk) * 0.8;
-                it.alt = rng.chance(0.3 + 0.4 * sk);
+                it.duck = rng.chance(0.3 + 0.4 * sk);
             }
         } else {
-            let home = Vec2::new(s * GOAL_X, GOAL_Y);
+            let home = Vec2::new(s * HALF.x, 0.0);
             let to = if keeper {
-                home + (bp - home).clamp_length_max(24.0)
+                home + (bp - home).clamp_length_max(GOAL_H + 4.0)
             } else {
                 // открыться: впереди мяча, свои по разным полосам
-                let lane = MIN.y + (MAX.y - MIN.y) * ((i * 3 % 5) as f32 + 0.5) / 5.0;
-                Vec2::new((bp.x - s * 45.0).clamp(-105.0, 105.0), lane)
+                let (lane, end) = (HALF.y * (((i * 3 % 5) as f32 * 2.0 + 1.0) / 5.0 - 1.0), HALF.x - 29.0);
+                Vec2::new((bp.x - s * 68.0).clamp(-end, end), lane)
             };
             // у места не топчемся
             it.mv = if p.distance(to) > 5.0 { bot_steer(&mut rng, p, to, sk) * 0.85 } else { Vec2::ZERO };
+            it.alt_held = p.distance(to) > 45.0;
         }
         intents.set(i, it);
     }
@@ -390,20 +427,65 @@ fn bots(
 #[cfg(test)]
 #[test]
 fn goal_counts_for_attackers() {
-    assert_eq!(scored(Vec2::new(GOAL_X + 1.0, GOAL_Y)), Some(0), "в правые ворота забивает левая команда");
-    assert_eq!(scored(Vec2::new(-GOAL_X - 1.0, GOAL_Y)), Some(1));
-    assert_eq!(scored(Vec2::new(GOAL_X + 1.0, GOAL_Y + GOAL_H + 1.0)), None, "мимо створа");
-    assert_eq!(scored(Vec2::new(0.0, GOAL_Y)), None);
-    let near = GOAL_Y - GOAL_H + 1.0;
-    assert_eq!(scored(Vec2::new(GOAL_X + 1.0, near)), None, "у ближней штанги линия дальше от центра");
-    let team = [0, 1, 1, 0];
-    assert!((0..4).all(|i| spot(&team, i).x * side(team[i]) > 0.0), "на розыгрыше все на своей половине");
+    let line = HALF.x + 1.0;
+    assert_eq!(scored(Vec2::new(line, 0.0)), Some(0), "в правые ворота забивает левая команда");
+    assert_eq!(scored(Vec2::new(-line, 0.0)), Some(1));
+    assert_eq!(scored(Vec2::new(line, GOAL_H + 1.0)), None, "мимо створа");
+    assert_eq!(scored(Vec2::ZERO), None);
+    assert!(KICK_V / FRICTION < HALF.x, "с центра до ворот одним ударом не достать");
+    for n in 2..=10 {
+        let team: Vec<u8> = (0..n).map(|i| (i % 2) as u8).collect();
+        let at: Vec<Vec2> = (0..n).map(|i| spot(&team, i)).collect();
+        for i in 0..n {
+            assert!(at[i].x * side(team[i]) > 0.0 && at[i].abs().cmplt(HALF).all(), "{n}: на розыгрыше все на своей половине");
+            assert!((0..i).all(|j| at[i].distance(at[j]) > 30.0), "{n}: на розыгрыше никто никому не мешает");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn slide_kicks_the_ball_and_fells_for_half_as_long() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    w.init_resource::<Time>();
+    w.init_resource::<Messages<Sfx>>();
+    w.insert_resource(GameRng::default());
+    w.insert_resource(RoundClock { limit: 35.0, ..default() });
+    w.insert_resource(St::new(vec![0, 1, 0]));
+    // бегун, соперник за мячом и тот, кто идёт рядом шагом
+    for (i, at) in [(0, Vec2::ZERO), (1, Vec2::X * 78.0), (2, Vec2::Y * 50.0)] {
+        w.spawn((fresh(&[0, 1, 0], i), Transform::from_translation(at.extend(0.0)), Critter::test(i)));
+    }
+    let ball = w.spawn((BallC { last: None, lock: 0.0, vel: Vec2::ZERO }, Transform::from_xyz(60.0, 0.0, 0.0))).id();
+    let go = Intent { mv: Vec2::X, ..default() };
+    let mut step = |w: &mut World, duck: bool| {
+        w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+        w.insert_resource(Intents(vec![Intent { alt_held: true, duck, ..go }, default(), go]));
+        w.run_system_once(logic).unwrap();
+        let mut at: Vec<(usize, f32, f32)> = w.query::<(&Body, &Transform)>().iter(w).map(|(b, t)| (b.i, t.translation.x, b.stun)).collect();
+        at.sort_by_key(|x| x.0);
+        at
+    };
+    for _ in 0..24 {
+        step(&mut w, false);
+    }
+    let at = step(&mut w, false);
+    assert!(at[0].1 > at[2].1 * 1.3, "бег быстрее шага: {at:?}");
+    assert_eq!(w.get::<BallC>(ball).unwrap().last, None, "бегом мяч не бьют");
+    let mut stun = 0f32;
+    for _ in 0..40 {
+        stun = stun.max(step(&mut w, true)[1].2);
+    }
+    let b = w.get::<BallC>(ball).unwrap();
+    assert_eq!(b.last, Some(0), "подкат бьёт по мячу");
+    assert!((TACKLE_STUN - 0.03..=TACKLE_STUN).contains(&stun), "сбитый лежит вдвое меньше, чем от толчка: {stun}");
 }
 
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BallC>();
-    r.comp::<BallSprite>();
     r.res::<St>();
     r.res::<Brains>();
+    view::sim_types(r);
 }

@@ -21,7 +21,7 @@ use bevy::{
     render::{
         Render, RenderApp, RenderSystems,
         render_phase::{PhaseItem, ViewSortedRenderPhases},
-        render_resource::{AsBindGroup, ColorWrites, DepthBiasState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+        render_resource::{AsBindGroup, ColorWrites, CompareFunction, DepthBiasState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
         view::ExtractedView,
     },
     shader::ShaderRef,
@@ -42,21 +42,32 @@ pub struct Light {
     x: [Vec4; 6],
     y: [Vec4; 6],
     r: [Vec4; 6],
-    /// Фары: откуда (x, y) и куда светят; нулевое направление — нет.
-    pub beam: Vec4,
-    /// Дымка: где начинается, где густая.
+    /// Фары до трёх машин: откуда (x, y) и куда светят; нулевое направление — нет.
+    pub beam: [Vec4; 3],
+    /// Дымка: где начинается, где густая; дальше — высота воды и её часы (ноль — воды нет), см. `water`.
     pub fog: Vec4,
+    /// Видно только вокруг одного чушпана («Зелёнка»): где он, докуда достаёт взгляд (ноль — видно всё, меньше — погас весь двор, кроме пятен) и насколько свет зелёный.
+    pub veil: Vec4,
+    /// Во что упёрся взгляд по кругу: `LOOKS` направлений от +x против часовой. За этим — тень.
+    pub reach: [Vec4; LOOKS / 4],
 }
+pub const LOOKS: usize = 256;
 
 impl Light {
     /// `lamps` — место и радиус пятна, не больше 24; `fog` — где дымка начинается и где густая.
     pub fn new(lamps: impl IntoIterator<Item = Vec3>, fog: Vec2) -> Self {
         // фонаря нет — радиус почти нулевой
-        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: Vec4::ZERO, fog: fog.extend(0.).extend(0.) };
+        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: [Vec4::ZERO; 3], fog: fog.extend(0.).extend(0.), veil: Vec4::ZERO, reach: [Vec4::ZERO; LOOKS / 4] };
         for (i, p) in lamps.into_iter().enumerate() {
             (l.x[i / 4][i % 4], l.y[i / 4][i % 4], l.r[i / 4][i % 4]) = (p.x, p.y, 1. / p.z);
         }
         l
+    }
+
+    /// Во дворе вода на высоте `level`: всё ниже неё — отражения (`Shape::mirror`), они темнее и рябят. `t` — часы ряби.
+    pub fn water(mut self, level: f32, t: f32) -> Self {
+        (self.fog.z, self.fog.w) = (level, t + 0.01);
+        self
     }
 }
 
@@ -86,9 +97,14 @@ impl Sheet3d {
     }
 }
 
+/// Общий шейдер двора; что именно рисовать, говорят `CLAY` и `WATER`.
+pub fn shader() -> ShaderRef {
+    ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space.wesl")).with_source("embedded"))
+}
+
 impl Material2d for Sheet3d {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space.wesl")).with_source("embedded"))
+        shader()
     }
     /// Пишет глубину: чушпан за гаражом закрыт гаражом.
     fn alpha_mode(&self) -> AlphaMode2d {
@@ -137,6 +153,26 @@ impl Material2d for Depth3d {
 /// Окупается там, где предметы стоят в несколько рядов; землю и мелочь так не рисуем.
 pub fn under(commands: &mut Commands, depths: &mut Assets<Depth3d>, mesh: Handle<Mesh>, image: Handle<Image>, scope: impl Bundle) {
     commands.spawn((Mesh2d(mesh), MeshMaterial2d(depths.add(Depth3d { image })), scope));
+}
+
+/// Виден только там, где вещь чем-то закрыта: мяч «Футбола» за чушпанами. Сетка — та же, что у вещи, на волос ближе к камере.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
+pub struct Ghost3d {}
+
+impl Material2d for Ghost3d {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space_ghost.wesl")).with_source("embedded"))
+    }
+    /// После всего, что пишет глубину.
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+    fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(z) = &mut d.depth_stencil {
+            z.depth_compare = Some(CompareFunction::Less);
+        }
+        Ok(())
+    }
 }
 
 /// Вид от первого лица («Стрелка», стрелок «Балкона»): крутится в отладочном окне.
@@ -282,9 +318,10 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_depth.wesl");
+        embedded_asset!(app, "space_ghost.wesl");
         app.init_resource::<Eyes>().init_resource::<Inside>();
         app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.two_views()));
-        app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
+        app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<Ghost3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
         }
@@ -386,6 +423,9 @@ pub mod mark {
     pub const PANE: f32 = 0.9675;
     /// Вещь в руках: ночь её не гасит.
     pub const HELD: f32 = 0.98;
+    /// Лепное без рисунка: цвет — у вершины, свет и тень — как на самих чушпанах. От матового до лакового.
+    pub const SOLID: f32 = 0.992;
+    pub const GLOSS: f32 = 0.998;
 }
 
 impl Shape {
@@ -453,9 +493,20 @@ impl Shape {
         self.normal[from..].iter_mut().for_each(|n| *n = (turn * Vec3::from(*n)).to_array());
     }
 
+    /// Всё, что начиная с `from`, поставить по `tf`: набок, вверх ногами, как угодно.
+    pub fn place(&mut self, from: usize, tf: &Transform) {
+        self.pos[from..].iter_mut().for_each(|p| *p = tf.transform_point(Vec3::from(*p)).to_array());
+        self.normal[from..].iter_mut().for_each(|n| *n = (tf.rotation * Vec3::from(*n)).to_array());
+    }
+
     /// Всё, что начиная с `from`, растянуть по осям.
     pub fn stretch(&mut self, from: usize, k: Vec3) {
         self.pos[from..].iter_mut().for_each(|p| *p = (Vec3::from(*p) * k).to_array());
+    }
+
+    /// Всё, что начиная с `from`, подвинуть как угодно: каждую точку — своей меркой.
+    pub fn warp(&mut self, from: usize, f: impl Fn(Vec3) -> Vec3) {
+        self.pos[from..].iter_mut().for_each(|p| *p = f(Vec3::from(*p)).to_array());
     }
 
     /// Грань цвета `rgb` без рисунка, с двух сторон видна одинаково.
@@ -543,6 +594,92 @@ impl Shape {
         self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| *c = color.powf(2.2).extend(mark::CROWN).to_array());
     }
 
+    /// Точёное вокруг оси z: `profile` — радиус и высота, снизу вверх; потом всё ставится по `tf`. Пологий излом сглажен,
+    /// крутой — кромка. `mark` — `SOLID`…`GLOSS` или светится само (`HELD`), `ink` — толщина туши.
+    pub fn lathe(&mut self, tf: &Transform, profile: &[Vec2], sides: usize, color: Vec3, mark: f32, ink: f32) {
+        let last = profile.len() - 2;
+        // куда смотрит отрезок профиля
+        let out = |k: usize| {
+            let d = profile[k + 1] - profile[k];
+            Vec2::new(d.y, -d.x).normalize_or(Vec2::X)
+        };
+        let soft = |k: usize, other: usize| if out(k).dot(out(other)) > 0.7 { (out(k) + out(other)).normalize() } else { out(k) };
+        // точка профиля, отодвинутая наружу на толщину туши
+        let wide = |k: usize| {
+            let (a, b) = (out(k.saturating_sub(1)), out(k.min(last)));
+            let n = (a + b).normalize_or(b);
+            (profile[k] + n * ink / n.dot(b).max(0.5)).max(Vec2::new(0., f32::MIN))
+        };
+        let round: Vec<Vec2> = (0..=sides).map(|i| Vec2::from_angle((i % sides) as f32 / sides as f32 * 2. * PI)).collect();
+        for hull in [false, true] {
+            if hull && ink <= 0. {
+                break;
+            }
+            for k in 0..=last {
+                let rows = if hull { [(wide(k), out(k)), (wide(k + 1), out(k))] } else { [(profile[k], soft(k, k.saturating_sub(1))), (profile[k + 1], soft(k, (k + 1).min(last)))] };
+                let from = self.pos.len() as u32;
+                for (p, n) in rows {
+                    for (i, a) in round.iter().enumerate() {
+                        self.pos.push(tf.transform_point((a * p.x).extend(p.y)).to_array());
+                        self.normal.push((tf.rotation * ((a * n.x).extend(n.y) / tf.scale)).normalize_or_zero().to_array());
+                        // по этим числам шейдер кладёт мазки: они едут вместе с вещью
+                        self.uv.push([i as f32 / sides as f32 * 6., p.y * tf.scale.z]);
+                        self.color.push(if hull { INK } else { color.extend(mark).to_array() });
+                    }
+                }
+                let row = sides as u32 + 1;
+                self.index.extend((0..sides as u32).map(|i| from + i).flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
+            }
+        }
+    }
+
+    /// Шар (или яйцо) из `m` поясов.
+    pub fn orb(&mut self, at: Vec3, r: Vec3, m: usize, color: Vec3, mark: f32, ink: f32) {
+        let arc: Vec<Vec2> = (0..=m).map(|j| j as f32 / m as f32 * PI).map(|a| Vec2::new(a.sin(), -a.cos())).collect();
+        self.lathe(&Transform::from_translation(at).with_scale(r), &arc, m * 2, color, mark, ink / r.max_element());
+    }
+
+    /// Палка от `a` до `b`; `r` — радиусы концов.
+    pub fn rod(&mut self, a: Vec3, b: Vec3, r: (f32, f32), sides: usize, color: Vec3, mark: f32, ink: f32) {
+        let Some(to) = (b - a).try_normalize() else { return };
+        let tf = Transform::from_translation(a).with_rotation(Quat::from_rotation_arc(Vec3::Z, to));
+        let long = a.distance(b);
+        self.lathe(&tf, &[Vec2::ZERO, Vec2::new(r.0, 0.), Vec2::new(r.1, long), Vec2::new(0., long)], sides, color, mark, ink);
+    }
+
+    /// Лепной брусок с серединой в `tf`.
+    pub fn bar(&mut self, tf: &Transform, size: Vec3, color: Vec3, mark: f32, ink: f32) {
+        let from = self.len();
+        for k in 0..3 {
+            for side in [-1., 1.] {
+                let (mut n, mut u, mut v) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                (n[k], u[(k + 1) % 3], v[(k + 2) % 3]) = (side, 1., 1.);
+                let q = [(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)];
+                let at = q.map(|(a, b)| tf.transform_point((n + u * a + v * b) * size * 0.5));
+                let uv = q.map(|(a, b)| Vec2::new(a * size.dot(u), b * size.dot(v)) * 0.5 * self.size);
+                self.skin(at, uv, tf.rotation * n, color, mark);
+            }
+        }
+        if ink > 0. {
+            self.outline(from, ink * 1.7);
+        }
+    }
+
+    /// Отражение в воде на высоте `level` всего, что начиная с `from`.
+    pub fn mirror(&mut self, from: usize, level: f32) {
+        let shift = (self.len() - from) as u32;
+        self.pos.extend_from_within(from..);
+        self.normal.extend_from_within(from..);
+        self.uv.extend_from_within(from..);
+        self.color.extend_from_within(from..);
+        let to = from + shift as usize;
+        self.pos[to..].iter_mut().for_each(|p| p[2] = 2. * level - p[2]);
+        self.normal[to..].iter_mut().for_each(|n| n[2] = -n[2]);
+        // зеркало выворачивает обход, а тушь видна только с изнанки
+        let back: Vec<u32> = self.index.chunks(3).filter(|t| t.iter().all(|&i| i >= from as u32)).flat_map(|t| [t[0], t[2], t[1]].map(|i| i + shift)).collect();
+        self.index.extend(back);
+    }
+
     /// «Фанерка»: силуэт, повторённый по толщине; середина темнее, как срез.
     pub fn board(&mut self, at: Vec3, size: Vec3, yaw: f32, cut: Cut, shade: f32) {
         let turn = Vec2::from_angle(yaw);
@@ -584,6 +721,13 @@ impl Shape {
                 }
             }
         }
+    }
+
+    /// Двор с воды: небо под ногами.
+    pub fn deep_sky(&mut self) {
+        let from = self.len();
+        self.quad([(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)].map(|(x, y)| Vec3::new(x, y, -1.) * 2990.), [0.; 4], Vec3::ONE);
+        self.mark(from, 0.);
     }
 
     #[cfg(test)]

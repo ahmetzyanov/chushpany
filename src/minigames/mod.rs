@@ -43,6 +43,8 @@ mod weapons;
 pub mod taburetki;
 pub mod tarzanka;
 pub mod vyshibaly;
+#[path = "yard_view.rs"]
+mod yard;
 pub mod zelenka;
 
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -147,7 +149,7 @@ impl Game {
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Перед игрой выбирают вид, а в ней работает V. «Петарда» — всегда из глаз: бомба должна закрывать лицо.
     pub fn two_views(self) -> bool {
@@ -185,8 +187,8 @@ impl Game {
                 key: "musorovoz",
                 title: "Мусоровоз",
                 mode: Mode::Ffa,
-                rules: "Полоса мигает — прячься в тень за укрытием",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
+                rules: "Полоса горит — беги вбок или прячься за укрытие",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Hit, "толкнуть"), (Ctl::View, "вид")],
                 limit: 35.0,
             },
             Game::Divan => GameInfo {
@@ -210,7 +212,7 @@ impl Game {
                 title: "Лужа",
                 mode: Mode::Ffa,
                 rules: "Толкай соседей в воду. Последний сухой побеждает",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок"), (Ctl::Hit, "толкнуть"), (Ctl::View, "вид")],
                 limit: 35.0,
             },
             Game::Fortochka => GameInfo {
@@ -251,7 +253,7 @@ impl Game {
                 title: "Табуретки",
                 mode: Mode::Ffa,
                 rules: "Музыка стихла — садись. Кому не хватило — выбыл",
-                controls: &[(Ctl::Move, "бегать, сесть — подбежать"), (Ctl::Alt, "рывок"), (Ctl::Action, "толкнуть, согнать")],
+                controls: &[(Ctl::Move, "бегать, сесть — подбежать"), (Ctl::Alt, "рывок"), (Ctl::Hit, "толкнуть, согнать"), (Ctl::View, "вид")],
                 limit: 75.0,
             },
             Game::Petarda if petarda3d::on() => GameInfo {
@@ -372,7 +374,7 @@ impl Game {
                 title: "Двойники",
                 mode: Mode::Ffa,
                 rules: "Слейся с толпой. Найди и стукни настоящих",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Action, "стукнуть"), (Ctl::Alt, "бежать: держи")],
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Hit, "стукнуть"), (Ctl::Alt, "бежать: держи"), (Ctl::View, "вид")],
                 limit: 60.0,
             },
             Game::Zelenka => GameInfo {
@@ -380,7 +382,7 @@ impl Game {
                 title: "Зелёнка",
                 mode: Mode::Ffa,
                 rules: "Убегай от зелёных. Позеленел — лови остальных!",
-                controls: &[(Ctl::Move, "бегать, заражать касанием")],
+                controls: &[(Ctl::Move, "бегать, заражать касанием"), (Ctl::View, "вид")],
                 limit: 45.0,
             },
             Game::Nozhichki => GameInfo {
@@ -404,7 +406,7 @@ impl Game {
                 title: "Футбол",
                 mode: Mode::Teams,
                 rules: "Забей больше голов, чем соперники",
-                controls: &[(Ctl::Move, "бегать, целиться"), (Ctl::Alt, "рывок"), (Ctl::Action, "пнуть, толкнуть")],
+                controls: &[(Ctl::Move, "ходить, целиться"), (Ctl::Alt, "бег"), (Ctl::Slide, "подкат"), (Ctl::Hit, "пнуть, толкнуть"), (Ctl::View, "вид")],
                 limit: 35.0,
             },
             Game::Duel => GameInfo {
@@ -498,6 +500,7 @@ fn rules_are_one_phrase() {
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     kit::sim_types(r);
     stub::sim_types(r);
+    yard::sim_types(r);
     musorovoz::sim_types(r);
     divan::sim_types(r);
     palych::sim_types(r);

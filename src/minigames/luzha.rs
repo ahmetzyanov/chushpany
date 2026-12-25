@@ -1,14 +1,15 @@
-//! «Лужа»: вид сверху, двор после ливня. Сухой пятачок ступенчато сжимается,
-//! зверьки толкаются рывками. Кто ногами в воде — выбыл. Последний сухой — первый.
+//! «Лужа»: двор после ливня. Сухой пятачок ступенчато сжимается, чушпаны толкаются рывками.
+//! Кто ногами в воде — выбыл. Последний сухой — первый. Картинка — `view`.
 use bevy::prelude::*;
 
-use super::kit::{add_stun_stars, StunStars, STUN};
+use super::kit::{StunStars, STUN};
+use super::yard::Bits;
 use super::{on_screen, playing, Game};
-use crate::art::{self, Art};
 use crate::audio::Sfx;
 use crate::common::*;
-use crate::flow::HudLine;
-use crate::palette;
+
+#[path = "luzha_view.rs"]
+mod view;
 
 const G: Game = Game::Luzha;
 
@@ -51,15 +52,6 @@ const START_R: f32 = 78.0;
 const WARN: f32 = 2.0;
 const SHRINK: f32 = 1.2;
 
-/// Фонарь (мир): свет на асфальте и отражение в воде.
-const LAMP_POS: Vec2 = Vec2::new(118.0, 44.0);
-
-const LUT_N: usize = 512;
-/// Точек на краю острова (сетка суши и полосы берега).
-const RIM: usize = 160;
-/// Кружков ряби на воде одновременно.
-const RIPPLES: usize = 10;
-
 #[derive(Resource, Clone)]
 struct Puddle {
     center: Vec2,
@@ -73,19 +65,20 @@ struct Puddle {
     /// Идёт сжатие: прогресс 0..1.
     shrinking: Option<f32>,
     phases: [f32; 3],
-    /// Время анимации воды (идёт и на заставке).
+    /// Часы воды: край острова дышит (и на заставке).
     t: f32,
+    /// Скоро шаг: край будущего острова уже виден.
+    warn: bool,
+    /// Куда смотрит каждый: туда повёрнута фигура.
+    face: Vec<Vec2>,
     /// Время выбывания каждого игрока.
     out_at: Vec<Option<f32>>,
     done_at: Option<f32>,
     sent: bool,
-    /// Капли-кружки на воде: центр, возраст.
-    ripples: Vec<(Vec2, f32)>,
-    ripple_acc: f32,
 }
 
 impl Puddle {
-    /// Неровный край: множитель радиуса для угла.
+    /// Неровный край: множитель радиуса для угла. Та же формула — в `space.wesl` (`shore`).
     fn wobble(&self, a: f32, t: f32) -> f32 {
         1.0 + 0.07 * (3.0 * a + self.phases[0]).sin_x() + 0.05 * (5.0 * a + self.phases[1]).sin_x() + 0.025 * (9.0 * a + self.phases[2] + t * 0.9).sin_x()
     }
@@ -95,17 +88,6 @@ impl Puddle {
         let q = Vec2::new(d.x / ASPECT, d.y);
         let a = q.y.atan2_x(q.x);
         q.length() - r * self.wobble(a, self.t)
-    }
-    /// Таблица неровности края на текущий момент (для быстрой перерисовки).
-    fn lut(&self) -> Vec<f32> {
-        (0..LUT_N).map(|k| self.wobble(-std::f32::consts::PI + k as f32 / LUT_N as f32 * std::f32::consts::TAU, self.t)).collect()
-    }
-    fn edge_lut(p: Vec2, c: Vec2, r: f32, lut: &[f32]) -> f32 {
-        let d = p - c;
-        let q = Vec2::new(d.x / ASPECT, d.y);
-        let a = q.y.atan2_x(q.x);
-        let k = (((a + std::f32::consts::PI) / std::f32::consts::TAU) * LUT_N as f32) as usize % LUT_N;
-        q.length() - r * lut[k]
     }
     fn water(&self, p: Vec2) -> f32 {
         self.edge(p, self.center, self.radius)
@@ -143,20 +125,6 @@ struct Pl {
     trail: Trail,
 }
 
-#[derive(Component, Clone)]
-struct Floater {
-    vel: Vec2,
-    phase: f32,
-}
-
-#[derive(Component, Clone)]
-struct WetRing {
-    t: f32,
-}
-
-#[derive(Component, Clone)]
-struct Backdrop;
-
 /// Память ботов.
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<Brain>);
@@ -174,50 +142,15 @@ struct Brain {
 }
 
 pub fn plugin(app: &mut App) {
-    // в мире-тени (net::shadow) рисовать нечем
-    if app.get_sub_app(bevy::render::RenderApp).is_some() {
-        app.add_systems(Update, warm.run_if(in_state(crate::flow::AppState::Menu).and_then(bevy::time::common_conditions::once_after_delay(std::time::Duration::from_millis(500)))));
-    }
-    app.add_systems(OnEnter(G), setup)
+    app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (puddle_step, logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (render_water, floaters, wet_rings, stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (waves, stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+    view::plugin(app);
 }
 
-/// Шейдеры суши и берега браузер собирает при первом показе, и у нового игрока карточка правил замирала
-/// на 0,2–0,4 с. Собираем в меню, где ничего не движется: треугольники нулевого размера с теми же атрибутами.
-/// На заставке нельзя: меню открывалось бы на столько же позже. Ушёл из меню раньше — соберутся, как прежде, на карточке.
-fn warm(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>) {
-    let dot = || Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]).with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2]));
-    for mesh in [dot().with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]), dot().with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3])] {
-        commands.spawn((Mesh2d(meshes.add(mesh)), MeshMaterial2d(materials.add(ColorMaterial::default())), bevy::camera::visibility::NoFrustumCulling, DespawnOnExit(crate::flow::AppState::Menu)));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn setup(
-    mut commands: Commands,
-    art: Res<Art>,
-    roster: Res<Roster>,
-    mut ld: ResMut<art::ArtLoader>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    mut rng: ResMut<GameRng>,
-    mut hud: ResMut<HudLine>,
-) {
-    let scope = DespawnOnExit(G);
+fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
     let n = roster.len();
-    // вода — картинка, суша — та же картинка острова, вырезанная по краю из симуляции (render_puddle)
-    crate::scenery::backdrop(&mut commands, "flood", scope.clone());
-    let island = meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
-    let shore = meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
-    commands.spawn((Backdrop, Mesh2d(island.clone()), MeshMaterial2d(materials.add(ColorMaterial::from(ld.map("island")))), Transform::from_xyz(0.0, 0.0, 1.0), scope.clone()));
-    commands.spawn((Backdrop, Mesh2d(shore.clone()), MeshMaterial2d(materials.add(ColorMaterial::default())), Transform::from_xyz(0.0, 0.0, 1.5), scope.clone()));
-    for k in 0..RIPPLES {
-        commands.spawn((Ripple(k), art.prop(art::Sheet::Fx, 8, 10.0), Transform::from_xyz(0.0, 0.0, 2.0), Visibility::Hidden, scope.clone()));
-    }
-    commands.insert_resource(PuddleView { island, shore });
-
     let center = Vec2::new(0.0, -6.0);
     let mut pud = Puddle {
         center,
@@ -230,45 +163,32 @@ fn setup(
         shrinking: None,
         phases: [rng.range(0.0, 6.28), rng.range(0.0, 6.28), rng.range(0.0, 6.28)],
         t: 0.0,
+        warn: false,
+        face: (0..n).map(|i| (center - camp(center, i, n)).normalize_or(Vec2::X)).collect(),
         out_at: vec![None; n],
         done_at: None,
         sent: false,
-        ripples: Vec::new(),
-        ripple_acc: 0.0,
     };
     plan_step(&mut pud, &mut rng);
-
-    // фантики, крышечки и перья в воде
-    let looks = [(art::Sheet::Traces, 0, 9.0), (art::Sheet::Wardrobe, 7, 5.0), (art::Sheet::Traces, 1, 9.0), (art::Sheet::Traces, 0, 8.0)];
-    for k in 0..14 {
-        let mut p = Vec2::ZERO;
-        for _ in 0..40 {
-            p = Vec2::new(rng.range(-155.0, 155.0), rng.range(-86.0, 80.0));
-            if pud.water(p) > 6.0 {
-                break;
-            }
-        }
-        let (sheet, cell, size) = looks[k % looks.len()];
-        commands.spawn((
-            Floater { vel: Vec2::new(rng.range(-3.0, 3.0), rng.range(-2.0, 2.0)), phase: rng.range(0.0, 6.28) },
-            Sprite { flip_x: rng.chance(0.5), color: Color::srgba(1.0, 1.0, 1.0, 0.85), ..art.prop(sheet, cell, size) },
-            Transform::from_xyz(p.x.round(), p.y.round(), 3.0),
-            scope.clone(),
-        ));
-    }
-
-    // зверьки по кругу
-    for i in 0..n {
-        let a = std::f32::consts::TAU * i as f32 / n as f32 + 0.4;
-        let p = center + Vec2::new(a.cos_x() * START_R * 0.5 * ASPECT, a.sin_x() * START_R * 0.5);
-        let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
-        let face = (center - p).normalize_or(Vec2::X);
-        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }, scope.clone()));
-        add_stun_stars(&mut commands, &art, e);
-    }
     commands.insert_resource(pud);
     commands.insert_resource(Brains(vec![Brain::default(); n]));
-    hud.0 = format!("На суше {n}/{n}");
+}
+
+/// Начинают по кругу.
+fn camp(center: Vec2, i: usize, n: usize) -> Vec2 {
+    let a = std::f32::consts::TAU * i as f32 / n as f32 + 0.4;
+    (center + Vec2::new(a.cos_x() * START_R * 0.5 * ASPECT, a.sin_x() * START_R * 0.5)).round()
+}
+
+impl Pl {
+    fn new(i: usize, face: Vec2) -> Self {
+        Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
+    }
+}
+
+/// Край острова дышит и на заставке: от этих часов зависит, кто промок, поэтому идут они у всех одинаково.
+fn waves(time: Res<Time>, mut pud: ResMut<Puddle>) {
+    pud.t += time.delta_secs();
 }
 
 /// Готовит следующий шаг: новый центр внутри текущего пятна.
@@ -286,7 +206,7 @@ fn plan_step(p: &mut Puddle, rng: &mut GameRng) {
     p.to_r = r;
 }
 
-fn puddle_step(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>, mut rng: ResMut<GameRng>, mut sfx: MessageWriter<Sfx>, mut last_warn: Local<bool>) {
+fn puddle_step(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>, mut rng: ResMut<GameRng>, mut sfx: MessageWriter<Sfx>) {
     let dt = time.delta_secs();
     let now = clock.elapsed;
     if let Some(k) = pud.shrinking {
@@ -311,29 +231,25 @@ fn puddle_step(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>,
         }
     }
     let w = pud.warning(now);
-    if w && !*last_warn {
+    if w && !pud.warn {
         sfx.write(Sfx::Beep);
     }
-    *last_warn = w;
+    pud.warn = w;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn logic(
-    mut commands: Commands,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
-    roster: Res<Roster>,
     mut pud: ResMut<Puddle>,
-    mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
-    mut hud: ResMut<HudLine>,
-    mut q: Query<(Entity, &mut Pl, &mut Transform, &mut Critter, &Children)>,
-    mut bodies: Query<&mut Sprite, With<CritterBody>>,
+    mut bits: Option<ResMut<Bits>>,
+    mut q: Query<(&mut Pl, &mut Transform, &mut Critter)>,
 ) {
     let dt = time.delta_secs().min(0.1);
     if pud.done_at.is_some() {
-        for (_, mut pl, _, mut c, _) in &mut q {
+        for (mut pl, _, mut c) in &mut q {
             pl.vel = Vec2::ZERO;
             pl.dash = 0.0;
             if !pl.out {
@@ -344,7 +260,7 @@ fn logic(
     }
     let mut list: Vec<_> = q.iter_mut().collect();
     // движение
-    for (_, pl, tf, c, _) in list.iter_mut() {
+    for (pl, tf, c) in list.iter_mut() {
         pl.trail.record(tf.translation.truncate());
         if pl.out {
             continue;
@@ -374,8 +290,8 @@ fn logic(
                 pl.vel = pl.dash_dir * SLIDE;
                 pl.lock = 0.3;
             }
-            if rng.chance(0.5) {
-                spawn_particle(&mut commands, tf.translation.truncate(), -pl.dash_dir * 15.0, palette::CURB, 0.3, 0.0, 9.0, 1.0);
+            if let Some(b) = &mut bits {
+                b.spray(tf.translation.truncate(), -pl.dash_dir);
             }
             pl.dash_dir * DASH_V
         } else {
@@ -393,36 +309,38 @@ fn logic(
     // толчок — Пробел: ближайший перед мордой отлетает и замирает
     let n = list.len();
     for a in 0..n {
-        let pl = &list[a].1;
+        let pl = &list[a].0;
         if pl.out || pl.stun > 0.0 || pl.push_cd > 0.0 || !intents.get(pl.i).action {
             continue;
         }
-        let (pa, face, lag) = (list[a].2.translation.truncate(), pl.face, intents.get(pl.i).lag);
+        let (pa, face, lag) = (list[a].1.translation.truncate(), pl.face, intents.get(pl.i).lag);
         let hit = (0..n)
-            .filter(|&b| b != a && !list[b].1.out)
-            .map(|b| (b, list[b].1.trail.seen(lag, list[b].2.translation.truncate()) - pa))
+            .filter(|&b| b != a && !list[b].0.out)
+            .map(|b| (b, list[b].0.trail.seen(lag, list[b].1.translation.truncate()) - pa))
             .filter(|(_, d)| d.length() < PUSH_R && (d.length() < BODY_R * 2.0 || d.dot(face) > 0.0))
             .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
-        list[a].1.push_cd = PUSH_CD;
-        list[a].3.shove(face);
+        list[a].0.push_cd = PUSH_CD;
+        list[a].2.shove(face);
         if let Some((b, d)) = hit {
-            let tb = &mut list[b].1;
+            let tb = &mut list[b].0;
             tb.vel = d.normalize_or(face) * KNOCK;
             tb.stun = STUN;
             tb.dash = 0.0;
             sfx.write(Sfx::Hit);
-            burst(&mut commands, &mut rng, pa + d * 0.5 + Vec2::new(0.0, 8.0), palette::CREAM, 6, 50.0, 25.0);
+            if let Some(b) = &mut bits {
+                b.stars(pa + d * 0.5);
+            }
         }
     }
-    // толкотня и края экрана
-    let mut pts: Vec<(Vec2, f32)> = list.iter().map(|(_, pl, tf, _, _)| (tf.translation.truncate(), if pl.out { 0.0 } else { BODY_R })).collect();
-    let alive_idx: Vec<usize> = (0..n).filter(|&k| !list[k].1.out).collect();
+    // толкотня и края двора
+    let mut pts: Vec<(Vec2, f32)> = list.iter().map(|(pl, tf, _)| (tf.translation.truncate(), if pl.out { 0.0 } else { BODY_R })).collect();
+    let alive_idx: Vec<usize> = (0..n).filter(|&k| !list[k].0.out).collect();
     let mut sub: Vec<(Vec2, f32)> = alive_idx.iter().map(|&k| pts[k]).collect();
     separate(&mut sub);
     for (j, &k) in alive_idx.iter().enumerate() {
         pts[k] = sub[j];
     }
-    for (k, (_, pl, tf, _, _)) in list.iter_mut().enumerate() {
+    for (k, (pl, tf, _)) in list.iter_mut().enumerate() {
         if pl.out {
             continue;
         }
@@ -432,12 +350,13 @@ fn logic(
     }
     // кто в воде
     let now = clock.elapsed;
-    for (e, pl, tf, c, children) in list.iter_mut() {
+    for (pl, tf, c) in list.iter_mut() {
         let p = tf.translation.truncate();
+        pud.face[pl.i] = pl.face;
         if pl.out {
             // если сухое пятно наползло — сползает дальше в воду
             let w = pud.water(p);
-            if w < 5.0 {
+            if w < 9.0 {
                 let d = (p - pud.center).normalize_or(Vec2::Y);
                 tf.translation.x += d.x * 20.0 * dt;
                 tf.translation.y += d.y * 20.0 * dt;
@@ -455,33 +374,15 @@ fn logic(
             c.anim = Anim::Fail;
             sfx.write(Sfx::Splash);
             sfx.write(Sfx::Fail);
-            burst(&mut commands, &mut rng, p + Vec2::new(0.0, 3.0), palette::PUDDLE_LIGHT, 18, 80.0, 25.0);
-            burst(&mut commands, &mut rng, p + Vec2::new(0.0, 3.0), palette::SKY_BLUE, 8, 60.0, 25.0);
-            // мокрый: синеватый оттенок и круги вокруг
-            for ch in children.iter() {
-                if let Ok(mut s) = bodies.get_mut(ch) {
-                    s.color = Color::srgb(0.7, 0.8, 1.0);
-                }
+            if let Some(b) = &mut bits {
+                b.splash(p);
             }
-            let ring = commands
-                .spawn((WetRing { t: 0.0 }, Sprite::from_color(Color::NONE, Vec2::ONE), Transform::from_xyz(0.0, 0.0, -0.15)))
-                .id();
-            commands.entity(*e).add_child(ring);
         }
     }
-    let alive = list.iter().filter(|x| !x.1.out).count();
-    let total = roster.len();
-    let human = roster.me();
-    let me = human.and_then(|h| list.iter().find(|x| x.1.i == h));
-    hud.0 = match me {
-        Some(x) if x.1.out => format!("На суше {alive}/{total} · ты мокрый"),
-        Some(x) if x.1.push_cd > 0.0 => format!("На суше {alive}/{total} · толчок…"),
-        Some(_) => format!("На суше {alive}/{total} · толчок готов"),
-        None => format!("На суше {alive}/{total}"),
-    };
+    let alive = list.iter().filter(|x| !x.0.out).count();
     if alive <= 1 || clock.time_up() {
         pud.done_at = Some(now);
-        for (_, pl, _, c, _) in list.iter_mut() {
+        for (pl, _, c) in list.iter_mut() {
             if !pl.out {
                 c.anim = Anim::Win;
             }
@@ -665,155 +566,6 @@ fn bots(
     }
 }
 
-/// Сетки острова и берега. В тени предсказания хэндлы есть, а `Assets<Mesh>` нет: перерисовка там не идёт.
-#[derive(Resource, Clone)]
-struct PuddleView {
-    island: Handle<Mesh>,
-    shore: Handle<Mesh>,
-}
-
-#[derive(Component, Clone)]
-struct Ripple(usize);
-
-/// Остров и берег по краю из симуляции: ~160 точек на кадр вместо пересчёта картинки 320×180 на процессоре.
-fn render_water(
-    time: Res<Time>,
-    clock: Res<RoundClock>,
-    mut pud: ResMut<Puddle>,
-    view: Option<Res<PuddleView>>,
-    mut meshes: Option<ResMut<Assets<Mesh>>>,
-    mut rng: ResMut<GameRng>,
-    mut ripples: Query<(&Ripple, &mut Transform, &mut Sprite, &mut Visibility)>,
-) {
-    let dt = time.delta_secs();
-    pud.t += dt;
-    let now = clock.elapsed;
-    // новые капли-кружки
-    pud.ripple_acc += dt;
-    while pud.ripple_acc > 0.25 {
-        pud.ripple_acc -= 0.25;
-        for _ in 0..8 {
-            let p = Vec2::new(rng.range(-158.0, 158.0), rng.range(-88.0, 88.0));
-            if pud.water(p) > 4.0 {
-                pud.ripples.push((p, 0.0));
-                break;
-            }
-        }
-    }
-    for r in pud.ripples.iter_mut() {
-        r.1 += dt;
-    }
-    pud.ripples.retain(|r| r.1 < 0.9);
-    for (r, mut tf, mut sprite, mut vis) in &mut ripples {
-        let Some(&(p, age)) = pud.ripples.get(r.0) else {
-            *vis = Visibility::Hidden;
-            continue;
-        };
-        let k = age / 0.9;
-        *vis = Visibility::Inherited;
-        tf.translation = p.extend(2.0);
-        tf.scale = Vec3::new(0.5 + k * 1.1, (0.5 + k * 1.1) * 0.6, 1.0);
-        sprite.color = Color::srgba(0.75, 0.95, 1.0, 0.55 * (1.0 - k));
-    }
-
-    let (Some(view), Some(meshes)) = (view, meshes.as_mut()) else { return };
-    let lut = pud.lut();
-    let (c, r) = (pud.center, pud.radius);
-    let rim = |c: Vec2, r: f32, k: usize, d: f32| {
-        let a = -std::f32::consts::PI + k as f32 / RIM as f32 * std::f32::consts::TAU;
-        let rr = (r * lut[k * LUT_N / RIM] + d).max(0.0);
-        c + Vec2::new(a.cos_x() * rr * ASPECT, a.sin_x() * rr)
-    };
-    let uv = |p: Vec2| [(p.x + 160.0) / 320.0, (90.0 - p.y) / 180.0];
-
-    // суша: веер от центра
-    let mut pos = vec![[c.x, c.y, 0.0]];
-    let mut uvs = vec![uv(c)];
-    let mut idx = vec![];
-    for k in 0..RIM {
-        let p = rim(c, r, k, 0.0);
-        pos.push([p.x, p.y, 0.0]);
-        uvs.push(uv(p));
-        idx.extend_from_slice(&[0, 1 + k as u32, 1 + ((k + 1) % RIM) as u32]);
-    }
-    if let Some(mut m) = meshes.get_mut(&view.island) {
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        m.insert_indices(bevy::mesh::Indices::U32(idx));
-    }
-
-    // берег: мокрая кайма внутри, светлая кромка и бирюзовый отблеск снаружи; перед сжатием — пунктир будущего края
-    let mut pos: Vec<[f32; 3]> = vec![];
-    let mut col: Vec<[f32; 4]> = vec![];
-    let mut idx: Vec<u32> = vec![];
-    let mut band = |c: Vec2, r: f32, d0: f32, d1: f32, c0: [f32; 4], c1: [f32; 4], dash: bool| {
-        for k in 0..RIM {
-            if dash && (k / 3) % 2 == 1 {
-                continue;
-            }
-            let n = (k + 1) % RIM;
-            let base = pos.len() as u32;
-            for (p, cc) in [(rim(c, r, k, d0), c0), (rim(c, r, k, d1), c1), (rim(c, r, n, d0), c0), (rim(c, r, n, d1), c1)] {
-                pos.push([p.x, p.y, 0.0]);
-                col.push(cc);
-            }
-            idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-        }
-    };
-    const INK: [f32; 4] = [0.035, 0.08, 0.086, 0.55];
-    const CLEAR: [f32; 4] = [0.035, 0.08, 0.086, 0.0];
-    const PAPER: [f32; 4] = [1.0, 0.918, 0.753, 1.0];
-    const TEAL: [f32; 4] = [0.66, 0.87, 0.85, 0.7];
-    const TEAL_CLEAR: [f32; 4] = [0.66, 0.87, 0.85, 0.0];
-    band(c, r, -3.5, -0.4, CLEAR, INK, false);
-    band(c, r, -0.4, 0.7, PAPER, PAPER, false);
-    band(c, r, 0.7, 3.0, TEAL, TEAL_CLEAR, false);
-    if pud.warning(now) && pud.done_at.is_none() {
-        let blink = (now * 5.0).fract() < 0.5;
-        let hot = if blink { [1.0, 0.506, 0.42, 1.0] } else { PAPER };
-        band(pud.to_c, pud.to_r, -0.6, 0.6, hot, hot, true);
-    }
-    if let Some(mut m) = meshes.get_mut(&view.shore) {
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-        m.insert_indices(bevy::mesh::Indices::U32(idx));
-    }
-}
-
-fn floaters(time: Res<Time>, pud: Res<Puddle>, mut q: Query<(&mut Floater, &mut Transform, &mut Visibility)>) {
-    let dt = time.delta_secs();
-    let t = pud.t;
-    for (mut f, mut tf, mut vis) in &mut q {
-        let p = tf.translation.truncate();
-        let np = p + f.vel * dt;
-        if pud.water(np) < 4.0 || np.x.abs() > 158.0 || np.y.abs() > 88.0 {
-            // отплывает от берега
-            let away = (p - pud.center).normalize_or(Vec2::X);
-            f.vel = away * f.vel.length().max(2.0);
-        }
-        tf.translation.x += f.vel.x * dt;
-        tf.translation.y += f.vel.y * dt + (t * 1.5 + f.phase).sin_x() * 0.02;
-        tf.rotation = Quat::from_rotation_z((t * 0.8 + f.phase).sin_x() * 0.25);
-        *vis = if pud.water(tf.translation.truncate()) > 1.0 { Visibility::Inherited } else { Visibility::Hidden };
-    }
-}
-
-/// Круги на воде вокруг мокрых.
-fn wet_rings(time: Res<Time>, art: Res<Art>, mut q: Query<(&mut WetRing, &mut Sprite, &mut Transform)>) {
-    let dt = time.delta_secs();
-    for (mut r, mut s, mut tf) in &mut q {
-        r.t = (r.t + dt) % 1.2;
-        let k = r.t / 1.2;
-        if s.image != art.ring_hd {
-            *s = Sprite { image: art.ring_hd.clone(), custom_size: Some(Vec2::new(18.0, 6.2)), ..default() };
-        }
-        s.color = Color::srgba(0.66, 0.87, 0.85, 0.9 * (1.0 - k));
-        let sc = 1.0 + k * 1.3;
-        tf.scale = Vec3::new(sc, sc, 1.0);
-    }
-}
-
-/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 /// Звёздочки над оглушённым толчком.
 fn stars(time: Res<Time>, q: Query<(&Pl, &Children)>, mut stars: Query<(&mut Transform, &mut Visibility), With<StunStars>>) {
     for (pl, kids) in &q {
@@ -826,13 +578,10 @@ fn stars(time: Res<Time>, q: Query<(&Pl, &Children)>, mut stars: Query<(&mut Tra
     }
 }
 
+/// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.res::<PuddleView>();
     r.comp::<Pl>();
-    r.comp::<Floater>();
-    r.comp::<WetRing>();
-    r.comp::<Backdrop>();
-    r.comp::<Ripple>();
     r.res::<Puddle>();
     r.res::<Brains>();
+    view::sim_types(r);
 }

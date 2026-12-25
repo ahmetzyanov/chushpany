@@ -256,6 +256,7 @@ pub(crate) fn read_input(
             it.action_held |= pad.pressed(GamepadButton::South);
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
+            it.duck |= *game.get() == Game::Futbol && pad.pressed(GamepadButton::East);
         }
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
@@ -288,8 +289,8 @@ pub(crate) fn read_input(
             let a = rng.0.range(0.0, std::f32::consts::TAU);
             monkey.0.mv = if taps { rng.0.pick(&[Vec2::ZERO, Vec2::X, -Vec2::X]).unwrap() } else if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
             monkey.0.action_held = rng.0.chance(0.3);
-            monkey.0.alt_held = rng.0.chance(0.1);
-            if *game.get() == Game::Paintball {
+            monkey.0.alt_held = rng.0.chance(if *game.get() == Game::Futbol { 0.6 } else { 0.1 });
+            if matches!(game.get(), Game::Paintball | Game::Futbol) {
                 (monkey.0.duck, monkey.0.ads) = (rng.0.chance(0.3), rng.0.chance(0.2));
             }
         }
@@ -1585,7 +1586,7 @@ fn vote_screen(commands: &mut Commands, art: &Art, roster: &Roster, mstate: &Mat
 
 /// Грузим кандидатов, пока голосуют, и отпускаем старые карты (по ~6 МБ на каждую).
 fn preload_candidates(ld: &mut crate::art::ArtLoader, options: &[Game]) {
-    let keep: Vec<_> = SCREEN_MAPS.into_iter().chain(["island"]).chain(options.iter().copied().map(game_map)).collect();
+    let keep: Vec<_> = SCREEN_MAPS.into_iter().chain(options.iter().copied().map(game_map)).collect();
     ld.keep_maps(&keep);
     for g in options {
         ld.map(game_map(*g));

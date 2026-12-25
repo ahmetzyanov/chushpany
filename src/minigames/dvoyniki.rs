@@ -3,14 +3,21 @@
 //! Толпа по колокольчику собирается на площадке и понемногу расходится по домам; под конец остаются
 //! только настоящие, и все они видны.
 //!
-//! Двор — в `dvoyniki_town.rs`. Кто где, решает `Yard`, сущности только показывают.
+//! Двор — в `dvoyniki_town.rs`. Кто где, решает `Yard`, показывает `view` в `dvoyniki_view.rs`.
 use super::{Game, kit::End, playing};
-use crate::{audio::Sfx, common::*, flow::HudLine};
+use crate::{
+    art::{CHARACTERS, HATS},
+    audio::Sfx,
+    clay::doll::Blow,
+    common::*,
+};
 use bevy::prelude::*;
 use std::sync::Arc;
 
 #[path = "dvoyniki_town.rs"]
 mod town;
+#[path = "dvoyniki_view.rs"]
+mod view;
 use town::{C, HALF, Kind, Theme, Town};
 
 const G: Game = Game::Dvoyniki;
@@ -172,8 +179,9 @@ struct Doll {
 struct Real {
     out: Option<f32>,
     found: u32,
-    /// Где упал.
+    /// Где упал и куда его толкнули.
     fell: Vec2,
+    blow: Blow,
     ready: f32,
     exposed: f32,
     /// Насколько ведёт себя не как болванчик. Копится у всех одинаково, боты смотрят только на тех, кого видят.
@@ -205,6 +213,8 @@ struct Yard {
     reals: Vec<Real>,
     /// Площадки трёх колокольчиков.
     hot: [usize; 3],
+    /// Чушпан и шапка, под которыми все.
+    mask: (usize, usize),
     end: End,
 }
 
@@ -247,7 +257,7 @@ impl Yard {
         let reals = (0..n)
             .map(|_| Real { bot: Bot { slip_at: rng.range(7., 16.), look_at: PEACE + rng.range(3., 8.), ..default() }, ..default() })
             .collect();
-        Yard { town: Arc::new(town), dolls, reals, hot: [hot[0], hot[1], hot[2]], end: default() }
+        Yard { town: Arc::new(town), dolls, reals, hot: [hot[0], hot[1], hot[2]], mask: (0, 0), end: default() }
     }
 
     fn alive(&self) -> usize {
@@ -306,8 +316,9 @@ impl Yard {
                 continue;
             }
             let (mv, run) = if i < n {
+                // из глаз и со стиком ходят под любым углом, а болванчик — только на восемь сторон: такого раскусили бы сразу
                 let it = intents.get(i);
-                (it.mv, it.alt_held)
+                (if it.mv.length_squared() > 0.04 { eight(it.mv) } else { Vec2::ZERO }, it.alt_held)
             } else {
                 let home = now >= d.leave_at;
                 if home && town.cost(&town.home, d.pos) == 0 {
@@ -364,6 +375,7 @@ impl Yard {
             if self.reals[j].out.is_none() {
                 self.reals[j].out = Some(now);
                 self.reals[j].fell = self.dolls[j].pos;
+                self.reals[j].blow = Blow { push: (toward.normalize_or_zero() * 70.).extend(20.), head: true };
                 self.dolls[j].gone = true;
                 news.found.push(j);
             }
@@ -502,11 +514,10 @@ impl Yard {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(G), view::setup)
-        .add_systems(OnExit(G), view::cleanup)
+    view::plugin(app);
+    app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, view::display).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(EachFrame, view::camera.run_if(super::on_screen(G)));
+        .add_systems(Update, (logic, stand).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
@@ -532,7 +543,6 @@ fn logic(
     roster: Res<Roster>,
     mut yard: ResMut<Yard>,
     mut rng: ResMut<GameRng>,
-    mut hud: ResMut<HudLine>,
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
 ) {
@@ -561,445 +571,47 @@ fn logic(
     if now + EPS >= FINAL && now + EPS - dt < FINAL {
         sfx.write(Sfx::Go);
     }
-    // сколько осталось, видно по лицам под часами
-    hud.0.clear();
     if yard.alive() <= 1 || now + EPS >= clock.limit {
         yard.end.mark(&clock);
     }
 }
 
-mod view {
-    use super::*;
-    use crate::{
-        art::{self, Art, ArtLoader, CHARACTERS, HATS, Sheet},
-        palette, ui,
-    };
-    use bevy::{image::ImageSampler, sprite::Anchor};
+fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
+    let mut yard = Yard::new(roster.len(), &mut rng);
+    // маска одна на всех, каждый раунд другая
+    yard.mask = (rng.int(0, CHARACTERS.len() as i32) as usize, rng.int(1, HATS.len() as i32) as usize);
+    commands.insert_resource(yard);
+}
 
-    /// Дом над двором: рисунок шириной в полдвора.
-    const HOUSE: Vec2 = Vec2::new(HALF.x, HALF.x * 430. / 1536.);
-    /// Сколько видно за краем двора.
-    const RIM: f32 = 14.;
-    const DARK: Color = Color::srgb(0.02, 0.055, 0.065);
-
-    #[derive(Component, Clone)]
-    pub(super) struct Mask(usize);
-    /// Настоящий чушпан под маской.
-    #[derive(Component, Clone)]
-    pub(super) struct Face(usize);
-    /// «!» и красный круг над раскрытым.
-    #[derive(Component, Clone)]
-    pub(super) struct Alarm(usize);
-    /// Кольцо под настоящим — видит только призрак.
-    #[derive(Component, Clone)]
-    pub(super) struct Reveal(usize);
-    /// Кого сейчас достанешь.
-    #[derive(Component, Clone)]
-    #[require(Rides)]
-    pub(super) struct Aim;
-    /// Свет площадки, куда зовёт колокольчик.
-    #[derive(Component, Clone)]
-    pub(super) struct Hot;
-    /// Стрелка у края экрана: 0 — колокольчик, дальше — раскрытые.
-    #[derive(Component, Clone)]
-    pub(super) struct Pointer(usize);
-    /// Лицо под часами.
-    #[derive(Component, Clone)]
-    pub(super) struct Portrait(usize);
-
-    pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
-        r.comp::<Mask>();
-        r.comp::<Face>();
-        r.comp::<Alarm>();
-        r.comp::<Reveal>();
-        r.comp::<Aim>();
-        r.comp::<Hot>();
-        r.comp::<Pointer>();
-        r.comp::<Portrait>();
-    }
-
-    #[derive(Clone, Copy)]
-    enum Page {
-        Props,
-        Street,
-        Zelenka,
-    }
-
-    /// Рисунок предмета: лист, вырез в пикселях (x, y, ширина, высота) и ширина в мире.
-    #[rustfmt::skip]
-    fn pic(kind: Kind) -> (Page, [f32; 4], f32) {
-        use Kind::*;
-        use Page::*;
-        match kind {
-            Slide => (Props, [49., 20., 290., 226.], 42.),
-            Swing => (Props, [421., 31., 321., 212.], 50.),
-            Sandbox => (Props, [838., 18., 251., 225.], 40.),
-            Carousel => (Props, [1218., 40., 256., 203.], 42.),
-            Linen => (Props, [29., 303., 328., 173.], 64.),
-            Domino => (Props, [440., 291., 272., 196.], 36.),
-            Flowers => (Props, [831., 285., 256., 211.], 38.),
-            Dovecote => (Props, [1269., 290., 152., 194.], 26.),
-            Bread => (Props, [39., 522., 304., 219.], 54.),
-            Stall => (Props, [400., 538., 353., 202.], 64.),
-            News => (Props, [826., 530., 271., 212.], 42.),
-            Kvass => (Props, [1193., 541., 286., 209.], 38.),
-            Cabbage => (Props, [15., 816., 354., 177.], 62.),
-            Greenhouse => (Props, [422., 795., 308., 202.], 56.),
-            Carpet => (Props, [806., 798., 307., 200.], 38.),
-            Tree => (Props, [1236., 802., 211., 190.], 42.),
-            Lamp => (Street, [147., 453., 108., 269.], 18.),
-            Bench => (Street, [421., 517., 310., 176.], 32.),
-            Urn => (Street, [876., 505., 136., 187.], 12.),
-            Hedge => (Street, [1142., 531., 376., 147.], 49.),
-            Fence => (Street, [19., 812., 350., 154.], 49.),
-            Tyres => (Street, [484., 754., 183., 229.], 16.),
-            Hoop => (Street, [854., 733., 181., 283.], 28.),
-            Transformer => (Street, [1204., 765., 265., 241.], 32.),
-            Garages => (Zelenka, [10., 72., 367., 222.], 80.),
-            Sedan => (Zelenka, [18., 359., 347., 182.], 60.),
-            Van => (Zelenka, [789., 350., 352., 198.], 60.),
-            Dumpsters => (Zelenka, [8., 606., 357., 169.], 62.),
-            Crates => (Zelenka, [780., 619., 360., 151.], 48.),
-            Container => (Zelenka, [391., 838., 368., 167.], 80.),
-            Pipes => (Zelenka, [1157., 862., 377., 136.], 64.),
+/// Чушпаны встают на свои места. Маска слетает, когда нашли и когда всё кончилось: вместо неё — настоящее лицо.
+fn stand(clock: Res<RoundClock>, yard: Res<Yard>, roster: Res<Roster>, mut critters: Query<(&mut Critter, &mut Transform)>) {
+    let (now, over) = (clock.elapsed, yard.end.over());
+    let me = roster.me().unwrap_or(0);
+    for (mut c, mut t) in &mut critters {
+        let k = c.player.checked_sub(CROWD_ID).unwrap_or(c.player);
+        let real = k.checked_sub(yard.dolls.len());
+        let i = real.unwrap_or(k);
+        let d = &yard.dolls[i];
+        let out = yard.reals.get(i).is_some_and(|r| r.out.is_some());
+        let p = if real.is_some() && out { yard.reals[i].fell } else { d.pos };
+        (t.translation.x, t.translation.y) = (p.x, p.y);
+        if d.moving && d.face.x.abs() > 0.1 {
+            c.facing_left = d.face.x < 0.;
         }
-    }
-
-    /// Глубина по нижнему краю — та же, что у чушпанов (`YSort`).
-    fn depth(y: f32) -> f32 {
-        10. + (100. - y) * 0.01
-    }
-
-    fn glow_image(images: &mut Assets<Image>) -> Handle<Image> {
-        const N: u32 = 96;
-        let mut data = Vec::with_capacity((N * N * 4) as usize);
-        for i in 0..N * N {
-            let d = (Vec2::new((i % N) as f32, (i / N) as f32) + 0.5) * (2. / N as f32) - Vec2::ONE;
-            data.extend([255, 255, 255, (255. * (1. - d.length_squared()).max(0.).powi(3)) as u8]);
+        if d.swing && real.is_none() {
+            c.shove(d.face);
         }
-        let mut image = art::rgba_image(N, N, data);
-        image.sampler = ImageSampler::linear();
-        images.add(image)
-    }
-
-    fn soft(glow: &Handle<Image>, color: Color, size: Vec2) -> Sprite {
-        Sprite { image: glow.clone(), color, custom_size: Some(size), ..default() }
-    }
-
-    fn cut(image: &Handle<Image>, x: f32, y: f32, w: f32, h: f32, size: Vec2) -> Sprite {
-        // полпикселя внутрь: соседняя клетка не просвечивает по шву
-        Sprite { image: image.clone(), rect: Some(Rect::new(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5)), custom_size: Some(size), ..default() }
-    }
-
-    fn scenery(commands: &mut Commands, ld: &mut ArtLoader, glow: &Handle<Image>, town: &Town) {
-        let scope = DespawnOnExit(G);
-        let own = ld.load("dvoyniki-props.webp", true);
-        let street = ld.load("dvoyniki-street.webp", true);
-        let ground = ld.load("dvoyniki-ground.webp", true);
-        let asphalt = ld.load("zelenka-asphalt.webp", true);
-        let zelenka = ld.load("zelenka-props.webp", true);
-        commands.spawn((Sprite::from_color(DARK, HALF * 2. + Vec2::splat(400.)), Transform::from_xyz(0., 0., 0.), scope.clone()));
-        // асфальт улиц: четыре отражённых куска, шва не видно
-        let tile = HALF + Vec2::new(RIM, RIM);
-        for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
-            let sprite = Sprite { image: asphalt.clone(), custom_size: Some(tile), flip_x: x > 0., flip_y: y > 0., ..default() };
-            commands.spawn((sprite, Transform::from_xyz(x * tile.x, y * tile.y, 0.05), scope.clone()));
-        }
-        for lot in &town.lots {
-            let rect = lot.rect().inflate(5.);
-            let (mid, size) = (rect.center(), rect.size());
-            let quarter = match lot.theme {
-                Theme::Playground | Theme::Sport => Some((0., 0.)),
-                Theme::Laundry | Theme::Square => Some((768., 0.)),
-                Theme::Market => Some((0., 512.)),
-                Theme::Garden => Some((768., 512.)),
-                Theme::Parking | Theme::Dump => None,
-            };
-            // бордюр светлым кантом: участок читается сразу
-            commands.spawn((Sprite::from_color(DARK.with_alpha(0.8), size + 5.), Transform::from_xyz(mid.x, mid.y - 1., 0.1), scope.clone()));
-            commands.spawn((Sprite::from_color(Color::srgb(0.36, 0.42, 0.42), size + 2.5), Transform::from_xyz(mid.x, mid.y, 0.12), scope.clone()));
-            let sprite = match quarter {
-                Some((x, y)) => cut(&ground, x, y, (size.x * 2.7).min(768.), (size.y * 2.7).min(512.), size),
-                None => Sprite { color: Color::srgb(0.62, 0.68, 0.72), ..cut(&asphalt, 60., 60., size.x * 3., size.y * 3., size) },
-            };
-            commands.spawn((sprite, Transform::from_xyz(mid.x, mid.y, 0.15), scope.clone()));
-            if lot.theme == Theme::Sport {
-                let line = palette::CREAM.with_alpha(0.28);
-                let field = rect.inflate(-9.);
-                let (c, s) = (field.center(), field.size());
-                for (at, size) in [
-                    (Vec2::new(c.x, field.min.y), Vec2::new(s.x, 1.2)),
-                    (Vec2::new(c.x, field.max.y), Vec2::new(s.x, 1.2)),
-                    (Vec2::new(field.min.x, c.y), Vec2::new(1.2, s.y)),
-                    (Vec2::new(field.max.x, c.y), Vec2::new(1.2, s.y)),
-                    (c, Vec2::new(1.2, s.y)),
-                ] {
-                    commands.spawn((Sprite::from_color(line, size), Transform::from_translation(at.extend(0.2)), scope.clone()));
-                }
-            }
-        }
-        for p in &town.props {
-            let (page, [x, y, w, h], wide) = pic(p.kind);
-            let image = match page {
-                Page::Props => &own,
-                Page::Street => &street,
-                Page::Zelenka => &zelenka,
-            };
-            let size = Vec2::new(wide, wide * h / w);
-            let foot = p.kind.foot();
-            let base = Vec2::new(foot.0 as f32, foot.1 as f32) * C;
-            commands.spawn((
-                soft(glow, Color::BLACK.with_alpha(0.62), base * Vec2::new(1.5, 1.7)),
-                Transform::from_xyz(p.at.x, p.at.y + base.y * 0.4, 1.),
-                scope.clone(),
-            ));
-            let light = match p.kind {
-                Kind::Lamp => Some((Vec2::new(130., 95.), 0.2)),
-                Kind::Bread | Kind::News | Kind::Stall => Some((Vec2::new(110., 70.), 0.18)),
-                Kind::Greenhouse => Some((Vec2::new(110., 80.), 0.13)),
-                _ => None,
-            };
-            if let Some((size, alpha)) = light {
-                commands.spawn((soft(glow, palette::AMBER.with_alpha(alpha), size), Transform::from_xyz(p.at.x, p.at.y - 4., 1.1), scope.clone()));
-            }
-            commands.spawn((cut(image, x, y, w, h, size), Anchor::BOTTOM_CENTER, Transform::from_xyz(p.at.x, p.at.y, depth(p.at.y + 4.)), scope.clone()));
-        }
-        // дом с подъездами сверху, свет из дверей
-        for side in [-0.5, 0.5] {
-            let sprite = cut(&street, 0., 9., 1536., 430., HOUSE);
-            commands.spawn((sprite, Anchor::BOTTOM_CENTER, Transform::from_xyz(side * HOUSE.x, HALF.y - 3., depth(HALF.y)), scope.clone()));
-        }
-        for &x in &town::DOORS {
-            let p = town::center((x, town::GH - 1));
-            commands.spawn((soft(glow, palette::AMBER.with_alpha(0.3), Vec2::new(64., 60.)), Transform::from_xyz(p.x, p.y, 1.1), scope.clone()));
-        }
-        // снизу забор с калитками, по бокам — деревья в темноте
-        for k in 0..town::GW {
-            let x = town::center((k, 0)).x;
-            if k % 3 == 0 && town::GATES.iter().all(|&g| (g - k - 1).abs() > 2) {
-                let sprite = cut(&street, 19., 812., 350., 154., Vec2::new(49., 21.6));
-                commands.spawn((sprite, Anchor::BOTTOM_CENTER, Transform::from_xyz(x + C, -HALF.y - 12., depth(-HALF.y - 9.)), scope.clone()));
-            }
-        }
-        for &x in &town::GATES {
-            let p = town::center((x, 0));
-            commands.spawn((soft(glow, palette::AMBER.with_alpha(0.3), Vec2::new(70., 60.)), Transform::from_xyz(p.x, p.y - 6., 1.1), scope.clone()));
-        }
-        for k in 0..9 {
-            for side in [-1., 1.] {
-                let y = HALF.y - 20. - k as f32 * 49. - if side > 0. { 20. } else { 0. };
-                let sprite = Sprite { color: Color::srgb(0.6, 0.66, 0.7), ..cut(&own, 1236., 802., 211., 190., Vec2::new(54., 48.6)) };
-                commands.spawn((sprite, Anchor::BOTTOM_CENTER, Transform::from_xyz(side * (HALF.x + 12.), y, depth(y)), scope.clone()));
-            }
-        }
-    }
-
-    pub(super) fn setup(
-        mut commands: Commands,
-        roster: Res<Roster>,
-        art: Res<Art>,
-        mut ld: ResMut<ArtLoader>,
-        mut images: ResMut<Assets<Image>>,
-        mut rng: ResMut<GameRng>,
-    ) {
-        let yard = Yard::new(roster.len(), &mut rng);
-        let glow = &glow_image(&mut images);
-        scenery(&mut commands, &mut ld, glow, &yard.town);
-        // маска одна на всех, каждый раунд другая
-        let (character, hat) = (rng.int(0, CHARACTERS.len() as i32) as usize, rng.int(1, HATS.len() as i32) as usize);
-        let me = roster.me().unwrap_or(0);
-        for (k, d) in yard.dolls.iter().enumerate() {
-            let real = k < roster.len();
-            let id = if real { k } else { CROWD_ID + k };
-            let e = spawn_critter_look(&mut commands, &art, character, hat, 0, Some((id, Color::WHITE)), d.pos);
-            commands.entity(e).insert((Mask(k), Disguised, DespawnOnExit(G)));
-            if real {
-                commands.entity(e).with_children(|c| {
-                    c.spawn((Alarm(k), soft(glow, palette::RED.with_alpha(0.55), Vec2::new(52., 40.)), Transform::from_xyz(0., 5., -3.), Visibility::Hidden));
-                    c.spawn((Alarm(k), art.prop(Sheet::Signals, 7, 15.), Transform::from_xyz(if k == me { 13. } else { 0. }, 29., 2.), Visibility::Hidden));
-                    let ring = Sprite { image: art.ring_hd.clone(), color: roster.players[k].color, custom_size: Some(Vec2::new(22., 11.)), ..default() };
-                    c.spawn((Reveal(k), ring, Transform::from_xyz(0., 1., -0.3), Visibility::Hidden));
-                });
-                let p = &roster.players[k];
-                let e = spawn_critter_look(&mut commands, &art, p.character, p.hat, p.mess, None, d.pos);
-                commands.entity(e).insert((Face(k), DespawnOnExit(G))).entry::<Critter>().and_modify(|mut c| c.anim = Anim::Hidden);
-            }
-        }
-        let ring = Sprite { image: art.ring_hd.clone(), color: palette::CREAM.with_alpha(0.75), custom_size: Some(Vec2::new(20., 10.)), ..default() };
-        commands.spawn((Aim, ring, Transform::from_xyz(0., 0., 2.), Visibility::Hidden, DespawnOnExit(G)));
-        commands
-            .spawn((Hot, soft(glow, palette::LAMP.with_alpha(0.26), Vec2::new(340., 260.)), Transform::from_xyz(0., 0., 1.2), Visibility::Hidden, DespawnOnExit(G)))
-            .with_child((art.prop(Sheet::Signals, 10, 26.), Transform::from_xyz(0., 0., 30.)));
-        for k in 0..6 {
-            let arrow = Sprite { color: if k == 0 { palette::LAMP } else { palette::RED }, ..art.prop(Sheet::Signals, 8, 13.) };
-            commands.spawn((Pointer(k), arrow, Transform::from_xyz(0., 0., 55.), Visibility::Hidden, DespawnOnExit(G)));
-        }
-        commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(80.),
-                    width: Val::Percent(100.),
-                    justify_content: JustifyContent::Center,
-                    ..ui::hbox(6.)
-                },
-                DespawnOnExit(G),
-            ))
-            .with_children(|c| {
-                for (i, p) in roster.players.iter().enumerate() {
-                    c.spawn((Portrait(i), art.face(p.character), Node { width: Val::Px(34.), height: Val::Px(34.), ..default() }, Outline::new(Val::Px(2.), Val::ZERO, p.color)))
-                        .with_children(|c| {
-                            // найденного перечёркивает череп
-                            let at = Node { position_type: PositionType::Absolute, width: Val::Px(22.), height: Val::Px(22.), left: Val::Px(6.), top: Val::Px(6.), ..default() };
-                            c.spawn((Portrait(i), ui::Ico(ui::Icon::Skull, ui::T_RED), at, Visibility::Hidden));
-                        });
-                }
-            });
-        commands.insert_resource(yard);
-    }
-
-    pub(super) fn cleanup(mut commands: Commands, mut cameras: Query<&mut Transform, With<Camera2d>>) {
-        for mut t in &mut cameras {
-            t.translation.x = 0.;
-            t.translation.y = 0.;
-        }
-        commands.remove_resource::<Yard>();
-    }
-
-    type Shown<'w, 's, M> = Query<'w, 's, (&'static M, &'static mut Visibility), (Without<Aim>, Without<Hot>)>;
-
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub(super) fn display(
-        clock: Res<RoundClock>,
-        yard: Res<Yard>,
-        roster: Res<Roster>,
-        mut masks: Query<(&Mask, &mut Critter, &mut Transform, &Children), Without<Face>>,
-        mut faces: Query<(&Face, &mut Critter, &mut Transform), Without<Mask>>,
-        mut sprites: Query<&mut Sprite, Or<(With<CritterBody>, With<CritterHat>)>>,
-        mut alarms: Shown<Alarm>,
-        mut reveals: Query<(&Reveal, &mut Visibility), (Without<Alarm>, Without<Aim>, Without<Hot>)>,
-        intents: Res<Intents>,
-        mut aim: Query<(&mut Transform, &mut Visibility, &mut Rides), (With<Aim>, Without<Critter>, Without<Hot>)>,
-        mut hot: Query<(&mut Transform, &mut Visibility), (With<Hot>, Without<Critter>, Without<Aim>)>,
-        mut portraits: Query<(&Portrait, Option<&mut ImageNode>, &mut Visibility, Has<ui::Ico>), (Without<Alarm>, Without<Reveal>, Without<Aim>, Without<Hot>)>,
-    ) {
-        let me = roster.me().unwrap_or(0);
-        let now = clock.elapsed;
-        let over = yard.end.over();
-        let ghost = yard.reals[me].out.is_some();
-        for (&Mask(k), mut c, mut t, kids) in &mut masks {
-            let d = &yard.dolls[k];
-            let out = yard.reals.get(k).is_some_and(|r| r.out.is_some());
-            t.translation.x = d.pos.x;
-            t.translation.y = d.pos.y;
-            if d.moving && d.face.x.abs() > 0.1 {
-                c.facing_left = d.face.x < 0.;
-            }
-            if d.swing {
-                c.shove(d.face);
-            }
-            c.anim = if out && k == me && !over {
-                // свой призрак видит только сам игрок
-                if d.moving { Anim::Run } else { Anim::Idle }
-            } else if d.gone || (over && k < yard.reals.len()) {
-                Anim::Hidden
-            } else if now < d.down_until {
-                Anim::Fail
-            } else if d.moving && !over {
-                Anim::Run
-            } else {
-                Anim::Idle
-            };
-            if out && k == me {
-                for kid in kids {
-                    if let Ok(mut s) = sprites.get_mut(*kid) {
-                        s.color = Color::srgba(0.7, 1., 1., 0.4);
-                    }
-                }
-            }
-        }
-        for (&Face(k), mut c, mut t) in &mut faces {
-            let r = &yard.reals[k];
-            let p = if r.out.is_some() { r.fell } else { yard.dolls[k].pos };
-            t.translation.x = p.x;
-            t.translation.y = p.y;
-            c.facing_left = yard.dolls[k].face.x < 0.;
-            // маска слетает, когда нашли и когда всё кончилось
-            c.anim = match (r.out, over) {
-                (Some(_), _) => Anim::Fail,
-                (None, true) => Anim::Win,
-                (None, false) => Anim::Hidden,
-            };
-        }
-        let set = |v: &mut Mut<Visibility>, on: bool| {
-            v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+        c.anim = match real {
+            Some(_) if out => Anim::Fail,
+            Some(_) if over => Anim::Win,
+            Some(_) => Anim::Hidden,
+            // свой призрак видит только сам игрок
+            None if out && i == me && !over => if d.moving { Anim::Run } else { Anim::Idle },
+            None if d.gone || over && i < yard.reals.len() => Anim::Hidden,
+            None if now < d.down_until => Anim::Fail,
+            None if d.moving && !over => Anim::Run,
+            None => Anim::Idle,
         };
-        for (&Alarm(k), mut v) in &mut alarms {
-            set(&mut v, yard.exposed(k, now));
-        }
-        for (&Reveal(k), mut v) in &mut reveals {
-            set(&mut v, ghost && k != me && yard.reals[k].out.is_none());
-        }
-        for (mut t, mut v, mut on) in &mut aim {
-            let target = (!ghost && !over && now >= PEACE && now >= yard.reals[me].ready).then(|| yard.target(me, now, intents.get(me).lag)).flatten();
-            set(&mut v, target.is_some());
-            if let Some(j) = target {
-                t.translation = (yard.dolls[j].pos + Vec2::Y).extend(2.);
-                on.0 = Some((if j < yard.reals.len() { j } else { CROWD_ID + j }, Vec2::Y));
-            }
-        }
-        for (mut t, mut v) in &mut hot {
-            let bell = yard.bell(now).filter(|_| !over);
-            set(&mut v, bell.is_some());
-            if let Some((_, lot)) = bell {
-                t.translation = yard.town.lots[lot].rect().center().extend(1.2);
-            }
-        }
-        for (&Portrait(k), image, mut v, skull) in &mut portraits {
-            let out = yard.reals[k].out.is_some();
-            if skull {
-                set(&mut v, out);
-            } else if let Some(mut image) = image {
-                let color = if out { Color::srgba(0.4, 0.4, 0.45, 0.6) } else { Color::WHITE };
-                if image.color != color {
-                    image.color = color;
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::type_complexity)]
-    pub(super) fn camera(
-        clock: Res<RoundClock>,
-        roster: Res<Roster>,
-        yard: Res<Yard>,
-        masks: Query<(&Mask, &Transform), Without<Camera2d>>,
-        mut cameras: Query<&mut Transform, With<Camera2d>>,
-        mut pointers: Query<(&Pointer, &mut Transform, &mut Visibility), (Without<Camera2d>, Without<Mask>)>,
-    ) {
-        let me = roster.me().unwrap_or(0);
-        let Some((_, tf)) = masks.iter().find(|(m, _)| m.0 == me) else { return };
-        let screen = Vec2::new(HALF_W, HALF_H);
-        let (min, max) = (-HALF - RIM + screen, HALF + Vec2::new(RIM, HOUSE.y - 6.) - screen);
-        let center = (tf.translation.truncate() + Vec2::Y * 8.).clamp(min, max);
-        for mut t in &mut cameras {
-            t.translation = center.extend(t.translation.z);
-        }
-        let now = clock.elapsed;
-        let mut to: Vec<Option<Vec2>> = vec![yard.bell(now).map(|(_, lot)| yard.town.lots[lot].rect().center())];
-        to.extend((0..yard.reals.len()).filter(|&i| i != me && yard.exposed(i, now)).map(|i| Some(yard.dolls[i].pos)));
-        for (&Pointer(k), mut t, mut v) in &mut pointers {
-            let far = to.get(k).copied().flatten().map(|p| p - center).filter(|d| !yard.end.over() && (d.x.abs() > HALF_W || d.y.abs() > HALF_H));
-            v.set_if_neq(if far.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-            if let Some(d) = far {
-                // на границу экрана, чуть внутрь
-                // сверху ниже часов и лиц, снизу выше подсказок
-                let edge = screen - Vec2::new(12., if d.y > 0. { 38. } else { 22. });
-                let k = (edge / d.abs().max(Vec2::splat(0.01))).min_element();
-                t.translation = (center + d * k).extend(55.);
-                t.rotation = Quat::from_rotation_z(d.to_angle());
-            }
-        }
     }
 }
 

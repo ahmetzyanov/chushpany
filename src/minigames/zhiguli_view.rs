@@ -1395,7 +1395,7 @@ fn dress(
             let beam = (l.at + nose * 2. * U).extend(nose.x).extend(nose.y);
             for m in &lit {
                 if let Some(mut s) = sheets.get_mut(&m.0) {
-                    s.light.beam = beam;
+                    s.light.beam[0] = beam;
                 }
             }
         }
