@@ -73,6 +73,10 @@ pub(crate) trait Stage: Resource {
     fn carries(&self, _i: usize) -> Option<(usize, f32)> {
         None
     }
+    /// Поворот плеча при броске и доля возврата к обычной походке.
+    fn throw_arm(&self, _i: usize) -> (Vec3, f32) {
+        (Vec3::ZERO, 0.)
+    }
     /// Куда целится; `None` — смотрит, куда бежит.
     fn aim(&self, i: usize) -> Option<Vec3>;
     fn vel(&self, i: usize) -> Vec2;
@@ -1671,7 +1675,16 @@ pub(crate) fn act<A: Stage>(
             // отдача: ствол толкнуло в плечо и подбросило
             (trick.at.z, trick.turn.y) = (trick.at.z + g.kick * 1.4, trick.turn.y + g.kick * 0.14);
         }
-        let mut pose = m.posed(worn, |side| g.sway.swing(cap, who, side), &mix, if armed { Some(((clay::AIM, rest(clay::AIM)), run, look.2)) } else { arena.carries(i).map(|(clip, t)| ((clip, m.frame(clip, t)), 0., None)) }, (legs, 1. + (WIDE - 1.) * go, g.hip * go), trick);
+        let arms = if armed {
+            Some(((clay::AIM, rest(clay::AIM)), run, look.2))
+        } else {
+            arena.carries(i).map(|(clip, t)| {
+                let (turn, relax) = arena.throw_arm(i);
+                trick.turn = turn;
+                ((clip, m.frame(clip, t)), relax, None)
+            })
+        };
+        let mut pose = m.posed(worn, |side| g.sway.swing(cap, who, side), &mix, arms, (legs, 1. + (WIDE - 1.) * go, g.hip * go), trick);
         pose.lid = clay::blink(g.rest + i as f32 * 1.7);
         g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), g.go * (1. - g.low), dt);
         // стрелок наклоняется вслед за стволом, бегун — вперёд

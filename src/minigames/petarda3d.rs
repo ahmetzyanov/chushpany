@@ -61,6 +61,9 @@ const LEAP_FAR: f32 = 71.;
 const DAZE: f32 = 1.;
 /// Бросившего не замечает столько секунд после того, как встала.
 const IGNORE: f32 = 1.5;
+/// От отпускания кнопки до разжима пальцев. Направление и остаток фитиля уже зафиксированы.
+const SWING: f32 = 0.18;
+const RECOVER: f32 = 0.42;
 const THROW: f32 = 120.;
 const THROW_UP: f32 = 38.;
 const GRAVITY: f32 = 150.;
@@ -90,6 +93,7 @@ enum S {
     Leap,
     Face,
     Hand,
+    Throw,
     Fly,
     Daze,
     #[default]
@@ -107,6 +111,8 @@ struct Fighter {
     out: Option<f32>,
     /// Куда отбросило взрывом.
     blow: Blow,
+    /// Инерция руки не обрывается при попадании в упор.
+    follow: Option<f32>,
     // для ботов: куда идёт, насколько мажет, когда думать снова
     dir: Vec2,
     miss: f32,
@@ -124,6 +130,8 @@ struct Arena {
     t: f32,
     at: Vec3,
     fly: Vec3,
+    /// Сколько крутили бомбу до замаха.
+    spun: f32,
     yaw: f32,
     from: Vec2,
     aim: Vec2,
@@ -169,7 +177,7 @@ impl Arena {
     }
     /// Сидит на лице или в лапах.
     fn held(&self) -> bool {
-        matches!(self.s, S::Face | S::Hand)
+        matches!(self.s, S::Face | S::Hand | S::Throw)
     }
     /// Насколько догорел фитиль, 0..1.
     fn heat(&self) -> f32 {
@@ -225,6 +233,9 @@ impl Arena {
 
     /// Такт бомбы. `held` — держит ли кнопку тот, на ком она. Возвращает, кого взорвала.
     fn tick(&mut self, alive: &[Alive], held: bool, dt: f32) -> Option<usize> {
+        for f in &mut self.players {
+            f.follow = f.follow.map(|t| t + dt).filter(|&t| t < RECOVER);
+        }
         self.t += dt;
         self.pull = false;
         if self.s == S::Gone {
@@ -235,7 +246,7 @@ impl Arena {
             return None;
         }
         // на бегу не горит: каждый взрыв кого-то да выбивает
-        if self.held() {
+        if matches!(self.s, S::Face | S::Hand) {
             self.fuse -= dt;
         }
         self.since += dt;
@@ -310,11 +321,19 @@ impl Arena {
                 self.at = me.extend(0.);
                 if let Some(i) = self.who.filter(|_| !held) {
                     let look = self.players[i].look;
-                    let ahead = dir(look.x);
-                    let from = me + ahead * 9.;
-                    self.at = if solid(from, 3., 17.) { me } else { from }.extend(17.);
-                    self.fly = (ahead * THROW).extend(THROW_UP + look.y.sin_x() * THROW);
+                    self.spun = self.t;
                     self.yaw = look.x;
+                    self.fly = (dir(look.x) * THROW).extend(THROW_UP + look.y.sin_x() * THROW);
+                    self.to(S::Throw);
+                }
+            }
+            S::Throw => {
+                let me = place(self.who).unwrap_or(p);
+                self.at = me.extend(0.);
+                if let Some(i) = self.who.filter(|_| self.t >= SWING) {
+                    let from = me + dir(self.yaw) * 9.;
+                    self.at = if solid(from, 3., 17.) { me } else { from }.extend(17.);
+                    self.players[i].follow = Some(0.);
                     (self.giver, self.who, self.daze) = (Some((i, IGNORE)), None, DAZE);
                     self.to(S::Fly);
                 }
@@ -360,7 +379,8 @@ impl Arena {
 
     /// Догорел ли фитиль и на ком.
     fn burnt(&mut self) -> Option<usize> {
-        if self.fuse > 0. {
+        // Отпускание на последнем такте по-прежнему спасает бросившего.
+        if self.fuse > 0. || self.s == S::Throw {
             return None;
         }
         // кинул в последний миг — рванёт у того, кому прилетит
@@ -546,7 +566,7 @@ fn bots(
                 best.filter(|b| b.0 > -1e5).map_or(-f.dir, |b| dir(b.1 as f32 * TAU / 16.))
             };
         }
-        let target = lead.filter(|_| mine && s == S::Hand);
+        let target = lead.filter(|_| mine && matches!(s, S::Hand | S::Throw));
         let face = target.map_or(f.dir, |q| q - p);
         let want = face.y.atan2_x(face.x) + if target.is_some() { f.miss } else { 0. };
         let turn = wrap(want - f.look.x);
@@ -630,7 +650,7 @@ fn logic(
     let hold = who.filter(|&w| list.iter().all(|(b, _, _)| b.i != w || b.stun <= 0.)).map_or_else(Intent::default, |w| intents.get(w));
     let was = a.s;
     let hit = a.tick(&alive, hold.action_held, dt);
-    if was == S::Hand && a.s == S::Fly {
+    if was == S::Throw && a.s == S::Fly {
         sfx.write(Sfx::Whoosh);
     }
     for (b, _, c) in &mut list {
@@ -791,9 +811,38 @@ mod tests {
             }
             a.players[0].look = Vec2::new(FRAC_PI_2, 0.);
             a.tick(&alive, false, DT);
+            assert_eq!((a.s, a.who), (S::Throw, Some(0)));
+            let fuse = a.fuse;
+            a.players[0].look = Vec2::ZERO;
+            for _ in 0..(SWING / DT).ceil() as usize {
+                a.tick(&alive, true, DT);
+            }
+            assert_eq!(a.fuse, fuse);
             assert_eq!((a.s, a.who), (S::Fly, None));
             assert!((a.fly.y - THROW).abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn last_tick_throw_and_point_blank_hit() {
+        let me = Vec2::new(-150., -20.);
+        let alive = [(0, me), (1, me + Vec2::Y * 12.)];
+        let mut a = hunting(2, me);
+        a.grab(0);
+        a.to(S::Hand);
+        a.players[0].look = Vec2::new(FRAC_PI_2, 0.);
+        a.fuse = DT * 0.5;
+        assert_eq!(a.tick(&alive, false, DT), None);
+        for _ in 0..(SWING / DT).ceil() as usize {
+            assert_eq!(a.tick(&alive, false, DT), None);
+        }
+        assert_eq!(a.s, S::Fly);
+        assert_eq!(a.tick(&alive, false, DT), Some(1));
+        assert!(a.players[0].follow.is_some());
+        for _ in 0..(RECOVER / DT).ceil() as usize {
+            a.tick(&alive, false, DT);
+        }
+        assert!(a.players[0].follow.is_none());
     }
 
     /// Мимо броска не прилипает; отпустил ЛКМ — вцепилась обратно; от прыжка можно шагнуть в сторону.
@@ -845,7 +894,7 @@ mod tests {
             app.add_systems(Update, (bots, logic).chain());
             let mut who = None;
             let (mut faces, mut boom, mut throws, mut hits) = (0, 0, 0, 0);
-            let mut spent = [0f32; 8];
+            let mut spent = [0f32; S::Gone as usize + 1];
             let mut s = S::Gone;
             while !app.world().resource::<Arena>().end.over() {
                 app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(DT));
@@ -858,7 +907,7 @@ mod tests {
                     who = a.who;
                 }
                 spent[a.s as usize] += DT;
-                throws += (s == S::Hand && a.s == S::Fly) as u32;
+                throws += (s == S::Throw && a.s == S::Fly) as u32;
                 hits += (s == S::Fly && a.s == S::Face) as u32;
                 if a.s == S::Gone && s != S::Gone {
                     (boom, who) = (boom + 1, None);
@@ -868,7 +917,7 @@ mod tests {
             let a = app.world().resource::<Arena>();
             let left = a.players.iter().filter(|p| p.out.is_none()).count();
             let t = app.world().resource::<RoundClock>().elapsed;
-            println!("{n} ботов: {t:.0} с, взрывов {boom}, на лицах {faces}, бросков {throws}, из них в лицо {hits}, целых {left}; Hunt Crouch Leap Face Hand Fly Daze Gone {spent:.0?}");
+            println!("{n} ботов: {t:.0} с, взрывов {boom}, на лицах {faces}, бросков {throws}, из них в лицо {hits}, целых {left}; Hunt Crouch Leap Face Hand Throw Fly Daze Gone {spent:.0?}");
             // вдесятером звонок может застать двоих: победу делят
             long = long.max(t * (left > if n > 8 { 2 } else { 1 }) as u8 as f32);
         }

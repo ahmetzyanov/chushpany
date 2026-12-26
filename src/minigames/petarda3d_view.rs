@@ -55,11 +55,20 @@ impl Stage for Arena {
     }
     fn carries(&self, i: usize) -> Option<(usize, f32)> {
         match self.s {
+            _ if self.players[i].follow.is_some() => Some((clay::JUMP, OVERHEAD)),
             _ if self.who != Some(i) => None,
             // отдирает — лапы перед мордой, отодрал — над головой
-            S::Hand => Some((clay::JUMP, OVERHEAD)),
+            S::Hand | S::Throw => Some((clay::JUMP, OVERHEAD)),
             _ => (self.rip > 0.).then_some((clay::AIM, 0.)),
         }
+    }
+    fn throw_arm(&self, i: usize) -> (Vec3, f32) {
+        let after = self.players[i].follow;
+        let u = if after.is_some() { 1. } else if self.s == S::Throw && self.who == Some(i) { self.t / SWING } else { 0. };
+        let t = after.unwrap_or(0.);
+        let arc = ease(u * 0.85) + 0.39 * ease(t / 0.14);
+        let turn = v(0.35 * (PI * u).sin() - 1.32 * arc, -0.28 * arc, 0.35 * arc);
+        (turn, ease((t - 0.08) / (RECOVER - 0.08)))
     }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].vel
@@ -104,8 +113,10 @@ struct Sight {
     /// Походка: качается взгляд.
     stride: Stride,
     catch: Option<Catch>,
-    /// Кисть после выпуска ещё летит вперёд.
-    follow: Option<(Catch, f32)>,
+    /// Мировая поза в момент разжима. Дальше поворот камеры бомбу за собой не тянет.
+    release: Option<(Transform, Limbs)>,
+    /// Последний кадр полёта до захвата цели в радиусе GRAB.
+    arrival: Option<(Transform, Limbs)>,
 }
 
 impl Sight {
@@ -387,7 +398,7 @@ fn camera(
 ) {
     let Ok((mut tf, mut lens)) = cams.single_mut() else { return };
     let dt = time.delta_secs();
-    let ease = |rate: f32| 1. - (-rate * dt).exp();
+    let smooth = |rate: f32| 1. - (-rate * dt).exp();
     let me = eyes(&roster);
     let alive = |i: usize| arena.players.get(i).is_some_and(|f| f.out.is_none());
     let fresh = arena.players[me].out.is_some_and(|t| clock.elapsed < t + WAKE);
@@ -406,13 +417,13 @@ fn camera(
         (sight.who, sight.from) = (who, sight.cam);
     }
     // чужой взгляд приходит тактами, свой — сразу
-    let turn = Vec2::new(wrap(f.look.x - sight.soft.x), f.look.y - sight.soft.y) * ease(if mine { 18. } else { 6. });
+    let turn = Vec2::new(wrap(f.look.x - sight.soft.x), f.look.y - sight.soft.y) * smooth(if mine { 18. } else { 6. });
     sight.soft = if mine { sight.look } else { Vec2::new(wrap(sight.soft.x + turn.x), sight.soft.y + turn.y) };
     sight.at = p;
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.soft);
     let far = strike(boxes(), p.extend(EYE + 3.), back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
-    sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
+    sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * smooth(6.)) };
     sight.stride.walk(f.vel.length(), dt);
     let goal = match who.1 {
         Cam::Back => behind(p, sight.soft, sight.back),
@@ -447,22 +458,16 @@ fn camera(
     sight.catch = match arena.s {
         S::Face => Some(struggle(&arena, t)),
         S::Hand => Some(wind_up(arena.t, t, None)),
+        S::Throw => Some(swing(arena.spun, arena.t, t, None)),
         _ => None,
     };
     let own = sight.catch.filter(|_| sight.inside(arena.who));
-    if let Some(c) = own {
-        sight.follow = (arena.s == S::Hand).then_some((c, 0.));
-    } else {
-        sight.follow = sight.follow.filter(|_| who.1 == Cam::Eyes && arena.giver.is_some_and(|g| g.0 == who.0)).map(|(p, u)| (p, u + dt)).filter(|(_, u)| *u < 0.26);
-    }
-    let fists = own.map(|c| c.fists).or_else(|| sight.follow.map(|(c, u)| {
-        let [right, left] = c.fists;
-        let thrust = right.lerp(v(2.5, 14., 0.8), ease(u / 0.12));
-        [thrust.lerp(v(5., 7., -7.), ease((u - 0.12) / 0.14)), left]
-    }));
+    let follow = f.follow.filter(|_| who.1 == Cam::Eyes && own.is_none());
+    let fists = own.map(|c| c.fists).or_else(|| follow.map(follow_through));
     troupe.grip = if let Some(fists) = fists {
         let grasp = fists.map(|p| v(p.x, p.z, -p.y));
-        let hands = Hands { grasp: Some(grasp), ..default() };
+        let open = follow.map_or(0., |u| ease(u / 0.055));
+        let hands = Hands { grasp: Some(grasp), open, ..default() };
         Some(aimed(&tf, &view, IN_HAND, t, hands, Vec2::ZERO, Vec2::ZERO))
     } else {
         (who.1 == Cam::Eyes && near).then(|| bare(&tf, &view, t, &sight.stride))
@@ -637,8 +642,10 @@ fn wind_up(elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
     let (pivot, spin) = if let Some(hand) = outside {
         (hand, Quat::from_rotation_z(-angle) * Quat::from_rotation_x(0.45 * k))
     } else {
-        let at = v(14.3 - 1.05 * cos, 18.5 + 0.6 * cos, -0.7 + 1.05 * sin);
-        (start.lerp(at, k), Quat::from_rotation_z(-0.24 * k) * Quat::from_rotation_y(angle))
+        // Кулак ближе к плечу, а лапа бомбы уходит от него в глубину.
+        let at = v(10.6 - 0.65 * cos, 13.8 + 0.6 * cos, -2.4 + 0.85 * sin);
+        let spin = Quat::from_rotation_z(-0.24 * k) * Quat::from_rotation_y(angle) * Quat::from_rotation_z(-0.74 * k);
+        (start.lerp(at, k), spin)
     };
     let rot = spin * face;
     let mut limbs = kicking(t);
@@ -646,6 +653,40 @@ fn wind_up(elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
     let body = Transform::from_translation(pivot - rot * WRIST).with_rotation(rot);
     let left = v(-3.65, 12.25, -0.75).lerp(v(-6., 7., -6. + sin * 0.35), k);
     Catch { body, limbs, fists: [pivot, left] }
+}
+
+/// Положение кулаков в момент выпуска.
+const RELEASE: Vec3 = v(4.05, 10.6, -1.55);
+const BRACE: Vec3 = v(-7., 9., -5.);
+
+/// Справа налево через плечо. Плоскость вращения разворачивается
+/// вперёд вокруг зажатой лапы.
+fn swing(spun: f32, elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
+    let u = (elapsed / SWING).clamp(0., 1.);
+    let mut c = wind_up(spun, t, outside);
+    if outside.is_none() {
+        let k = u * u * (2.4 - 1.4 * u);
+        let back = v(0.5, -1.75, 2.5) * (PI * u).sin();
+        c.fists[0] = c.fists[0].lerp(RELEASE, k) + back;
+        c.fists[1] = c.fists[1].lerp(BRACE, ease(u)) + v(-1.2, 2., 1.7) * (PI * u).sin();
+    }
+    // Конец дуги идёт вдоль взгляда, независимо от фазы раскрутки.
+    let end = Quat::from_rotation_x(0.57) * Quat::from_rotation_z(2.15);
+    let inertia = elapsed * 8. * (1. - ease(u));
+    let axis = if outside.is_some() { Vec3::NEG_Z } else { Vec3::Y };
+    c.body.rotation = Quat::from_axis_angle(axis, inertia) * c.body.rotation.slerp(end, ease(u));
+    c.body.translation = c.fists[0] - c.body.rotation * WRIST;
+    c
+}
+
+/// Кисть продолжает дугу вниз, локоть сгибается и уходит за край кадра.
+fn follow_through(t: f32) -> [Vec3; 2] {
+    let u = (t / RECOVER).clamp(0., 1.);
+    let arc = 1. - (1. - u).powi(6);
+    let down = ease((u - 0.22) / 0.78);
+    let right = RELEASE.lerp(v(1.3, 11.1, -4.3), arc).lerp(v(5., 7., -10.), down);
+    let left = BRACE.lerp(v(-5., 7., -10.), ease(u));
+    [right, left]
 }
 
 /// Что рисуется: сюда складываются шары и палочки в мире.
@@ -789,7 +830,7 @@ impl Paint<'_> {
 fn bomb(
     time: Res<Time>,
     arena: Res<Arena>,
-    sight: Res<Sight>,
+    mut sight: ResMut<Sight>,
     troupe: Res<Troupe>,
     cast: Res<Cast>,
     look: Res<crate::look::Look>,
@@ -831,14 +872,16 @@ fn bomb(
         S::Fly => {
             let mut at = stand(a.yaw, here + Vec3::Z * 4.);
             at.rotation *= Quat::from_rotation_x(a.t * 14.);
-            // Первые 140 мс выпуска плавно переводят бомбу из рук на траекторию.
-            if let Some((c, u)) = sight.follow.filter(|(_, u)| *u < 0.14) {
-                let from = in_front * c.body;
-                let k = ease(u / 0.14);
-                at.translation = from.translation.lerp(at.translation, k);
-                at.rotation = from.rotation.slerp(at.rotation, k);
+            if let Some((from, limbs)) = sight.release.filter(|_| a.giver.is_some()) {
+                // Меняем расстояние и размер вместе, иначе бомба сперва
+                // уменьшается, а затем раздувается в полёте.
+                let k = ease(a.t / 0.19);
+                let start = from.translation + a.fly * (a.t * from.scale.x);
+                at.translation = start.lerp(at.translation, k);
                 at.scale = from.scale.lerp(at.scale, k);
-                (at, mix(c.limbs, kicking(t), k))
+                let axis = dir(a.yaw).perp().extend(0.62).normalize();
+                at.rotation = Quat::from_axis_angle(axis, a.t * 13.) * from.rotation;
+                (at, mix(limbs, kicking(t), ease(a.t / 0.12)))
             } else {
                 (at, kicking(t))
             }
@@ -852,26 +895,55 @@ fn bomb(
             let splay: [Vec3; 2] = [v(5., 1., -5.), v(8., 2., -8.)];
             (at, mix(pose(flat, SIDE, splay, LEG), pose(SIDE, SIDE, LEG, LEG), up))
         }
-        S::Face | S::Hand => {
+        S::Face | S::Hand | S::Throw => {
             let Some(mut catch) = sight.catch else { return };
             let head = if sight.inside(a.who) {
                 in_front
             } else {
                 let Some(i) = a.who else { return };
                 let head = stand(a.players[i].look.x, feet(i).unwrap_or(here.truncate()).extend(EYE + 1.));
-                if a.s == S::Hand {
+                if matches!(a.s, S::Hand | S::Throw) {
                     let fist = troupe.seen(i).and_then(|(pose, base)| {
                         let key = CHARACTERS[troupe.gait[i].look?.0].key;
                         Some(base.transform_point(cast.models.get(key)?.fist(pose)))
                     });
                     let hand = fist.map_or(v(5., 1., 7.), |p| head.rotation.inverse() * (p - head.translation));
-                    catch = wind_up(a.t, t, Some(hand));
+                    catch = if a.s == S::Throw { swing(a.spun, a.t, t, Some(hand)) } else { wind_up(a.t, t, Some(hand)) };
                 }
                 head
             };
+            if a.s == S::Throw {
+                let hand = (!sight.inside(a.who)).then_some(catch.fists[0]);
+                let end = swing(a.spun, SWING, t, hand);
+                sight.release = Some((head * end.body, end.limbs));
+            } else {
+                sight.release = None;
+            }
             (head * catch.body, catch.limbs)
         }
         S::Gone => (stand(a.yaw, here.with_z(here.z.max(10.))), pose(SIDE, SIDE, LEG, LEG)),
+    };
+    // Симуляция засчитывает попадание в радиусе GRAB. Оставшийся просвет
+    // до лица проходим по инерции, затем лапки обхватывают голову.
+    let (at, limbs) = match (a.s, sight.arrival) {
+        (S::Fly, _) => {
+            sight.arrival = Some((at, limbs));
+            (at, limbs)
+        }
+        (S::Face, Some((from, free))) if a.t < 0.09 => {
+            let u = (a.t / 0.09).clamp(0., 1.);
+            let k = 1. - (1. - u).powi(2);
+            let body = Transform {
+                translation: from.translation.lerp(at.translation, k),
+                rotation: from.rotation.slerp(at.rotation, k),
+                scale: from.scale.lerp(at.scale, k),
+            };
+            (body, mix(free, limbs, ease(u)))
+        }
+        _ => {
+            sight.arrival = None;
+            (at, limbs)
+        }
     };
     // Вблизи фонарик выбеливает эмаль, особенно когда петарда бежит в лоб.
     // Ослабляем только отражённый свет в пятне, искры светятся сами.
@@ -889,7 +961,7 @@ fn bomb(
     if a.s != S::Gone {
         let panic = match a.s {
             S::Face => ease(a.rip * 1.8),
-            S::Hand | S::Fly => 1.,
+            S::Hand | S::Throw | S::Fly => 1.,
             _ => 0.,
         };
         paint.bomb(limbs, a.heat(), t, panic);
@@ -974,7 +1046,7 @@ fn screen(
                 color = Some(Color::srgb(1., 0.32, 0.08).with_alpha(k * (0.6 + 0.4 * (t * 17.).sin())));
             }
             Hud::Cross => color = Some(if mine && a.s == S::Hand { palette::CREAM } else { Color::NONE }),
-            Hud::Prompt(ready) => shown = Some(mine && *ready == (a.s == S::Hand)),
+            Hud::Prompt(ready) => shown = Some(mine && a.s != S::Throw && *ready == (a.s == S::Hand)),
             Hud::Progress(j) => {
                 node.width = Val::Percent((a.rip * 4. - *j as f32).clamp(0., 1.) * 100.);
             }
@@ -1107,6 +1179,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn swing_keeps_contact_until_release_at_any_spin_phase() {
+        for frame in 0..120 {
+            let spun = frame as f32 / 60.;
+            for outside in [None, Some(v(4., 2., 7.))] {
+                let mut prev = wind_up(spun, 0., outside);
+                for step in 0..=24 {
+                    let t = SWING * step as f32 / 24.;
+                    let c = swing(spun, t, t, outside);
+                    assert!(c.body.transform_point(c.limbs[1][1]).distance(c.fists[0]) < 0.001);
+                    assert!(c.body.rotation.angle_between(prev.body.rotation) < 0.3);
+                    if outside.is_none() {
+                        assert!(c.fists[0].y < 15., "кисть слишком далеко от плеча");
+                    }
+                    if step == 0 {
+                        assert!(c.body.translation.distance(prev.body.translation) < 0.001);
+                    }
+                    prev = c;
+                }
+                if outside.is_none() {
+                    for (a, b) in prev.fists.into_iter().zip(follow_through(0.)) {
+                        assert!(a.distance(b) < 0.001);
+                    }
+                    assert!(prev.body.translation.y > RELEASE.y + 4.5);
+                }
+            }
+        }
+        assert!(follow_through(0.1)[0].x < RELEASE.x - 1.5);
+        assert!(follow_through(RECOVER)[0].z < -8.);
     }
 
     #[test]
