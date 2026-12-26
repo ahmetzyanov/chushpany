@@ -66,10 +66,11 @@
         const real = console[level];
         console[level] = (...a) => {
           real.apply(console, a);
-          // стек в сообщении паники — тот же, что у ошибки wasm: второй раз не нужен
-          const s = (performance.now() / 1000).toFixed(1) + " " + a.map(text).join(" ").split("\n\nStack:")[0];
+          const [msg, stack] = a.map(text).join(" ").split("\n\nStack:"); // паника Rust: сообщение и стек
+          const s = (performance.now() / 1000).toFixed(1) + " " + msg;
           lines.push(s.slice(0, s.includes("panicked at") ? 2000 : 200));
           if (lines.length > 50) lines.shift();
+          if (stack) box.onpanic?.(stack);
         };
       }
       const report = (why, more) => JSON.stringify({
@@ -369,6 +370,9 @@
       };
       addEventListener("error", onError);
       addEventListener("unhandledrejection", onError);
+      // Панику в своих таймерах (postTask) winit глотает, и ошибки на странице нет: ловим её и по консоли.
+      // Таймаут — чтобы первой успела ошибка wasm, если она есть
+      chushpanyBox.onpanic = (stack) => setTimeout(() => fail("crash", Object.assign(new Error("panic"), { stack })));
       // WebGL потерял видеокарту: игра этого не замечает и рисует в пустоту (про WebGPU скажет сама, src/main.rs)
       addEventListener("webglcontextlost", (e) => fail("crash", new Error(`webglcontextlost ${e.statusMessage}`)), true);
       addEventListener("TrunkApplicationStarted", (e) => { chushpanyBox.memory = e.detail.wasm.memory; });

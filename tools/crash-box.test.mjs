@@ -35,6 +35,8 @@ function tab(store = {}, held = new Set()) {
 
 test("падение: одна запись с паникой, журналом и без кода подвала", () => {
   const store = {}, t = tab(store);
+  let stack;
+  t.window.chushpanyBox.onpanic = (s) => { stack = s; };
   t.window.chushpanyScene = "MiniGame Petarda";
   for (let i = 0; i < 80; i++) t.console.log("строка", i);
   t.console.warn("Сеть: Подвала с кодом 0386 нет. Проверь цифры");
@@ -42,6 +44,7 @@ test("падение: одна запись с паникой, журналом 
   t.console.error("panicked at src/flow.rs:1:2:\nбеда\n\nStack:\n\nError\n  at x");
   t.window.chushpanyBox.send("crash", { msg: "unreachable", stack: "at https://x/#0386:1:2" });
   t.emit("pagehide");
+  assert.match(stack, /at x/);
   assert.equal(t.sent.length, 1);
   const [r] = t.sent;
   assert.equal(r.why, "crash");

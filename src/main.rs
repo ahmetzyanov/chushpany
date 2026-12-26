@@ -225,7 +225,7 @@ fn main() {
         app.add_plugins(plugins);
     }
     skip_unused_shaders(&mut app);
-    // Видеокарта пропала или отвергла кадр: сам Bevy молча закрывает игру (на сайте это чёрная страница), а паника
+    // Видеокарта пропала или отвергла кадр: сам Bevy молча закрывает игру (на сайте картинка просто застывает), а паника
     // показывает ☠ и оставляет отчёт
     app.insert_resource(bevy::render::error_handler::RenderErrorHandler(|e, _, _| panic!("видеокарта: {:?} {}", e.ty, e.description)));
     // сцена для отчёта о падении (chushpanyBox в index.html)
