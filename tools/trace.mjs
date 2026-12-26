@@ -20,8 +20,8 @@ function names(wasm) {
   const map = new Map();
   if (file && existsSync(file)) for (const line of readFileSync(file, 'utf8').split('\n')) {
     const [, n, name] = line.match(/^(\d+):(.*)$/) ?? [];
-    // wasm-opt пишет знаки имени как \3a
-    if (n) map.set(+n, name.replace(/\\([0-9a-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))));
+    // без отпечатков крейтов: chushpany[7977d0f8b1623020]::flow → chushpany::flow
+    if (n) map.set(+n, name.replace(/\[[0-9a-f]{12,16}\]/g, ''));
   }
   return map;
 }
