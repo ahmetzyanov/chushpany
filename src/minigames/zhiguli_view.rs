@@ -227,15 +227,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(EachFrame, (watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G)));
 }
 
-/// Двое одинаковых чушпанов: второму — его цвет игрока, иначе машины не различить.
-fn paint(roster: &Roster, i: usize) -> Color {
-    let who = roster.players[i].character;
-    if roster.players[..i].iter().any(|p| p.character == who) {
-        return roster.players[i].color;
-    }
-    enamel(who)
-}
-
 /// Чьими глазами смотрим; в автоигре «меня» нет — глазами первого.
 fn eyes(roster: &Roster) -> usize {
     roster.me().unwrap_or(0)
@@ -574,7 +565,7 @@ pub(super) fn setup(
         let kit = &kits[i];
         let [body, glass] = shell(None, kit).map(|s| meshes.add(s.mesh()));
         let tire = meshes.add(zhiguli_tune::wheel(kit).mesh());
-        let color = kit.coat(paint(&roster, i));
+        let color = enamel(race.paints[i]);
         let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
@@ -613,7 +604,7 @@ pub(super) fn setup(
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
     commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], kits, roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
-    panel(&mut commands, &art, &roster, race.laps, &mut images, [dial, needle]);
+    panel(&mut commands, &art, &roster, &race, &mut images, [dial, needle]);
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -1237,8 +1228,13 @@ fn corner(left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Optio
     Node { position_type: PositionType::Absolute, left: px(left), right: px(right), top: px(top), bottom: px(bottom), ..default() }
 }
 
-fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images: &mut Assets<Image>, [dial, needle]: [Handle<Image>; 2]) {
-    let me = eyes(roster);
+/// Цвет машины на карте, радаре и в таблице: чуть светлее краски, чтобы чёрная не терялась на тёмном.
+fn tag(race: &Race, i: usize) -> Color {
+    enamel(race.paints[i]).mix(&Color::WHITE, 0.18)
+}
+
+fn panel(commands: &mut Commands, art: &Art, roster: &Roster, race: &Race, images: &mut Assets<Image>, [dial, needle]: [Handle<Image>; 2]) {
+    let (me, laps) = (eyes(roster), race.laps);
     let part = |early: bool| (Dash(early), DespawnOnExit(G), Visibility::Hidden);
     let scope = part(false);
     let round = |size: f32| Node { width: Val::Px(size), height: Val::Px(size), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::MAX, position_type: PositionType::Absolute, ..default() };
@@ -1246,7 +1242,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images:
     commands.spawn((corner(Some(16.), None, Some(92.), None), scope.clone())).with_children(|c| {
         for i in roster.ids() {
             let size = if i == me { 48. } else { 34. };
-            c.spawn((Face(i), art.face(roster.players[i].character), round(size), BorderColor::all(paint(roster, i)), BackgroundColor(T_INK.with_alpha(0.55)), ZIndex((i == me) as i32)));
+            c.spawn((Face(i), art.face(roster.players[i].character), round(size), BorderColor::all(tag(race, i)), BackgroundColor(T_INK.with_alpha(0.55)), ZIndex((i == me) as i32)));
         }
     });
     // справа сверху: карта и круги
@@ -1256,7 +1252,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images:
             for i in roster.ids() {
                 let size = if i == me { 20. } else { 13. };
                 let edge = if i == me { Color::WHITE } else { T_INK };
-                c.spawn((Pin(i), Node { margin: UiRect { left: Val::Px(-size * 0.5), top: Val::Px(-size * 0.5), ..default() }, ..round(size) }, BackgroundColor(paint(roster, i)), BorderColor::all(edge), ZIndex((i == me) as i32)));
+                c.spawn((Pin(i), Node { margin: UiRect { left: Val::Px(-size * 0.5), top: Val::Px(-size * 0.5), ..default() }, ..round(size) }, BackgroundColor(tag(race, i)), BorderColor::all(edge), ZIndex((i == me) as i32)));
             }
         });
         c.spawn(ui::hbox(12.)).with_children(|c| {
@@ -1295,7 +1291,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, laps: i32, images:
                 ..default()
             };
             c.spawn((Blip(i), place, BackgroundColor(Color::NONE), UiTransform::default(), ZIndex((i == me) as i32)))
-                .with_child((ImageNode::new(art.sedan.clone()), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }));
+                .with_child((ImageNode::new(art.sedan.clone()).with_color(tag(race, i)), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }));
         }
     });
     // справа снизу: спидометр
@@ -1429,7 +1425,7 @@ fn radar(
         *tf = UiTransform { translation: Val2::px(at.x, at.y), rotation: Rot2::radians(turn), ..default() };
         glow.0 = T_GOLD.mix(&T_RED, hot).with_alpha((hot * 4.).min(1.) * alpha);
         if let Some(mut icon) = kids.first().and_then(|&k| icons.get_mut(k).ok()) {
-            icon.color = paint(&roster, *i).with_alpha(alpha);
+            icon.color.set_alpha(alpha);
         }
     }
 }
@@ -1498,12 +1494,12 @@ fn finish(
                     }
                     c.spawn(Node { width: Val::Px(30.), justify_content: JustifyContent::Center, ..default() }).with_child((Line(i, Cell::Place), ui::hud_title("", 25., if i == me { ui::CHALK } else { T_GOLD }), Visibility::Inherited));
                     c.spawn((art.face(p.character), Node { width: Val::Px(38.), height: Val::Px(38.), flex_shrink: 0., ..default() }));
-                    c.spawn((ImageNode::new(art.sedan.clone()).with_color(paint(&roster, i)), Node { width: Val::Px(62.), height: Val::Px(31.), flex_shrink: 0., ..default() }));
+                    c.spawn((ImageNode::new(art.sedan.clone()).with_color(tag(&race, i)), Node { width: Val::Px(62.), height: Val::Px(31.), flex_shrink: 0., ..default() }));
                     c.spawn((ui::text(p.name.clone(), 17., ui::CHALK), TextLayout::no_wrap()));
                     c.spawn(ui::grow());
                     // ещё едет — полоска пройденного
                     c.spawn((Line(i, Cell::Road), Node { width: Val::Px(120.), height: Val::Px(10.), border: UiRect::all(Val::Px(2.)), ..default() }, BorderColor::all(T_INK), BackgroundColor(T_INK.with_alpha(0.6)), Visibility::Inherited))
-                        .with_child((Line(i, Cell::Way), Node { width: Val::Percent(0.), height: Val::Percent(100.), ..default() }, BackgroundColor(paint(&roster, i)), Visibility::Inherited));
+                        .with_child((Line(i, Cell::Way), Node { width: Val::Percent(0.), height: Val::Percent(100.), ..default() }, BackgroundColor(tag(&race, i)), Visibility::Inherited));
                     c.spawn((Line(i, Cell::Lost), ui::ico(Icon::Skull, 26., if i == me { T_INK } else { T_RED }), Visibility::Inherited));
                     c.spawn((Line(i, Cell::Gap), ui::text("", 15., if i == me { ui::CHALK } else { ui::PANEL_DIM }), Visibility::Inherited));
                     c.spawn((Line(i, Cell::Time), Text::default(), ui::display(20.), TextColor(ui::CHALK), Visibility::Inherited));

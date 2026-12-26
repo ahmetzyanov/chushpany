@@ -221,8 +221,8 @@ pub(super) fn place(
 ) {
     let cam = &sight.cam;
     let mine = sim.ride(net.slot);
-    for ((c, h), (_, kit, _)) in sim.cars.iter().zip(&fleet.paint).zip(&fleet.kits) {
-        let color = LinearRgba::from(kit.coat(car::enamel(c.paint as usize)));
+    for (c, h) in sim.cars.iter().zip(&fleet.paint) {
+        let color = LinearRgba::from(car::enamel(c.paint));
         if sheets.get(h).is_some_and(|s| s.tint != color)
             && let Some(mut s) = sheets.get_mut(h)
         {

@@ -119,7 +119,7 @@ impl Kit {
         .official()
     }
 
-    /// Под мигалкой машина служебная: наклеек на ней нет, а кузов белый — `coat`.
+    /// Под мигалкой машина служебная: наклеек на ней нет, а кузов белый — `zhiguli_car::deal`.
     fn official(mut self) -> Kit {
         if self.beacon(1.).is_some() {
             for p in [Banner, Number, Ads, Away, Back] {
@@ -127,11 +127,6 @@ impl Kit {
             }
         }
         self
-    }
-
-    /// Цвет кузова: `own` — краска чушпана.
-    pub fn coat(&self, own: Color) -> Color {
-        if self.beacon(1.).is_some() { Color::srgb_u8(0xf4, 0xf2, 0xec) } else { own }
     }
 
     /// «wing3 rims2»: чего не назвали, того нет.
@@ -719,12 +714,8 @@ mod tests {
             assert!(*name == "brand" || kits.iter().any(|k| k.0[i] == 0), "{name} — на каждой машине");
         }
         assert_eq!(Kit::roll(777), Kit::roll(777));
-        // с мигалкой — белая и чистая, остальные — своей краски
-        for k in &kits {
-            let lit = k[Roof] > 3;
-            assert_eq!(k.coat(Color::BLACK) != Color::BLACK, lit);
-            assert!(!lit || [Banner, Number, Ads, Away, Back].iter().all(|p| !k.has(*p)), "{k:?}");
-        }
+        // с мигалкой — без наклеек
+        assert!(kits.iter().filter(|k| k[Roof] > 3).all(|k| [Banner, Number, Ads, Away, Back].iter().all(|p| !k.has(*p))));
         let full = Kit::parse("wing4 roof9 lip");
         assert_eq!([full[Wing], full[Roof], full[Lip], full[Rims]], [4, 5, 1, 0]);
     }

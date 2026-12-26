@@ -520,6 +520,7 @@ struct Race {
     cars: Vec<Car>,
     /// Что навешано на машины: `Kit::roll` от этих чисел. На правила не влияет.
     kits: Vec<u16>,
+    paints: Vec<u8>,
     /// Кто в ком сидел, когда кончилась прозрачность: не бьются, а расходятся.
     inside: Vec<u16>,
     /// Когда всё решилось.
@@ -603,6 +604,7 @@ pub fn plugin(app: &mut App) {
 fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let mut race = Race::new(roster.len(), mstate.repeats.max(1) as i32 * LAPS);
     race.kits = roster.ids().map(|_| rng.int(0, 1 << 16) as u16).collect();
+    race.paints = crate::zhiguli_car::deal(&race.kits, || rng.range(0., 1.));
     for i in roster.ids() {
         let p = &roster.players[i];
         let critter = Critter { player: i, anim: Anim::Idle, facing_left: false, carry_prop: false, t: 0., last_anim: Anim::Idle, shove: None, character: p.character, hat: p.hat };

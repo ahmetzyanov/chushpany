@@ -359,7 +359,7 @@ pub(super) fn fixed() -> [Shape; 2] {
     // место лестницы свободно
     let mut glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
     // паркинга в отражении нет: проём там тёмный
-    let dark = [(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x, 2. * hi.y - y, z));
+    let dark = [(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x + 1., 2. * hi.y - y, z));
     glass.skin(dark, [WHITE; 4], Vec3::X, Vec3::splat(0.012), mark::ROOM);
     [shape, glass]
 }

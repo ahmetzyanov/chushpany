@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     car_entry::{DURATION, Entry, HANDLE, HINGE, LOW, METRE},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
+    zhiguli_car::{PAINTS, deal},
 };
 
 /// Сколько машин на паркинге: от и до.
@@ -36,7 +37,7 @@ fn corners(r: &Rect) -> [Vec2; 4] {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Ride {
-    /// Краска: чья она в «Жигулях» (`zhiguli_car::enamel`).
+    /// Краска — `zhiguli_car::enamel`.
     pub paint: u8,
     /// Что навешано: `Kit::roll` от этого числа.
     pub kit: u16,
@@ -92,16 +93,16 @@ impl Ride {
 pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
     let mut free: Vec<(usize, usize)> = (0..plan::ROWS.len()).flat_map(|r| (0..plan::BAYS).map(move |k| (r, k))).collect();
     let n = CARS.0 + (dice(luck) * (CARS.1 - CARS.0 + 1) as f32) as usize;
-    (0..n)
-        .map(|_| {
+    let kits: Vec<u16> = (0..n).map(|_| (dice(luck) * 65536.) as u16).collect();
+    let paints = deal(&kits, || dice(luck));
+    std::iter::zip(kits, paints)
+        .map(|(kit, paint)| {
             let (row, k) = free.swap_remove((dice(luck) * free.len() as f32) as usize);
             // паркуются не по линейке
             let mut wry = |by: f32| (dice(luck) - 0.5) * by;
             let at = plan::bay(row, k) + Vec2::new(wry(5.), wry(8.));
             let yaw = std::f32::consts::FRAC_PI_2 + wry(0.09);
             let back = dice(luck) < 0.5;
-            let paint = (dice(luck) * CHARACTERS.len() as f32) as u8;
-            let kit = (dice(luck) * 65536.) as u16;
             let mut car = Car::put(at / METRE, if back { yaw - std::f32::consts::PI } else { yaw });
             car.pedals = PARKED;
             Ride { paint, kit, car, driver: None }
@@ -276,7 +277,7 @@ pub(super) fn save(cars: &[Ride], w: &mut W) {
 pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
     let mut cars = vec![];
     for _ in 0..r.u8()? {
-        let (paint, kit, taken) = (r.u8()?.min(CHARACTERS.len() as u8 - 1), r.u16()?, r.bool()?);
+        let (paint, kit, taken) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.bool()?);
         let mut c = Ride { paint, kit, car: Car::load(r)?, driver: None };
         if taken {
             let slot = r.u8()?;

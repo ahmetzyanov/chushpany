@@ -9,26 +9,36 @@ const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
 /// Радиус колеса — в метрах, как в развёртке `tools/zhiguli.html`. Где они стоят — `Kit::wheel`.
 pub const RIM: f32 = 0.315;
 
-/// Краска машины — масть чушпана, в порядке `CHARACTERS`.
+/// Краски. Их не меньше, чем машин на паркинге; белая — первая, с мигалкой бывает только она.
 #[rustfmt::skip]
-const PAINT: [u32; art::CHARACTERS.len()] = [
-    0x8b98a8, // Шнырь: серая шерсть
-    0x4f8fc4, // Батон: сизый
-    0xe794a2, // Сёма: розовые уши
-    0x5b4db0, // Карга: вороной с синим отливом
-    0x7fae45, // Зина: зелёный
-    0xf4f0e8, // Дохлик: белый
-    0xf5c02e, // Базар: жёлтый клюв
-    0x9c3b66, // Висяк: сливовый
-    0xee6a24, // Фифа: рыжий
-    0xb5763c, // Блоха: подпалины
-    0xe8d29a, // Пушок: кремовый
-    0x44424e, // Очкарик: чёрный бархат
+const PAINT: [u32; 14] = [
+    0xf4f2ec, // белый
+    0x8b929a, // серый
+    0x131418, // чёрный
+    0xe794a2, // розовый
+    0x5b4db0, // фиолетовый
+    0xb5258a, // фуксия
+    0x6a1024, // вишнёвый
+    0xc4142c, // красный
+    0xf0d61e, // жёлтый, лимонный
+    0x249fe0, // голубой, лазурный
+    0x173fb4, // синий
+    0x98d420, // лаймовый
+    0x0cae9c, // бирюзовый
+    0x3b4048, // мокрый асфальт
 ];
+pub const PAINTS: u8 = PAINT.len() as u8;
 
-pub fn enamel(who: usize) -> Color {
-    let [_, r, g, b] = PAINT[who].to_be_bytes();
+pub fn enamel(paint: u8) -> Color {
+    let [_, r, g, b] = PAINT[paint as usize].to_be_bytes();
     Color::srgb_u8(r, g, b)
+}
+
+/// Раздать краски без повторов; `dice` — от 0 до 1. С мигалкой — белая, и тогда у остальных белой нет.
+pub fn deal(kits: &[u16], mut dice: impl FnMut() -> f32) -> Vec<u8> {
+    let sirens: Vec<bool> = kits.iter().map(|k| Kit::roll(*k).beacon(1.).is_some()).collect();
+    let mut deck: Vec<u8> = (sirens.contains(&true) as u8..PAINTS).collect();
+    sirens.iter().map(|&s| if s { 0 } else { deck.swap_remove((dice() * deck.len() as f32) as usize) }).collect()
 }
 
 /// Огни машины: фара и задний фонарь (с какой стороны), красный отсвет на асфальте за кормой и клин света перед носом;
@@ -601,6 +611,24 @@ pub fn wheel_at() -> Transform {
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    /// Краски не повторяются, белая с мигалкой — только у машин с мигалкой. Хватает и на полный паркинг.
+    #[test]
+    fn zhiguli_paints_do_not_repeat() {
+        for from in 0..300u16 {
+            let kits: Vec<u16> = (0..14).map(|i| from * 14 + i).collect();
+            let mut x = from as f32 * 0.37;
+            let paints = deal(&kits, || {
+                x = (x * 7.13 + 0.219).fract();
+                x
+            });
+            let siren = |i: usize| Kit::roll(kits[i]).beacon(1.).is_some();
+            let mut plain: Vec<u8> = (0..14).filter(|&i| !siren(i)).map(|i| paints[i]).collect();
+            assert!((0..14).all(|i| !siren(i) || paints[i] == 0 && !plain.contains(&0)));
+            plain.sort();
+            assert!(plain.windows(2).all(|w| w[0] < w[1]), "{paints:?}");
+        }
+    }
 
     #[test]
     fn parking_only_the_moving_door_covers_the_opening() {
