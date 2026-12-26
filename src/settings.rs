@@ -176,6 +176,13 @@ impl Ctl {
 }
 
 type Keys = [[Option<Button>; 2]; Bind::ALL.len()];
+const CTRL_DUCK: [Option<Button>; 2] = [Some(Button::Key(KeyCode::ControlLeft)), Some(Button::Key(KeyCode::KeyC))];
+/// Присед. В браузере Ctrl вместе с W закроет вкладку: там C, а Ctrl — только если игрок назначит сам.
+const fn duck_keys(web: bool) -> [Option<Button>; 2] {
+    if web { [CTRL_DUCK[1], None] } else { CTRL_DUCK }
+}
+/// Есть в сохранённых настройках — прежний Ctrl у приседа уже заменён (см. `parse`).
+const KEYS_MARK: &str = "keys=2";
 const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::KeyW)), Some(Button::Key(KeyCode::ArrowUp))],
     [Some(Button::Key(KeyCode::KeyS)), Some(Button::Key(KeyCode::ArrowDown))],
@@ -188,7 +195,7 @@ const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::KeyV)), None],
     [Some(Button::Mouse(MouseButton::Left)), None],
     [Some(Button::Mouse(MouseButton::Right)), None],
-    [Some(Button::Key(KeyCode::ControlLeft)), Some(Button::Key(KeyCode::KeyC))],
+    duck_keys(cfg!(target_arch = "wasm32")),
     [Some(Button::Key(KeyCode::KeyR)), None],
     [Some(Button::Key(KeyCode::KeyQ)), None],
     [Some(Button::Key(KeyCode::Digit1)), None],
@@ -324,7 +331,7 @@ impl Settings {
         self.keys[b as usize].iter().flatten().next().map(|k| k.label()).unwrap_or("—").into()
     }
     fn to_text(&self) -> String {
-        let mut s = format!("name={}\nid={}\nlook={}\n", self.name, self.id, self.look);
+        let mut s = format!("name={}\nid={}\nlook={}\n{KEYS_MARK}\n", self.name, self.id, self.look);
         self.save_options(&mut s);
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(Button::encode).unwrap_or_default()).collect();
@@ -334,7 +341,11 @@ impl Settings {
     }
 
     fn from_text(text: &str) -> Settings {
+        Self::parse(text, DEFAULT_KEYS[Bind::Duck as usize])
+    }
+    fn parse(text: &str, duck: [Option<Button>; 2]) -> Settings {
         let mut s = Settings::default();
+        s.keys[Bind::Duck as usize] = duck;
         s.load_options(text);
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -351,6 +362,10 @@ impl Settings {
                     }
                 }
             }
+        }
+        // раньше Ctrl стоял на приседе и в браузере: старым настройкам один раз ставим нынешние клавиши (на компьютере они те же)
+        if s.keys[Bind::Duck as usize] == CTRL_DUCK && !text.lines().any(|l| l == KEYS_MARK) {
+            s.keys[Bind::Duck as usize] = duck;
         }
         s
     }
@@ -737,6 +752,19 @@ mod tests {
         assert_eq!((s.id.as_str(), s.name.as_str(), s.look.as_str()), ("00ff", "Ёжик", "krysa,pom"));
         assert_eq!(s.values, Settings::default().values);
         assert_eq!(Settings::from_text("fps_cap=75").fps_cap(), 0);
+    }
+    #[test]
+    fn web_duck_is_not_ctrl() {
+        let web = |text: &str| Settings::parse(text, duck_keys(true)).name(Bind::Duck);
+        let old = format!("{}=ControlLeft,KeyC\n", Bind::Duck.key());
+        // новый игрок и тот, у кого сохранён прежний Ctrl
+        assert_eq!([web(""), web(&old)], ["C", "C"]);
+        // назначил Ctrl сам — остаётся
+        let mut s = Settings::parse(&old, duck_keys(true));
+        s.keys[Bind::Duck as usize] = CTRL_DUCK;
+        assert_eq!(web(&s.to_text()), "Ctrl");
+        // на компьютере всё по-прежнему
+        assert_eq!(Settings::from_text(&old).name(Bind::Duck), "Ctrl");
     }
     #[test]
     fn quality_presets_do_not_enable_dynamic_detail() {

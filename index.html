@@ -301,6 +301,11 @@
       };
       addEventListener("error", onError);
       addEventListener("unhandledrejection", onError);
+      // Ctrl+W (присел на Ctrl и пошёл вперёд) странице не отменить, но посреди игры браузер переспросит.
+      // `chushpanyPlaying` ставит игра (guard_tab в src/flow.rs); упавшую перезагружаем без вопросов.
+      addEventListener("beforeunload", (e) => {
+        if (window.chushpanyPlaying && state !== "crash") { e.preventDefault(); e.returnValue = true; }
+      });
       if (typeof WebAssembly !== "object") fail("wasm");
       // В общей сборке tools/web-bundle.mjs подставляет обе пары адресов вместо автозапуска Trunk.
       window.startGame = async (webgpu, webgl2) => {

@@ -385,7 +385,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,
     if game != Game::Raid && k(Bind::Down) {
         mv.y -= 1.0;
     }
-    // подкат; в браузере Ctrl вместе с W закроет вкладку, там C
+    // подкат
     let duck = matches!(game, Game::Paintball | Game::Futbol) && k(Bind::Duck);
     if game == Game::Paintball {
         // стреляют мышью, а пробел — прыжок
@@ -409,7 +409,7 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,
         action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
-        // «Балкон»: приседают на Ctrl. В браузере Ctrl вместе с W закроет вкладку, поэтому там годится и второе действие
+        // «Балкон»: приседают той же клавишей, а в браузере — ещё и вторым действием
         alt_held: match game {
             Game::Balkon => k(Bind::Duck) || cfg!(target_arch = "wasm32") && k(Bind::Alt),
             _ => k(Bind::Alt),
@@ -519,6 +519,7 @@ impl Plugin for FlowPlugin {
             .add_systems(First, crate::art::run_loader.run_if(resource_exists::<crate::art::ArtLoader>))
             // заставка ждёт атласы: без них первый экран моргнул бы пустыми спрайтами
             .add_systems(Startup, enter_boot.after(setup_art))
+            .add_systems(Update, guard_tab.run_if(state_changed::<AppState>))
             .add_systems(Update, boot_progress.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu))))
             .add_systems(Update, boot.run_if(in_state(AppState::Boot)).run_if(|ld: Res<crate::art::ArtLoader>, cfg: Res<Config>| boot_part(&ld, &cfg) >= 1.0 && !matches!(update::gate(), update::Gate::Wait)))
             .add_systems(Update, update::restart.run_if(in_state(AppState::Boot).or_else(in_state(AppState::Menu)).or_else(in_state(AppState::Net))))
@@ -885,6 +886,15 @@ fn paint_ready(
         if q.press == Press::Ok && q.down != done {
             q.down = done;
         }
+    }
+}
+
+/// Идёт ли игра — для страницы: закрывают вкладку посреди игры (Ctrl+W), и она переспросит (`beforeunload` в index.html).
+fn guard_tab(_state: Res<State<AppState>>) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(w) = web_sys::window() {
+        let playing = !matches!(_state.get(), AppState::Boot | AppState::Menu | AppState::Net);
+        let _ = js_sys::Reflect::set(&w, &"chushpanyPlaying".into(), &playing.into());
     }
 }
 
