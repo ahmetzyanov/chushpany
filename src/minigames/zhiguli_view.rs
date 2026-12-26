@@ -14,7 +14,7 @@ use crate::{
         on_screen,
     },
     motor::{Gearbox, Mix, Motors, Tone},
-    space::{self, Depth3d, Light, Shape, Sheet3d, mark},
+    space::{self, Depth3d, Lay, Light, Shape, Sheet3d, mark},
     ui::{self, HUD_TEXT, Icon, T_GOLD, T_INK, T_ORANGE, T_RED},
 };
 use bevy::{audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, Volume}, asset::RenderAssetUsages, camera::visibility::NoFrustumCulling, color::Mix as _, mesh::Mesh2d, ui::{UiTransform, Val2}};
@@ -920,13 +920,11 @@ pub(super) fn setup(
     let mut ground = Shape::new(Vec2::ONE);
     road(&mut ground);
     ground.sky();
-    let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(props.clone()) });
     for shape in yard {
-        let mesh = meshes.add(shape.mesh());
-        space::under(&mut commands, &mut depths, mesh.clone(), props.clone(), scope.clone());
-        commands.spawn((Lit, Mesh2d(mesh), MeshMaterial2d(sheet.clone()), scope.clone()));
+        let (yard, _) = space::under(&mut commands, (&mut depths, &mut sheets), meshes.add(shape.mesh()), Sheet3d { light, ..Sheet3d::new(props.clone()) }, scope.clone());
+        commands.entity(yard).insert(Lit);
     }
-    let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(asphalt) });
+    let sheet = sheets.add(Sheet3d { lay: Lay::Solid, light, ..Sheet3d::new(asphalt) });
     commands.spawn((Lit, Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
     let dot = stamp(&mut images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(0.7));
     // лист с прожилкой
@@ -958,7 +956,7 @@ pub(super) fn setup(
     });
     for i in roster.ids() {
         let color = paint(&roster, i);
-        let paint = sheets.add(Sheet3d { image: car.clone(), tint: color.into(), light });
+        let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
             commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(paint.clone()), NoFrustumCulling, hidden()));

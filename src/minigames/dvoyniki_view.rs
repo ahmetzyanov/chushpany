@@ -14,7 +14,7 @@ use crate::{
         yard::{self, Bits, CREAM, GOLD, INK, Painted, STEEL, Scene, Sight, Yard as Set, canvas, decal, fence, here, lawn, pin, rgb, show},
     },
     palette,
-    space::{Cut, Light, Shape, Sheet3d, mark},
+    space::{Cut, Lay, Light, Shape, Sheet3d, mark},
     ui::{Icon, ico},
 };
 
@@ -680,11 +680,11 @@ pub(super) fn setup(mut y: Set, yard: Res<Yard>) {
     let leaves = y.enter();
     let light = yard.light();
     let (leafy, clay) = scenery(&yard.town);
-    let mut sheets = vec![y.build(G, leafy, &leaves.0, light, true).1];
+    let mut sheets = vec![y.build(G, leafy, &leaves.0, light, Lay::Whole).1];
     let mut ground = Shape::new(Vec2::ONE);
     lay(&mut ground, (-HALF.x - 10., HALF.x + 10.), (-HALF.y - 12., HALF.y + 2.), 0., [0., 0., 1., 1.] as Cut, Vec2::new(280., 210.), 1.);
     ground.sky();
-    sheets.push(y.build(G, ground, &leaves.1, light, false).1);
+    sheets.push(y.build(G, ground, &leaves.1, light, Lay::Solid).1);
     y.shade(G, [-HALF, HALF], yard.things(), &[]);
     sheets.push(y.paint(G, clay, light));
 

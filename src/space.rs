@@ -21,7 +21,7 @@ use bevy::{
     render::{
         Render, RenderApp, RenderSystems,
         render_phase::{PhaseItem, ViewSortedRenderPhases},
-        render_resource::{AsBindGroup, ColorWrites, CompareFunction, DepthBiasState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+        render_resource::{AsBindGroup, ColorWrites, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
         view::ExtractedView,
     },
     shader::ShaderRef,
@@ -79,8 +79,31 @@ impl Default for Light {
     }
 }
 
+/// Чем рисовать лист. Вырезка и доли прозрачности дороги не сами по себе: с ними видеокарта не отбрасывает закрытое
+/// и раскрашивает его зря. Поэтому где дырок нет — рисуем без них.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum Lay {
+    /// С дырками, краями и стёклами.
+    #[default]
+    Cut,
+    /// Лист без единой дырки: земля и небо.
+    Solid,
+    /// Двор поверх своей глубины (`under`): только точки, закрытые целиком…
+    Whole,
+    /// …и всё остальное в нём: края, кроны, контур.
+    Edge,
+}
+
+impl From<&Sheet3d> for Lay {
+    fn from(s: &Sheet3d) -> Lay {
+        s.lay
+    }
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
+#[bind_group_data(Lay)]
 pub struct Sheet3d {
+    pub lay: Lay,
     #[texture(0)]
     #[sampler(1)]
     pub image: Handle<Image>,
@@ -93,7 +116,7 @@ pub struct Sheet3d {
 
 impl Sheet3d {
     pub fn new(image: Handle<Image>) -> Self {
-        Sheet3d { image, tint: LinearRgba::WHITE, light: Light::default() }
+        Sheet3d { lay: Lay::Cut, image, tint: LinearRgba::WHITE, light: Light::default() }
     }
 }
 
@@ -103,6 +126,9 @@ pub fn shader() -> ShaderRef {
 }
 
 impl Material2d for Sheet3d {
+    fn vertex_shader() -> ShaderRef {
+        shader()
+    }
     fn fragment_shader() -> ShaderRef {
         shader()
     }
@@ -112,8 +138,17 @@ impl Material2d for Sheet3d {
     }
     /// Прозрачность — долей точек сглаживания: глубина пишется как обычно, поэтому сортировать прозрачное не нужно,
     /// и сквозь борт машины не видно её нутра. Заодно края вырезок без лесенки.
-    fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1;
+    fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        let lay = key.bind_group_data;
+        let holes = matches!(lay, Lay::Cut | Lay::Edge);
+        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1 && holes;
+        let def = if holes { "EDGE" } else { "SOLID" };
+        if lay != Lay::Cut && let Some(f) = &mut d.fragment {
+            f.shader_defs.push(def.into());
+        }
+        if lay == Lay::Whole && let Some(z) = &mut d.depth_stencil {
+            (z.depth_write_enabled, z.depth_compare) = (Some(false), Some(CompareFunction::Equal));
+        }
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
             t.write_mask = ColorWrites::COLOR;
         }
@@ -130,8 +165,11 @@ pub struct Depth3d {
 }
 
 impl Material2d for Depth3d {
+    fn vertex_shader() -> ShaderRef {
+        shader()
+    }
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space_depth.wesl")).with_source("embedded"))
+        shader()
     }
     /// Сплошное Bevy рисует раньше вырезок (`Sheet3d`), в том же проходе.
     fn alpha_mode(&self) -> AlphaMode2d {
@@ -141,18 +179,34 @@ impl Material2d for Depth3d {
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
             t.write_mask = ColorWrites::empty();
         }
-        // на волос дальше настоящего места: сам двор ложится поверх и не рябит, даже если видеокарта округлит иначе
-        if let Some(z) = &mut d.depth_stencil {
-            z.bias = DepthBiasState { constant: -8, slope_scale: -1., clamp: 0. };
-        }
+        d.fragment.iter_mut().for_each(|f| f.shader_defs.push("DEPTH".into()));
         Ok(())
     }
 }
 
-/// Под сеткой двора — её глубина: закрытое домами, заборами и деревьями видеокарта отбросит, не раскрашивая.
-/// Окупается там, где предметы стоят в несколько рядов; землю и мелочь так не рисуем.
-pub fn under(commands: &mut Commands, depths: &mut Assets<Depth3d>, mesh: Handle<Mesh>, image: Handle<Image>, scope: impl Bundle) {
-    commands.spawn((Mesh2d(mesh), MeshMaterial2d(depths.add(Depth3d { image })), scope));
+/// Края двора: `.0` — лист самого двора, свет берём у него.
+#[derive(Component)]
+struct Edge(Handle<Sheet3d>);
+
+/// Двор, где предметы стоят в несколько рядов, — в три приёма: глубина, по ней ровно то, что видно, и края вырезок.
+/// Закрытое домами, заборами и деревьями видеокарта отбрасывает, не раскрашивая. Землю и мелочь так не рисуем.
+/// Возвращает сам двор и его лист: свет меняют в нём, края повторят.
+pub fn under(commands: &mut Commands, (depths, sheets): (&mut Assets<Depth3d>, &mut Assets<Sheet3d>), mesh: Handle<Mesh>, sheet: Sheet3d, scope: impl Bundle + Clone) -> (Entity, Handle<Sheet3d>) {
+    commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(depths.add(Depth3d { image: sheet.image.clone() })), scope.clone()));
+    let whole = sheets.add(Sheet3d { lay: Lay::Whole, ..sheet.clone() });
+    let edge = sheets.add(Sheet3d { lay: Lay::Edge, ..sheet });
+    commands.spawn((Edge(whole.clone()), Mesh2d(mesh.clone()), MeshMaterial2d(edge), scope.clone()));
+    (commands.spawn((Mesh2d(mesh), MeshMaterial2d(whole.clone()), scope)).id(), whole)
+}
+
+/// Сменился свет двора — тот же и на краях.
+fn edges(mut events: MessageReader<AssetEvent<Sheet3d>>, all: Query<(&Edge, &MeshMaterial2d<Sheet3d>)>, mut sheets: ResMut<Assets<Sheet3d>>) {
+    let fresh: Vec<_> = events.read().filter_map(|e| if let AssetEvent::Modified { id } = e { Some(*id) } else { None }).collect();
+    for (of, own) in &all {
+        if fresh.contains(&of.0.id()) && let Some(s) = sheets.get(&of.0).cloned() && let Some(mut m) = sheets.get_mut(&own.0) {
+            *m = Sheet3d { lay: Lay::Edge, ..s };
+        }
+    }
 }
 
 /// Виден только там, где вещь чем-то закрыта: мяч «Футбола» за чушпанами. Сетка — та же, что у вещи, на волос ближе к камере.
@@ -317,9 +371,9 @@ pub struct SpacePlugin;
 impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "space.wesl");
-        embedded_asset!(app, "space_depth.wesl");
         embedded_asset!(app, "space_ghost.wesl");
         app.init_resource::<Eyes>().init_resource::<Inside>();
+        app.add_systems(PostUpdate, edges.after(bevy::asset::AssetEventSystems));
         app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.two_views()));
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<Ghost3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
@@ -711,18 +765,24 @@ impl Shape {
     }
 
     /// Отражение в стенном зеркале, что стоит поперёк y: всё, что целиком годится по `keep`, в цвете `tone`.
-    pub fn glass(&mut self, y: f32, tone: Vec3, keep: impl Fn(Vec3) -> bool) {
-        let shift = self.len() as u32;
-        let back: Vec<u32> = self.index.chunks(3).filter(|t| t.iter().all(|&i| keep(self.pos[i as usize].into()))).flat_map(|t| [t[0], t[2], t[1]].map(|i| i + shift)).collect();
-        self.pos.extend_from_within(..);
-        self.normal.extend_from_within(..);
-        self.uv.extend_from_within(..);
-        self.color.extend_from_within(..);
-        let to = shift as usize;
-        self.pos[to..].iter_mut().for_each(|p| p[1] = 2. * y - p[1]);
-        self.normal[to..].iter_mut().for_each(|n| n[1] = -n[1]);
-        self.color[to..].iter_mut().for_each(|c| *c = (Vec4::from(*c) * tone.extend(1.)).to_array());
-        self.index.extend(back);
+    pub fn glass(&self, y: f32, tone: Vec3, keep: impl Fn(Vec3) -> bool) -> Shape {
+        let mut s = Shape::new(self.size);
+        let mut moved = vec![u32::MAX; self.len()];
+        for t in self.index.chunks(3).filter(|t| t.iter().all(|&i| keep(self.pos[i as usize].into()))) {
+            // зеркало выворачивает обход
+            for i in [t[0], t[2], t[1]].map(|i| i as usize) {
+                if moved[i] == u32::MAX {
+                    moved[i] = s.len() as u32;
+                    let ([x, was, z], [nx, ny, nz]) = (self.pos[i], self.normal[i]);
+                    s.pos.push([x, 2. * y - was, z]);
+                    s.normal.push([nx, -ny, nz]);
+                    s.uv.push(self.uv[i]);
+                    s.color.push((Vec4::from(self.color[i]) * tone.extend(1.)).to_array());
+                }
+                s.index.push(moved[i]);
+            }
+        }
+        s
     }
 
     /// «Фанерка»: силуэт, повторённый по толщине; середина темнее, как срез.

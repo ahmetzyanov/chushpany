@@ -14,7 +14,7 @@ use crate::{
         paintball::{Kind, Thing, view::raise},
         yard::{self, Bits, CREAM, INK, Painted, STEEL, Scene, Sight, Yard, canvas, decal, fence, here, lawn, show},
     },
-    space::{Cut, LOOKS, Light, Shape, Sheet3d, mark},
+    space::{Cut, LOOKS, Lay, Light, Shape, Sheet3d, mark},
 };
 
 const LIME: Vec3 = Vec3::new(0.22, 1., 0.05);
@@ -163,11 +163,11 @@ fn scenery(things: &[Thing]) -> Shape {
 pub(super) fn setup(mut y: Yard, arena: Res<Arena>) {
     let leaves = y.enter();
     let light = arena.light();
-    let mut sheets = vec![y.build(G, scenery(&arena.things), &leaves.0, light, true).1];
+    let mut sheets = vec![y.build(G, scenery(&arena.things), &leaves.0, light, Lay::Whole).1];
     let mut ground = Shape::new(Vec2::ONE);
     lay(&mut ground, (-EDGE.x - 4., EDGE.x + 4.), (-EDGE.y - 4., EDGE.y + 4.), 0., [0., 0., 1., 1.] as Cut, Vec2::new(280., 210.), 1.);
     ground.sky();
-    sheets.push(y.build(G, ground, &leaves.1, light, false).1);
+    sheets.push(y.build(G, ground, &leaves.1, light, Lay::Solid).1);
     let tall = arena.walls.iter().map(|w| (w.rect.center(), w.rect.size().extend(Kind::of(w.cell).1)));
     y.shade(G, [-EDGE, EDGE], tall, &[]);
     sheets.push(y.paint(G, canvas(), light));

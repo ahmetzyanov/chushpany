@@ -1,7 +1,7 @@
 //! Экран подвала: камера из глаз (V — со стороны), мышь, лапы со стволом, зеркало, перекрестье.
 //! Комната — в `room.rs`, лепные чушпаны, оружие и прицел — те же, что в «Стрелке».
 use bevy::{
-    camera::visibility::NoFrustumCulling,
+    camera::{primitives::Aabb, visibility::{NoAutoAabb, NoFrustumCulling}},
     input::mouse::AccumulatedMouseMotion,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -24,7 +24,7 @@ use crate::{
     },
     net::LocalInput,
     settings::{scope_held, view_held},
-    space::{self, Eyes, Light, Shape, Sheet3d},
+    space::{self, Depth3d, Eyes, Light, Shape, Sheet3d},
 };
 
 /// Как стоит камера: в глазах, за спиной, кругом убитого, перед тем, кто переодевается.
@@ -71,7 +71,8 @@ pub(super) struct Sight {
 /// Комната на экране: чем нарисована и что в ней движется.
 #[derive(Resource, Default)]
 pub(super) struct Scene {
-    sheet: Handle<Sheet3d>,
+    /// Стены, то же за зеркалом и движущееся: свет на всех один.
+    sheets: Vec<Handle<Sheet3d>>,
     pub motion: room::Motion,
     /// Кто в каком порядке стоит в `Troupe`.
     slots: Vec<u8>,
@@ -84,7 +85,7 @@ pub(super) struct Scene {
 
 /// Стены подвала: лепятся один раз за запуск.
 #[derive(Resource)]
-pub(super) struct Walls(Handle<Mesh>, Handle<Image>);
+pub(super) struct Walls([Handle<Mesh>; 2], Handle<Image>);
 
 /// Под чушпаном: круг его цвета (`true`) или тень.
 #[derive(Component)]
@@ -179,7 +180,7 @@ fn setup(
     (sim, net): (Option<Res<LobbySim>>, Res<Net>),
     (cast, walls): (Option<Res<Cast>>, Option<Res<Walls>>),
     (mut ld, mut images, mut meshes): (ResMut<ArtLoader>, ResMut<Assets<Image>>, ResMut<Assets<Mesh>>),
-    (mut sheets, mut clays): (ResMut<Assets<Sheet3d>>, ResMut<Assets<Clay>>),
+    (mut sheets, mut depths, mut clays): (ResMut<Assets<Sheet3d>>, ResMut<Assets<Depth3d>>, ResMut<Assets<Clay>>),
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
 ) {
@@ -195,19 +196,23 @@ fn setup(
     if cast.is_none() {
         commands.insert_resource(Cast::default());
     }
-    let (mesh, image) = match walls {
+    let ([room, glass], image) = match walls {
         Some(w) => (w.0.clone(), w.1.clone()),
         None => {
-            let w = Walls(meshes.add(room::fixed().mesh()), ld.load("podval.webp", true));
+            let w = Walls(room::fixed().map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
             let both = (w.0.clone(), w.1.clone());
             commands.insert_resource(w);
             both
         }
     };
     let light = sim.as_ref().map_or_else(default, |s| s.light());
-    let sheet = sheets.add(Sheet3d { light, ..Sheet3d::new(image) });
-    commands.insert_resource(Scene { sheet: sheet.clone(), ..default() });
-    commands.spawn((Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, scope.clone()));
+    let sheet = Sheet3d { light, ..Sheet3d::new(image) };
+    let (_, room) = space::under(&mut commands, (&mut depths, &mut sheets), room, sheet.clone(), (NoFrustumCulling, scope.clone()));
+    // отражение — вторая комната за дырой в стене; нет зеркала в кадре — нет и её
+    let pane = Aabb::from_min_max(Vec3::new(MIRROR.x - PANE.x, MIRROR.y, 0.), Vec3::new(MIRROR.x + PANE.x, MIRROR.y, PANE.y));
+    let (_, glass) = space::under(&mut commands, (&mut depths, &mut sheets), glass, sheet.clone(), (pane, NoAutoAabb, scope.clone()));
+    let sheet = sheets.add(sheet);
+    commands.insert_resource(Scene { sheets: vec![room, glass, sheet.clone()], ..default() });
     commands.spawn((Painted, Mesh2d(meshes.add(blank().mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
     let (_, pose) = clay::blank();
@@ -447,7 +452,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     let Some(guns) = cast.models.get("guns").cloned() else { return cast.want("guns", &mut ld) };
     let (_, pose) = clay::blank();
     for ink in [false, true] {
-        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: false }));
+        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
     }
     for (spot, at) in SPOTS {
         let Spot::Gun(gun) = spot else { continue };
@@ -498,12 +503,9 @@ fn hold((sim, net, view, time): (Res<LobbySim>, Res<Net>, Res<Eyes>, Res<Time>),
 
 /// Кто стоит перед зеркалом — в зеркале, и сам себя видишь, хоть и смотришь из глаз.
 fn mirror(sim: Res<LobbySim>, (sight, troupe): (Res<Sight>, Res<Troupe>), mut clays: ResMut<Assets<Clay>>, mut twins: Query<(&Twin, &mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>)>) {
-    let cam = &sight.cam;
-    let to = MIRROR - cam.translation;
-    let open = cam.translation.y < MIRROR.y - 0.5 && cam.translation.y > CELLAR.min.y && cam.forward().dot(to.normalize()) > 0.3;
     for (Twin(i, ink), mut mesh, mut tf, mut vis, skin) in &mut twins {
-        let g = troupe.gait.get(*i).filter(|g| open && g.look.is_some());
-        let seen = g.zip(troupe.seen(*i)).filter(|(_, (_, base))| base.translation.y > CELLAR.min.y && base.translation.y < MIRROR.y);
+        let g = troupe.gait.get(*i).filter(|g| g.look.is_some());
+        let seen = g.zip(troupe.seen(*i)).filter(|(_, (_, base))| reflected(sight.cam.translation, base.translation));
         vis.set_if_neq(if seen.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((g, (pose, base))) = seen else { continue };
         mesh.set_if_neq(Mesh2d(g.meshes[g.far as usize].clone()));
@@ -586,7 +588,7 @@ fn paint(
         // в темноте выстрел освещает всё вокруг
         let sparks = sim.players.iter().filter(|p| p.up && p.shot < 0.07).map(|p| p.pos.extend(80.));
         let light = room::light(&sim, dark, sparks);
-        relight(light, &[scene.sheet.clone()], &troupe, &mut sheets, &mut clays);
+        relight(light, &scene.sheets, &troupe, &mut sheets, &mut clays);
         for h in &scene.rack {
             if let Some(mut c) = clays.get_mut(h) {
                 c.light = light;

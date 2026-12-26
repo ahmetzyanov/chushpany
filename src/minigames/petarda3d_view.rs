@@ -28,7 +28,7 @@ use crate::{
     net::LocalInput,
     palette,
     settings::Ctl,
-    space::{self, Depth3d, Eyes, Light, Shape, Sheet3d, mark},
+    space::{self, Depth3d, Eyes, Lay, Light, Shape, Sheet3d, mark},
     ui::{Cue, Icon, Modal, Press, cue_big, ico},
 };
 
@@ -227,13 +227,12 @@ pub(super) fn setup(
     let light = arena.light();
 
     let yard = meshes.add(scenery().mesh());
-    space::under(&mut commands, &mut depths, yard.clone(), leaves.0.clone(), (NoFrustumCulling, scope.clone()));
-    commands.spawn((Mesh2d(yard), MeshMaterial2d(sheets.add(Sheet3d { light, ..Sheet3d::new(leaves.0) })), NoFrustumCulling, scope.clone()));
+    space::under(&mut commands, (&mut depths, &mut sheets), yard, Sheet3d { light, ..Sheet3d::new(leaves.0) }, (NoFrustumCulling, scope.clone()));
     let mut ground = Shape::new(Vec2::ONE);
     let out = YARD + 4.;
     lay(&mut ground, (-out.x, out.x), (-out.y, out.y), 0., [0., 0., 1., 1.], Vec2::new(280., 210.), 1.);
     ground.sky();
-    commands.spawn((Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheets.add(Sheet3d { light, ..Sheet3d::new(leaves.1) })), NoFrustumCulling, scope.clone()));
+    commands.spawn((Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheets.add(Sheet3d { lay: Lay::Solid, light, ..Sheet3d::new(leaves.1) })), NoFrustumCulling, scope.clone()));
     let glows = LAMPS.map(|l| (l, 0.42));
     let shade = images.add(shades(out, Vec2::ZERO, 1.4, COVERS.map(|(c, at)| (at, c.size())), &glows));
     commands.spawn((sprite(&shade, out * 2., Color::WHITE), Transform::from_xyz(0., 0., 0.2), scope.clone()));

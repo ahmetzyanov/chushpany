@@ -14,7 +14,7 @@ use crate::{
     net::LocalInput,
     palette,
     settings::{Ctl, scope_held},
-    space::{self, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires},
+    space::{self, Depth3d, Eyes, Inside, Lay, Light, Shape, Sheet3d, Wires},
     ui::{self, Ico, Icon, Modal, Press, ico},
 };
 use bevy::{
@@ -337,13 +337,12 @@ pub(super) fn setup(
     let light = light(&arena.things);
 
     let yard = meshes.add(scenery(&arena.things).mesh());
-    space::under(&mut commands, &mut depths, yard.clone(), leaves.0.clone(), (NoFrustumCulling, scope.clone()));
-    commands.spawn((Mesh2d(yard), MeshMaterial2d(sheets.add(Sheet3d { light, ..Sheet3d::new(leaves.0) })), NoFrustumCulling, scope.clone()));
+    space::under(&mut commands, (&mut depths, &mut sheets), yard, Sheet3d { light, ..Sheet3d::new(leaves.0) }, (NoFrustumCulling, scope.clone()));
     let mut ground = Shape::new(Vec2::ONE);
     let out = EDGE + 4.;
     lay(&mut ground, (-out.x, out.x), (-out.y, out.y), 0., [0., 0., 1., 1.], Vec2::new(280., 210.), 1.);
     ground.sky();
-    commands.spawn((Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheets.add(Sheet3d { light, ..Sheet3d::new(leaves.1) })), NoFrustumCulling, scope.clone()));
+    commands.spawn((Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheets.add(Sheet3d { lay: Lay::Solid, light, ..Sheet3d::new(leaves.1) })), NoFrustumCulling, scope.clone()));
     let shadow = |t: &Thing| {
         let s = t.kind.size() * t.fit;
         (t.at, if t.turned { Vec3::new(s.y, s.x, s.z) } else { s })

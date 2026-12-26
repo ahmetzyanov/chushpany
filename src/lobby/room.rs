@@ -236,8 +236,8 @@ fn rings(s: &mut Shape, at: Vec3, out: Vec3, r: f32, tilt: Quat) {
     }
 }
 
-/// Всё, что стоит на месте.
-pub(super) fn fixed() -> Shape {
+/// Всё, что стоит на месте, и то же самое за зеркалом.
+pub(super) fn fixed() -> [Shape; 2] {
     let mut shape = Shape::new(leaf::LEAF);
     let s = &mut shape;
     let (lo, hi) = (CELLAR.min, CELLAR.max);
@@ -247,7 +247,7 @@ pub(super) fn fixed() -> Shape {
     let ground = part(leaf::FLOOR, (0., 0.5), (0.36, 1.));
     let slabs = Vec2::new(90., 40.);
     // ---- подвал: обои, кирпич, бетон
-    let mirror = Rect::new(MIRROR.x - 6.5 - lo.x, CEIL - 24., MIRROR.x + 6.5 - lo.x, CEIL - 2.);
+    let mirror = Rect::new(MIRROR.x - PANE.x - lo.x, CEIL - PANE.y, MIRROR.x + PANE.x - lo.x, CEIL - 2.);
     let exit = Rect::new(EXIT.0 - lo.x, CEIL - EXIT.2, EXIT.1 - lo.x, CEIL + 1.);
     wall(s, Vec2::new(lo.x, hi.y), hi, leaf::WALL, paper, &[mirror, exit]);
     wall(s, lo, Vec2::new(lo.x, hi.y), leaf::BRICKS, brick, &[]);
@@ -341,9 +341,9 @@ pub(super) fn fixed() -> Shape {
         }
     }
     laundry(s);
-    // ---- отражение подвала за зеркалом; место лестницы свободно
-    s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
-    shape
+    // место лестницы свободно
+    let glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
+    [shape, glass]
 }
 
 /// Рамы, балки, полки, трубы.
@@ -359,7 +359,7 @@ fn frames(s: &mut Shape) {
             beam(s, Vec3::new(x.0, n, z.0 - w), Vec3::new(x.1, f, z.0), color);
         }
     };
-    frame((MIRROR.x - 6.5, MIRROR.x + 6.5), (2., 24.), y, 1.3, 1.9, WOOD * 1.1);
+    frame((MIRROR.x - PANE.x, MIRROR.x + PANE.x), (2., PANE.y), y, 1.3, 1.9, WOOD * 1.1);
     frame((20., 48.), (10.4, 28.), y, 0.9, 1., WOOD);
     frame((-55., -40.), (19.5, 39.), y, 0.7, 0.6, DARK);
     frame((EXIT.0, EXIT.1), (0., EXIT.2), y, 1.4, 2., COPPER * 0.6);

@@ -25,7 +25,7 @@ use crate::{
     flow::AppState,
     net::LocalInput,
     palette,
-    space::{self, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, mark},
+    space::{self, Depth3d, Eyes, Inside, Lay, Light, Shape, Sheet3d, mark},
     ui::{Icon, Modal, ico},
 };
 
@@ -152,14 +152,16 @@ impl Yard<'_, '_> {
         leaves
     }
 
-    /// Сетка с одного листа; `deep` — предметы стоят в несколько рядов, сначала кладём их глубину.
-    pub fn build(&mut self, game: Game, shape: Shape, image: &Handle<Image>, light: Light, deep: bool) -> (Handle<Mesh>, Handle<Sheet3d>) {
+    /// Сетка с одного листа; `Whole` — предметы стоят в несколько рядов (`space::under`).
+    pub fn build(&mut self, game: Game, shape: Shape, image: &Handle<Image>, light: Light, lay: Lay) -> (Handle<Mesh>, Handle<Sheet3d>) {
         let mesh = self.meshes.add(shape.mesh());
-        let sheet = self.sheets.add(Sheet3d { light, ..Sheet3d::new(image.clone()) });
+        let sheet = Sheet3d { lay, light, ..Sheet3d::new(image.clone()) };
         let scope = (NoFrustumCulling, DespawnOnExit(game));
-        if deep {
-            space::under(&mut self.commands, &mut self.depths, mesh.clone(), image.clone(), scope.clone());
+        if lay == Lay::Whole {
+            let (_, sheet) = space::under(&mut self.commands, (&mut self.depths, &mut self.sheets), mesh.clone(), sheet, scope);
+            return (mesh, sheet);
         }
+        let sheet = self.sheets.add(sheet);
         self.commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), scope));
         (mesh, sheet)
     }
@@ -167,7 +169,7 @@ impl Yard<'_, '_> {
     /// Лепное без рисунков: `fixed` стоит, остальное игра рисует каждый кадр в `Painted`.
     pub fn paint(&mut self, game: Game, fixed: Shape, light: Light) -> Handle<Sheet3d> {
         let white = self.images.add(Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD));
-        let (_, sheet) = self.build(game, fixed, &white, light, false);
+        let (_, sheet) = self.build(game, fixed, &white, light, Lay::Cut);
         let mesh = self.meshes.add(canvas().mesh());
         self.commands.spawn((Painted, Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, DespawnOnExit(game)));
         sheet

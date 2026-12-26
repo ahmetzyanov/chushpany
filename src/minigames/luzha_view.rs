@@ -21,7 +21,7 @@ use crate::{
         },
         yard::{self, CREAM, INK, Painted, Scene, Sight, Yard, canvas, decal, fence, here, lawn, quarter, show},
     },
-    space::{self, Light, Shape, Sheet3d, mark},
+    space::{self, Lay, Light, Shape, Sheet3d, mark},
 };
 
 /// Вода чуть ниже асфальта.
@@ -177,13 +177,13 @@ pub(super) fn setup(mut y: Yard, pud: Res<Puddle>, mut waters: ResMut<Assets<Wat
     let leaves = y.enter();
     let light = pud.light();
     let wet = light.water(LEVEL, 0.);
-    let (_, yard) = y.build(G, scenery(), &leaves.0, wet, true);
+    let (_, yard) = y.build(G, scenery(), &leaves.0, wet, Lay::Whole);
     let mut heaven = Shape::new(Vec2::ONE);
     heaven.sky();
     heaven.deep_sky();
-    let (_, heaven) = y.build(G, heaven, &leaves.1, wet, false);
-    let (land, _) = y.build(G, island(&pud), &leaves.1, light, false);
-    let (chalk, _) = y.build(G, chalks(&pud), &leaves.0, light, false);
+    let (_, heaven) = y.build(G, heaven, &leaves.1, wet, Lay::Solid);
+    let (land, _) = y.build(G, island(&pud), &leaves.1, light, Lay::Solid);
+    let (chalk, _) = y.build(G, chalks(&pud), &leaves.0, light, Lay::Cut);
     let bits = y.paint(G, canvas(), wet);
 
     let [a, b] = YARD;

@@ -13,7 +13,7 @@ use crate::{
         yard::{self, CREAM, FENCE, GOLD, INK, Painted, STEEL, Scene, Sight, Yard, canvas, decal, here, show},
     },
     clay::{Clay, doll::Blow},
-    space::{Cut, Light, Shape, Sheet3d, mark},
+    space::{Cut, Lay, Light, Shape, Sheet3d, mark},
 };
 
 /// Забор вокруг двора — вплотную к тому месту, где чушпан упирается (`clamp_yard`), — и асфальт за ним: четыре дороги крестом.
@@ -466,7 +466,7 @@ const BAND: f32 = 520.;
 pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>) {
     let leaves = y.enter();
     let light = st.light();
-    let mut sheets = vec![y.build(G, scenery(), &leaves.0, light, true).1];
+    let mut sheets = vec![y.build(G, scenery(), &leaves.0, light, Lay::Whole).1];
     let mut ground = Shape::new(Vec2::ONE);
     let [a, b] = YARD;
     let all = [0., 0., 1., 1.] as Cut;
@@ -475,12 +475,12 @@ pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>) {
     lay(&mut ground, (a.x - 8., b.x + 8.), (b.y + 6., ROADS.y + 30.), 0., all, tile, 1.);
     lay(&mut ground, (a.x - 8., b.x + 8.), (-ROADS.y - 60., a.y - 6.), 0., all, tile, 1.);
     ground.sky();
-    sheets.push(y.build(G, ground, &leaves.1, light, false).1);
+    sheets.push(y.build(G, ground, &leaves.1, light, Lay::Solid).1);
     let glows = LAMPS.map(|l| (l * 0.96, 0.42));
     y.shade(G, YARD, [], &glows);
     sheets.push(y.paint(G, kerb(), light));
     let mut look = Look { panels: panels(), thud: -9., ..default() };
-    let (junk, sheet) = y.build(G, heap(&look.panels, &st.covers, 0.), &leaves.0, light, true);
+    let (junk, sheet) = y.build(G, heap(&look.panels, &st.covers, 0.), &leaves.0, light, Lay::Whole);
     sheets.push(sheet);
     (look.junk, look.sheets) = (junk, sheets);
     y.commands.insert_resource(look);

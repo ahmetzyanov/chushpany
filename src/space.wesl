@@ -5,6 +5,8 @@
 // Чушпан (`clay.rs`) и вода «Лужи» (`minigames::luzha`) — в конце, под `@if(CLAY)` и `@if(WATER)`.
 // Картинка «как с нагрудной камеры» (`look.rs`) — в самом конце, под `@if(REAL)`.
 import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
+@if(!CLAY && !WATER)
+import bevy_sprite_render::mesh2d::{functions::{mesh2d_position_local_to_world, mesh2d_position_world_to_clip, mesh2d_normal_local_to_world}, vertex_input::{Vertex, decompress_vertex}};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var sheet: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sheet_sampler: sampler;
@@ -218,7 +220,63 @@ fn solid(base: vec3<f32>, normal: vec3<f32>, at: vec2<f32>, p: vec3<f32>, away: 
     return c + gloss * smoothstep(0.955, 0.97, shine) * vec3<f32>(0.95, 0.9, 0.8);
 }
 
-@if(!CLAY && !WATER && !REAL)
+// ---------------------------------------------------------------- двор в три приёма (`space::under`)
+
+@if(!CLAY && !WATER)
+struct Placed {
+    // глубину сравниваем на точное равенство: у всех трёх приёмов она обязана совпасть до бита
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) @interpolate(flat) instance_index: u32,
+}
+
+@if(!CLAY && !WATER)
+@vertex
+fn vertex(vertex: Vertex) -> Placed {
+    let raw = decompress_vertex(vertex, vertex.instance_index);
+    var out: Placed;
+    out.world_position = mesh2d_position_local_to_world(get_world_from_local(vertex.instance_index), vec4<f32>(raw.position, 1.0));
+    out.position = mesh2d_position_world_to_clip(out.world_position);
+    out.world_normal = mesh2d_normal_local_to_world(raw.normal, vertex.instance_index);
+    out.uv = raw.uv;
+    out.color = raw.color;
+    out.instance_index = vertex.instance_index;
+    @if(REAL) {
+        // туши в этой картинке нет: оболочку сжимаем в точку, чтобы видеокарта её не раскладывала
+        if raw.color.a > 0.5 && raw.color.a < 0.9 {
+            out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+    }
+    return out;
+}
+
+// Закрывает ли вещь точку экрана целиком. Ответ один на глубину и на края, иначе между ними были бы щели.
+@if(!CLAY && !WATER && (DEPTH || EDGE))
+fn whole(uv: vec2<f32>, mark: f32) -> bool {
+    let a = textureSampleBias(sheet, sheet_sampler, uv, 0.3).a;
+    let edge = max(fwidth(a), 0.002);
+    let plain = (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974);
+    // у настоящей кроны край рваный: сквозь дырки должно быть видно
+    var least = 0.9;
+    @if(REAL) {
+        least = 0.93;
+    }
+    return mark >= least && (plain || (a > 0.7 && (a - 0.5) / edge > 0.5));
+}
+
+// Сначала одна глубина: дорогой шейдер потом работает только для того, что видно.
+@if(DEPTH)
+@fragment
+fn fragment(in: VertexOutput) {
+    if !whole(in.uv, in.color.a) {
+        discard;
+    }
+}
+
+@if(!CLAY && !WATER && !DEPTH && !REAL)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
@@ -242,6 +300,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     var t = paint(uv);
     let edge = fwidth(t.a);
+    @if(EDGE) {
+        if whole(in.uv, mark) {
+            discard;
+        }
+    }
     if mark < 0.5 {
         var v = normalize(away);
         if flood {
@@ -251,8 +314,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     // контур одного цвета, и видна только изнанка: рисунок с листа ему не нужен
     if mark < 0.9 {
-        if front {
-            discard;
+        @if(!SOLID) {
+            if front {
+                discard;
+            }
         }
         return vec4<f32>(misty(in.color.rgb, away), tint.a);
     }
@@ -263,8 +328,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
     let cover = clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0);
-    if cover < 0.1 {
-        discard;
+    @if(!SOLID) {
+        if cover < 0.1 {
+            discard;
+        }
     }
     var c = in.color.rgb;
     // стекло закрывает одну точку сглаживания из четырёх, блик на нём — две; ровно четвертями, иначе рябит
@@ -525,6 +592,12 @@ fn vertex(in: Skin) -> Shown {
         let surface = armed % 9;
         out.extra = vec4<f32>(-1.0 - f32(surface * 2) - clamp(in.place.w, 0.02, 1.0), in.place.xyz * 32.767);
         out.color = vec4<f32>(select(linear(in.color.rgb), in.color.rgb, surface > 5), in.extra.y + in.extra.z * 2.0);
+        @if(SOLID) {
+            // стекло коллиматора прозрачно, а тут прозрачного нет: издали его всё равно не видно
+            if surface == 8 {
+                out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            }
+        }
     }
     return out;
 }
@@ -632,8 +705,10 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let ao = in.extra.x;
         if ao < 0.0 {
             let c = gun(n, v, in.extra.yzw, in.color.rgb, in.color.a, -ao - 1.0, fine);
-            if c.a < 0.5 {
-                discard;
+            @if(!SOLID) {
+                if c.a < 0.5 {
+                    discard;
+                }
             }
             return vec4<f32>(misty(c.rgb, away), tint.a);
         }
@@ -891,13 +966,23 @@ fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>,
     return base * baked * 2.3 * bump + bare * b.wide + (a.spark * open + b.spark + baked * 0.5) * fres;
 }
 
-@if(!CLAY && !WATER && REAL)
+@if(!CLAY && !WATER && !DEPTH && REAL)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
     let away = p - view.world_position;
     let v = -normalize(away);
     let mark = in.color.a;
+    // Сплошное уже закрашено вторым приёмом. Сразу бросаем только целые четвёрки точек: на Vulkan после `discard`
+    // у соседей пропадают производные, поэтому точка с живым соседом доживает до рельефа.
+    @if(EDGE) {
+        let gone = whole(in.uv, mark);
+        let one = select(0.0, 1.0, gone);
+        let two = max(one - abs(dpdxFine(one)), 0.0);
+        if two - abs(dpdyFine(two)) > 0.5 {
+            discard;
+        }
+    }
     let flood = light.fog.w > 0.0;
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
@@ -1007,11 +1092,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         bump = true;
     }
     let bumped = relief(n, p, height);
+    @if(EDGE) {
+        if gone {
+            discard;
+        }
+    }
     if mark < 0.5 {
         return vec4<f32>(firmament(vec3<f32>(-v.xy, select(-v.z, abs(v.z), flood))), 1.0);
     }
-    if mark < 0.9 || cover < 0.1 || seen < 0.1 {
-        discard;
+    @if(!SOLID) {
+        if mark < 0.9 || cover < 0.1 || seen < 0.1 {
+            discard;
+        }
     }
     if room {
         // у лепного рисунка нет: какая вещь сама, без света ламп, — в uv
@@ -1049,8 +1141,10 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
         let fur_normal = relief(n, in.world, strand * 0.06 * fur);
         if in.extra.x < 0.0 {
             let c = gun(n, v, in.extra.yzw, in.color.rgb, in.color.a, -in.extra.x - 1.0, fine);
-            if c.a < 0.5 {
-                discard;
+            @if(!SOLID) {
+                if c.a < 0.5 {
+                    discard;
+                }
             }
             let part = -in.extra.x - 1.0;
             let ao = select(0.0, clamp(part - floor(part * 0.5) * 2.0, 0.0, 1.0), front);

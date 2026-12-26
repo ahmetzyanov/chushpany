@@ -14,7 +14,7 @@ use crate::{
         yard::{self, CREAM, GOLD, Painted, Scene, Sight, Yard, canvas, decal, fence, here, hoop, lawn, quarter, show},
     },
     palette,
-    space::{Light, Shape, Sheet3d, mark},
+    space::{Lay, Light, Shape, Sheet3d, mark},
 };
 
 const YARD: [Vec2; 2] = [Vec2::new(-182., -134.), Vec2::new(182., 122.)];
@@ -238,12 +238,12 @@ fn stool(s: &mut Shape, at: Vec3, turn: Quat, squash: f32, color: Vec3) {
 pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>) {
     let leaves = y.enter();
     let light = st.light();
-    y.build(G, scenery(), &leaves.0, light, true);
+    y.build(G, scenery(), &leaves.0, light, Lay::Whole);
     let [a, b] = YARD;
     let mut ground = Shape::new(Vec2::ONE);
     lay(&mut ground, (a.x, b.x), (a.y, b.y), 0., [0., 0., 1., 1.], Vec2::new(280., 210.), 1.);
     ground.sky();
-    y.build(G, ground, &leaves.1, light, false);
+    y.build(G, ground, &leaves.1, light, Lay::Solid);
     let glows = LAMPS.map(|l| (l, 0.42)).into_iter().chain([(Vec2::new(0., 62.), 0.5)]).collect::<Vec<_>>();
     y.shade(G, YARD, THINGS.map(|(p, at)| (at, p.size())).into_iter().chain([(Vec2::new(0., 88.), Vec3::new(50., 34., 27.)), (BOOMBOX.truncate(), Vec3::new(30., 11., 26.))]), &glows);
     y.paint(G, wires(), light);

@@ -12,7 +12,7 @@ use crate::{
     },
     net::LocalInput,
     palette,
-    space::{self, Cut, Depth3d, Eyes, Inside, Light, Shape, Sheet3d, Wires, mark},
+    space::{self, Cut, Depth3d, Eyes, Inside, Lay, Light, Shape, Sheet3d, Wires, mark},
     ui::Modal,
 };
 use bevy::{
@@ -409,12 +409,15 @@ fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>,
     let mut dot = Shape::new(Vec2::ONE);
     dot.quad([Vec3::ZERO; 4], [0.; 4], Vec3::ONE);
     let (dot, image, scope) = (meshes.add(dot.mesh()), art.soft_shadow.clone(), DespawnOnExit(AppState::Menu));
-    space::under(&mut commands, &mut depths, dot.clone(), image.clone(), (NoFrustumCulling, scope.clone()));
-    commands.spawn((Mesh2d(dot), MeshMaterial2d(sheets.add(Sheet3d::new(image))), NoFrustumCulling, scope.clone()));
+    space::under(&mut commands, (&mut depths, &mut sheets), dot.clone(), Sheet3d::new(image.clone()), (NoFrustumCulling, scope.clone()));
+    for lay in [Lay::Cut, Lay::Solid] {
+        commands.spawn((Mesh2d(dot.clone()), MeshMaterial2d(sheets.add(Sheet3d { lay, ..Sheet3d::new(image.clone()) })), NoFrustumCulling, scope.clone()));
+    }
     let (mesh, pose) = clay::blank();
     let mesh = meshes.add(mesh);
-    for (ink, open) in [(false, false), (true, false), (false, true)] {
-        let skin = clays.add(Clay { tint: LinearRgba::WHITE, light: default(), pose: pose.clone(), ink, open });
+    // последний — полупрозрачный: таким чушпан бывает в «Жигулях»
+    for (ink, open, veil) in [(false, false, 1.), (true, false, 1.), (false, true, 1.), (false, false, 0.75)] {
+        let skin = clays.add(Clay { tint: LinearRgba::WHITE.with_alpha(veil), light: default(), pose: pose.clone(), ink, open });
         commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(skin), NoFrustumCulling, scope.clone()));
     }
 }
@@ -1077,8 +1080,7 @@ pub(super) fn setup(
     let leaves = leaves.map_or_else(|| Leaves::load(&mut ld), |l| l.clone());
     commands.insert_resource(leaves.clone());
     let yard = meshes.add(yard().mesh());
-    space::under(&mut commands, &mut depths, yard.clone(), leaves.0.clone(), (NoFrustumCulling, scope.clone()));
-    commands.spawn((Mesh2d(yard), MeshMaterial2d(sheets.add(Sheet3d::new(leaves.0))), NoFrustumCulling, scope.clone()));
+    space::under(&mut commands, (&mut depths, &mut sheets), yard, Sheet3d::new(leaves.0), (NoFrustumCulling, scope.clone()));
     // асфальт плиткой, через одну отражён; за ним небо
     let mut ground = Shape::new(Vec2::ONE);
     let tile = Vec2::new(280., 210.);
@@ -1089,7 +1091,7 @@ pub(super) fn setup(
         ground.quad(v, [0., 0., 1., 1.], Vec3::ONE);
     }
     ground.sky();
-    ground.spawn(&mut commands, &mut meshes, &mut sheets, leaves.1, scope.clone());
+    commands.spawn((Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheets.add(Sheet3d { lay: Lay::Solid, ..Sheet3d::new(leaves.1) })), NoFrustumCulling, scope.clone()));
     commands.spawn((sprite(&images.add(light()), LIGHT.0 * 2., Color::WHITE), Transform::from_translation(LIGHT.1.extend(0.2)), scope.clone()));
 
     let dot = stamp(&mut images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(0.7));

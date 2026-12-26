@@ -13,7 +13,7 @@ use crate::{
         },
         yard::{self, CREAM, GOLD, INK, Painted, Scene, Sight, STEEL, Yard, canvas, fence, hoop, lawn, pin, quarter, rgb, show},
     },
-    space::{Cut, Ghost3d, Light, Shape, mark},
+    space::{Cut, Ghost3d, Lay, Light, Shape, mark},
     ui,
 };
 
@@ -266,10 +266,10 @@ fn posts() -> Shape {
 pub(super) fn setup(mut y: Yard, st: Res<St>, art: Res<Art>, mut ghosts: ResMut<Assets<Ghost3d>>) {
     let leaves = y.enter();
     let light = st.light();
-    y.build(G, scenery(), &leaves.0, light, true);
+    y.build(G, scenery(), &leaves.0, light, Lay::Whole);
     let mut heaven = Shape::new(Vec2::ONE);
     heaven.sky();
-    y.build(G, heaven, &leaves.1, light, false);
+    y.build(G, heaven, &leaves.1, light, Lay::Solid);
     y.paint(G, posts(), light);
     let boards = Vec2::new(0., HALF.y + GAP);
     let walls = [(boards, Vec3::new(NICHE.x * 2., 2., BOARD)), (Vec2::new(-NICHE.x, 0.), Vec3::new(2., NICHE.y * 2., BOARD)), (Vec2::new(NICHE.x, 0.), Vec3::new(2., NICHE.y * 2., BOARD))];

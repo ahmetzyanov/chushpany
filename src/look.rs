@@ -110,15 +110,11 @@ impl Plugin for LookPlugin {
 }
 
 /// Другая картинка — другие ветки шейдеров двора; камере нужен запас яркости выше единицы.
-fn switch(mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Vec<Handle<Shader>>>) {
-    if yard.is_empty() {
-        *yard = vec![bevy::asset::load_embedded_asset!(&*server, "space.wesl"), bevy::asset::load_embedded_asset!(&*server, "space_depth.wesl")];
-    }
+fn switch(mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Option<Handle<Shader>>>) {
+    let yard = yard.get_or_insert_with(|| bevy::asset::load_embedded_asset!(&*server, "space.wesl"));
     let want: Vec<ShaderDefVal> = [("REAL", look.on()), ("TORCH", look.on() && look.torch)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
-    for h in &yard {
-        if shaders.get(h).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(h) {
-            s.shader_defs = want.clone();
-        }
+    if shaders.get(&*yard).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(&*yard) {
+        s.shader_defs = want;
     }
     for (e, p, hdr) in &cams {
         match (look.on() && deep(p), hdr) {

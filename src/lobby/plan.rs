@@ -24,6 +24,30 @@ pub const COUNTER: (f32, f32, f32, f32) = (-170., -177., 38., 9.5);
 /// Перегородки между дорожками тира.
 pub const LANES: [f32; 2] = [-26., 8.];
 pub const MIRROR: Vec3 = Vec3::new(-20., 10., 13.);
+/// Половина ширины зеркала и верхний край.
+pub const PANE: Vec2 = Vec2::new(6.5, 24.);
+/// Видно ли из `eye` в зеркале того, кто стоит в `at`: взгляд на его отражение должен пройти сквозь раму.
+pub fn reflected(eye: Vec3, at: Vec3) -> bool {
+    if eye.y > MIRROR.y - 0.5 || eye.y < CELLAR.min.y || at.y < CELLAR.min.y || at.y > MIRROR.y {
+        return false;
+    }
+    let k = (MIRROR.y - eye.y) / (2. * MIRROR.y - at.y - eye.y);
+    // чушпан не точка: с хвостом и шапкой он шире
+    (eye.x + (at.x - eye.x) * k - MIRROR.x).abs() < PANE.x + 20. * k
+}
+
+/// У зеркала видно себя, у лестницы — нет: двойник стоял за стеной и вылезал из ступеней.
+#[cfg(test)]
+#[test]
+fn only_the_mirror_reflects() {
+    let me = |x: f32, y: f32| reflected(Vec3::new(x, y, 14.5), Vec3::new(x, y, 0.));
+    assert!(me(MIRROR.x, 0.) && me(MIRROR.x, -90.) && me(MIRROR.x + 5., -20.));
+    for x in [EXIT.0, 72., EXIT.1] {
+        assert!((-20..10).all(|y| !me(x, y as f32)));
+    }
+    // чужого в зеркале видно и сбоку
+    assert!(reflected(Vec3::new(20., -30., 14.5), Vec3::new(-60., -30., 0.)));
+}
 pub const SOFA: Vec2 = Vec2::new(-64., -32.);
 pub const FRIDGE: Vec2 = Vec2::new(-5., 9.);
 /// Стенд с оружием — на левой стене тира.

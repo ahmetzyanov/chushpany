@@ -1196,15 +1196,16 @@ pub struct Clay {
     #[uniform(4)]
     pub pose: Pose,
     pub ink: bool,
-    /// Видно и с изнанки: на своё тело смотрят сверху, сквозь ворот.
+    /// Смотрят вплотную: видно и с изнанки (на своё тело — сверху, сквозь ворот), и стекло коллиматора.
     pub open: bool,
 }
 
+/// Контур; вплотную; целиком непрозрачный — без вырезок и долей, тогда закрытое видеокарта отбрасывает (`space::Lay`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ink(bool, bool);
+pub struct Ink(bool, bool, bool);
 impl From<&Clay> for Ink {
     fn from(c: &Clay) -> Self {
-        Ink(c.ink, c.open)
+        Ink(c.ink, c.open, !c.ink && !c.open && c.tint.alpha >= 1.)
     }
 }
 
@@ -1219,7 +1220,7 @@ impl Material2d for Clay {
         AlphaMode2d::Opaque
     }
     fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let Ink(ink, open) = key.bind_group_data;
+        let Ink(ink, open, whole) = key.bind_group_data;
         d.vertex.buffers = vec![layout.0.get_layout(&[
             POS.at_shader_location(0),
             NOR.at_shader_location(1),
@@ -1234,12 +1235,15 @@ impl Material2d for Clay {
             if ink {
                 defs.push("INK".into());
             }
+            if whole {
+                defs.push("SOLID".into());
+            }
         }
         // тушь заодно закрывает дыры: сквозь рукав видна она, а не двор. В картинке без туши (`look.rs`, только ей нужен
         // запас яркости) вместо неё — изнанка самого чушпана
         let real = key.mesh_key.target_format() == TextureFormat::Rgba16Float;
         d.primitive.cull_mode = if ink { Some(Face::Front) } else if real || open { None } else { Some(Face::Back) };
-        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1;
+        d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1 && !whole;
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
             t.write_mask = ColorWrites::COLOR;
         }
