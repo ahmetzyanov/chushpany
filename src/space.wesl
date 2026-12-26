@@ -764,12 +764,24 @@ fn dice(p: vec2<f32>) -> f32 {
     return fract((r.x + r.y) * r.z);
 }
 
+// Числа `dice` в целых точках (`space::noise`).
+@if(REAL && !CLAY && !WATER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var table: texture_2d<f32>;
+@if(REAL && !CLAY && !WATER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var table_sampler: sampler;
+
 @if(REAL)
 fn grain(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(dice(i), dice(i + vec2<f32>(1.0, 0.0)), u.x), mix(dice(i + vec2<f32>(0.0, 1.0)), dice(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+    // то же, что ниже, но смешивает сама картинка: одно чтение вместо четырёх подсчётов
+    @if(!CLAY && !WATER) {
+        return textureSampleLevel(table, table_sampler, (i + u + 0.5) / 256.0, 0.0).r;
+    }
+    @else {
+        return mix(mix(dice(i), dice(i + vec2<f32>(1.0, 0.0)), u.x), mix(dice(i + vec2<f32>(0.0, 1.0)), dice(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+    }
 }
 
 @if(REAL)
@@ -816,8 +828,11 @@ fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
         let y = light.y[i] - p.y;
         let z = POLE - p.z;
         let d2 = x * x + y * y + z * z;
-        // дальше полутора радиусов пятна фонарь не достаёт
+        // дальше полутора радиусов пятна фонарь не достаёт; не достаёт вся пачка — она из другой комнаты
         let q = d2 * light.r[i] * light.r[i] * 0.4;
+        if all(q >= vec4<f32>(1.0)) {
+            continue;
+        }
         let reach = clamp(1.0 - q * q, vec4<f32>(0.0), vec4<f32>(1.0));
         let inv = inverseSqrt(d2);
         let nl = (x * n.x + y * n.y + z * n.z) * inv;

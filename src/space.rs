@@ -13,6 +13,7 @@ use bevy::{
     camera::visibility::NoFrustumCulling,
     core_pipeline::core_2d::Transparent2d,
     ecs::system::SystemParam,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     math::FloatOrd,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -21,7 +22,7 @@ use bevy::{
     render::{
         Render, RenderApp, RenderSystems,
         render_phase::{PhaseItem, ViewSortedRenderPhases},
-        render_resource::{AsBindGroup, ColorWrites, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+        render_resource::{AsBindGroup, ColorWrites, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat},
         view::ExtractedView,
     },
     shader::ShaderRef,
@@ -112,12 +113,35 @@ pub struct Sheet3d {
     pub tint: LinearRgba,
     #[uniform(3)]
     pub light: Light,
+    #[texture(5)]
+    #[sampler(6)]
+    pub noise: Handle<Image>,
 }
 
 impl Sheet3d {
     pub fn new(image: Handle<Image>) -> Self {
-        Sheet3d { lay: Lay::Cut, image, tint: LinearRgba::WHITE, light: Light::default() }
+        Sheet3d { lay: Lay::Cut, image, tint: LinearRgba::WHITE, light: Light::default(), noise: NOISE }
     }
+}
+
+/// Случайные числа `dice` в целых точках: шум в `space.wesl` берёт их одним чтением, а не считает каждый раз четыре.
+const NOISE: Handle<Image> = bevy::asset::uuid_handle!("0c1c3f6e-7c0b-4f0e-9d0a-2f6f5b1e8a41");
+
+fn noise() -> Image {
+    const N: i32 = 256;
+    // та же формула, что в `look.wesl`: по ней там же темнеют лужи
+    let dice = |x: i32, y: i32| {
+        let [x, y] = [x, y].map(|v| if v < N / 2 { v } else { v - N } as f32 * 0.1031).map(|v| v - v.floor());
+        let q = Vec3::new(x, y, x);
+        let r = q + q.dot(q.yzx() + 33.33);
+        let k = (r.x + r.y) * r.z;
+        ((k - k.floor()) * 255.).round() as u8
+    };
+    let size = Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: 1 };
+    let mut img = Image::new(size, TextureDimension::D2, (0..N * N).map(|i| dice(i % N, i / N)).collect(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+    let wrap = ImageAddressMode::Repeat;
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: wrap, address_mode_v: wrap, ..ImageSamplerDescriptor::linear() });
+    img
 }
 
 /// Общий шейдер двора; что именно рисовать, говорят `CLAY` и `WATER`.
@@ -373,6 +397,7 @@ impl Plugin for SpacePlugin {
         embedded_asset!(app, "space.wesl");
         embedded_asset!(app, "space_ghost.wesl");
         app.init_resource::<Eyes>().init_resource::<Inside>();
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(&NOISE, noise());
         app.add_systems(PostUpdate, edges.after(bevy::asset::AssetEventSystems));
         app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.two_views()));
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<Ghost3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));

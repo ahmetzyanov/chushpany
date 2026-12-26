@@ -147,14 +147,17 @@ struct Knobs {
     knob: Vec4,
 }
 
+const HDR: TextureFormat = TextureFormat::Rgba16Float;
+const FAR: TextureFormat = TextureFormat::R32Float;
+
 #[derive(Resource)]
 struct Film {
     on: bool,
     knobs: Knobs,
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
-    /// Двор, маленькая копия, засветка, плёнка. Собираются, когда впервые понадобились.
-    passes: Option<([CachedRenderPipelineId; 4], Sampler)>,
+    /// Мелкая глубина, двор, маленькая копия, засветка, плёнка. Собираются, когда впервые понадобились.
+    passes: Option<([CachedRenderPipelineId; 5], Sampler)>,
 }
 
 impl FromWorld for Film {
@@ -164,7 +167,7 @@ impl FromWorld for Film {
             "look",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::VERTEX_FRAGMENT,
-                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float()),
+                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float(), texture_2d(TextureSampleType::Float { filterable: false })),
             ),
         );
         Film { on: false, knobs: default(), shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
@@ -216,11 +219,11 @@ fn readable_depth(mut commands: Commands, film: Res<Film>, device: Res<RenderDev
 fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut film: ResMut<Film>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>, full: Res<FullscreenShader>, mut textures: ResMut<TextureCache>, mut ctx: RenderContext) {
     let (target, depth, msaa) = view.into_inner();
     // первый кадр после входа и выхода: камера ещё не та
-    if !film.on || msaa.samples() == 1 || target.main_texture_format() != TextureFormat::Rgba16Float {
+    if !film.on || msaa.samples() == 1 || target.main_texture_format() != HDR {
         return;
     }
     let Some((passes, smooth)) = &film.passes else {
-        let pass = |vertex: VertexState, entry: &'static str| {
+        let pass = |vertex: VertexState, entry: &'static str, format: TextureFormat| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some(entry.into()),
                 layout: vec![film.layout.clone()],
@@ -228,39 +231,40 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
                 fragment: Some(FragmentState {
                     shader: film.shader.clone(),
                     entry_point: Some(entry.into()),
-                    targets: vec![Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL })],
+                    targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
                     ..default()
                 }),
                 ..default()
             })
         };
         let meter = VertexState { shader: film.shader.clone(), entry_point: Some("film_vertex".into()), ..default() };
-        let passes = [pass(full.to_vertex_state(), "yard"), pass(full.to_vertex_state(), "glow"), pass(full.to_vertex_state(), "spread"), pass(meter, "film_fragment")];
+        let flat = |entry| pass(full.to_vertex_state(), entry, HDR);
+        let passes = [pass(full.to_vertex_state(), "far_small", FAR), flat("yard"), flat("glow"), flat("spread"), pass(meter, "film_fragment", HDR)];
         let smooth = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
         film.passes = Some((passes, smooth));
         return;
     };
-    let [Some(yard), Some(glow), Some(spread), Some(last)] = passes.map(|p| cache.get_render_pipeline(p)) else { return };
+    let [Some(far_small), Some(yard), Some(glow), Some(spread), Some(last)] = passes.map(|p| cache.get_render_pipeline(p)) else { return };
 
     let size = target.main_texture().size();
-    let mut paper = |label: &'static str, less: u32| -> CachedTexture { textures.get(&device, TextureDescriptor {
+    let mut paper = |label: &'static str, less: u32, format: TextureFormat| -> CachedTexture { textures.get(&device, TextureDescriptor {
         label: Some(label),
         size: Extent3d { width: (size.width / less).max(1), height: (size.height / less).max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba16Float,
+        format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     }) };
-    let (half, small, halo) = (paper("look_yard", 2), paper("look_glow", 8), paper("look_halo", 8));
+    let (far, half, small, halo) = (paper("look_far", 2, FAR), paper("look_yard", 2, HDR), paper("look_glow", 8, HDR), paper("look_halo", 8, HDR));
     let mut knobs = UniformBuffer::from(film.knobs);
     knobs.write_buffer(&device, &queue);
     let Some(knobs) = knobs.binding() else { return };
     let deep = depth.texture().create_view(&default());
     let layout = cache.get_bind_group_layout(&film.layout);
-    let mut draw = |pipeline: &RenderPipeline, from: &TextureView, [glow, yard, halo]: [&TextureView; 3], to: &TextureView| {
-        let bind = device.create_bind_group("look", &layout, &BindGroupEntries::sequential((from, smooth, &deep, knobs.clone(), glow, yard, halo)));
+    let mut draw = |pipeline: &RenderPipeline, from: &TextureView, [glow, yard, halo, far]: [&TextureView; 4], to: &TextureView| {
+        let bind = device.create_bind_group("look", &layout, &BindGroupEntries::sequential((from, smooth, &deep, knobs.clone(), glow, yard, halo, far)));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("look"),
             color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -274,10 +278,11 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
         pass.draw(0..3, 0..1);
     };
     let post = target.post_process_write();
-    draw(yard, post.source, [post.source; 3], &half.default_view);
-    draw(glow, post.source, [post.source; 3], &small.default_view);
-    draw(spread, post.source, [&small.default_view, post.source, post.source], &halo.default_view);
-    draw(last, post.source, [&small.default_view, &half.default_view, &halo.default_view], post.destination);
+    draw(far_small, post.source, [post.source; 4], &far.default_view);
+    draw(yard, post.source, [post.source, post.source, post.source, &far.default_view], &half.default_view);
+    draw(glow, post.source, [post.source; 4], &small.default_view);
+    draw(spread, post.source, [&small.default_view, post.source, post.source, post.source], &halo.default_view);
+    draw(last, post.source, [&small.default_view, &half.default_view, &halo.default_view, &far.default_view], post.destination);
 }
 
 #[cfg(test)]

@@ -95,7 +95,10 @@ fn glow(p: Vec3, n: Vec3) -> Vec3 {
 pub(super) fn light(sim: &LobbySim, dark: f32, sparks: impl Iterator<Item = Vec3>) -> Light {
     let day = Vec3::new(72., -8., 46.);
     if dark <= 0. {
-        let mut l = Light::new(LAMPS.iter().map(|l| l.0.truncate().extend(l.2 * 0.62)).chain([day]), Vec2::new(900., 2000.));
+        // шейдер пропускает пачку из четырёх, если вся она далеко: в первой — подвал, дальше — тир
+        let lamp = |l: &(Vec3, Vec3, f32)| l.0.truncate().extend(l.2 * 0.62);
+        let (cellar, range) = LAMPS.split_at(3);
+        let mut l = Light::new(cellar.iter().map(lamp).chain([day]).chain(range.iter().map(lamp)), Vec2::new(900., 2000.));
         // комната: фонарик на груди при свете почти не виден
         l.veil.w = 1.;
         return l;

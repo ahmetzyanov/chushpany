@@ -1,15 +1,18 @@
 //! Чёткость 3D на слабых видеокартах: не успевает за экраном — сцена рисуется мельче и растягивается на весь кадр.
 //! Интерфейс рисуется после и остаётся чётким. Игра и сеть об этом не знают: меняется только картинка.
+//! Здесь же сцена рисуется одним проходом вместо двух (`scene`).
 use bevy::{
-    core_pipeline::{Core2d, Core2dSystems, FullscreenShader, core_2d::{main_opaque_pass_2d, main_transparent_pass_2d}},
+    core_pipeline::{Core2d, Core2dSystems, FullscreenShader, core_2d::{AlphaMask2d, Opaque2d, Transparent2d, main_opaque_pass_2d, main_transparent_pass_2d}},
     camera::Viewport,
+    ecs::schedule::ScheduleCleanupPolicy,
     prelude::*,
     render::{
         Extract, ExtractSchedule, RenderApp,
         camera::ExtractedCamera,
+        render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases},
         render_resource::{binding_types::{sampler, texture_2d, uniform_buffer}, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-        view::ViewTarget,
+        view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
     },
     window::PrimaryWindow,
 };
@@ -90,6 +93,15 @@ impl Plugin for SharpPlugin {
             Core2d,
             (shrink.before(main_opaque_pass_2d), stretch.after(main_transparent_pass_2d)).in_set(Core2dSystems::MainPass),
         );
+        // в WebGL 2 остаются проходы Bevy: там после своего окошка (`Viewport`) нужен ещё один, пустой
+        if crate::look::SUPPORTED {
+            render.world_mut().schedule_scope(Core2d, |world, s| {
+                for gone in [s.remove_systems_in_set(main_opaque_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly), s.remove_systems_in_set(main_transparent_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly)] {
+                    assert_eq!(gone.ok(), Some(1), "проходы Bevy не нашлись: сцена нарисуется дважды");
+                }
+            });
+            render.add_systems(Core2d, scene.after(shrink).before(stretch).in_set(Core2dSystems::MainPass));
+        }
     }
 }
 
@@ -180,6 +192,40 @@ fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, mut to: ResMut<S
     // ещё собирается — этот кадр в полном размере
     if let (Some(_), Some(size)) = (cache.get_render_pipeline(*pipeline), camera.physical_target_size) {
         camera.viewport = Some(Viewport { physical_size: small(size, to.part), ..default() });
+    }
+}
+
+/// Вся сцена одним проходом. У Bevy их два: после сплошного сглаженный буфер (2560×1440 в HDR — 118 МБ) уходит
+/// в память, ради прозрачного читается обратно и пишется снова. А после сведения он не нужен вовсе.
+#[allow(clippy::type_complexity)]
+fn scene(
+    world: &World,
+    view: ViewQuery<(&ExtractedCamera, &ExtractedView, &ViewTarget, &ViewDepthStencilTexture)>,
+    (solid, cut, clear): (Res<ViewBinnedRenderPhases<Opaque2d>>, Res<ViewBinnedRenderPhases<AlphaMask2d>>, Res<ViewSortedRenderPhases<Transparent2d>>),
+    mut ctx: RenderContext,
+) {
+    let entity = view.entity();
+    let (camera, view, target, depth) = view.into_inner();
+    let id = &view.retained_view_entity;
+    let mut color = target.get_color_attachment();
+    if color.resolve_target.is_some() {
+        color.ops.store = StoreOp::Discard;
+    }
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("scene"),
+        color_attachments: &[Some(color)],
+        // глубину потом читает `look.wesl`
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    if let Some(v) = &camera.viewport {
+        pass.set_camera_viewport(v);
+    }
+    let drawn = [solid.get(id).map(|p| p.render(&mut pass, world, entity)), cut.get(id).map(|p| p.render(&mut pass, world, entity)), clear.get(id).map(|p| p.render(&mut pass, world, entity))];
+    for e in drawn.into_iter().flatten().filter_map(Result::err) {
+        error!("сцена: {e:?}");
     }
 }
 

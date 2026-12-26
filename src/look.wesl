@@ -1,4 +1,4 @@
-// Камера «бодикам» (`look.rs`), четыре прохода: `yard` — затенение в углах и отражения в лужах, вполовину мельче кадра;
+// Камера «бодикам» (`look.rs`), пять проходов: `far_small` — глубина вполовину мельче; `yard` — затенение в углах и отражения в лужах, вполовину мельче кадра;
 // `glow` — маленькая копия кадра для экспозиции и засветки; `spread` — сама засветка, такая же маленькая;
 // `film` — линза, смаз, экспозиция, плёнка и зерно.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
@@ -25,13 +25,16 @@ struct Film {
 @group(0) @binding(5) var extra: texture_2d<f32>;
 // от `spread`
 @group(0) @binding(6) var halo: texture_2d<f32>;
+// от `far_small`
+@group(0) @binding(7) var far_copy: texture_2d<f32>;
 
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.98, 78.23))) * 43758.5);
 }
 
-// Как в `space.wesl`: по этим числам там темнеют лужи.
-fn dice(p: vec2<f32>) -> f32 {
+// Как в `space.wesl`: по этим числам там темнеют лужи. Там они из таблицы (`space::noise`) и повторяются через 256.
+fn dice(at: vec2<f32>) -> f32 {
+    let p = at - 256.0 * floor(at / 256.0 + 0.5);
     let q = fract(p.xyx * 0.1031);
     let r = q + dot(q, q.yzx + 33.33);
     return fract((r.x + r.y) * r.z);
@@ -58,6 +61,13 @@ fn far_at(uv: vec2<f32>) -> f32 {
     return max(textureLoad(depth, vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0)), 0), 1e-6);
 }
 
+// То же, но вполовину мельче: для лучей наугад. Каждый читал бы сглаженную глубину в своём углу кадра, а это
+// и есть вся их цена.
+fn far_near(uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(far_copy));
+    return textureLoad(far_copy, vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0)), 0).r;
+}
+
 fn place(uv: vec2<f32>, z: f32) -> vec3<f32> {
     let w = film.world_from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
     return w.xyz / w.w;
@@ -80,7 +90,7 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
         if s.z < film.part.z || any(s.xy < vec2<f32>(0.0)) || any(s.xy > vec2<f32>(1.0)) {
             break;
         }
-        let there = film.part.z / far_at(s.xy);
+        let there = film.part.z / far_near(s.xy);
         let behind = s.z - there;
         // ближе — руки и ствол перед глазами: в луже им делать нечего
         if there > 13.0 && behind > 0.0 && behind < (t - last) * 1.6 + 1.5 {
@@ -89,7 +99,7 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
             for (var k = 0; k < 5; k++) {
                 let mid = (lo + hi) * 0.5;
                 let m = shown(start_at + dir * mid);
-                if m.z > film.part.z / far_at(m.xy) {
+                if m.z > film.part.z / far_near(m.xy) {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -103,6 +113,11 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
         t *= 1.27;
     }
     return vec4<f32>(0.0);
+}
+
+@fragment
+fn far_small(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(far_at(in.uv), 0.0, 0.0, 1.0);
 }
 
 @fragment
@@ -140,7 +155,7 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let h = sqrt(1.0 - k * 0.92);
         let r = sqrt(max(1.0 - h * h, 0.0));
         let s = shown(p + n * (away * 0.002 + 0.02) + (side * cos(a) * r + up * sin(a) * r + n * h) * wide * (0.15 + 0.85 * fract(k * 7.0 + dot_noise)));
-        let over = s.z - film.part.z / far_at(s.xy);
+        let over = s.z - film.part.z / far_near(s.xy);
         shut += step(away * 0.0015, over) * smoothstep(wide * 2.2, wide * 0.6, over);
     }
     let open = pow(clamp(1.0 - shut / 10.0 * 1.15, 0.0, 1.0), 1.4);
@@ -243,9 +258,11 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     // цвета расходятся к краю
     let split = (uv - 0.5) * r2 * 0.011 * cam;
     let jump = speck(in.position.xy) - 0.5;
+    // голова не поворачивается и линзы нет — все семь чтений об одном
+    let taps = select(7, 1, cam == 0.0 && dot(go * size, go * size) < 0.25);
     var c = vec3<f32>(0.0);
     var all = vec3<f32>(0.0);
-    for (var i = 0; i < 7; i++) {
+    for (var i = 0; i < taps; i++) {
         let t = (f32(i) + jump * 0.8) / 6.0;
         let w = vec3<f32>(smoothstep(0.35, 0.9, t), 1.0 - abs(t * 2.0 - 1.0) * 0.9, 1.0 - smoothstep(0.1, 0.65, t)) + 0.02 + (1.0 - cam);
         let at = uv + go * (fract(f32(i) * 0.618 + jump) - 0.5) + split * (t * 2.0 - 1.0);
