@@ -507,7 +507,7 @@ impl Plugin for FlowPlugin {
             .init_resource::<Ready>()
             .init_resource::<Sel>()
             .init_resource::<Device>()
-            .add_systems(Startup, (crate::ui::install_font, setup_camera, setup_art))
+            .add_systems(Startup, (crate::ui::install_font, crate::ui::install_mouse, setup_camera, setup_art))
             .add_systems(PreUpdate, (read_input, mouse_ui).chain().after(bevy::ui::UiSystems::Focus))
             .add_systems(Update, (pixel_perfect, (crate::ui::dress_cues, crate::ui::dress_brushes, paint_rows).chain().in_set(GameSet::Visual)))
             .add_systems(First, crate::art::run_loader.run_if(resource_exists::<crate::art::ArtLoader>))
