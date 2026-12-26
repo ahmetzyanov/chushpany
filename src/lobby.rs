@@ -538,7 +538,7 @@ impl LobbySim {
             let free = p.m.run <= 0.0;
             let cue = p.cue && free;
             p.cue &= !free;
-            if !p.arms.step(&it, cue, free, dt) {
+            if !p.arms.tick(&it, cue, free, dt, false) {
                 continue;
             }
             p.shot = 0.0;
@@ -787,7 +787,6 @@ impl Plugin for LobbyPlugin {
             .init_resource::<WardrobeUi>()
             .add_systems(Update, hover_wardrobe.run_if(in_state(AppState::Lobby)))
             .init_resource::<Toast>()
-            .init_resource::<Copied>()
             .init_resource::<Learned>()
             .add_systems(OnEnter(AppState::Lobby), enter)
             .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>, mut w: ResMut<WardrobeUi>| {
@@ -803,7 +802,10 @@ impl Plugin for LobbyPlugin {
             // приходы и уходы — в любом состоянии: во время ночи ушедшего заменяет бот
             .add_systems(Update, roster_events.in_set(GameSet::Input).run_if(resource_exists::<LobbySim>))
             .add_systems(Update, step.in_set(GameSet::Logic).run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (visuals, hud, hud_heads, paint_marks, copy_link, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)));
+            .add_systems(
+                Update,
+                (visuals, hud, hud_heads, paint_marks, board, wardrobe).chain().before(crate::ui::dress_cues).in_set(GameSet::Visual).run_if(in_state(AppState::Lobby)),
+            );
     }
 }
 
@@ -1153,10 +1155,6 @@ struct HintIcon;
 /// Имя над головой: чьё и какое.
 #[derive(Component, Clone)]
 struct NameTag(u8, String);
-/// Плашка с кодом (в браузере): по нажатию копирует ссылку-приглашение в этот подвал.
-#[derive(Component, Clone)]
-#[require(bevy::ui::RelativeCursorPosition)]
-struct CopyLink(String);
 /// Головы в углу: кто в подвале, кто из них бот и кто отметился. Хранит, по какому составу построены.
 #[derive(Component, Clone)]
 struct HudHeads(Vec<(u8, u8, bool)>);
@@ -1165,8 +1163,7 @@ struct HeadFace(u8);
 /// Значки, которые то видны, то нет.
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Show {
-    /// Значок на плашке кода: «копировать» (false) или «скопировано» (true).
-    Copy(bool),
+    Code,
     /// Подсказка с клавишами — до первых шагов и первого толчка.
     Keys,
     /// У имени и на голове в углу: отметился, плохая связь, свернул игру.
@@ -1175,9 +1172,6 @@ enum Show {
     Away(u8),
 }
 
-/// Сколько ещё показывать «скопировано» на плашке кода.
-#[derive(Resource, Default, Clone)]
-struct Copied(f32);
 /// Игрок уже ходил и толкался (или стрелял): подсказка клавиш больше не нужна.
 #[derive(Resource, Default, Clone)]
 struct Learned(bool, bool);
@@ -1203,6 +1197,24 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
 /// Клавиши подвала. Стволов и прицела тут нет: их клавиши — у самих стволов на экране.
 const KEYS: [(Ctl, &str); 6] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид")];
 
+pub(crate) fn invite_corner() -> Node {
+    Node { position_type: PositionType::Absolute, left: Val::Px(16.), top: Val::Px(14.), ..default() }
+}
+
+pub(crate) fn invite_badge(p: &mut ChildSpawnerCommands, code: &str, button: impl Bundle, status: impl Bundle) {
+    p.spawn((
+        Node { padding: UiRect::axes(Val::Px(10.), Val::Px(4.)), border: UiRect::all(Val::Px(2.)), ..hbox(8.) },
+        UiTransform::from_rotation(Rot2::degrees(-2.)),
+        BackgroundColor(T_GOLD),
+        BorderColor::all(T_INK),
+        BoxShadow::new(T_INK, Val::Px(3.), Val::Px(3.), Val::ZERO, Val::ZERO),
+        button,
+    )).with_children(|p| {
+        p.spawn(big(code, 22., T_INK));
+        p.spawn((ico(Icon::Copy, 22., T_INK), status));
+    });
+}
+
 fn spawn_hud(commands: &mut Commands, net: &Net) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
@@ -1216,27 +1228,10 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         ..default()
     };
     let wide = |top: Option<f32>, bottom: Option<f32>| Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, top, bottom) };
-    // слева сверху: код комнаты жёлтой плашкой
-    commands.spawn((abs(Some(16.0), None, Some(14.0), None), scope.clone(), HudHead)).with_children(|p| {
-        if net.online {
-            let link = crate::net::ws::invite_link(&net.code);
-            let mut chip = p.spawn((
-                Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), align_self: AlignSelf::FlexStart, ..hbox(8.0) },
-                UiTransform { rotation: Rot2::degrees(-2.0), ..default() },
-                BackgroundColor(T_GOLD),
-                Outline::new(Val::Px(2.0), Val::ZERO, T_INK),
-                BoxShadow::new(T_INK, Val::Px(3.0), Val::Px(3.0), Val::ZERO, Val::ZERO),
-            ));
-            chip.with_children(|p| {
-                p.spawn(big(net.code.clone(), 22.0, T_INK));
-                if link.is_some() {
-                    p.spawn((Ico(Icon::Copy, T_INK), Node { position_type: PositionType::Relative, ..corner([None; 4], 20.0, Display::Flex) }, Show::Copy(false)));
-                    p.spawn((tick(24.0), Show::Copy(true)));
-                }
-            });
-            if let Some(link) = link {
-                chip.insert(CopyLink(link));
-            }
+    // В меню эта же плашка живёт внутри модального окна и принимает нажатия.
+    commands.spawn((invite_corner(), scope.clone(), HudHead, Show::Code)).with_children(|p| {
+        if net.online && crate::net::proto::valid_code(&net.code) {
+            invite_badge(p, &net.code, (), ());
         }
     });
     // слева снизу, пока не освоился, — клавиши
@@ -1421,16 +1416,8 @@ fn hud_heads(
     }
 }
 
-/// Значки, которые то видны, то нет: «скопировано», клавиши, значки на головах.
-fn paint_marks(
-    sim: Res<LobbySim>,
-    net: Res<Net>,
-    time: Res<Time>,
-    mut copied: ResMut<Copied>,
-    mut learned: ResMut<Learned>,
-    mut marks: Query<(&Show, &mut Node)>,
-) {
-    copied.0 -= time.delta_secs();
+/// Видимость кода, подсказок и значков на головах.
+fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Paused>, settings: Res<Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
     let me = sim.player(net.slot);
     if let Some(p) = me {
         learned.0 |= p.moving;
@@ -1439,8 +1426,8 @@ fn paint_marks(
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     for (m, mut node) in &mut marks {
         let on = match *m {
-            Show::Copy(done) => (copied.0 > 0.0) == done,
-            Show::Keys => !(learned.0 && learned.1),
+            Show::Code => !paused.0,
+            Show::Keys => !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Show::Away(s) => ping(s) == u16::MAX,
@@ -1448,18 +1435,6 @@ fn paint_marks(
         let d = if on { Display::Flex } else { Display::None };
         if node.display != d {
             node.display = d;
-        }
-    }
-}
-
-fn copy_link(mouse: Res<ButtonInput<MouseButton>>, touches: Res<Touches>, buttons: Query<(&CopyLink, &bevy::ui::RelativeCursorPosition)>, mut copied: ResMut<Copied>) {
-    if !(mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed()) {
-        return;
-    }
-    for (link, at) in &buttons {
-        if at.cursor_over() {
-            crate::net::ws::copy(&link.0);
-            copied.0 = 2.0;
         }
     }
 }
@@ -2115,7 +2090,6 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<HintKey>();
     r.comp::<HintIcon>();
     r.comp::<NameTag>();
-    r.comp::<CopyLink>();
     r.comp::<HudHeads>();
     r.comp::<HeadFace>();
     r.comp::<Show>();
@@ -2130,6 +2104,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<LobbyFx>();
     r.res::<BoardUi>();
     r.res::<Toast>();
-    r.res::<Copied>();
     r.res::<Learned>();
 }

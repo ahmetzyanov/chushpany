@@ -1237,6 +1237,8 @@ impl Material2d for Clay {
             }
             if whole {
                 defs.push("SOLID".into());
+            } else if d.multisample.count == 1 {
+                defs.push("SINGLE".into());
             }
         }
         // тушь заодно закрывает дыры: сквозь рукав видна она, а не двор. В картинке без туши (`look.rs`, только ей нужен

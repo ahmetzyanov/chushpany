@@ -177,7 +177,7 @@ function results(){
     <div class="mobile-extra standings">${scoreRows()}</div>`;
 }
 const swatches = [
- ['ink','Тушь'],['night','Двор'],['teal','Эмаль'],['paper','Бумага'],
+ ['ink','Тушь'],['night','Уголь'],['umber','Умбра'],['paper','Бумага'],
  ['orange','Ржавчина'],['gold','Крышка'],['mint','Готов'],['red','Беда'],
  ['chalk','Мел'],['panel-dim','Подпись'],['panel-key','Клавиша'],['panel-line','Линия']
 ];
@@ -232,7 +232,9 @@ function board(){
 }
 function settings(){
   modal('Настройки',`<label class="setting">Звуки меню <input type="checkbox" id="sound" ${state.sound?'checked':''}></label>
-   <label class="setting">Громкость <input type="range" min="0" max="100" id="volume" value="${state.volume}"></label>
+   <div class="setting"><label for="volume">Громкость</label>
+     <input type="range" min="0" max="100" id="volume" style="--fill:${state.volume}%" value="${state.volume}">
+     <output for="volume">${state.volume}%</output></div>
    <label class="setting">Анимация <input type="checkbox" id="motion" ${state.motion?'checked':''}></label>
    ${action('Готово','close','check')}`);
 }
@@ -427,7 +429,11 @@ dialog.addEventListener('submit',e=>{
 });
 dialog.addEventListener('input',e=>{
   const el=e.target;
-  if(el.id==='volume') state.volume=+el.value;
+  if(el.id==='volume'){
+    state.volume=+el.value;
+    el.style.setProperty('--fill',el.value+'%');
+    dialog.querySelector('output[for=volume]').value=el.value+'%';
+  }
   if(el.id==='sound' || el.id==='motion') state[el.id]=el.checked;
   preferences();
 });

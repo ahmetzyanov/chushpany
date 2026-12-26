@@ -843,11 +843,16 @@ pub(crate) fn flashes(commands: &mut Commands, images: &mut Assets<Image>, scope
     }
 }
 
-pub(crate) fn flash(troupe: Res<Troupe>, cams: Query<&Transform, With<Camera2d>>, mut fires: Query<(&Flash, &mut Transform, &mut Visibility), Without<Camera2d>>) {
+pub(crate) fn flash(
+    settings: Res<crate::settings::Settings>,
+    troupe: Res<Troupe>,
+    cams: Query<&Transform, With<Camera2d>>,
+    mut fires: Query<(&Flash, &mut Transform, &mut Visibility), Without<Camera2d>>,
+) {
     let Ok(cam) = cams.single() else { return };
     for (Flash(i), mut tf, mut vis) in &mut fires {
         let g = troupe.gait.get(*i);
-        let nose = g.and_then(|g| Some((g.nose?, g.kick))).filter(|n| n.1 > 0.5);
+        let nose = g.and_then(|g| Some((g.nose?, g.kick))).filter(|n| n.1 > 0.5 && !settings.dim_flashes());
         vis.set_if_neq(if nose.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some((at, kick)) = nose {
             // в прицеле вспышка прямо перед глазом: мельче, чтобы не закрывала цель
@@ -973,6 +978,9 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
         shift *= 1. - k;
     }
     at += trick.at;
+    if view.left {
+        at.x = -at.x;
+    }
     let own = Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
     // нож лежит поперёк: его крутим в осях глаза, вокруг кулака
     turn = if knife { own * turn } else { turn * own };
@@ -1201,6 +1209,7 @@ fn take_aim(
     state: Res<State<AppState>>,
     (modals, inside): (Query<(), With<Modal>>, Res<Inside>),
     time: Res<Time<Real>>,
+    (prefs, mut filter): (Res<crate::settings::Settings>, Local<Vec2>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     mut wheel: MessageReader<MouseWheel>,
@@ -1217,8 +1226,8 @@ fn take_aim(
     let run = runner && inside.0;
     if runner {
         // толчок и мышью; правая — под гипнозом, когда действия поменялись местами
-        local.it.action |= mouse.just_pressed(MouseButton::Left);
-        local.it.alt |= mouse.just_pressed(MouseButton::Right);
+        local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+        local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
     }
     let window = windows.single_mut().ok();
     let mut cursor = None;
@@ -1235,7 +1244,7 @@ fn take_aim(
     let roll: f32 = wheel.read().map(|w| w.y).sum();
     if run {
         let raw = local.it.mv;
-        let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
         sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(2. * PI), (sight.look.y + turn.y).clamp(-0.8, 0.6));
         // W — туда, куда смотришь: по двору ходят, как и раньше, вдоль его осей
         if raw != Vec2::ZERO {
@@ -1257,12 +1266,14 @@ fn take_aim(
     if let Some(p) = cursor
         && sight.cursor != cursor
     {
-        sight.aim = Vec2::new(p.x * 2. - 1., 1. - p.y * 2.);
+        let delta = (p - sight.cursor.unwrap_or(Vec2::splat(0.5))) * Vec2::new(2., -2.);
+        let speed = prefs.zoom_speed(sight.near, true);
+        sight.aim += prefs.motion(delta, &mut filter, time.delta_secs()) * speed;
         sight.cursor = cursor;
     }
     let rate = if sight.zoom { 0.35 } else { 1.1 };
     sight.aim = (sight.aim + local.it.mv * rate * time.delta_secs()).clamp(Vec2::NEG_ONE, Vec2::ONE);
-    if local.it.alt || mouse.just_pressed(MouseButton::Right) {
+    if local.it.alt || prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true) {
         sight.zoom = !sight.zoom;
     }
     if roll != 0. {
@@ -1271,8 +1282,8 @@ fn take_aim(
     local.moved = Vec2::ZERO;
     let it = &mut local.it;
     (it.mv, it.alt, it.aim) = (Vec2::ZERO, false, sight.aim);
-    it.action |= mouse.just_pressed(MouseButton::Left);
-    it.action_held |= mouse.pressed(MouseButton::Left);
+    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -1774,6 +1785,7 @@ pub(crate) fn act<A: Stage>(
 /// Чушпаны лицом к камере, под ними круги и тени, ствол в лапах, красная метка прицела.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn stand(
+    settings: Res<crate::settings::Settings>,
     time: Res<Time>,
     roster: Res<Roster>,
     arena: Res<Arena>,
@@ -1814,6 +1826,10 @@ fn stand(
     let cast = Quat::from_mat3(&Mat3::from_cols(-sun.perp().extend(0.), sun.extend(0.), Vec3::Z));
     for (Tag(i, part), mut tf, mut s, mut vis) in &mut extra {
         let r = &arena.players[*i];
+        if *part == Part::Shadow && !settings.shadow(cam, tf.translation) {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         if let (Part::Shadow, Some(_), Some(p)) = (part, r.out, troupe.shade(*i, Vec3::Z * 0.4)) {
             // выбывшего со двора уже убрали, а тело ещё лежит
             vis.set_if_neq(Visibility::Visible);
@@ -1853,7 +1869,18 @@ fn stand(
 
 /// У стрелка видны свои лапы, пока глаз не в прицеле.
 #[allow(clippy::too_many_arguments)]
-fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>, sight: Res<Sight>, mut troupe: ResMut<Troupe>, cams: Query<&Transform, With<Camera2d>>, keys: Res<ButtonInput<KeyCode>>, mut sfx: MessageWriter<Sfx>) {
+fn hold(
+    (opts, mouse): (Res<crate::settings::Settings>, Res<ButtonInput<MouseButton>>),
+    time: Res<Time>,
+    roster: Res<Roster>,
+    arena: Res<Arena>,
+    view: Res<Eyes>,
+    sight: Res<Sight>,
+    mut troupe: ResMut<Troupe>,
+    cams: Query<&Transform, With<Camera2d>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut sfx: MessageWriter<Sfx>,
+) {
     let Ok(cam) = cams.single() else { return };
     let (nest, over, t) = (eyes(&roster) == arena.shooter, arena.end.over(), time.elapsed_secs());
     let kick = if over { 0. } else { recoil(arena.reload - arena.load) };
@@ -1862,7 +1889,7 @@ fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>
     g.kick = kick;
     // магазин меняет сам, и это видно со двора; крутит — только для себя
     if g.look.is_some() {
-        let (trick, sound) = g.flair.step(time.delta_secs(), Weapon::Rifle, kick, nest && sight.near > 0. || over, nest && keys.just_pressed(KeyCode::KeyF), rand::random());
+        let (trick, sound) = g.flair.step(time.delta_secs(), Weapon::Rifle, kick, nest && sight.near > 0. || over, nest && opts.active(crate::settings::Bind::Inspect, &keys, &mouse, true), rand::random());
         g.trick = trick;
         if let Some(sound) = sound.filter(|_| nest) {
             sfx.write(sound);
@@ -1871,7 +1898,7 @@ fn hold(time: Res<Time>, roster: Res<Roster>, arena: Res<Arena>, view: Res<Eyes>
     let trick = g.trick;
     troupe.grip = if nest {
         // раунд кончился — ствола уже нет, и лапам держать нечего
-        (sight.near < LENS && !over).then(|| aimed(cam, &view, 0.63, t, Hands { weapon: Some(Weapon::Rifle), pull: kick, ads: sight.near, trick, ..default() }, Vec2::ZERO, Vec2::ZERO))
+        (opts.on(crate::settings::Opt::Model) && sight.near < LENS && !over).then(|| aimed(cam, &view, 0.63, t, Hands { weapon: Some(Weapon::Rifle), pull: kick, ads: sight.near, trick, ..default() }, Vec2::ZERO, Vec2::ZERO))
     } else {
         sight.eyes.map(|_| bare(cam, &view, t, &sight.stride))
     };
@@ -1970,6 +1997,7 @@ pub(crate) fn fly(
 /// Экран стрелка (перекрестье, труба, ствол) и полоса двора.
 #[allow(clippy::type_complexity)]
 fn screen(
+    (options, reticles): (Res<crate::settings::Settings>, Res<crate::settings::reticle::Reticles>),
     arena: Res<Arena>,
     sight: Res<Sight>,
     bodies: Query<(&Body, &Transform)>,
@@ -1980,10 +2008,18 @@ fn screen(
     let close = sight.near >= LENS;
     let load = (arena.load / arena.reload).clamp(0., 1.);
     for (mut n, mut img) in &mut cross {
-        // перезарядка: перекрестье сходится
-        let size = Val::Px(46. + load * 60.);
+        use crate::settings::Opt;
+        let size = Val::Px(112. + if options.on(Opt::Dynamic) { load * 90. } else { 0. });
         (n.width, n.height) = (size, size);
-        img.color = if load > 0. { palette::CREAM.with_alpha(0.45) } else { Color::srgb(1., 0.3, 0.14) };
+        img.image = reticles.cross.clone();
+        let alpha = if close && options.on(Opt::Hide) {
+            0.
+        } else if load > 0. {
+            0.45
+        } else {
+            1.
+        };
+        img.color = Color::WHITE.with_alpha(alpha * options.factor(Opt::Opacity));
     }
     for mut v in &mut tube {
         v.set_if_neq(if close { Visibility::Visible } else { Visibility::Hidden });
@@ -2012,6 +2048,7 @@ pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
     let mut mouse = ButtonInput::default();
     mouse.press(MouseButton::Left);
     w.insert_resource(mouse);
+    w.init_resource::<crate::settings::Settings>();
     w.init_resource::<AccumulatedMouseMotion>();
     w.init_resource::<Messages<MouseWheel>>();
     let mut keys = ButtonInput::default();

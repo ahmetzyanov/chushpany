@@ -69,9 +69,16 @@ fn paint(uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(sheet));
     let at = uv * size;
     let step = fwidth(at);
-    let far = textureSampleBias(sheet, sheet_sampler, uv, 0.3);
+    var bias = 0.3;
+    @if(MEDIUM_DETAIL) { bias = 0.9; }
+    @if(LOW_DETAIL) { bias = 1.6; }
+    var far = textureSampleBias(sheet, sheet_sampler, uv, bias);
+    // прозрачностью на листе помечены горящие окна: размытая, она зажигала бы швы между панелями
+    @if(MEDIUM_DETAIL || LOW_DETAIL) {
+        far.a = textureSampleBias(sheet, sheet_sampler, uv, 0.3).a;
+    }
     let blur = smoothstep(0.55, 1.1, max(step.x, step.y));
-    if blur >= 1.0 {
+    if blur >= 1.0 || bias > 1.0 {
         return far;
     }
     let p = at - 0.5;
@@ -132,8 +139,12 @@ fn beams(p: vec3<f32>) -> f32 {
 }
 
 // Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
-fn night(t: vec4<f32>, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> vec3<f32> {
-    let glow = smoothstep(0.95, 0.86, t.a);
+fn night(t: vec4<f32>, edge: f32, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> vec3<f32> {
+    var glow = smoothstep(0.95, 0.86, t.a);
+    // без сглаживания шов между панелями горел бы пунктиром: прозрачность там меняется за одну точку, а у окна ровная
+    @if(SINGLE) {
+        glow *= smoothstep(0.09, 0.03, edge);
+    }
     var c = t.rgb * shade;
     if mark > 0.94 && mark < 0.96 {
         c *= mix(0.8, 0.4, smoothstep(10.0, 150.0, p.z));
@@ -276,6 +287,15 @@ fn fragment(in: VertexOutput) {
     }
 }
 
+// Сглаживание выключено — долей точки нет: полупрозрачное становится решетом из целых точек.
+@if(SINGLE && !REAL)
+fn sieve(at: vec2<f32>, seen: f32) {
+    let q = vec2<i32>(at) % 2;
+    if seen <= (f32(q.x ^ q.y) * 2.0 + f32(q.y) + 0.5) * 0.25 {
+        discard;
+    }
+}
+
 @if(!CLAY && !WATER && !DEPTH && !REAL)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -319,6 +339,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
                 discard;
             }
         }
+        @if(SINGLE && !SOLID) {
+            sieve(in.position.xy, tint.a);
+        }
         return vec4<f32>(misty(in.color.rgb, away), tint.a);
     }
     let car = mark > 0.96 && mark < 0.97;
@@ -328,15 +351,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
     let cover = clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0);
+    var least = 0.1;
+    @if(SINGLE) {
+        least = 0.5;
+    }
     @if(!SOLID) {
-        if cover < 0.1 {
+        if cover < least {
             discard;
         }
     }
     var c = in.color.rgb;
     // стекло закрывает одну точку сглаживания из четырёх, блик на нём — две; ровно четвертями, иначе рябит
     if car && mark > 0.966 {
-        return vec4<f32>(misty(coat(t, c, in.world_normal, p, normalize(away)), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
+        let pane = floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25;
+        @if(SINGLE && !SOLID) {
+            sieve(in.position.xy, pane);
+        }
+        return vec4<f32>(misty(coat(t, c, in.world_normal, p, normalize(away)), away), pane);
+    }
+    @if(SINGLE && !SOLID) {
+        sieve(in.position.xy, tint.a);
     }
     if car {
         c = coat(t, c, in.world_normal, p, normalize(away));
@@ -352,7 +386,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         let lit = t.rgb * 1.55;
         c *= max(mix(vec3<f32>(dot(lit, vec3<f32>(0.3, 0.59, 0.11))), lit, 1.12), vec3<f32>(0.0));
     } else {
-        c = night(t, c, p, mark);
+        c = night(t, edge, c, p, mark);
     }
     return vec4<f32>(misty(c * tone, away), cover * tint.a);
 }
@@ -694,6 +728,9 @@ fn gun(n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, base: vec3<f32>, sheen: f32, pa
 fn fragment(in: Shown) -> @location(0) vec4<f32> {
     let ink = vec3<f32>(0.011, 0.0075, 0.0065);
     let away = in.world - view.world_position;
+    @if(SINGLE) {
+        sieve(in.position.xy, tint.a);
+    }
     @if(INK) {
         return vec4<f32>(misty(ink, away), tint.a);
     }

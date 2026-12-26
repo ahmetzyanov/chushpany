@@ -11,6 +11,7 @@ use bevy::platform::{cell::SyncCell, time::Instant};
 use bevy::prelude::*;
 
 use crate::common::Weapon;
+use crate::settings::Opt;
 use crate::flow::{AppState, Paused};
 use crate::synth::*;
 
@@ -76,6 +77,7 @@ pub struct AudioSettings {
     pub master: f32,
     pub music: f32,
     pub sfx: f32,
+    pub ambient: f32,
 }
 
 impl AudioSettings {
@@ -376,7 +378,19 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<Pcm>>) {
     commands.insert_resource(SfxBank(bank));
 }
 
+fn channel(s: Sfx) -> crate::settings::Opt {
+    use crate::settings::Opt;
+    match s {
+        Sfx::Shot(_) | Sfx::FarShot(_) | Sfx::MagOut(_) | Sfx::MagIn(_) | Sfx::Pull(_) | Sfx::Lock(_) | Sfx::HandleGun | Sfx::CatchGun => Opt::Shots,
+        Sfx::Patter | Sfx::Slip | Sfx::Jump => Opt::Steps,
+        Sfx::Hit | Sfx::Splat | Sfx::Thud => Opt::Hits,
+        Sfx::Click | Sfx::Beep | Sfx::Coin | Sfx::Cap | Sfx::Win | Sfx::Fail | Sfx::Go => Opt::Clicks,
+        _ => Opt::Ambient,
+    }
+}
+
 fn play(
+    prefs: Res<crate::settings::Settings>,
     mut commands: Commands,
     mut reader: MessageReader<Sfx>,
     bank: Option<Res<SfxBank>>,
@@ -416,13 +430,21 @@ fn play(
         let musical = matches!(s, Sfx::Beep | Sfx::Go | Sfx::Win | Sfx::Fail | Sfx::Coin | Sfx::Cap | Sfx::Honk | Sfx::Bell);
         let speed = if musical { 1.0 } else { 1.0 + (rand::random::<f32>() - 0.5) * 0.12 };
         if let Some((_, h)) = bank.0.iter().find(|(k, _)| k == s) {
-            commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx))).with_speed(speed)));
+            commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx * prefs.factor(channel(*s))))).with_speed(speed)));
         }
     }
 }
 
 /// Звуки со стороны: тот же эффект, разложенный на два уха.
-fn play_at(mut commands: Commands, mut reader: MessageReader<SfxAt>, bank: Option<Res<SfxBank>>, settings: Res<AudioSettings>, net: Res<crate::net::Net>, mut sources: ResMut<Assets<Pcm>>) {
+fn play_at(
+    prefs: Res<crate::settings::Settings>,
+    mut commands: Commands,
+    mut reader: MessageReader<SfxAt>,
+    bank: Option<Res<SfxBank>>,
+    settings: Res<AudioSettings>,
+    net: Res<crate::net::Net>,
+    mut sources: ResMut<Assets<Pcm>>,
+) {
     let Some(bank) = bank.filter(|_| settings.enabled && !net.catching_up()) else {
         reader.clear();
         return;
@@ -433,7 +455,7 @@ fn play_at(mut commands: Commands, mut reader: MessageReader<SfxAt>, bank: Optio
         let data = mono.data.iter().flat_map(|&x| ears.map(|g| (x as f32 * g) as i16)).collect();
         let speed = 1.0 + (rand::random::<f32>() - 0.5) * 0.12;
         let pcm = sources.add(Pcm { data, channels: 2, looped: false });
-        commands.spawn((AudioPlayer(pcm), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx))).with_speed(speed)));
+        commands.spawn((AudioPlayer(pcm), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx * prefs.factor(channel(e.s))))).with_speed(speed)));
     }
 }
 
@@ -572,7 +594,13 @@ impl Plugin for SfxPlugin {
             .add_audio_source::<crate::motor::Motors>()
             .add_message::<Sfx>()
             .add_message::<SfxAt>()
-            .insert_resource(AudioSettings { enabled: self.enabled, master: defaults.volume, music: defaults.music, sfx: defaults.sfx })
+            .insert_resource(AudioSettings {
+                enabled: self.enabled,
+                master: defaults.factor(Opt::Volume),
+                music: defaults.factor(Opt::Music),
+                sfx: defaults.factor(Opt::Sfx),
+                ambient: defaults.factor(Opt::Ambient),
+            })
             .init_resource::<MusicBank>()
             .init_resource::<Hush>()
             .init_resource::<Heard>()

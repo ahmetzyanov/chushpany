@@ -23,7 +23,6 @@ use crate::{
         yard::{Bits, Painted, relight, show},
     },
     net::LocalInput,
-    settings::{scope_held, view_held},
     space::{self, Depth3d, Eyes, Light, Shape, Sheet3d},
 };
 
@@ -245,6 +244,8 @@ fn take_aim(
     modals: Query<(), With<Modal>>,
     wardrobe: Res<WardrobeUi>,
     time: Res<Time<Real>>,
+    (prefs, mut filter): (Res<crate::settings::Settings>, Local<Vec2>),
+    (mut wheel, mut zoom): (MessageReader<bevy::input::mouse::MouseWheel>, Local<(bool, bool)>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -261,13 +262,18 @@ fn take_aim(
         }
         sight.held = hold;
     }
-    let v = view_held(&keys, &pads);
+    let v = prefs.view(&keys, &mouse, &pads);
     if on && v && !sight.v {
         sight.behind = !sight.behind;
     }
     sight.v = v;
     let armed = sim.armed(me);
-    sight.zoom = on && armed && scope_held(&mouse, &pads, false);
+    let roll = wheel.read().map(|m| m.y).sum::<f32>();
+    let aiming = on && armed;
+    if !aiming {
+        *zoom = default();
+    }
+    sight.zoom = aiming && crate::settings::hold(&mut zoom, prefs.aim(&keys, &mouse, &pads, false), prefs.on(crate::settings::Opt::Zoom));
     let it = &mut local.it;
     if wardrobe.open {
         // переодевается — стоит лицом к камере, то есть спиной к зеркалу
@@ -276,14 +282,20 @@ fn take_aim(
     if !on {
         return;
     }
-    let turn = space::turn_head(if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs()) * sight.slow;
+    let arms = &sim.players[me].arms;
+    if armed {
+        arms.assist(it, &prefs, sim.players[me].own, roll);
+    }
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs())
+        * sight.slow
+        * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-        it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
+
     }
-    it.action |= mouse.just_pressed(MouseButton::Left);
-    it.action_held |= mouse.pressed(MouseButton::Left);
+    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
@@ -412,6 +424,7 @@ fn camera(
 /// Круги и тени под чушпанами; оружие на щите: на которое смотришь, то подаётся навстречу.
 #[allow(clippy::type_complexity)]
 fn stand(
+    settings: Res<crate::settings::Settings>,
     time: Res<Time>,
     (sim, sight, troupe): (Res<LobbySim>, Res<Sight>, Res<Troupe>),
     mut bodies: Query<(&Avatar, &mut Transform), Without<Camera2d>>,
@@ -427,7 +440,13 @@ fn stand(
         }
     }
     for (Under(i, ring), mut tf, mut vis) in &mut under {
-        let place = at.get(*i).copied().flatten().filter(|_| troupe.hide != Some(*i)).and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p) }).filter(|_| !*ring || sim.players[*i].dead <= 0.);
+        let place = at
+            .get(*i)
+            .copied()
+            .flatten()
+            .filter(|_| troupe.hide != Some(*i))
+            .and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p).filter(|_| settings.shadow(&sight.cam, p)) })
+            .filter(|_| !*ring || sim.players[*i].dead <= 0.);
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some(p) = place {
             // в прыжке остаются на полу
@@ -470,7 +489,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
 }
 
 /// Лапы у меня перед глазами, со стволом или пустые; отдача и трюки — у всех.
-fn hold((sim, net, view, time): (Res<LobbySim>, Res<Net>, Res<Eyes>, Res<Time>), mut sight: ResMut<Sight>, mut troupe: ResMut<Troupe>, mut sfx: MessageWriter<Sfx>) {
+fn hold(opts: Res<crate::settings::Settings>, (sim, net, view, time): (Res<LobbySim>, Res<Net>, Res<Eyes>, Res<Time>), mut sight: ResMut<Sight>, mut troupe: ResMut<Troupe>, mut sfx: MessageWriter<Sfx>) {
     let dt = time.delta_secs();
     for (i, (p, g)) in sim.players.iter().zip(&mut troupe.gait).enumerate() {
         g.kick = if p.dead > 0. || !p.up || p.arms.gun() == Weapon::Knife { 0. } else { recoil(p.shot) };
@@ -487,7 +506,9 @@ fn hold((sim, net, view, time): (Res<LobbySim>, Res<Net>, Res<Eyes>, Res<Time>),
     troupe.grip = None;
     let Some((i, p)) = troupe.hide.and_then(|i| Some((i, sim.players.get(i)?))) else { return };
     let weapon = sim.weapon(i);
-    if sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || troupe.gait[i].look.is_none() || weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
+    // «Оружие в кадре» выключили — лапы без ствола видно, со стволом нет
+    let gone = weapon.is_some() && !opts.on(crate::settings::Opt::Model);
+    if gone || sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || troupe.gait[i].look.is_none() || weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
         return;
     }
     let (run, t) = (sim.run(i), time.elapsed_secs());
@@ -610,6 +631,7 @@ fn paint(
 /// Перекрестье, метка попадания, патроны и жизни.
 #[allow(clippy::type_complexity)]
 fn screen(
+    (options, reticles): (Res<crate::settings::Settings>, Res<crate::settings::reticle::Reticles>),
     time: Res<Time>,
     (sim, net): (Res<LobbySim>, Res<Net>),
     (troupe, windows): (Res<Troupe>, Query<(), With<Modal>>),
@@ -661,7 +683,7 @@ fn screen(
                 node.display = on;
             }
         }
-        let color = aimer.part(h, &mut node, img.as_mut(), icon, turn);
+        let color = aimer.part(&options, &reticles, h, &mut node, img.as_mut(), icon, turn);
         if let (Some(color), Some(mut img)) = (color, img.filter(|i| Some(i.color) != color)) {
             img.color = color;
         }

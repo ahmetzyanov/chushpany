@@ -17,7 +17,10 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use crate::flow::AppState;
+use crate::{
+    flow::AppState,
+    settings::{Settings, Opt},
+};
 
 /// Мельче — уже каша.
 const FLOOR: f32 = 0.4;
@@ -91,7 +94,11 @@ impl Plugin for SharpPlugin {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render.init_resource::<Stretch>().add_systems(ExtractSchedule, extract).add_systems(
             Core2d,
-            (shrink.before(main_opaque_pass_2d), stretch.after(main_transparent_pass_2d)).in_set(Core2dSystems::MainPass),
+            (
+                (brew, shrink).chain().before(main_opaque_pass_2d).in_set(Core2dSystems::MainPass),
+                stretch.after(main_transparent_pass_2d).in_set(Core2dSystems::MainPass),
+                tone.in_set(Core2dSystems::PostProcess),
+            ),
         );
         // в WebGL 2 остаются проходы Bevy: там после своего окошка (`Viewport`) нужен ещё один, пустой
         if crate::look::SUPPORTED {
@@ -112,13 +119,17 @@ fn watch(
     windows: Query<Ref<Window>, With<PrimaryWindow>>,
     cams: Query<&Projection, With<Camera2d>>,
     mut sharp: ResMut<Sharp>,
-    mut size: Local<UVec2>,
+    mut size: Local<(UVec2, i32, bool)>,
 ) {
     let Ok(w) = windows.single() else { return };
     // другое окно — другая работа: пробуем заново
-    if *size != w.physical_size() {
-        *size = w.physical_size();
-        *sharp = default();
+    let next = (w.physical_size(), settings.val(Opt::Render), settings.on(Opt::Adaptive));
+    if *size != next {
+        *size = next;
+        *sharp = Sharp { part: settings.factor(Opt::Render), ..default() };
+    }
+    if !next.2 {
+        return;
     }
     let deep = cams.iter().any(|p| matches!(p, Projection::Perspective(_)));
     if !deep || !w.focused || !matches!(state.get(), AppState::MiniGame | AppState::Lobby) {
@@ -127,15 +138,23 @@ fn watch(
         sharp.fixed &= deep;
         return;
     }
-    let cap = if settings.fps_cap > 0 { 1.07 / settings.fps_cap as f32 } else { 0. };
+    let cap = if settings.fps_cap() > 0 { 1.07 / settings.fps_cap() as f32 } else { 0. };
     sharp.frame(time.delta_secs(), SLOW.max(cap));
 }
 
 // ---------------------------------------------------------------- видеокарта
 
-/// Растягивание. Собирается, когда впервые понадобилось: быстрым машинам оно ни к чему.
+#[derive(ShaderType, Copy, Clone, Default)]
+struct Filter {
+    rect: Vec4,
+    tone: Vec4,
+}
+
+/// Растягивание и цвет из настроек. Собирается, когда впервые понадобилось: быстрым машинам оно ни к чему.
 #[derive(Resource)]
 struct Stretch {
+    /// Яркость, контраст, цветовое зрение; `Vec4::X` — не вмешиваемся.
+    tone: Vec4,
     /// Доля кадра; единица — не вмешиваемся.
     part: f32,
     shader: Handle<Shader>,
@@ -150,30 +169,26 @@ impl FromWorld for Stretch {
             "stretch",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
-                (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<Vec4>(false)),
+                (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<Filter>(false)),
             ),
         );
-        Stretch { part: 1., shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "stretch.wesl"), layout, ready: default() }
+        Stretch { tone: Vec4::X, part: 1., shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "stretch.wesl"), layout, ready: default() }
     }
 }
 
-fn extract(mut to: ResMut<Stretch>, sharp: Extract<Res<Sharp>>, look: Extract<Res<crate::look::Look>>, cams: Extract<Query<&Projection, With<Camera2d>>>) {
+fn extract(mut to: ResMut<Stretch>, sharp: Extract<Res<Sharp>>, prefs: Extract<Res<Settings>>, cams: Extract<Query<&Projection, With<Camera2d>>>) {
     let deep = cams.iter().any(|p| matches!(p, Projection::Perspective(_)));
-    to.part = if deep { sharp.part * look.part() } else { 1. };
+    to.part = if deep { sharp.part } else { 1. };
+    to.tone = Vec4::new(prefs.factor(Opt::Bright), prefs.val(Opt::Contrast) as f32, prefs.val(Opt::Vision) as f32, 0.);
 }
 
 fn small(full: UVec2, part: f32) -> UVec2 {
     (full.as_vec2() * part).round().as_uvec2().max(UVec2::ONE)
 }
 
-/// Сцену — в угол кадра.
-fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, mut to: ResMut<Stretch>, cache: Res<PipelineCache>, device: Res<RenderDevice>, full: Res<FullscreenShader>) {
-    if to.part >= 1. {
-        return;
-    }
-    let (mut camera, target) = view.into_inner();
-    let format = target.main_texture_format();
-    let Some((pipeline, _)) = to.ready.get(&format) else {
+fn brew(view: ViewQuery<&ViewTarget>, mut to: ResMut<Stretch>, cache: Res<PipelineCache>, device: Res<RenderDevice>, full: Res<FullscreenShader>) {
+    let format = view.into_inner().main_texture_format();
+    if (to.part < 1. || to.tone != Vec4::X) && !to.ready.contains_key(&format) {
         let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("stretch".into()),
             layout: vec![to.layout.clone()],
@@ -187,8 +202,13 @@ fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, mut to: ResMut<S
         });
         let smooth = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
         to.ready.insert(format, (pipeline, smooth));
-        return;
-    };
+    }
+}
+
+/// Сцену — в угол кадра.
+fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, to: Res<Stretch>, cache: Res<PipelineCache>) {
+    let (mut camera, target) = view.into_inner();
+    let Some((pipeline, _)) = to.ready.get(&target.main_texture_format()).filter(|_| to.part < 1.) else { return };
     // ещё собирается — этот кадр в полном размере
     if let (Some(_), Some(size)) = (cache.get_render_pipeline(*pipeline), camera.physical_target_size) {
         camera.viewport = Some(Viewport { physical_size: small(size, to.part), ..default() });
@@ -235,11 +255,24 @@ fn stretch(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, to: Res<Stretch
     if to.part >= 1. {
         return;
     }
-    let (Some(_), Some(size), Some((pipeline, smooth))) = (camera.viewport.take(), camera.physical_target_size, to.ready.get(&target.main_texture_format())) else { return };
-    let Some(pipeline) = cache.get_render_pipeline(*pipeline) else { return };
+    let (Some(_), Some(size)) = (camera.viewport.take(), camera.physical_target_size) else { return };
     let part = small(size, to.part).as_vec2();
-    let mut uniform = UniformBuffer::from((part / size.as_vec2()).extend((part.x - 0.5) / size.x as f32).extend((part.y - 0.5) / size.y as f32));
-    uniform.write_buffer(ctx.render_device(), &queue);
+    let rect = (part / size.as_vec2()).extend((part.x - 0.5) / size.x as f32).extend((part.y - 0.5) / size.y as f32);
+    redraw(target, Filter { rect, tone: Vec4::X }, &to, &cache, &queue, &mut ctx);
+}
+
+/// Цвет из настроек — последним: «реализм» сам подбирает экспозицию и яркость, данную раньше, отыграл бы назад.
+fn tone(view: ViewQuery<&ViewTarget>, to: Res<Stretch>, cache: Res<PipelineCache>, queue: Res<RenderQueue>, mut ctx: RenderContext) {
+    if to.tone != Vec4::X {
+        redraw(view.into_inner(), Filter { rect: Vec4::ONE, tone: to.tone }, &to, &cache, &queue, &mut ctx);
+    }
+}
+
+fn redraw(target: &ViewTarget, filter: Filter, to: &Stretch, cache: &PipelineCache, queue: &RenderQueue, ctx: &mut RenderContext) {
+    let Some((pipeline, smooth)) = to.ready.get(&target.main_texture_format()) else { return };
+    let Some(pipeline) = cache.get_render_pipeline(*pipeline) else { return };
+    let mut uniform = UniformBuffer::from(filter);
+    uniform.write_buffer(ctx.render_device(), queue);
     let Some(uniform) = uniform.binding() else { return };
     let post = target.post_process_write();
     let bind = ctx.render_device().create_bind_group("stretch", &cache.get_bind_group_layout(&to.layout), &BindGroupEntries::sequential((post.source, smooth, uniform)));

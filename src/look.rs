@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
-        camera::{ExtractedCamera, extract_cameras},
+        camera::ExtractedCamera,
         render_resource::{binding_types::{sampler, texture_2d, texture_depth_2d_multisampled, uniform_buffer}, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         texture::{CachedTexture, TextureCache},
@@ -19,7 +19,10 @@ use bevy::{
     shader::ShaderDefVal,
 };
 
-use crate::sharp::Sharp;
+use crate::{
+    settings::{Opt, Settings},
+    sharp::Sharp,
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -76,14 +79,6 @@ impl Look {
         let r = (0..6).fold(far, |r, _| r - (r + k * r * r * r - far) / (1. + 3. * k * r * r));
         (d * (r / far.max(1e-6)) / wide + 1.) * 0.5 * screen
     }
-    /// Во сколько раз мельче рисовать сцену: дорогая, а под линзой и зерном разницы не видно.
-    pub fn part(&self) -> f32 {
-        match self.kind {
-            Kind::Toon => 1.,
-            Kind::Real => 0.8,
-            Kind::Bodycam => 0.7,
-        }
-    }
 }
 
 fn deep(p: &Projection) -> bool {
@@ -94,30 +89,43 @@ pub struct LookPlugin;
 
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Look>();
+        app.init_resource::<Look>().add_systems(Update, switch);
         if !SUPPORTED {
             return;
         }
         bevy::asset::embedded_asset!(app, "look.wesl");
-        app.add_systems(Update, switch).add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<Film>()
-            .add_systems(ExtractSchedule, extract.after(extract_cameras))
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(Render, aim.after(RenderSystems::ExtractCommands).before(RenderSystems::CreateViews))
             .add_systems(Render, readable_depth.after(prepare_core_2d_depth_textures).in_set(RenderSystems::PrepareResources))
             .add_systems(Core2d, shoot.in_set(Core2dSystems::EarlyPostProcess));
     }
 }
 
 /// Другая картинка — другие ветки шейдеров двора; камере нужен запас яркости выше единицы.
-fn switch(mut commands: Commands, look: Res<Look>, server: Res<AssetServer>, mut shaders: ResMut<Assets<Shader>>, cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>, mut yard: Local<Option<Handle<Shader>>>) {
+#[allow(clippy::too_many_arguments)]
+fn switch(
+    settings: Res<Settings>,
+    mut commands: Commands,
+    look: Res<Look>,
+    server: Res<AssetServer>,
+    mut shaders: ResMut<Assets<Shader>>,
+    cams: Query<(Entity, &Projection, Has<Hdr>), With<Camera2d>>,
+    mut yard: Local<Option<Handle<Shader>>>,
+) {
     let yard = yard.get_or_insert_with(|| bevy::asset::load_embedded_asset!(&*server, "space.wesl"));
-    let want: Vec<ShaderDefVal> = [("REAL", look.on()), ("TORCH", look.on() && look.torch)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
+    let detail = settings.val(Opt::Detail);
+    let real = look.on() && SUPPORTED && settings.on(Opt::Msaa);
+    let want: Vec<ShaderDefVal> =
+        [("REAL", real), ("TORCH", real && look.torch), ("MEDIUM_DETAIL", detail == 1), ("LOW_DETAIL", detail == 0)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
     if shaders.get(&*yard).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(&*yard) {
         s.shader_defs = want;
     }
     for (e, p, hdr) in &cams {
-        match (look.on() && deep(p), hdr) {
+        match (real && deep(p), hdr) {
             (true, false) => _ = commands.entity(e).insert(Hdr),
             (false, true) => _ = commands.entity(e).remove::<Hdr>(),
             _ => {}
@@ -153,6 +161,11 @@ const FAR: TextureFormat = TextureFormat::R32Float;
 #[derive(Resource)]
 struct Film {
     on: bool,
+    /// Первый кадр картинки: прошлого у смаза ещё нет.
+    fresh: bool,
+    look: Look,
+    part: f32,
+    time: f32,
     knobs: Knobs,
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
@@ -170,29 +183,41 @@ impl FromWorld for Film {
                 (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float(), texture_2d(TextureSampleType::Float { filterable: false })),
             ),
         );
-        Film { on: false, knobs: default(), shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
+        Film { on: false, fresh: false, look: default(), part: 1., time: 0., knobs: default(), shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
     }
 }
 
-fn extract(mut film: ResMut<Film>, look: Extract<Res<Look>>, sharp: Extract<Res<Sharp>>, time: Extract<Res<Time<Real>>>, cams: Extract<Query<&Projection, With<Camera2d>>>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
-    let on = look.on() && cams.iter().any(deep);
-    let fresh = on && !film.on;
-    film.on = on;
-    if !on {
+fn extract(
+    settings: Extract<Res<Settings>>,
+    mut film: ResMut<Film>,
+    look: Extract<Res<Look>>,
+    sharp: Extract<Res<Sharp>>,
+    time: Extract<Res<Time<Real>>>,
+    cams: Extract<Query<&Projection, With<Camera2d>>>,
+) {
+    let on = settings.on(Opt::Msaa) && look.on() && cams.iter().any(deep);
+    film.fresh = on && !film.on;
+    (film.on, film.look, film.part, film.time) = (on, **look, sharp.part, time.elapsed_secs_wrapped());
+}
+
+/// Матрицы этого кадра. Не при извлечении: свежую камеру Bevy кладёт после него и правку затирает.
+fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
+    if !film.on {
         return;
     }
+    let (look, part) = (film.look, film.part);
     for mut view in &mut views {
         let k = look.wide().recip();
         view.clip_from_view = Mat4::from_scale(Vec3::new(k, k, 1.)) * view.clip_from_view;
         let clip_from_world = view.clip_from_view * view.world_from_view.to_matrix().inverse();
-        let was = if fresh { clip_from_world } else { film.knobs.clip_from_world };
+        let was = if film.fresh { clip_from_world } else { film.knobs.clip_from_world };
         let bodycam = look.kind == Kind::Bodycam;
         film.knobs = Knobs {
             clip_from_world,
             world_from_clip: clip_from_world.inverse(),
             was,
-            eye: view.world_from_view.translation().extend(time.elapsed_secs_wrapped()),
-            part: Vec4::new(sharp.part * look.part(), sharp.part * look.part(), view.clip_from_view.w_axis.z, bodycam as u8 as f32),
+            eye: view.world_from_view.translation().extend(film.time),
+            part: Vec4::new(part, part, view.clip_from_view.w_axis.z, bodycam as u8 as f32),
             knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, 0.),
         };
     }

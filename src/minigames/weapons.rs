@@ -138,8 +138,34 @@ impl Arms {
         self.load.map(|l| (l, l.t / make(self.gun()).reload[l.dry as usize]))
     }
 
+    /// Автоматические действия отправляем как обычный ввод. Решение принимает только владелец.
+    pub fn assist(&self, it: &mut Intent, options: &crate::settings::Settings, own: u8, scroll: f32) {
+        use crate::settings::Opt;
+        if it.main || it.side || it.knife || it.reload || self.swap > 0. {
+            return;
+        }
+        if scroll != 0. && options.on(Opt::Wheel) {
+            let delta = if scroll > 0. { 2 } else { 1 };
+            if let Some(slot) = (1..3).map(|n| (self.hand + n * delta) % 3).find(|i| own & (1 << i) != 0) {
+                (it.main, it.side, it.knife) = (slot == 0, slot == 1, slot == 2);
+            }
+        } else if self.left() == 0 && self.idle() {
+            let other = 1 - self.hand;
+            if options.on(Opt::Switch) && own & (1 << other) != 0 && self.ammo[other as usize] > 0 {
+                (it.main, it.side) = (other == 0, other == 1);
+            } else if options.on(Opt::Reload) && self.cd <= 0. {
+                it.reload = true;
+            }
+        }
+    }
+
     /// Такт. `free` — ствол не опущен на бегу: можно стрелять и целиться; `cue` — щёлкнул раньше, чем поднял. true — выстрелил.
+    #[cfg(test)]
     pub fn step(&mut self, it: &Intent, cue: bool, free: bool, dt: f32) -> bool {
+        self.tick(it, cue, free, dt, true)
+    }
+
+    pub fn tick(&mut self, it: &Intent, cue: bool, free: bool, dt: f32, bot: bool) -> bool {
         // остывает, только когда не стреляет: между пулями одной очереди не успеть
         if self.cd <= 0. {
             self.heat = (self.heat - COOL * dt).max(0.);
@@ -193,7 +219,7 @@ impl Arms {
             return true;
         }
         lift(&mut self.ads, idle && free && it.ads, gun, dt);
-        if idle && left < m.mag && (it.reload || left == 0 && self.cd <= 0.) {
+        if idle && left < m.mag && (it.reload || bot && left == 0 && self.cd <= 0.) {
             self.loads += 1;
             self.load = Some(Load { t: 0., dry: left == 0, n: self.loads });
             return false;
@@ -226,6 +252,31 @@ impl Arms {
 mod tests {
     use super::*;
     const DT: f32 = 1. / 60.;
+
+    #[test]
+    fn assist_uses_regular_input_and_respects_manual_reload() {
+        use crate::settings::{Opt, Settings};
+        let mut prefs = Settings::default();
+        let mut arms = Arms::new(Weapon::Ak);
+        arms.ammo[0] = 0;
+        arms.cd = 0.;
+        let input = |prefs: &Settings, scroll| {
+            let mut it = Intent::default();
+            arms.assist(&mut it, prefs, 7, scroll);
+            it
+        };
+        assert!(input(&prefs, 0.).reload);
+        prefs.change(Opt::Reload, 0);
+        assert!(!input(&prefs, 0.).reload);
+        prefs.change(Opt::Switch, 1);
+        assert!(input(&prefs, 0.).side);
+        prefs.change(Opt::Wheel, 1);
+        assert!(input(&prefs, 1.).knife);
+        arms.tick(&Intent::default(), false, true, DT, false);
+        assert!(arms.load.is_none());
+        arms.tick(&Intent { reload: true, ..default() }, false, true, DT, false);
+        assert!(arms.load.is_some());
+    }
 
     /// Держишь — стреляет в темпе, магазин кончается и меняется сам; смена бросает перезарядку, на бегу ствол молчит.
     #[test]

@@ -11,7 +11,10 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::{RelativeCursorPosition, VisualBox};
 
-use crate::settings::{key_name, Bind, Ctl, Settings};
+use crate::settings::{Bind, Ctl, Settings};
+
+mod controls;
+pub use controls::*;
 
 pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
 const DISPLAY_BYTES: &[u8] = include_bytes!("../assets/fonts/RussoOne.ttf");
@@ -34,8 +37,8 @@ const fn c(r: u8, g: u8, b: u8) -> Color {
 
 // токены кита
 pub const T_INK: Color = c(0x09, 0x14, 0x16);
-pub const T_NIGHT: Color = c(0x10, 0x25, 0x29);
-pub const T_TEAL: Color = c(0x2d, 0x66, 0x69);
+pub const T_NIGHT: Color = c(0x1b, 0x17, 0x15);
+pub const T_UMBER: Color = c(0x67, 0x43, 0x2e);
 pub const T_ORANGE: Color = c(0xff, 0x6c, 0x2e);
 pub const T_GOLD: Color = c(0xff, 0xbf, 0x42);
 pub const T_MINT: Color = c(0xa9, 0xde, 0xb7);
@@ -46,7 +49,6 @@ pub const PAPER: Color = c(0xff, 0xea, 0xc0);
 pub const CHALK: Color = c(0xf6, 0xf2, 0xe8);
 pub const PANEL_DIM: Color = c(0xc9, 0xbf, 0xae);
 pub const PANEL_LINE: Color = c(0x4a, 0x43, 0x38);
-pub const PANEL_BLUE: Color = c(0x9f, 0xd3, 0xe6);
 pub const PANEL_KEY: Color = c(0xe9, 0xdf, 0xc8);
 // тушь на светлых поверхностях
 pub const INK: Color = T_INK;
@@ -213,7 +215,7 @@ pub struct Hot(pub usize, pub Act);
 pub struct OwnLook;
 
 /// Тень под карточкой (`.vote` кита).
-pub const CARD_SHADOW: Color = Color::srgb(0.012, 0.039, 0.047);
+pub const CARD_SHADOW: Color = c(0x0e, 0x0a, 0x08);
 
 /// Окно поверх экрана: пока оно открыто, мышь работает только внутри верхнего (с бо́льшим числом).
 #[derive(Component)]
@@ -358,7 +360,7 @@ pub fn dress_brushes(
     mut commands: Commands,
     art: Option<Res<crate::art::Art>>,
     panels: Query<(Entity, Has<ImageNode>), With<Panel>>,
-    rows: Query<(Entity, &Row, &ChildOf), Added<Row>>,
+    rows: Query<(Entity, &Row, &ChildOf, Has<BoundedRow>), Added<Row>>,
     brushes: Query<(Entity, &Brush), Without<ImageNode>>,
     icons: Query<(Entity, &Ico), Or<(Without<ImageNode>, Changed<Ico>)>>,
     scraps: Query<Entity, (With<Scrap>, Without<ImageNode>)>,
@@ -377,9 +379,9 @@ pub fn dress_brushes(
         let atlas = TextureAtlas { layout: art.icons_grid.clone(), index: i.0 as usize };
         commands.entity(e).insert(ImageNode::from_atlas_image(art.icons.clone(), atlas).with_color(i.1));
     }
-    for (e, r, parent) in &rows {
+    for (e, r, parent, bounded) in &rows {
         let mut node = brush_node();
-        if panels.contains(parent.parent()) {
+        if bounded || panels.contains(parent.parent()) {
             // Короткие концы не выходят за рваный край даже у широких строк настроек.
             node.left = Val::Px(-12.0);
             node.right = Val::Px(-12.0);
@@ -553,21 +555,24 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
         if ctl == Ctl::Hit {
             key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
         }
-        draw_mouse(p, it, ctl);
+        let name = s.name(if it.odd != (ctl == Ctl::Scope) { Bind::Aim } else { Bind::Fire });
+        if ctl == Ctl::Look || name == if it.odd != (ctl == Ctl::Scope) { "ПКМ" } else { "ЛКМ" } {
+            draw_mouse(p, it, ctl);
+        } else {
+            key(p, name, it.scale, it.down, it.odd);
+        }
         return;
     }
     let names: Vec<String> = match it.press {
         Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
-        // в браузере Ctrl вместе с W закроет вкладку
-        Press::Do(Ctl::Duck) if !cfg!(target_arch = "wasm32") => vec![key_name(KeyCode::ControlLeft).into()],
-        Press::Do(Ctl::View) => vec!["V".into()],
-        Press::Do(Ctl::Reload) => vec!["R".into()],
-        Press::Do(Ctl::Take) => vec!["E".into()],
-        Press::Do(Ctl::Swap) => vec!["1".into(), "2".into(), "3".into()],
-        Press::Do(Ctl::Main) => vec!["1".into()],
-        Press::Do(Ctl::Side) => vec!["2".into()],
-        Press::Do(Ctl::Knife) => vec!["3".into()],
-        Press::Do(Ctl::Slide) => vec![if cfg!(target_arch = "wasm32") { "C" } else { "Ctrl" }.into()],
+        Press::Do(Ctl::Duck | Ctl::Slide) => vec![s.name(Bind::Duck)],
+        Press::Do(Ctl::View) => vec![s.name(Bind::View)],
+        Press::Do(Ctl::Reload) => vec![s.name(Bind::Reload)],
+        Press::Do(Ctl::Take) => vec![s.name(Bind::Take)],
+        Press::Do(Ctl::Swap) => [Bind::Main, Bind::Side, Bind::Knife].map(|b| s.name(b)).into(),
+        Press::Do(Ctl::Main) => vec![s.name(Bind::Main)],
+        Press::Do(Ctl::Side) => vec![s.name(Bind::Side)],
+        Press::Do(Ctl::Knife) => vec![s.name(Bind::Knife)],
         Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],
@@ -695,16 +700,6 @@ pub fn key(p: &mut ChildSpawnerCommands, label: String, k: f32, down: bool, odd:
     });
 }
 
-/// Клавиша — ячейка настроек: ширина постоянная, цвет крышки (`face`) и надпись (`label`) меняет экран настроек.
-pub fn key_slot(p: &mut ChildSpawnerCommands, width: f32, side: impl Bundle, face: impl Bundle, label: impl Bundle) {
-    let k = 0.72;
-    let (mut node, bg, border, drop) = KEY_CAP.side(k, false);
-    node.width = Val::Px(width);
-    p.spawn((node, bg, border, drop, side)).with_children(|p| {
-        p.spawn((KEY_CAP.face(k), face)).with_child((text_center("", SMALL, INK), label));
-    });
-}
-
 /// Строка подсказок на плакате: «[клавиша] что делает  [клавиша] что делает».
 pub fn hints(p: &mut ChildSpawnerCommands, items: &[(Press, &str)]) {
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, row_gap: Val::Px(6.0), ..hbox(6.0) }).with_children(|p| {
@@ -789,7 +784,7 @@ mod tests {
             app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect()
         };
         assert_eq!(labels(&mut app), ["W", "Пробел"]);
-        app.world_mut().resource_mut::<Settings>().keys[Bind::Action as usize][0] = Some(KeyCode::KeyE);
+        app.world_mut().resource_mut::<Settings>().keys[Bind::Action as usize][0] = Some(crate::settings::Button::Key(KeyCode::KeyE));
         assert_eq!(labels(&mut app), ["W", "E"]);
         *app.world_mut().resource_mut::<Device>() = Device::Pad;
         assert_eq!(labels(&mut app), ["A"]);

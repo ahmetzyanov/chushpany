@@ -1094,7 +1094,17 @@ fn watch(
 /// За кормой: смотрим туда, куда машина летит, а не куда повёрнут нос, — занос видно сбоку.
 /// До старта — медленный облёт, после финиша — облёт вокруг своей машины. Из салона — только сама гонка.
 #[allow(clippy::too_many_arguments)]
-fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, race: Res<Race>, inside: Res<space::Inside>, mut troupe: ResMut<Troupe>, mut show: ResMut<Show>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+fn camera(
+    settings: Res<crate::settings::Settings>,
+    time: Res<Time>,
+    state: Res<State<AppState>>,
+    roster: Res<Roster>,
+    race: Res<Race>,
+    inside: Res<space::Inside>,
+    mut troupe: ResMut<Troupe>,
+    mut show: ResMut<Show>,
+    mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
+) {
     let Ok((mut tf, mut lens)) = cams.single_mut() else { return };
     let dt = time.delta_secs();
     let ease = |rate: f32| 1. - (-rate * dt).exp();
@@ -1110,7 +1120,7 @@ fn camera(time: Res<Time>, state: Res<State<AppState>>, roster: Res<Roster>, rac
     if *state.get() == AppState::MiniGame {
         show.orbit += (0. - show.orbit) * ease(4.5);
     }
-    let jolt = Vec3::new((show.now * 71.).sin(), (show.now * 83.).sin(), (show.now * 97.).sin()) * show.shake * 0.14;
+    let jolt = Vec3::new((show.now * 71.).sin(), (show.now * 83.).sin(), (show.now * 97.).sin()) * show.shake * 0.14 * settings.shake();
     // облёт: до старта вокруг стоящей машины, после финиша — от кормы к морде
     let fin = show.fin.map_or(0., |t| 1. - (-t * 1.1).exp());
     let k = show.orbit.max(fin);
@@ -1565,7 +1575,7 @@ fn hum(
     if let Ok(mut m) = motors.0.lock() {
         *m = mix;
     }
-    sink.set_volume(Volume::Linear(if paused.0 { 0. } else { settings.gain(settings.sfx) }));
+    sink.set_volume(Volume::Linear(if paused.0 { 0. } else { settings.gain(settings.sfx * settings.ambient) }));
 }
 
 // ---------------------------------------------------------------- приборы

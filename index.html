@@ -330,14 +330,28 @@
     // «Скопировать ссылку» в подвале. Игра узнаёт о клике кадром позже; Chrome и Firefox ещё пускают
     // в буфер обмена, Safari — только из обработчика нажатия: тогда копируем при следующем отпускании.
     (() => {
-      let pending = null;
-      window.chushpanyCopy = (t) => {
-        pending = t;
-        navigator.clipboard?.writeText(t).then(() => { if (pending === t) pending = null; }, () => {});
+      let pending;
+      function write(request, retry) {
+        const finish = ok => {
+          if (pending !== request) return;
+          if (!ok && !retry) return;
+          pending = null;
+          window.chushpanyCopied = ok;
+          if (!ok) window.prompt("Скопируй вручную", request.text);
+        };
+        try {
+          navigator.clipboard.writeText(request.text).then(() => finish(true), () => finish(false));
+        } catch { finish(false); }
+      }
+      window.chushpanyCopy = text => {
+        window.chushpanyCopied = null;
+        const request = pending = { text };
+        write(request, false);
+        setTimeout(() => { if (pending === request) write(request, true); }, 1600);
       };
       for (const ev of ["pointerup", "keyup"]) addEventListener(ev, () => {
-        if (pending) { navigator.clipboard?.writeText(pending); pending = null; }
-      }, { capture: true });
+        if (pending) write(pending, true);
+      }, {capture: true});
     })();
   </script>
 </body>

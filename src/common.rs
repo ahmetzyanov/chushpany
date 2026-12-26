@@ -809,11 +809,11 @@ pub fn burst(commands: &mut Commands, rng: &mut GameRng, pos: Vec2, color: Color
     }
 }
 
-fn update_particles(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Particle, &mut Transform)>) {
+fn update_particles(settings: Res<crate::settings::Settings>, mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Particle, &mut Transform)>) {
     let dt = time.delta_secs();
     for (e, mut p, mut tf) in &mut q {
         p.life -= dt;
-        if p.life <= 0.0 {
+        if p.life <= 0.0 || !settings.particle(e) {
             commands.entity(e).despawn();
             continue;
         }

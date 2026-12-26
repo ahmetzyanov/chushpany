@@ -1,7 +1,7 @@
 @font-face{font-family:Russo;src:url(fonts/RussoOne.ttf)}
 @font-face{font-family:Golos;src:url(fonts/GolosText.ttf);font-weight:400 900}
 :root{
-  --ink:#091416; --night:#102529; --teal:#2d6669; --paper:#ffeac0;
+  --ink:#091416; --night:#1b1715; --umber:#67432e; --paper:#ffeac0;
   --orange:#ff6c2e; --gold:#ffbf42; --mint:#a9deb7; --red:#ff816b;
   --chalk:#f6f2e8; --panel-dim:#c9bfae; --panel-key:#e9dfc8; --panel-line:#4a4338;
   --line:#ffffff29; --dim:#c1c3af; --header:68px;
@@ -83,8 +83,8 @@ kbd{display:inline-grid;place-items:center;min-width:1.85em;height:1.86em;paddin
 .paint{inset:0;width:100%;height:100%}
 .arrows{position:absolute;top:34%;left:50%;translate:-50% -50%;font:bold 3cqw monospace;letter-spacing:-.3em;padding:.05em .45em .05em .2em;background:var(--ink);color:var(--mint)}
 .wardrobe{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;max-width:560px;margin:0 0 4%}
-.wardrobe button{padding:8%;background:#295256;min-height:44px}
-.wardrobe button:hover,.wardrobe [aria-pressed=true]{outline:2px solid var(--gold);outline-offset:0;background:#45787b}
+.wardrobe button{padding:8%;background:var(--umber);min-height:44px}
+.wardrobe button:hover,.wardrobe [aria-pressed=true]{outline:2px solid var(--gold);outline-offset:0;background:var(--panel-line)}
 .lookbook .wardrobe{margin-top:20px}
 .lookbook [aria-pressed=true]{color:var(--gold)}
 .lookbook .actor{margin:25% auto 8%;width:92%}
@@ -96,7 +96,7 @@ kbd{display:inline-grid;place-items:center;min-width:1.85em;height:1.86em;paddin
 .g2{background-position:0 100%}
 .g3{background-position:100% 100%}
 .cast,.maps,.shop,.intro,.lobby,.match,.results{display:flex;flex-direction:column;justify-content:center}
-.cast,.maps,.shop,.kit{background:radial-gradient(ellipse at 30% 35%,#24535b70,transparent 67%),var(--night) url(art/noise.svg);background-blend-mode:normal,soft-light}
+.cast,.maps,.shop,.kit{background:radial-gradient(ellipse at 30% 35%,#67432e7a,transparent 67%),var(--night) url(art/noise.svg);background-blend-mode:normal,soft-light}
 .cast-view{display:grid;grid-template-columns:43% 47%;justify-content:space-between;align-items:center;max-width:min(1240px,122vh)}
 .feature{text-align:center}
 .print{position:relative;padding:2.2%;background:var(--paper) url(art/noise.svg);background-blend-mode:multiply;rotate:-4deg;box-shadow:9px 10px #040d0e;isolation:isolate}
@@ -133,7 +133,7 @@ kbd{display:inline-grid;place-items:center;min-width:1.85em;height:1.86em;paddin
 .cards{margin-top:3%}
 .deal{margin-top:20px;justify-content:space-between;font-size:14px}
 .deal span{color:var(--dim);font-variant-numeric:tabular-nums}
-.vote{position:relative;isolation:isolate;box-shadow:6px 6px #030a0c;transition:translate .18s,rotate .18s;background:var(--paper);color:var(--ink);padding:2.2%;rotate:-1deg}
+.vote{position:relative;isolation:isolate;box-shadow:6px 6px #0e0a08;transition:translate .18s,rotate .18s;background:var(--paper);color:var(--ink);padding:2.2%;rotate:-1deg}
 .vote:nth-child(2){rotate:1.5deg}
 .vote:hover,.vote:focus-visible,.product:not(:disabled):hover{outline:4px solid var(--gold);outline-offset:4px;translate:0 -5px;rotate:0deg;z-index:1}
 .poster{background-image:url(art/posters.webp);background-size:300% auto;background-position:var(--x) 48%;aspect-ratio:1/1.11}
@@ -146,7 +146,7 @@ kbd{display:inline-grid;place-items:center;min-width:1.85em;height:1.86em;paddin
 .shop .heading .money{font-size:2.2rem}
 .shelf,.goods-guide{grid-template-columns:repeat(4,1fr)}
 .shelf{margin-top:3%;gap:1.5%}
-.product{display:grid;position:relative;background:#173337 url(art/noise.svg);background-blend-mode:soft-light;padding:5%;gap:7px;border-bottom:5px solid #a96535;transition:translate .2s}
+.product{display:grid;position:relative;background:var(--night) url(art/noise.svg);background-blend-mode:soft-light;padding:5%;gap:7px;border-bottom:5px solid #a96535;transition:translate .2s}
 .product .good{width:54%;margin:auto}
 .product>span:nth-child(2){display:flex;align-items:center;justify-content:space-between;font:400 clamp(16px,1.5vw,23px) var(--display)}
 .product .stamp{position:absolute;top:35%;left:18%;background:var(--ink)}
@@ -259,7 +259,13 @@ dialog p .icon{margin-right:.2em}
 .setting{padding:14px 0;border-bottom:1px solid var(--panel-line);font-weight:750}
 input{accent-color:var(--orange)}
 input[type=checkbox]{width:26px;height:26px}
-input[type=range]{width:45%}
+/* Дорожка и клавиша-бегунок из src/ui/controls.rs. */
+.setting output{min-width:4ch;text-align:right;color:var(--paper);font-variant-numeric:tabular-nums}
+.setting input[type=range]{appearance:none;min-width:48px;flex:1;height:32px;cursor:pointer;background:transparent}
+.setting input[type=range]::-webkit-slider-runnable-track{height:10px;border:2px solid var(--ink);border-radius:5px;background:linear-gradient(to right,var(--gold) var(--fill),var(--panel-line) var(--fill))}
+.setting input[type=range]::-moz-range-track{height:6px;border:2px solid var(--ink);border-radius:5px;background:linear-gradient(to right,var(--gold) var(--fill),var(--panel-line) var(--fill))}
+.setting input[type=range]::-webkit-slider-thumb{appearance:none;margin-top:-8px;width:16px;height:23px;border:2px solid var(--ink);border-radius:5px;background:#fff4dc;box-shadow:inset 0 -4px #b08a55,2px 2px var(--ink)}
+.setting input[type=range]::-moz-range-thumb{width:12px;height:19px;border:2px solid var(--ink);border-radius:5px;background:#fff4dc;box-shadow:inset 0 -4px #b08a55,2px 2px var(--ink)}
 form input{display:block;width:100%;padding:10px;background:var(--panel-key);color:var(--ink);border:2px solid var(--ink);margin:5px 0 14px}
 form .row .btn{margin:0}
 .error{display:block;margin:10px 0}

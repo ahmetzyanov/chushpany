@@ -166,9 +166,13 @@ impl Material2d for Sheet3d {
         let lay = key.bind_group_data;
         let holes = matches!(lay, Lay::Cut | Lay::Edge);
         d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1 && holes;
+        let single = d.multisample.count == 1;
         let def = if holes { "EDGE" } else { "SOLID" };
         if lay != Lay::Cut && let Some(f) = &mut d.fragment {
             f.shader_defs.push(def.into());
+        }
+        if single && let Some(f) = &mut d.fragment {
+            f.shader_defs.push("SINGLE".into());
         }
         if lay == Lay::Whole && let Some(z) = &mut d.depth_stencil {
             (z.depth_write_enabled, z.depth_compare) = (Some(false), Some(CompareFunction::Equal));
@@ -262,6 +266,7 @@ pub struct Eyes {
     pub fov: f32,
     /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
     pub hands: Vec3,
+    pub left: bool,
     /// Чем стреляют в «Стрелке»: меняется прямо в лапах.
     pub gun: Weapon,
     pub range: Range,
@@ -269,7 +274,7 @@ pub struct Eyes {
 
 impl Default for Eyes {
     fn default() -> Self {
-        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, gun: Weapon::Ak, range: Range::Off }
+        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, left: false, gun: Weapon::Ak, range: Range::Off }
     }
 }
 
@@ -289,9 +294,19 @@ fn face_as_voted(mstate: Res<MatchState>, mut inside: ResMut<Inside>) {
 }
 
 /// V (на геймпаде Y) — в глаза и обратно.
-fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<(), With<Modal>>, mstate: Res<MatchState>, roster: Res<Roster>, mut held: Local<bool>, mut inside: ResMut<Inside>) {
+fn peek(
+    settings: Res<crate::settings::Settings>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    modals: Query<(), With<Modal>>,
+    mstate: Res<MatchState>,
+    roster: Res<Roster>,
+    mut held: Local<bool>,
+    mut inside: ResMut<Inside>,
+) {
     // кадр экрана может пройти без свежих нажатий или дважды с одними, поэтому край ловим сами
-    let now = crate::settings::view_held(&keys, &pads);
+    let now = settings.view(&keys, &mouse, &pads);
     if now && !*held && modals.is_empty() && mstate.can_peek(&roster) {
         inside.0 = !inside.0;
     }
@@ -299,15 +314,19 @@ fn peek(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, modals: Query<()
 }
 
 /// Насколько повернули голову за кадр: мышь, стрелки (без мыши: они поворачивают, а не водят боком) и правый стик.
-pub fn turn_head(mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
-    let mut turn = mouse * -0.0023;
-    let arrows = keys.pressed(KeyCode::ArrowLeft) as i8 - keys.pressed(KeyCode::ArrowRight) as i8;
+pub fn turn_head(s: &crate::settings::Settings, filter: &mut Vec2, mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
+    use crate::settings::Opt;
+    let mut turn = s.motion(mouse, filter, dt) * -0.0023;
+    let arrow = |key, bind: crate::settings::Bind| keys.pressed(key) && s.keys[bind as usize].contains(&Some(crate::settings::Button::Key(key)));
+    let arrows = arrow(KeyCode::ArrowLeft, crate::settings::Bind::Left) as i8 - arrow(KeyCode::ArrowRight, crate::settings::Bind::Right) as i8;
     if arrows != 0 {
         turn.x += arrows as f32 * 2.6 * dt;
         mv.x = 0.;
     }
-    for s in pads.iter().map(|p| p.right_stick()).filter(|s| s.length() > 0.15) {
-        turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt;
+    let settings_zone = s.factor(Opt::RightZone);
+    let speed = s.factor(Opt::Pad);
+    for s in pads.iter().map(|p| p.right_stick()).filter(|s| s.length() > settings_zone) {
+        turn += Vec2::new(-s.x, s.y) * s.length() * Vec2::new(3.6, 2.2) * dt * speed;
     }
     turn
 }
@@ -905,13 +924,25 @@ mod tests {
             w.insert_resource(Roster { players: vec![player(0), player(1)] });
             w.insert_resource(Inside(false));
             w.init_resource::<ButtonInput<KeyCode>>();
+            w.init_resource::<crate::settings::Settings>();
+            w.init_resource::<ButtonInput<MouseButton>>();
             let id = w.register_system(peek);
-            [false, true, true, false, false, true].map(|down| {
+            let states = [false, true, true, false, false, true].map(|down| {
                 let mut keys = w.resource_mut::<ButtonInput<KeyCode>>();
                 if down { keys.press(KeyCode::KeyV) } else { keys.release(KeyCode::KeyV) }
                 w.run_system(id).unwrap();
                 w.resource::<Inside>().0
-            })
+            });
+            if game == Game::Paintball && view == Some(false) {
+                use crate::settings::{Bind, Button, Settings};
+                w.resource_mut::<Settings>().keys[Bind::View as usize] = [Some(Button::Mouse(MouseButton::Back)), None];
+                w.run_system(id).unwrap();
+                assert!(!w.resource::<Inside>().0);
+                w.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Back);
+                w.run_system(id).unwrap();
+                assert!(w.resource::<Inside>().0);
+            }
+            states
         };
         for game in [Game::Zhiguli, Game::Paintball] {
             assert_eq!(run(Some(false), game, [0, 1]), [false, true, true, true, true, false], "{game:?}");
