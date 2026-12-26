@@ -363,6 +363,24 @@ fn settings_path() -> Option<std::path::PathBuf> {
     Some(base.join("chushpany").join("settings.txt"))
 }
 
+/// Любая паника — ещё и в `crash.txt` рядом с настройками: у релиза на Windows консоли нет.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // ponytail: файл только растёт, пара килобайт на падение
+        let file = settings_path().map(|p| p.with_file_name("crash.txt")).and_then(|p| {
+            std::fs::create_dir_all(p.parent()?).ok()?;
+            std::fs::File::options().append(true).create(true).open(p).ok()
+        });
+        if let Some(mut f) = file {
+            let at = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+            let _ = std::io::Write::write_fmt(&mut f, format_args!("unix {at}, {}, {}\n{info}\n{}\n", crate::net::build_id(), std::env::consts::OS, std::backtrace::Backtrace::force_capture()));
+        }
+        usual(info);
+    }));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn load() -> Settings {
     settings_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Settings::from_text(&t)).unwrap_or_default()

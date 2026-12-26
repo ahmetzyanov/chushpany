@@ -67,6 +67,16 @@ jobs:
         with:
           tool: trunk@0.22.2
       - run: trunk build --release ${{ matrix.renderer == 'webgpu' && '--no-default-features --features webgpu' || '' }}
+      # Имена функций этой сборки: tools/trace.mjs находит артефакт по имени wasm-файла из отчёта о падении.
+      # Их пишет тот же запуск wasm-opt, что и выкладываемый файл, поэтому номера функций совпадают.
+      - id: wasm
+        run: echo "name=$(basename dist/*_bg.wasm)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.wasm.outputs.name }}
+          path: target/names.txt
+          if-no-files-found: error
+          retention-days: 90
       # игра.wasm.br рядом с игра.wasm: на 40 % меньше gzip, отдаёт nginx (brotli_static, docs/SERVER.md)
       - name: Precompress with brotli
         working-directory: dist
@@ -141,7 +151,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      - run: node --test tools/pointer-lock.test.mjs
+      - run: node --test tools/*.test.mjs
       - run: cargo test -p chushpany --locked
 
   # Сервер подвалов (server/): тесты протокола и лимитов, бинарник под Linux.

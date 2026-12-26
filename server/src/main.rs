@@ -437,8 +437,9 @@ impl Server {
                         c.seen = Instant::now();
                         inbox.push((id, b.to_vec()));
                     }
-                    Ok(Message::Close(_)) => {
-                        c.dead = Some("закрыл соединение".into());
+                    // 1005 — вышел сам в игре; 1001 — страницы не стало: закрыл вкладку, обновил или она упала (docs/SERVER.md)
+                    Ok(Message::Close(f)) => {
+                        c.dead = Some(format!("закрыл соединение, код {}", f.map_or(1005, |f| f.code.into())));
                         break;
                     }
                     Ok(_) => c.seen = Instant::now(),
@@ -926,7 +927,8 @@ impl Server {
         let Some(l) = self.lobbies.get_mut(&code) else { return };
         let Some(pos) = l.members.iter().position(|m| m.conn == id) else { return };
         let m = l.members.remove(pos);
-        println!("подвал {code}: ушёл {} ({})", m.name, c.dead.as_deref().unwrap_or("сервер закрыл"));
+        let when = if l.start_tick.is_some() { "ночью" } else { "из подвала" };
+        println!("подвал {code}: ушёл {} {when} ({})", m.name, c.dead.as_deref().unwrap_or("сервер закрыл"));
         db_ok(self.db.leave(l.db_id, &m.user), "выход из подвала");
         if m.st != St::Waiting {
             l.leaves.push(m.slot);
