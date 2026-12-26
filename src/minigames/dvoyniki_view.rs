@@ -786,6 +786,8 @@ fn paint(
     mut cams: Single<&mut Transform, With<Camera2d>>,
     canvases: Query<&Mesh2d, With<Painted>>,
 ) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let _timer = bench::Timer::new("scenery");
     let (dt, now, t) = (time.delta_secs(), clock.elapsed, time.elapsed_secs());
     let me = eyes(&roster);
     let over = yard.end.over();

@@ -27,6 +27,7 @@ struct Film {
 @group(0) @binding(6) var halo: texture_2d<f32>;
 // от `far_small`
 @group(0) @binding(7) var far_copy: texture_2d<f32>;
+@group(0) @binding(8) var<uniform> spiral: array<vec4<f32>, 256>;
 
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.98, 78.23))) * 43758.5);
@@ -96,16 +97,17 @@ fn mirror(start_at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
         if there > 13.0 && behind > 0.0 && behind < (t - last) * 1.6 + 1.5 {
             var lo = last;
             var hi = t;
+            var at = s.xy;
             for (var k = 0; k < 5; k++) {
                 let mid = (lo + hi) * 0.5;
                 let m = shown(start_at + dir * mid);
                 if m.z > film.part.z / far_near(m.xy) {
                     hi = mid;
+                    at = m.xy;
                 } else {
                     lo = mid;
                 }
             }
-            let at = shown(start_at + dir * hi).xy;
             let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y));
             return vec4<f32>(textureSampleLevel(scene, smooth_sampler, at, 0.0).rgb, smoothstep(0.0, 0.08, edge));
         }
@@ -125,20 +127,23 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = 1.0 / (vec2<f32>(textureDimensions(depth)) * film.part.xy);
     // ровно в середину точки глубины: на границе двух соседняя строка округлялась в ту же, и по полу шли тёмные полосы
     let uv = (floor(in.uv / px) + 0.5) * px;
-    let c = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
     let z = far_at(uv);
     let away = film.part.z / z;
     if away > 2000.0 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
+    let c = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
     let p = place(uv, z);
     // нормаль — по тому соседу, что на той же поверхности
     let zl = far_at(uv - vec2<f32>(px.x, 0.0));
     let zr = far_at(uv + vec2<f32>(px.x, 0.0));
     let zu = far_at(uv - vec2<f32>(0.0, px.y));
     let zd = far_at(uv + vec2<f32>(0.0, px.y));
-    let x = select(p - place(uv - vec2<f32>(px.x, 0.0), zl), place(uv + vec2<f32>(px.x, 0.0), zr) - p, abs(zr - z) < abs(zl - z));
-    let y = select(p - place(uv - vec2<f32>(0.0, px.y), zu), place(uv + vec2<f32>(0.0, px.y), zd) - p, abs(zd - z) < abs(zu - z));
+    // В мир переводим только двух выбранных соседей.
+    let right = abs(zr - z) < abs(zl - z);
+    let down = abs(zd - z) < abs(zu - z);
+    let x = (place(uv + vec2<f32>(select(-px.x, px.x, right), 0.0), select(zl, zr, right)) - p) * select(-1.0, 1.0, right);
+    let y = (place(uv + vec2<f32>(0.0, select(-px.y, px.y, down)), select(zu, zd, down)) - p) * select(-1.0, 1.0, down);
     let look = normalize(p - film.eye.xyz);
     var n = normalize(cross(x, y));
     n *= -sign(dot(n, look));
@@ -165,6 +170,9 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // мокрый асфальт: в лужах — зеркало, вокруг — размытый отсвет
     if p.z > -0.5 && p.z < 0.7 && n.z > 0.93 && away > 4.0 {
         let grass = smoothstep(0.0, 0.25, (c.g - max(c.r, c.b)) / max(bright(c), 0.001));
+        if grass == 1.0 {
+            return vec4<f32>(0.0, 0.0, 0.0, dim);
+        }
         let q = p.xy * 0.022;
         let wet = smoothstep(0.50, 0.60, grain(q) * 0.6 + grain(q * 2.3 + 17.0) * 0.28 + grain(q * 5.7 + 5.0) * 0.12);
         let shake = mix(0.085, 0.006, wet);
@@ -202,9 +210,8 @@ fn spread(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let reach = vec2<f32>(size.y / size.x, 1.0) * 0.17;
     var sum = vec3<f32>(0.0);
     for (var i = 0; i < 256; i++) {
-        let k = (f32(i) + 0.5) / 256.0;
-        let a = f32(i) * 2.399963;
-        sum += textureSampleLevel(small, smooth_sampler, in.uv + vec2<f32>(cos(a), sin(a)) * reach * k * k, 0.0).rgb * (1.25 - k);
+        let tap = spiral[i];
+        sum += textureSampleLevel(small, smooth_sampler, in.uv + tap.xy * reach * tap.z * tap.z, 0.0).rgb * tap.w;
     }
     return vec4<f32>(sum / 192.0, 1.0);
 }
@@ -240,6 +247,11 @@ fn develop(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn exposed(at: vec2<f32>) -> vec3<f32> {
+    let more = textureSampleLevel(extra, smooth_sampler, at, 0.0);
+    return textureSampleLevel(scene, smooth_sampler, at, 0.0).rgb * more.a + more.rgb;
+}
+
 @fragment
 fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     let cam = film.part.w;
@@ -258,25 +270,31 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     // цвета расходятся к краю
     let split = (uv - 0.5) * r2 * 0.011 * cam;
     let jump = speck(in.position.xy) - 0.5;
-    // голова не поворачивается и линзы нет — все семь чтений об одном
-    let taps = select(7, 1, cam == 0.0 && dot(go * size, go * size) < 0.25);
+    // Одну выборку оставляем ровно на месте первой. При движении длина цикла
+    // известна заранее, и видеокарта может начать несколько чтений параллельно.
     var c = vec3<f32>(0.0);
-    var all = vec3<f32>(0.0);
-    for (var i = 0; i < taps; i++) {
-        let t = (f32(i) + jump * 0.8) / 6.0;
-        let w = vec3<f32>(smoothstep(0.35, 0.9, t), 1.0 - abs(t * 2.0 - 1.0) * 0.9, 1.0 - smoothstep(0.1, 0.65, t)) + 0.02 + (1.0 - cam);
-        let at = uv + go * (fract(f32(i) * 0.618 + jump) - 0.5) + split * (t * 2.0 - 1.0);
-        let more = textureSampleLevel(extra, smooth_sampler, at, 0.0);
-        c += (textureSampleLevel(scene, smooth_sampler, at, 0.0).rgb * more.a + more.rgb) * w;
-        all += w;
+    if cam == 0.0 && dot(go * size, go * size) < 0.25 {
+        c = exposed(uv + go * (fract(jump) - 0.5));
+    } else {
+        var all = vec3<f32>(0.0);
+        for (var i = 0; i < 7; i++) {
+            let t = (f32(i) + jump * 0.8) / 6.0;
+            let w = vec3<f32>(smoothstep(0.35, 0.9, t), 1.0 - abs(t * 2.0 - 1.0) * 0.9, 1.0 - smoothstep(0.1, 0.65, t)) + 0.02 + (1.0 - cam);
+            let at = uv + go * (fract(f32(i) * 0.618 + jump) - 0.5) + split * (t * 2.0 - 1.0);
+            c += exposed(at) * w;
+            all += w;
+        }
+        c /= all;
     }
-    c /= all;
-    // дешёвая камера перерезчивает
-    let px = 1.3 / size;
-    let around = (textureSampleLevel(scene, smooth_sampler, uv + vec2<f32>(px.x, 0.0), 0.0).rgb + textureSampleLevel(scene, smooth_sampler, uv - vec2<f32>(px.x, 0.0), 0.0).rgb
-        + textureSampleLevel(scene, smooth_sampler, uv + vec2<f32>(0.0, px.y), 0.0).rgb + textureSampleLevel(scene, smooth_sampler, uv - vec2<f32>(0.0, px.y), 0.0).rgb) * 0.25;
-    let raw = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
-    c = max(c + clamp(raw - around, vec3<f32>(-0.25), vec3<f32>(0.25)) * 0.55 * cam, vec3<f32>(0.0));
+    // Только бодикам перерезчивает картинку. В обычном виде все пять чтений умножались на ноль.
+    if cam != 0.0 {
+        let px = 1.3 / size;
+        let around = (textureSampleLevel(scene, smooth_sampler, uv + vec2<f32>(px.x, 0.0), 0.0).rgb + textureSampleLevel(scene, smooth_sampler, uv - vec2<f32>(px.x, 0.0), 0.0).rgb
+            + textureSampleLevel(scene, smooth_sampler, uv + vec2<f32>(0.0, px.y), 0.0).rgb + textureSampleLevel(scene, smooth_sampler, uv - vec2<f32>(0.0, px.y), 0.0).rgb) * 0.25;
+        let raw = textureSampleLevel(scene, smooth_sampler, uv, 0.0).rgb;
+        c += clamp(raw - around, vec3<f32>(-0.25), vec3<f32>(0.25)) * 0.55 * cam;
+    }
+    c = max(c, vec3<f32>(0.0));
 
     c = mix(c, textureSampleLevel(halo, smooth_sampler, uv, 0.0).rgb, mix(0.10, 0.17, cam));
 
@@ -289,11 +307,15 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     c = mix(c, c * 0.965 + 0.006, cam);
 
     // зерно: крупнее точки экрана, в темноте гуще, цветное
-    let cell = floor(in.position.xy / max(size.y / 900.0, 1.0));
-    let beat = fract(film.eye.w * 7.13) * 91.7;
-    let g = vec3<f32>(hash(cell + beat), hash(cell + beat + 19.1), hash(cell + beat + 47.7)) - 0.5;
-    let level = sqrt(bright(c));
-    c = pow(max(pow(c, vec3<f32>(0.4545)) + mix(vec3<f32>(g.x), g, 0.45) * film.knob.z * mix(0.17, 0.035, level), vec3<f32>(0.0)), vec3<f32>(2.2));
+    var grain_rgb = vec3<f32>(0.0);
+    if film.knob.z != 0.0 {
+        let cell = floor(in.position.xy / max(size.y / 900.0, 1.0));
+        let beat = fract(film.eye.w * 7.13) * 91.7;
+        let g = vec3<f32>(hash(cell + beat), hash(cell + beat + 19.1), hash(cell + beat + 47.7)) - 0.5;
+        let level = sqrt(bright(c));
+        grain_rgb = mix(vec3<f32>(g.x), g, 0.45) * film.knob.z * mix(0.17, 0.035, level);
+    }
+    c = pow(max(pow(c, vec3<f32>(0.4545)) + grain_rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     // край стекла
     c *= mix(1.0, smoothstep(1.03, 0.80, sqrt(r2)), cam * clamp(film.knob.x * 4.0, 0.0, 1.0));
     return vec4<f32>(c, 1.0);

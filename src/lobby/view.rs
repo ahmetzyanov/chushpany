@@ -191,6 +191,7 @@ fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     art: Res<Art>,
     (sim, net): (Option<Res<LobbySim>>, Res<Net>),
     (cast, walls): (Option<Res<Cast>>, Option<Res<Walls>>),
@@ -239,9 +240,9 @@ fn setup(
     for i in 0..MAX_PLAYERS {
         commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), hidden()));
         commands.spawn((Under(i, true), sprite(&art.ring_hd, Vec2::splat(15.), palette::player_color(i).with_alpha(0.8)), hidden()));
-        for ink in [false, true] {
-            let skin = clays.add(Clay { tint: LinearRgba::WHITE, light, pose: pose.clone(), ink, open: false });
-            commands.spawn((Twin(i, ink as usize), Mesh2d(none.clone()), MeshMaterial2d(skin), clay::bounds(), hidden()));
+        let pair = Clay::figure(device.as_deref(), pose.clone(), light).pair(&mut clays);
+        for (ink, skin) in pair.into_iter().enumerate() {
+            commands.spawn((Twin(i, ink), Mesh2d(none.clone()), MeshMaterial2d(skin), clay::bounds(), hidden()));
         }
     }
     flashes(&mut commands, &mut images, scope.clone(), 0..MAX_PLAYERS);
@@ -536,7 +537,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     let Some(guns) = cast.models.get("guns").cloned() else { return cast.want("guns", &mut ld) };
     let (_, pose) = clay::blank();
     for ink in [false, true] {
-        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
+        scene.rack.push(clays.add(Clay { buffers: None, tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
     }
     for (spot, at) in SPOTS {
         let Spot::Gun(gun) = spot else { continue };
@@ -602,8 +603,10 @@ fn mirror(sim: Res<LobbySim>, (sight, troupe): (Res<Sight>, Res<Troupe>), mut cl
         *tf = Transform { translation: m(base.translation) + Vec3::Y * 2. * MIRROR.y, rotation: turn, scale: base.scale };
         let own = g.skins.get(*ink).and_then(|s| clays.get(s)).map(|c| c.light);
         if let Some(mut c) = clays.get_mut(&skin.0) {
-            (c.pose, c.tint) = (pose.clone(), sim.tint(*i));
-            c.light = own.unwrap_or(c.light);
+            if let Some(light) = own {
+                Clay::relight(&mut c, &light);
+            }
+            Clay::animate(c, pose, sim.tint(*i), false);
         }
     }
 }
@@ -679,7 +682,7 @@ fn paint(
         let below = troupe.gait.iter().zip(&who).filter(|(_, w)| w.0).flat_map(|(g, _)| &g.skins);
         for (h, light) in scene.rack.iter().map(|h| (h, light[0])).chain(below.map(|h| (h, light[1]))) {
             if let Some(mut c) = clays.get_mut(h) {
-                c.light = light;
+                Clay::relight(&mut c, &light);
             }
         }
         cars::shine(&fleet, &scene, light[1], &mut sheets);

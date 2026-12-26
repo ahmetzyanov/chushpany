@@ -1,14 +1,23 @@
 //! Лепные чушпаны: сетки, краска и движения делает `tools/cast` (в игру их кладёт `tools/cast-game.mjs`),
 //! здесь — шапка на голову, поза из запечённых кадров и материал; кости гнёт видеокарта (`space.wesl`, `CLAY`).
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::{collections::{BTreeMap, BTreeSet, HashMap}, f32::consts::{FRAC_PI_2, FRAC_PI_4, PI}};
 
 use bevy::{
-    asset::{RenderAssetUsages, embedded_path},
+    asset::{AssetMut, RenderAssetUsages, embedded_path},
     camera::{primitives::Aabb, visibility::NoAutoAabb},
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat},
     prelude::*,
     reflect::TypePath,
-    render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureFormat},
+    render::{
+        Extract,
+        render_resource::{
+            AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntry, Buffer,
+            BufferInitDescriptor, BufferUsages, ColorWrites, Face, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
+            TextureFormat, UnpreparedBindingResource, binding_types::uniform_buffer, encase,
+        },
+        renderer::{RenderDevice, RenderQueue},
+    },
     shader::ShaderRef,
     sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline},
 };
@@ -340,6 +349,12 @@ fn ss(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+/// Второй слой REAL отбрасывает фрагменты с мехом < 0.35 и всё оружие.
+/// На стыке оставляем весь треугольник, включая вершины без меха.
+fn has_fur(t: &[u32], extra: &[[u8; 4]], nor: &[[i8; 4]]) -> bool {
+    t.iter().any(|&i| nor[i as usize][3] < 32 && extra[i as usize][3] as f32 / 255. >= 0.35)
+}
+
 impl Model {
     /// Из точек картинки RGBA: прозрачность не в счёт.
     pub fn new(pixels: &[u8]) -> Self {
@@ -377,6 +392,12 @@ impl Model {
 
     /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах оружие (`guns.png`). Вблизи и издали.
     pub fn mesh(&self, hat: Option<(usize, &Model)>, weapon: Option<(Weapon, &Model)>) -> [Mesh; 2] {
+        self.layers(hat, weapon, false).0
+    }
+
+    /// Дальний ворс делят все фигуры в одной маске. Крупная сетка и лапы в кадре
+    /// обходятся без дополнительной копии, как и рисованный контур WebGL.
+    pub(crate) fn layers(&self, hat: Option<(usize, &Model)>, weapon: Option<(Weapon, &Model)>, fur: bool) -> ([Mesh; 2], Option<Mesh>) {
         let head = self.bones[self.head].rest;
         let seat = hat.map(|(h, _)| &self.seats[h - 1]);
         let (mut pos, mut nor, mut color, mut extra, mut lid) = (vec![], self.nor.clone(), self.color.clone(), self.extra.clone(), self.lid.clone());
@@ -505,20 +526,16 @@ impl Model {
             }
         }
         // издали: слипшееся выпало, вершин осталось сколько нужно
-        let mut thin: Vec<u32> = index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| far[t[k] as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten().collect();
-        let (mut place, mut keep) = (vec![u32::MAX; pos.len()], vec![]);
-        for i in &mut thin {
-            let at = &mut place[*i as usize];
-            if *at == u32::MAX {
-                *at = keep.len() as u32;
-                keep.push(*i as usize);
-            }
-            *i = *at;
-        }
+        let thin: Vec<u32> = index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| far[t[k] as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).flatten().collect();
         fn pick<T: Copy>(all: &[T], keep: &[usize]) -> Vec<T> {
             keep.iter().map(|&v| all[v]).collect()
         }
-        let build = |pos, nor, [color, extra, bone, weight, lid]: [Vec<[u8; 4]>; 5], index| {
+        let build = |pos: Vec<[i16; 4]>, nor: Vec<[i8; 4]>, [color, extra, bone, weight, lid]: [Vec<[u8; 4]>; 5], index: Vec<u32>| {
+            let indices = if pos.len() <= u16::MAX as usize {
+                Indices::U16(index.into_iter().map(|v| v as u16).collect())
+            } else {
+                Indices::U32(index)
+            };
             Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
                 .with_inserted_attribute(POS, VertexAttributeValues::Snorm16x4(pos))
                 .with_inserted_attribute(NOR, VertexAttributeValues::Snorm8x4(nor))
@@ -527,10 +544,28 @@ impl Model {
                 .with_inserted_attribute(BONE, VertexAttributeValues::Uint8x4(bone))
                 .with_inserted_attribute(WEIGHT, VertexAttributeValues::Unorm8x4(weight))
                 .with_inserted_attribute(LID, VertexAttributeValues::Unorm8x4(lid))
-                .with_inserted_indices(Indices::U32(index))
+                .with_inserted_indices(indices)
         };
-        let far = build(pick(&pos, &keep), pick(&nor, &keep), [&color, &extra, &bone, &weight, &lid].map(|a| pick(a, &keep)), thin);
-        [build(pos, nor, [color, extra, bone, weight, lid], index), far]
+        let compact = |mut thin: Vec<u32>| {
+            let (mut place, mut keep) = (vec![u32::MAX; pos.len()], vec![]);
+            for i in &mut thin {
+                let at = &mut place[*i as usize];
+                if *at == u32::MAX {
+                    *at = keep.len() as u32;
+                    keep.push(*i as usize);
+                }
+                *i = *at;
+            }
+            build(pick(&pos, &keep), pick(&nor, &keep), [&color, &extra, &bone, &weight, &lid].map(|a| pick(a, &keep)), thin)
+        };
+        let coat = if fur && crate::look::SUPPORTED {
+            let indices: Vec<_> = thin.chunks_exact(3).filter(|t| has_fur(t, &extra, &nor)).flatten().copied().collect();
+            (!indices.is_empty() && indices.len() < thin.len()).then(|| compact(indices))
+        } else {
+            None
+        };
+        let far = compact(thin);
+        ([build(pos, nor, [color, extra, bone, weight, lid], index), far], coat)
     }
 
     /// Треугольники одного ствола: номер в четвёртом байте нормали — из `tools/guns.mjs`.
@@ -1364,16 +1399,13 @@ const WEIGHT: MeshVertexAttribute = MeshVertexAttribute::new("ClayWeight", 0xC1A
 const LID: MeshVertexAttribute = MeshVertexAttribute::new("ClayLid", 0xC1A7_0007, VertexFormat::Unorm8x4);
 
 /// Материал лепного чушпана; `ink` — его контур: та же сетка, раздутая и вывернутая.
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-#[bind_group_data(Ink)]
+#[derive(Asset, TypePath, Clone)]
 pub struct Clay {
     /// Во что окрашен целиком: мокрый синеет; прозрачность — четвертями, как у `Sheet3d`.
-    #[uniform(2)]
     pub tint: LinearRgba,
-    #[uniform(3)]
     pub light: Light,
-    #[uniform(4)]
     pub pose: Pose,
+    pub buffers: Option<Arc<SkinBuffers>>,
     pub ink: bool,
     /// Смотрят вплотную: видно и с изнанки (на своё тело — сверху, сквозь ворот), и стекло коллиматора.
     pub open: bool,
@@ -1382,9 +1414,154 @@ pub struct Clay {
 /// Контур; вплотную; целиком непрозрачный — без вырезок и долей, тогда закрытое видеокарта отбрасывает (`space::Lay`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ink(bool, bool, bool, bool);
+impl Ink {
+    fn new(ink: bool, open: bool, tint: LinearRgba, view_scale: Vec2) -> Self {
+        Ink(ink, open, !ink && !open && tint.alpha >= 1., view_scale.x < 0.)
+    }
+}
 impl From<&Clay> for Ink {
     fn from(c: &Clay) -> Self {
-        Ink(c.ink, c.open, !c.ink && !c.open && c.tint.alpha >= 1., c.pose.view_scale.x < 0.)
+        Self::new(c.ink, c.open, c.tint, c.pose.view_scale)
+    }
+}
+
+/// Одна фигура, два материала (тело и тушь), одна копия данных на GPU.
+/// В мире-тени нет RenderDevice, а неподвижным моделям обновления не нужны.
+pub(crate) struct SkinBuffers {
+    pose: Buffer,
+    tint: Buffer,
+    light: Buffer,
+    // Между обновлением игры и извлечением для рендера фигура может долго быть вне кадра.
+    shade_changed: AtomicBool,
+}
+
+impl SkinBuffers {
+    fn new(device: &RenderDevice, pose: &Pose, tint: LinearRgba, light: &Light) -> Self {
+        Self {
+            pose: uniform(device, pose),
+            tint: uniform(device, &tint),
+            light: uniform(device, light),
+            shade_changed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Clay {
+    pub(crate) fn figure(device: Option<&RenderDevice>, pose: Pose, light: Light) -> Self {
+        let tint = LinearRgba::WHITE;
+        let buffers = device.map(|d| Arc::new(SkinBuffers::new(d, &pose, tint, &light)));
+        Self { buffers, tint, light, pose, ink: false, open: false }
+    }
+
+    pub(crate) fn pair(self, clays: &mut Assets<Self>) -> [Handle<Self>; 2] {
+        let outline = Self { ink: true, ..self.clone() };
+        [clays.add(self), clays.add(outline)]
+    }
+
+    /// Уведомляем Bevy только при смене варианта шейдера. Позу хранит тело,
+    /// его контур читает те же буферы с теми же границами видимости.
+    pub(crate) fn animate(mut c: AssetMut<Self>, pose: &Pose, tint: LinearRgba, open: bool) {
+        let open = open && !c.ink;
+        let Some(gpu) = &c.buffers else {
+            (c.pose, c.tint, c.open) = (pose.clone(), tint, open);
+            return;
+        };
+        if c.tint != tint {
+            gpu.shade_changed.store(true, Ordering::Relaxed);
+        }
+        let data = if Ink::from(&*c) == Ink::new(c.ink, open, tint, pose.view_scale) {
+            c.bypass_change_detection()
+        } else {
+            &mut *c
+        };
+        if data.ink {
+            // Кости общие с телом, но порядок обхода граней выбирается для каждого материала.
+            data.pose.view_scale = pose.view_scale;
+        } else {
+            data.pose.clone_from(pose);
+        }
+        (data.tint, data.open) = (tint, open);
+    }
+
+    pub(crate) fn relight(c: &mut AssetMut<Self>, light: &Light) {
+        if c.light == *light {
+            return;
+        }
+        if let Some(gpu) = &c.buffers {
+            gpu.shade_changed.store(true, Ordering::Relaxed);
+            c.bypass_change_detection().light = *light;
+        } else {
+            c.light = *light;
+        }
+    }
+}
+
+/// После проверки видимости и до отрисовки. Анимация и физика вне кадра не останавливаются.
+pub(crate) fn upload_poses(
+    skins: Extract<Query<(&ViewVisibility, &MeshMaterial2d<Clay>)>>,
+    clays: Extract<Res<Assets<Clay>>>,
+    queue: Res<RenderQueue>,
+    mut bytes: Local<Vec<u8>>,
+) {
+    for (visible, handle) in &skins {
+        if !visible.get() {
+            continue;
+        }
+        let Some(c) = clays.get(&handle.0).filter(|c| !c.ink) else { continue };
+        let Some(gpu) = &c.buffers else { continue };
+        upload(&queue, &gpu.pose, &c.pose, &mut bytes);
+        if gpu.shade_changed.swap(false, Ordering::Relaxed) {
+            upload(&queue, &gpu.tint, &c.tint, &mut bytes);
+            upload(&queue, &gpu.light, &c.light, &mut bytes);
+        }
+    }
+}
+
+fn upload<T: ShaderType + encase::internal::WriteInto>(queue: &RenderQueue, buffer: &Buffer, value: &T, bytes: &mut Vec<u8>) {
+    bytes.clear();
+    encase::UniformBuffer::new(&mut *bytes).write(value).unwrap();
+    queue.write_buffer(buffer, 0, bytes);
+}
+
+/// Как у `#[uniform]`, но буфер костей можно привязать один раз и дальше только перезаписывать.
+fn uniform<T: ShaderType + encase::internal::WriteInto>(device: &RenderDevice, value: &T) -> Buffer {
+    let mut bytes = encase::UniformBuffer::new(Vec::new());
+    bytes.write(value).unwrap();
+    device.create_buffer_with_data(&BufferInitDescriptor {
+        label: Some("Clay"),
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        contents: bytes.as_ref(),
+    })
+}
+
+impl AsBindGroup for Clay {
+    type Data = Ink;
+    type Param = ();
+
+    fn label() -> &'static str { "Clay" }
+    fn bind_group_data(&self) -> Ink { self.into() }
+
+    fn bind_group_layout_entries(_: &RenderDevice, _: bool) -> Vec<BindGroupLayoutEntry> {
+        BindGroupLayoutEntries::with_indices(ShaderStages::VERTEX_FRAGMENT, (
+            (2, uniform_buffer::<LinearRgba>(false)),
+            (3, uniform_buffer::<Light>(false)),
+            (4, uniform_buffer::<Pose>(false)),
+        )).to_vec()
+    }
+
+    fn build_bind_group(&self, _: &BindGroupLayout, device: &RenderDevice, _: &mut (), _: bool, out: &mut BindGroupBuilder) -> Result<(), AsBindGroupError> {
+        let fixed;
+        let gpu = match &self.buffers {
+            Some(gpu) => &**gpu,
+            None => {
+                fixed = SkinBuffers::new(device, &self.pose, self.tint, &self.light);
+                &fixed
+            }
+        };
+        out.push((2, UnpreparedBindingResource::Buffer(gpu.tint.clone())));
+        out.push((3, UnpreparedBindingResource::Buffer(gpu.light.clone())));
+        out.push((4, UnpreparedBindingResource::Buffer(gpu.pose.clone())));
+        Ok(())
     }
 }
 
@@ -1464,6 +1641,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fur_keeps_edges_and_skips_bare_triangles() {
+        let extra = [0, 89, 90, 255].map(|v| [0, 0, 0, v]);
+        let mut nor = [[0; 4]; 4];
+        nor[3][3] = 32;
+        assert!(!has_fur(&[0, 1, 1], &extra, &nor));
+        assert!(has_fur(&[0, 1, 2], &extra, &nor));
+        assert!(!has_fur(&[3, 3, 3], &extra, &nor));
+    }
+
+    #[test]
+    fn compact_fur_preserves_every_visible_triangle_in_order() {
+        let hat = Model::new(&crate::art::raw("clay/ush.png"));
+        let guns = Model::new(&crate::art::raw("clay/guns.png"));
+        for c in CHARACTERS {
+            let body = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let ([_, far], coat) = body.layers(Some((1, &hat)), Some((Weapon::Rifle, &guns)), true);
+            let Some(VertexAttributeValues::Unorm8x4(extra)) = far.attribute(EXTRA) else { panic!() };
+            let Some(VertexAttributeValues::Snorm8x4(nor)) = far.attribute(NOR) else { panic!() };
+            let full: Vec<_> = far.indices().unwrap().iter().collect();
+            let expected: Vec<_> = full.chunks_exact(3)
+                .filter(|t| t.iter().any(|&i| nor[i][3] < 32 && extra[i][3] >= 90))
+                .flatten().copied().collect();
+            if expected.is_empty() || expected.len() == full.len() {
+                assert!(coat.is_none());
+                continue;
+            }
+            let coat = coat.unwrap();
+            let stride = far.get_vertex_size() as usize;
+            let (a, b) = (far.create_packed_vertex_buffer_data(), coat.create_packed_vertex_buffer_data());
+            let actual = coat.indices().unwrap();
+            assert_eq!(expected.len(), actual.len(), "{}", c.key);
+            for (i, j) in expected.into_iter().zip(actual.iter()) {
+                assert_eq!(&a[i * stride..(i + 1) * stride], &b[j * stride..(j + 1) * stride], "{}", c.key);
+            }
+        }
+    }
+
+    #[test]
+    fn skin_layers_follow_pose_light_and_view_without_device() {
+        let (_, mut pose) = blank();
+        let mut clays = Assets::default();
+        let pair = Clay::figure(None, pose.clone(), default()).pair(&mut clays);
+        let mut light = Light::default();
+        light.veil = Vec4::ONE;
+        let tint = LinearRgba::WHITE.with_alpha(0.75);
+        pose.lid = 0.5;
+        for (i, handle) in pair.iter().enumerate() {
+            let mut c = clays.get_mut(handle).unwrap();
+            Clay::relight(&mut c, &light);
+            Clay::animate(c, &pose, tint, true);
+            let c = clays.get(handle).unwrap();
+            assert_eq!((c.ink, c.open, c.pose.lid, c.tint), (i == 1, i == 0, 0.5, tint));
+            assert!(c.light == light);
+        }
+    }
+
+    #[test]
+    fn pipeline_depends_on_opacity_and_open_edges_not_hue() {
+        let solid = Ink::new(false, false, LinearRgba::WHITE, Vec2::ONE);
+        assert!(solid == Ink::new(false, false, LinearRgba::BLACK, Vec2::ONE));
+        assert!(solid != Ink::new(false, false, LinearRgba::WHITE, Vec2::new(-1., 1.)));
+        assert!(solid != Ink::new(false, true, LinearRgba::WHITE, Vec2::ONE));
+        assert!(solid != Ink::new(false, false, LinearRgba::WHITE.with_alpha(0.75), Vec2::ONE));
+        assert!(Ink::new(true, false, LinearRgba::WHITE, Vec2::ONE) == Ink::new(true, false, LinearRgba::WHITE.with_alpha(0.75), Vec2::ONE));
+    }
+
     /// Бежит и смотрит прямо — своё тело в кадр не лезет: у края разве что лапы.
     #[test]
     fn own_body_stays_out_of_sight() {
@@ -1474,9 +1718,9 @@ mod tests {
             let Some(VertexAttributeValues::Uint8x4(bone)) = mesh.attribute(BONE) else { panic!() };
             assert!(mesh.indices().unwrap().len() > 3000, "{}: от тела ничего не осталось", c.key);
             // Сверху ворот закрыт во всех направлениях от шеи.
-            let cap = m.pos.len() as u32;
-            let side = |i: u32| Vec2::from_slice(&pos[i as usize].map(f32::from)) - Vec2::from_slice(&pos[cap as usize].map(f32::from));
-            let Some(Indices::U32(index)) = mesh.indices() else { panic!() };
+            let cap = m.pos.len();
+            let side = |i: usize| Vec2::from_slice(&pos[i].map(f32::from)) - Vec2::from_slice(&pos[cap].map(f32::from));
+            let index: Vec<_> = mesh.indices().unwrap().iter().collect();
             let Some(VertexAttributeValues::Unorm8x4(weight)) = mesh.attribute(WEIGHT) else { panic!() };
             let chest = m.bones[NECK].up;
             for i in mesh.indices().unwrap().iter() {
@@ -1485,9 +1729,8 @@ mod tests {
                 }
             }
             // Все точки среза остаются в плоскости груди даже при взмахе крыльев.
-            for &v in index.chunks_exact(3).filter(|t| t[0] == cap).flatten() {
-                let i = v as usize;
-                assert_eq!(pos[i][2], pos[cap as usize][2], "{}: неровный срез", c.key);
+            for &i in index.chunks_exact(3).filter(|t| t[0] == cap).flatten() {
+                assert_eq!(pos[i][2], pos[cap][2], "{}: неровный срез", c.key);
                 assert_eq!((bone[i][0] as usize, weight[i][0]), (chest, 255), "{}: ворот тянется за лапой или крылом", c.key);
             }
             for i in 0..32 {

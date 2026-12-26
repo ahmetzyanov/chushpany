@@ -7,6 +7,7 @@ build = "build.rs"
 [features]
 default = ["bevy/webgl2"]
 webgpu = ["bevy/webgpu"]
+dvoyniki-bench = []
 
 [dependencies]
 # libm — синусы и корни одинаковые до бита на всех машинах и в браузере: по сети каждый считает игру сам

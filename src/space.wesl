@@ -535,10 +535,10 @@ struct Skin {
 struct Shown {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    @if(!INK || REAL) @location(1) normal: vec3<f32>,
     // цвет и прядь шерсти; открытость, блеск, без света, шерсть
-    @location(2) color: vec4<f32>,
-    @location(3) extra: vec4<f32>,
+    @if(!INK || REAL) @location(2) color: vec4<f32>,
+    @if(!INK || REAL) @location(3) extra: vec4<f32>,
     // место на неподвижном чушпане: шерсть не плывёт, когда он бежит
     @if(REAL) @location(4) rest: vec3<f32>,
 }
@@ -562,11 +562,16 @@ fn vertex(in: Skin) -> Shown {
     // без цикла: см. `pools`
     let b = in.bone * 2u;
     let q0 = pose.bones[b.x];
-    let w1 = in.weight.y * select(1.0, -1.0, dot(pose.bones[b.y], q0) < 0.0);
-    let w2 = in.weight.z * select(1.0, -1.0, dot(pose.bones[b.z], q0) < 0.0);
-    let w3 = in.weight.w * select(1.0, -1.0, dot(pose.bones[b.w], q0) < 0.0);
-    var q = q0 * in.weight.x + pose.bones[b.y] * w1 + pose.bones[b.z] * w2 + pose.bones[b.w] * w3;
-    var u = pose.bones[b.x + 1u] * in.weight.x + pose.bones[b.y + 1u] * w1 + pose.bones[b.z + 1u] * w2 + pose.bones[b.w + 1u] * w3;
+    // Жёстким вершинам хватает одной кости. Нормализацию оставляем и для них.
+    var q = q0 * in.weight.x;
+    var u = pose.bones[b.x + 1u] * in.weight.x;
+    if any(in.weight.yzw != vec3<f32>(0.0)) {
+        let w1 = in.weight.y * select(1.0, -1.0, dot(pose.bones[b.y], q0) < 0.0);
+        let w2 = in.weight.z * select(1.0, -1.0, dot(pose.bones[b.z], q0) < 0.0);
+        let w3 = in.weight.w * select(1.0, -1.0, dot(pose.bones[b.w], q0) < 0.0);
+        q = q + pose.bones[b.y] * w1 + pose.bones[b.z] * w2 + pose.bones[b.w] * w3;
+        u = u + pose.bones[b.y + 1u] * w1 + pose.bones[b.z + 1u] * w2 + pose.bones[b.w + 1u] * w3;
+    }
     let long = length(q);
     q /= long;
     u /= long;
@@ -620,7 +625,7 @@ fn vertex(in: Skin) -> Shown {
     p = (p - foot) * pose.squash.xyz + foot;
     let model = get_world_from_local(in.instance);
     var out: Shown;
-    out.normal = normalize((model * vec4<f32>(turned(q, facing) / pose.squash.xyz, 0.0)).xyz);
+    let normal = normalize((model * vec4<f32>(turned(q, facing) / pose.squash.xyz, 0.0)).xyz);
     out.world = (model * vec4<f32>(p, 1.0)).xyz;
     @if(INK) {
         // издали тушь толще, иначе пропадёт
@@ -628,24 +633,28 @@ fn vertex(in: Skin) -> Shown {
         let far = length(away);
         // лапы перед глазами мельче своего роста, и тушь на них тоже
         let w = (0.125 + 0.001 * far) * length(model[0].xyz);
-        out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
+        out.world += normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * normal.z) - away / far * w * 0.75;
     }
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
     out.position = vec4<f32>(out.position.xy * pose.view_scale, out.position.zw);
     @if(REAL) {
         out.rest = in.place.xyz * 32.767;
     }
-    out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
-    out.extra = vec4<f32>(in.place.w, in.extra.yzw);
-    // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
-    if armed >= 0 {
-        let surface = armed % 9;
-        out.extra = vec4<f32>(-1.0 - f32(surface * 2) - clamp(in.place.w, 0.02, 1.0), in.place.xyz * 32.767);
-        out.color = vec4<f32>(select(linear(in.color.rgb), in.color.rgb, surface > 5), in.extra.y + in.extra.z * 2.0);
-        @if(SOLID) {
-            // стекло коллиматора прозрачно, а тут прозрачного нет: издали его всё равно не видно
-            if surface == 8 {
-                out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // Обычный контур рисуется одним цветом. Мех в режиме REAL использует все поля.
+    @if(!INK || REAL) {
+        out.normal = normal;
+        out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
+        out.extra = vec4<f32>(in.place.w, in.extra.yzw);
+        // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
+        if armed >= 0 {
+            let surface = armed % 9;
+            out.extra = vec4<f32>(-1.0 - f32(surface * 2) - clamp(in.place.w, 0.02, 1.0), in.place.xyz * 32.767);
+            out.color = vec4<f32>(select(linear(in.color.rgb), in.color.rgb, surface > 5), in.extra.y + in.extra.z * 2.0);
+            @if(SOLID) {
+                // стекло коллиматора прозрачно, а тут прозрачного нет: издали его всё равно не видно
+                if surface == 8 {
+                    out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                }
             }
         }
     }
@@ -1202,12 +1211,19 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // пряди: тонкие поперёк, длинные вдоль тела
     let q = (in.rest + vec3<f32>(0.0, 0.0, grain(in.rest.xy * 0.9 + 50.0))) * vec3<f32>(8.0, 8.0, 3.2);
     let blur = smoothstep(0.5, 1.5, length(fwidth(q)));
-    let strand = mix(noise3(q) * 0.55 + noise3(q * 2.2 + 9.0) * 0.45, 0.5, blur);
     @if(INK) {
         // оболочка туши становится ворсом: торчит только по краю чушпана
         if in.extra.x < 0.0 || fur < 0.35 || abs(dot(n, v)) > 0.6 {
             discard;
         }
+    }
+    // При полном размытии обе октавы всё равно заменяются на 0.5.
+    // Производные q выше считаются до discard, рельеф — после сборки пряди.
+    var strand = 0.5;
+    if blur < 1.0 {
+        strand = mix(noise3(q) * 0.55 + noise3(q * 2.2 + 9.0) * 0.45, 0.5, blur);
+    }
+    @if(INK) {
         let side = normalize(n - v * dot(n, v));
         return vec4<f32>(air(surface(in.color.rgb * (0.5 + strand), side, in.world, away, 0.8, 0.04, 0.8), away), smoothstep(0.35, 0.72, mix(strand, 0.55, blur)) * tint.a);
     }

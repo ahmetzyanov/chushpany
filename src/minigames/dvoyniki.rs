@@ -14,6 +14,9 @@ use crate::{
 use bevy::prelude::*;
 use std::sync::Arc;
 
+#[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+#[path = "dvoyniki_bench.rs"]
+pub(crate) mod bench;
 #[path = "dvoyniki_town.rs"]
 mod town;
 #[path = "dvoyniki_view.rs"]
@@ -231,13 +234,17 @@ fn sees(a: Vec2, b: Vec2) -> bool {
 
 impl Yard {
     fn new(n: usize, rng: &mut GameRng) -> Self {
+        Self::with_count(n, DOLLS, rng)
+    }
+
+    fn with_count(n: usize, total: usize, rng: &mut GameRng) -> Self {
         let town = Town::new(rng);
         let mut hot: Vec<usize> = (0..town.lots.len()).collect();
         rng.shuffle(&mut hot);
         // Все начинают у случайных мест вперемешку: по старту игрока не отличить.
         let mut start: Vec<usize> = (0..town.spots.len()).collect();
         rng.shuffle(&mut start);
-        let crowd = DOLLS.max(n) - n;
+        let crowd = total.saturating_sub(n);
         let dolls = (0..n + crowd)
             .map(|i| {
                 let walker = Walker::new(rng);
@@ -517,6 +524,8 @@ impl Yard {
 }
 
 pub fn plugin(app: &mut App) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    bench::install(app);
     view::plugin(app);
     app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
@@ -529,6 +538,8 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 }
 
 fn bots(roster: Res<Roster>, skill: Res<BotSkill>, clock: Res<RoundClock>, mut yard: ResMut<Yard>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let _timer = bench::Timer::new("bots");
     if yard.end.over() {
         return;
     }
@@ -549,6 +560,8 @@ fn logic(
     mut sfx: MessageWriter<Sfx>,
     mut out: MessageWriter<RoundOver>,
 ) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let _timer = bench::Timer::new("logic");
     if yard.end.due(&clock) {
         out.write(yard.result());
     }
@@ -580,6 +593,11 @@ fn logic(
 }
 
 fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    if let Some(yard) = bench::scenario(roster.len(), &mut rng) {
+        commands.insert_resource(yard);
+        return;
+    }
     let mut yard = Yard::new(roster.len(), &mut rng);
     // маска одна на всех, каждый раунд другая
     yard.mask = (rng.int(0, CHARACTERS.len() as i32) as usize, rng.int(1, HATS.len() as i32) as usize);
@@ -706,6 +724,30 @@ mod tests {
         y.strikes(8., &both, &mut News::default());
         assert_eq!(y.alive(), 0);
         assert_eq!(y.result().places, [0, 0]);
+    }
+
+    #[test]
+    fn browser_crowds_walk_the_same_town() {
+        let reference = Yard::new(2, &mut rng(42));
+        assert_eq!(reference.dolls.len(), 28);
+        for bots in [10, 27, 50, 100] {
+            let mut rng = rng(42);
+            let mut y = Yard::with_count(2, bots + 1, &mut rng);
+            assert_eq!(y.dolls.len(), bots + 1);
+            assert_eq!(y.hot, reference.hot);
+            assert_eq!(y.town, reference.town);
+            let start: Vec<_> = y.dolls.iter().map(|d| d.pos).collect();
+            for frame in 1..=600 {
+                let now = frame as f32 * DT;
+                let mut intents = Intents::default();
+                for i in 0..2 {
+                    intents.set(i, y.bot(i, now, 0.6, &mut rng));
+                }
+                y.advance(now, DT, &intents, &mut rng);
+            }
+            assert!(y.dolls.iter().all(|d| d.pos.is_finite() && !d.gone));
+            assert!(y.dolls[2..].iter().zip(&start[2..]).any(|(d, p)| d.pos != *p));
+        }
     }
 
     #[test]

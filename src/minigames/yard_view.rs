@@ -505,13 +505,13 @@ fn stand<A: Scene>(
 /// Новый свет на листы двора и на самих чушпанов.
 pub(crate) fn relight(light: Light, list: &[Handle<Sheet3d>], troupe: &Troupe, sheets: &mut Assets<Sheet3d>, clays: &mut Assets<Clay>) {
     for h in list {
-        if let Some(mut s) = sheets.get_mut(h) {
+        if let Some(mut s) = sheets.get_mut(h) && s.light != light {
             s.light = light;
         }
     }
     for skin in troupe.gait.iter().flat_map(|g| &g.skins) {
         if let Some(mut c) = clays.get_mut(skin) {
-            c.light = light;
+            Clay::relight(&mut c, &light);
         }
     }
 }

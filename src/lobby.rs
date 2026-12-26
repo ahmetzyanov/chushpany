@@ -900,7 +900,10 @@ fn roster_events(
 
 /// Одиночная игра: подвал с одним собой.
 pub fn solo(lobby: &LobbySettings, s: &Settings) -> LobbySim {
-    let mut sim = LobbySim::new(lobby.night, rand::random());
+    let luck = rand::random();
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let luck = crate::minigames::dvoyniki::bench::lobby_seed().unwrap_or(luck);
+    let mut sim = LobbySim::new(lobby.night, luck);
     let name = if s.name.trim().is_empty() { CHARACTERS[lobby.character].name.to_string() } else { s.name.clone() };
     sim.join(&Joined { slot: 0, name, character: lobby.character as u8, hat: lobby.hat as u8 });
     pose(&mut sim);

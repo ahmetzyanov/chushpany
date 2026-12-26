@@ -180,6 +180,8 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
         }
         i += 1;
     }
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    minigames::dvoyniki::bench::configure(&mut cfg);
     (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun)
 }
 
