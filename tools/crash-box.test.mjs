@@ -37,6 +37,8 @@ test("падение: одна запись с паникой, журналом 
   const store = {}, t = tab(store);
   t.window.chushpanyScene = "MiniGame Petarda";
   for (let i = 0; i < 80; i++) t.console.log("строка", i);
+  t.console.warn("Сеть: Подвала с кодом 0386 нет. Проверь цифры");
+  t.console.warn("Сеть: Ты уже в подвале 0386: можно только в одном");
   t.console.error("panicked at src/flow.rs:1:2:\nбеда\n\nStack:\n\nError\n  at x");
   t.window.chushpanyBox.send("crash", { msg: "unreachable", stack: "at https://x/#0386:1:2" });
   t.emit("pagehide");

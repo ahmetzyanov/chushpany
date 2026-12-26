@@ -78,7 +78,7 @@
         wasm: box.wasm, renderer: box.renderer, wasmMB: box.memory && Math.round(box.memory.buffer.byteLength / 2 ** 20),
         cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory, screen: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
         ua: navigator.userAgent, log: lines,
-      }).replace(/#\d{4}/g, "#…"); // код подвала из ссылки-приглашения
+      }).replace(/(#|подвал\S* (?:с кодом )?)\d{4}/gi, "$1…"); // код подвала — приглашение: из ссылки и из ответов сервера
       const box = window.chushpanyBox = {
         wasm: null, renderer: null, memory: null, // заполняет загрузка ниже; сцену — игра (chushpanyScene)
         send(why, more) {
@@ -320,7 +320,7 @@
         // Сбой драйвера при старте: чистый canvas для WebGL, без цикла и потери кода подвала.
         if (renderer === "webgpu" && start.isConnected && why === "crash") {
           log("warn", "WebGPU не запустился, пробуем WebGL 2", err);
-          chushpanyBox.send("fallback", { msg: String(err), stack: err?.stack?.slice(0, 8000) });
+          chushpanyBox.send("fallback", { msg: err && String(err), stack: err?.stack?.slice(0, 8000) });
           const url = new URL(location.href);
           url.searchParams.set("renderer", "webgl2");
           location.replace(url);
@@ -333,7 +333,7 @@
         if (!start.isConnected) document.body.append(start);
         if (why === "crash") { play.textContent = "↻ Заново"; play.focus(); }
         log("error", `☠ ${why}`, ...(err ? [err] : []));
-        chushpanyBox.send(why, { msg: String(err), stack: err?.stack?.slice(0, 8000) });
+        chushpanyBox.send(why, { msg: err && String(err), stack: err?.stack?.slice(0, 8000) });
       };
       window.loadProgress = (p) => {
         if (state !== "load") return;
