@@ -296,6 +296,8 @@ impl LobbySim {
         self.players.iter().filter(|p| !p.bot())
     }
 
+    /// Кто раньше зашёл. Вышел — хозяин следующий и остаётся им, даже если прежний вернулся: тот встаёт в конец.
+    /// Сервер считает так же (`Lobby::host`): старт от другого он не примет.
     pub fn host(&self) -> Option<u8> {
         self.people().next().map(|p| p.slot)
     }
@@ -2116,6 +2118,22 @@ mod tests {
         // после ночи отметки сброшены, оружие осталось в тире
         d.regroup();
         assert!(d.players.iter().all(|p| !p.ready && p.own == 0));
+    }
+
+    /// Хозяин вышел — хозяин следующий, и вернувшийся на свой слот прежний его не сменяет (на сервере — тест `host_passes_on`).
+    #[test]
+    fn host_passes_on() {
+        let mut d = cellar(&[(SPAWN, 0.0); 3]);
+        assert_eq!(d.host(), Some(0));
+        d.leave(0);
+        assert_eq!(d.host(), Some(1));
+        d.join(&joined(0));
+        assert_eq!(d.host(), Some(1));
+        // и у зашедшего по снимку тоже
+        assert_eq!(LobbySim::decode(&d.encode()).unwrap().host(), Some(1));
+        d.leave(1);
+        d.leave(2);
+        assert_eq!(d.host(), Some(0));
     }
 
     /// Боты приходят, как только их попросили: готовы, бродят, не застревают, а люди вытесняют их с мест.

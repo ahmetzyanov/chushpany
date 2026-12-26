@@ -221,7 +221,8 @@ struct Lobby {
     start_tick: Option<u32>,
     /// Старт отложен, пока новичок не получит снимок: слот хозяина, что его прислал.
     start_from: Option<u8>,
-    /// По возрастанию слота: первый не ждущий — хозяин.
+    /// Кто раньше зашёл, ждущие — в конце: первый — хозяин. Вышел — хозяин следующий, а вернувшийся встаёт в конец,
+    /// хоть слот у него и прежний. В игре порядок тот же (`LobbySim::host`), иначе ночь не начнёт никто.
     members: Vec<Member>,
     cmds: Vec<(u8, Cmd)>,
     joins: Vec<Joined>,
@@ -254,10 +255,10 @@ struct Sums {
     right: Option<u64>,
 }
 
-/// Верный отпечаток — у большинства; поровну — у старшего по слоту (хозяина).
-fn verdict(got: &[(u8, u64)]) -> Option<u64> {
+/// Верный отпечаток — у большинства; поровну — у хозяина, а без него — у младшего слота.
+fn verdict(got: &[(u8, u64)], host: Option<u8>) -> Option<u64> {
     let votes = |h: u64| got.iter().filter(|g| g.1 == h).count();
-    got.iter().max_by_key(|g| (votes(g.1), std::cmp::Reverse(g.0))).map(|g| g.1)
+    got.iter().max_by_key(|g| (votes(g.1), Some(g.0) == host, std::cmp::Reverse(g.0))).map(|g| g.1)
 }
 
 /// Причина ухода для лога: закрыл сам или связь оборвалась.
@@ -631,8 +632,8 @@ impl Server {
         m.st = if has_live && night.is_none() { St::Syncing { join_tick } } else { St::Live };
         l.joins.push(Joined { slot, name: m.name.clone(), character: m.character, hat: m.hat });
         println!("подвал {}: зашёл {} (слот {slot})", l.code, m.name);
-        // хозяин — первый по слоту
-        l.members.sort_by_key(|m| (m.st == St::Waiting, m.slot));
+        // порядок прихода сортировка не трогает
+        l.members.sort_by_key(|m| m.st == St::Waiting);
         let w = ToClient::Welcome { slot, code: l.code.clone(), seed: l.seed, tick: l.tick, snapshot: has_live };
         let frames: Vec<Frame> = if night.is_some() { l.history.iter().cloned().collect() } else { vec![] };
         self.send(conn, &w);
@@ -757,12 +758,13 @@ impl Server {
     /// и пересчитывает ночь с начала. Один сбой не портит партию остальным.
     fn judge(&mut self, code: &str, k: usize, need: usize) {
         let Some(l) = self.lobbies.get_mut(code) else { return };
+        let host = l.host().map(|m| m.slot);
         let s = &mut l.sums[k];
         if s.right.is_none() {
             if s.got.len() < need.max(2) {
                 return;
             }
-            s.right = verdict(&s.got);
+            s.right = verdict(&s.got, host);
         }
         let (tick, right) = (s.tick, s.right);
         let wrong: Vec<u8> = s.got.iter().filter(|g| Some(g.1) != right).map(|g| g.0).collect();
@@ -1142,9 +1144,55 @@ mod tests {
     /// Прав тот, кого большинство; один на один — хозяин.
     #[test]
     fn desync_verdict() {
-        assert_eq!(verdict(&[(0, 7), (1, 9), (2, 9)]), Some(9));
-        assert_eq!(verdict(&[(3, 9), (1, 7)]), Some(7));
-        assert_eq!(verdict(&[]), None);
+        assert_eq!(verdict(&[(0, 7), (1, 9), (2, 9)], Some(0)), Some(9));
+        assert_eq!(verdict(&[(3, 9), (1, 7)], Some(1)), Some(7));
+        assert_eq!(verdict(&[(3, 9), (1, 7)], Some(3)), Some(9));
+        assert_eq!(verdict(&[], None), None);
+    }
+
+    /// Хозяин вышел и вернулся на свой слот: ночь начинает уже следующий, а его старт не берём.
+    #[test]
+    fn host_passes_on() {
+        let mut srv = Server {
+            db: Db::open(":memory:").unwrap(),
+            max_lobbies: 1,
+            clients: HashMap::new(),
+            lobbies: HashMap::new(),
+            next_id: 1,
+            rand: RandomState::new(),
+            start: Instant::now(),
+            lag: (0.0, 0.0),
+            wire: vec![],
+            wire_last: HashMap::new(),
+            loss: 0.0,
+            quic_cut: None,
+            fast: None,
+        };
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut far = vec![];
+        let mut enter = |srv: &mut Server, user: &str, join: Option<String>| {
+            far.push(TcpStream::connect(door.local_addr().unwrap()).unwrap());
+            let id = srv.next_id;
+            srv.add_client(WebSocket::from_raw_socket(door.accept().unwrap().0, tungstenite::protocol::Role::Server, None));
+            srv.handle(id, ToServer::Hello { version: VERSION, build: "web".into(), user: user.into(), name: "Шнырь".into(), character: 0, hat: 0, join });
+            id
+        };
+        let a = enter(&mut srv, "aaaaaaaa", None);
+        let code = srv.clients[&a].lobby.clone().unwrap();
+        let b = enter(&mut srv, "bbbbbbbb", Some(code.clone()));
+        // без снимка от первого второй ещё не в подвале
+        srv.handle(a, ToServer::Snapshot { tick: 1, data: vec![] });
+        let host = |srv: &Server| srv.lobbies[&code].host().map(|m| (m.conn, m.slot));
+        assert_eq!(host(&srv), Some((a, 0)));
+        srv.drop_client(a);
+        assert_eq!(host(&srv), Some((b, 1)));
+        let a = enter(&mut srv, "aaaaaaaa", Some(code.clone()));
+        assert!(srv.lobbies[&code].members.iter().any(|m| (m.conn, m.slot) == (a, 0)));
+        assert_eq!(host(&srv), Some((b, 1)));
+        srv.handle(a, ToServer::Cmd(Cmd::Start));
+        assert!(!srv.lobbies[&code].in_game);
+        srv.handle(b, ToServer::Cmd(Cmd::Start));
+        assert!(srv.lobbies[&code].in_game);
     }
 
     #[test]
