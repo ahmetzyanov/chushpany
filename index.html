@@ -326,6 +326,57 @@
       addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") go(); });
     })();
   </script>
+  <script id="game-cursor">
+    // Pointer Lock — асинхронный: Esc, отказ браузера и потеря фокуса могут отпустить мышь
+    // вне игры. Запираем только из жеста пользователя, а в каждый кадр читаем реальный захват.
+    (() => {
+      let canvas, wanted = false, hidden = false, pending = null;
+      const locked = () => !!canvas && document.pointerLockElement === canvas;
+      const paint = () => {
+        if (canvas) canvas.style.cursor = hidden || locked() ? "none" : "";
+      };
+      const release = () => {
+        if (!wanted && locked()) document.exitPointerLock();
+      };
+      const request = () => {
+        if (!wanted || !canvas || locked() || pending || !canvas.requestPointerLock) return;
+        const token = pending = {};
+        const finish = () => {
+          if (pending === token) pending = null;
+        };
+        try {
+          // Старые браузеры возвращают undefined, новые — Promise; события нужны в обоих случаях.
+          const result = canvas.requestPointerLock();
+          if (result?.then) result.then(finish, finish);
+        } catch { finish(); }
+      };
+      document.addEventListener("pointerlockchange", () => {
+        pending = null;
+        // Запрос мог завершиться уже после открытия меню.
+        release();
+        paint();
+      });
+      document.addEventListener("pointerlockerror", () => {
+        pending = null;
+        paint();
+      });
+      document.addEventListener("pointerdown", e => {
+        if (e.isTrusted && e.button === 0 && e.target === canvas) request();
+      }, {capture: true});
+      window.chushpanyCursor = (want, hide) => {
+        const was = wanted;
+        canvas = document.querySelector("canvas");
+        wanted = want;
+        hidden = hide;
+        release();
+        // Вход в игру/возврат из меню по клику: сохраняем привычный автоматический захват,
+        // если браузер ещё видит активацию. Иначе ждём следующий настоящий клик по canvas.
+        if (wanted && !was && navigator.userActivation?.isActive) request();
+        paint();
+        return wanted && locked();
+      };
+    })();
+  </script>
   <script>
     // «Скопировать ссылку» в подвале. Игра узнаёт о клике кадром позже; Chrome и Firefox ещё пускают
     // в буфер обмена, Safari — только из обработчика нажатия: тогда копируем при следующем отпускании.

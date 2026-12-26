@@ -3,7 +3,7 @@
 use bevy::{
     camera::{primitives::Aabb, visibility::{NoAutoAabb, NoFrustumCulling}},
     input::mouse::AccumulatedMouseMotion,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -179,7 +179,7 @@ fn dim(sim: Option<Res<LobbySim>>, sight: Res<Sight>, look: Option<ResMut<crate:
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     for mut c in &mut cursors {
-        (c.visible, c.grab_mode) = (true, CursorGrabMode::None);
+        crate::cursor::release(&mut c);
     }
     commands.remove_resource::<Scene>();
     commands.remove_resource::<Sight>();
@@ -275,12 +275,10 @@ fn take_aim(
     let Some(me) = sim.players.iter().position(|p| p.slot == net.slot) else { return };
     let on = modals.is_empty();
     if let Ok((w, mut c)) = windows.single_mut() {
-        let hold = on && w.focused;
-        // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
-        if sight.held != hold || hold && mouse.just_pressed(MouseButton::Left) {
-            (c.visible, c.grab_mode) = (!hold, if hold { CursorGrabMode::Locked } else { CursorGrabMode::None });
+        crate::cursor::sync(&mut c, on && w.focused, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        if !sight.held {
+            *filter = Vec2::ZERO;
         }
-        sight.held = hold;
     }
     let v = prefs.view(&keys, &mouse, &pads);
     if on && v && !sight.v {

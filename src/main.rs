@@ -14,6 +14,7 @@ mod audio;
 mod car_entry;
 mod clay;
 mod common;
+mod cursor;
 mod debug;
 mod flow;
 mod lobby;
