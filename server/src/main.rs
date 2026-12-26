@@ -898,7 +898,10 @@ impl Server {
             match c.ws.flush() {
                 Ok(()) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(e) => c.dead = Some(gone(&e)),
+                // причину и код закрытия уже знаем из read_all — не затираем
+                Err(e) => {
+                    c.dead.get_or_insert_with(|| gone(&e));
+                }
             }
         }
     }
