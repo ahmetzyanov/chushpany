@@ -41,6 +41,11 @@ const FOV: f32 = 0.9;
 pub(super) trait Scene: Stage {
     /// Двор заставлен: победителя показываем сверху, а не облётом — камера врезалась бы в навес.
     const CRAMPED: bool = false;
+    /// На трассе мышь рулит и за спиной, а камера следует за высотой ног.
+    const FREE_LOOK: bool = false;
+    fn chase(&self, _at: Vec3, _look: Vec2) -> Option<(Vec3, Vec3, f32)> {
+        None
+    }
     /// Камера со стороны, когда я в `p`: откуда и куда. Всегда вдоль двора: W на экране — вперёд.
     fn shot(&self, p: Vec2) -> (Vec3, Vec3);
     fn over(&self) -> bool;
@@ -300,7 +305,7 @@ fn take_aim<A: Scene>(
     let Some(arena) = arena else { return };
     let me = eyes(&roster);
     let live = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.over() && !arena.out(me);
-    let peek = live && inside.0;
+    let peek = live && (inside.0 || A::FREE_LOOK);
     if let Ok((w, mut c)) = windows.single_mut() {
         let hold = peek && w.focused;
         // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
@@ -309,7 +314,7 @@ fn take_aim<A: Scene>(
         }
         sight.held = hold;
     }
-    if live {
+    if live && !A::FREE_LOOK {
         local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
         local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
     }
@@ -342,26 +347,31 @@ fn camera<A: Scene>(
     let dt = time.delta_secs();
     let ease = |rate: f32| 1. - (-rate * dt).exp();
     let me = eyes(&roster);
-    let at = |i: usize| critters.iter().find(|c| c.0.player == i).map(|c| c.1.translation.truncate());
-    let Some(p) = at(me) else { return };
-    let run = sight.at.distance(p).min(3.);
+    let at = |i: usize| critters.iter().find(|c| c.0.player == i).map(|c| c.1.translation);
+    let Some(feet) = at(me) else { return };
+    let p = feet.truncate();
+    let travel = sight.at.distance(p);
+    let run = travel.min(3.);
     sight.at = p;
     sight.stride.walk(run / dt.max(0.001), dt);
     // в глаза — туда же, куда смотрит сам
-    if !inside.0 || sight.cam.is_none() {
-        sight.look = Vec2::new(arena.vel(me).to_angle(), -0.12);
+    if (!inside.0 && !A::FREE_LOOK) || sight.cam.is_none() || (A::FREE_LOOK && travel > 80.) {
+        sight.look = Vec2::new(arena.vel(me).to_angle(), if A::FREE_LOOK { -0.39 } else { -0.12 });
     }
     let peek = inside.0 && !arena.over() && !arena.out(me);
     sight.eyes = peek.then_some(me);
     troupe.hide = sight.eyes;
-    let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.extend(0.) + arena.lift(w)));
-    let (goal, k) = if peek {
+    troupe.follow = A::FREE_LOOK.then_some((me, if peek { 36. } else { 104. }));
+    let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.truncate().extend(0.) + arena.lift(w)));
+    let (goal, k) = if !peek && !arena.out(me) && let Some(chase) = arena.chase(feet, sight.look) {
+        (chase, 1.)
+    } else if peek {
         if roster.players[me].is_bot {
             // автоигра: голову ведёт туда, куда бежит
             let turn = (arena.vel(me).to_angle() - sight.look.x + PI).rem_euclid(TAU) - PI;
             sight.look.x += turn * ease(5.);
         }
-        let bob = sight.stride.eyes(0., 0.).y;
+        let bob = if A::FREE_LOOK { feet.z } else { sight.stride.eyes(0., 0.).y };
         let flat = Vec2::from_angle(sight.look.x);
         let low = if arena.low(me) { 4.5 } else { 0. };
         sight.dip += (low - sight.dip) * ease(if low > sight.dip { 26. } else { 9. });

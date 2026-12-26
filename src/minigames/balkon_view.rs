@@ -157,6 +157,8 @@ pub(crate) struct Troupe {
     pub gait: Vec<Gait>,
     /// Его глазами смотрим: вместо фигуры — одни лапы на стволе.
     pub hide: Option<usize>,
+    /// В гонке соперники проходят насквозь. Ближние не должны закрывать того, за кем едет камера.
+    pub follow: Option<(usize, f32)>,
     pub grip: Option<Grip>,
     daze: Daze,
 }
@@ -247,6 +249,10 @@ const HELD_CENTER: Vec3 = Vec3::new(0., 61. / 29.3, 56. / 29.3);
 impl Troupe {
     pub fn new(n: usize) -> Self {
         Troupe { gait: vec![default(); n], ..default() }
+    }
+    pub fn clear_of_camera(&self, i: usize, feet: Vec3, eye: Vec3) -> bool {
+        let near = self.follow.filter(|&(me, _)| me != i).map_or(9.5, |(_, d)| d);
+        eye.distance(feet + Vec3::Z * 13.) > near
     }
     pub fn nose(&self, i: usize) -> Option<Vec3> {
         self.gait.get(i)?.nose
@@ -1524,6 +1530,7 @@ pub(crate) fn act<A: Stage>(
     let (hide, grip, down) = (troupe.hide, troupe.grip, troupe.daze.k);
     for (e, c, tf) in &critters {
         let i = arena.figure(c.player);
+        let visible = troupe.clear_of_camera(i, tf.translation, cam.translation);
         // своя дуга толчка — пятно поперёк глаз: вместо неё лапы
         if hide == Some(i) {
             arcs.iter_mut().filter(|a| a.0.parent() == e).for_each(|mut a| a.1.color = Color::NONE);
@@ -1729,7 +1736,7 @@ pub(crate) fn act<A: Stage>(
             }))
         } else {
             // сосед вплотную: камера у него в голове — не рисуем, иначе экран чёрный
-            (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 9.5).then_some(base)
+            (c.anim != Anim::Hidden && visible).then_some(base)
         };
         if hide == Some(i) {
             // Дым, вспышка и след ножа рисуются камерой мира. Совмещаем их со стволом на экране.
