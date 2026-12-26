@@ -9,7 +9,7 @@ use bevy::{
 
 use super::*;
 use crate::{
-    art::{Art, ArtLoader},
+    art::{Art, ArtLoader, CHARACTERS},
     audio::SfxAt,
     clay::{self, Hands},
     flow::AppState,
@@ -29,7 +29,7 @@ use crate::{
     palette,
     settings::Ctl,
     space::{self, Depth3d, Eyes, Lay, Light, Shape, Sheet3d, mark},
-    ui::{Cue, Icon, Modal, Press, cue_big, ico},
+    ui::{self, Cue, Icon, Modal, Press, cue_big, ico},
 };
 
 /// Высота глаз.
@@ -103,6 +103,9 @@ struct Sight {
     move_t: f32,
     /// Походка: качается взгляд.
     stride: Stride,
+    catch: Option<Catch>,
+    /// Кисть после выпуска ещё летит вперёд.
+    follow: Option<(Catch, f32)>,
 }
 
 impl Sight {
@@ -123,7 +126,9 @@ enum Hud {
     Flash,
     Side(f32),
     Cross,
-    Rip,
+    Prompt(bool),
+    Button,
+    Progress(u8),
     Map,
     Dot,
     Face(usize),
@@ -239,7 +244,7 @@ pub(super) fn setup(
 
     // бомба крашена без рисунков: лист — одна белая точка
     let white = images.add(Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD));
-    commands.spawn((BombMesh, Mesh2d(meshes.add(Shape::new(Vec2::ONE).mesh())), MeshMaterial2d(sheets.add(Sheet3d::new(white))), NoFrustumCulling, scope.clone()));
+    commands.spawn((BombMesh, Mesh2d(meshes.add(Shape::new(Vec2::ONE).mesh())), MeshMaterial2d(sheets.add(Sheet3d { light, ..Sheet3d::new(white) })), NoFrustumCulling, scope.clone()));
     commands.spawn((Spot, Transform::default(), scope.clone()));
 
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
@@ -269,7 +274,30 @@ pub(super) fn setup(
         bar.max((0.07 - r) * 40.)
     });
     commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Cross, ImageNode::new(ticks).with_color(Color::NONE), Node { width: Val::Px(44.), height: Val::Px(44.), ..default() }));
-    commands.spawn((Node { padding: UiRect::top(Val::Percent(26.)), ..full() }, ZIndex(-1), scope.clone())).with_child((Hud::Rip, cue_big(Press::Do(Ctl::Fire), 2.4), UiTransform::default(), Visibility::Hidden));
+    // Ниже прицела. Клавиша меняется вместе с настройками и устройством ввода.
+    for ready in [false, true] {
+        let accent = if ready { ui::STAMP } else { ui::INK };
+        let panel = Node { align_self: AlignSelf::Center, ..ui::scrap_box(10.) };
+        let tilt = UiTransform::from_rotation(Rot2::degrees(if ready { 1.5 } else { -1.5 }));
+        let anchor = Node { top: Val::Percent(68.), height: Val::Auto, ..full() };
+        commands.spawn((anchor, ZIndex(-1), scope.clone())).with_children(|c| {
+            c.spawn((Hud::Prompt(ready), panel, ui::Scrap, tilt, Visibility::Hidden)).with_children(|c| {
+                c.spawn((Hud::Button, cue_big(Press::Do(Ctl::Fire), 1.3), UiTransform::default()));
+                c.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.), ..default() }).with_children(|c| {
+                    c.spawn(ui::big(if ready { "Отпусти — бросить" } else { "Держи — отодрать" }, 20., accent));
+                    if !ready {
+                        c.spawn(Node { column_gap: Val::Px(4.), ..default() }).with_children(|c| {
+                            for j in 0..4 {
+                                let bar = Node { height: Val::Px(7.), flex_grow: 1., flex_basis: Val::ZERO, ..default() };
+                                c.spawn((bar, BackgroundColor(ui::INK)))
+                                    .with_child((Hud::Progress(j), Node::default(), BackgroundColor(ui::T_ORANGE)));
+                            }
+                        });
+                    }
+                });
+            });
+        });
+    }
     // кто ещё цел; я — в светлом ободке
     let row = Node { position_type: PositionType::Absolute, width: Val::Percent(100.), top: Val::Px(84.), justify_content: JustifyContent::Center, column_gap: Val::Px(7.), ..default() };
     commands.spawn((row, ZIndex(-1), scope.clone())).with_children(|c| {
@@ -416,10 +444,26 @@ fn camera(
     // камера у самой головы — фигуру не рисуем
     let near = who.1 != Cam::Round && sight.cam.translation.distance(p.extend(EYE)) < 9.;
     troupe.hide = near.then_some(who.0);
-    // свои лапы перед глазами: держат петарду или пустые
-    troupe.grip = if sight.inside(arena.who) && arena.carries(who.0).is_some() {
-        let hands = Hands { swing: sight.stride.hands(0.).1, ..default() };
-        Some(aimed(&tf, &view, 0.41, t, hands, Vec2::ZERO, Vec2::ZERO))
+    sight.catch = match arena.s {
+        S::Face => Some(struggle(&arena, t)),
+        S::Hand => Some(wind_up(arena.t, t, None)),
+        _ => None,
+    };
+    let own = sight.catch.filter(|_| sight.inside(arena.who));
+    if let Some(c) = own {
+        sight.follow = (arena.s == S::Hand).then_some((c, 0.));
+    } else {
+        sight.follow = sight.follow.filter(|_| who.1 == Cam::Eyes && arena.giver.is_some_and(|g| g.0 == who.0)).map(|(p, u)| (p, u + dt)).filter(|(_, u)| *u < 0.26);
+    }
+    let fists = own.map(|c| c.fists).or_else(|| sight.follow.map(|(c, u)| {
+        let [right, left] = c.fists;
+        let thrust = right.lerp(v(2.5, 14., 0.8), ease(u / 0.12));
+        [thrust.lerp(v(5., 7., -7.), ease((u - 0.12) / 0.14)), left]
+    }));
+    troupe.grip = if let Some(fists) = fists {
+        let grasp = fists.map(|p| v(p.x, p.z, -p.y));
+        let hands = Hands { grasp: Some(grasp), ..default() };
+        Some(aimed(&tf, &view, IN_HAND, t, hands, Vec2::ZERO, Vec2::ZERO))
     } else {
         (who.1 == Cam::Eyes && near).then(|| bare(&tf, &view, t, &sight.stride))
     };
@@ -468,7 +512,6 @@ fn stand(
 type Limbs = [[Vec3; 2]; 4];
 /// Откуда растут.
 const ROOT: [Vec3; 4] = [Vec3::new(3.6, 0., 0.6), Vec3::new(-3.6, 0., 0.6), Vec3::new(1.8, 0., -3.3), Vec3::new(-1.8, 0., -3.3)];
-const R: f32 = 4.;
 
 const fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
@@ -479,17 +522,11 @@ fn pose(ar: [Vec3; 2], al: [Vec3; 2], lr: [Vec3; 2], ll: [Vec3; 2]) -> Limbs {
     [ar, m(al), lr, m(ll)]
 }
 
-const FORE: [Vec3; 2] = [v(3.2, 3.5, -5.5), v(2.6, 5.5, -9.)];
-const BACK: [Vec3; 2] = [v(2.8, -2.5, -6.), v(2.4, -6., -7.5)];
-const UNDER: [Vec3; 2] = [v(2.8, 1., -6.), v(2.2, 0., -9.)];
-const LIFTED: [Vec3; 2] = [v(3., 3., -4.5), v(2.4, -1., -6.)];
-const UP: [Vec3; 2] = [v(6.5, 1.5, 1.), v(7.5, 4.5, 3.5)];
-const DOWN: [Vec3; 2] = [v(6.5, -1.5, -1.), v(6.5, -4.5, -2.)];
 const SIDE: [Vec3; 2] = [v(7., 0., -1.), v(8.5, 1., -3.)];
 const LEG: [Vec3; 2] = [v(3.5, 1., -5.), v(3., 1., -9.)];
 const BENT: [Vec3; 2] = [v(6.5, 2., -1.), v(3., 3.5, -5.5)];
 const HUG_A: [Vec3; 2] = [v(8.5, 2., 3.5), v(5.5, 9., 2.)];
-const HUG_L: [Vec3; 2] = [v(7.5, 2., -5.), v(3.5, 8.5, -4.5)];
+const HUG_L: [Vec3; 2] = [v(4.7, 2., -5.), v(1.9, 8.5, -5.5)];
 
 fn mix(a: Limbs, b: Limbs, k: f32) -> Limbs {
     std::array::from_fn(|i| [a[i][0].lerp(b[i][0], k), a[i][1].lerp(b[i][1], k)])
@@ -498,10 +535,38 @@ fn mix(a: Limbs, b: Limbs, k: f32) -> Limbs {
 fn cycle(frames: &[Limbs], x: f32) -> Limbs {
     let n = frames.len();
     let i = x.floor() as usize % n;
-    mix(frames[i], frames[(i + 1) % n], x.fract())
+    mix(frames[i], frames[(i + 1) % n], ease(x.fract()))
 }
-fn running(x: f32) -> Limbs {
-    cycle(&[pose(DOWN, UP, FORE, BACK), pose(SIDE, SIDE, UNDER, LIFTED), pose(UP, DOWN, BACK, FORE), pose(SIDE, SIDE, LIFTED, UNDER)], x)
+/// При опоре кед идёт ровно назад со скоростью земли. В воздухе пятка
+/// подскакивает к спине, затем нога выбрасывается вперёд почти прямой.
+fn running(mut at: Transform, step: f32) -> (Transform, Limbs) {
+    let phase = step * TAU;
+    let bounce = 0.5 + 0.5 * (2. * phase + 0.9).cos();
+    let height = 8.6 + bounce * 1.35;
+    let lean = Quat::from_euler(EulerRot::ZXY, 0.18 * phase.cos(), -0.085 - 0.095 * bounce, 0.19 * phase.sin());
+    at.translation.z += height;
+    at.rotation *= lean;
+    let limbs = std::array::from_fn(|i| {
+        let side = if i % 2 == 0 { 1. } else { -1. };
+        if i < 2 {
+            // Локоть ведёт, кисть запаздывает.
+            let swing = -side * (phase - 0.45).cos();
+            let wrist = -side * (phase - 0.95).cos();
+            return [
+                v(side * (6.5 + 0.6 * swing), swing * 3.1 - 1.4, -0.9 + 1.55 * swing),
+                v(side * (7.5 - swing), 4.4 * wrist + 0.5, 1.2 + 3.2 * wrist + 1.1 * bounce),
+            ];
+        }
+        let u = (step + if i == 2 { 0. } else { 0.5 }).fract();
+        let support = 0.36;
+        let flight = ((u - support) / (1. - support)).max(0.);
+        let lift = (PI * flight).sin();
+        let reach = STRIDE * (support * 0.5 - u + ease(flight));
+        let foot = v(side * (2.4 + lift), reach, 0.96 - height + lift * lift * (4. - 2. * (flight * TAU).sin()));
+        let knee = v(side * (3.1 + lift), reach * 0.45 + 1.4 + lift * 2.2, -5.7 + 2.4 * lift);
+        [lean.inverse() * knee, lean.inverse() * foot]
+    });
+    (at, limbs)
 }
 fn kicking(t: f32) -> Limbs {
     let high: [Vec3; 2] = [v(7., 1., 3.), v(8., 3., 7.)];
@@ -511,98 +576,210 @@ fn kicking(t: f32) -> Limbs {
     cycle(&[pose(high, low, a, b), pose(low, high, b, a)], t * 9.)
 }
 
+/// В осях головы, +y от глаз вперёд. Поза общая у бомбы и лап чушпана.
+#[derive(Clone, Copy)]
+struct Catch {
+    body: Transform,
+    limbs: Limbs,
+    fists: [Vec3; 2],
+}
+
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+/// Лапа, которую чушпан перехватывает правым кулаком. Морда смотрит на игрока.
+const WRIST: Vec3 = v(-7.4, 0.55, -0.6);
+const REACH: [Vec3; 2] = [v(-5.4, 0.8, 0.55), WRIST];
+const IN_HAND: f32 = 0.24;
+
+fn struggle(a: &Arena, t: f32) -> Catch {
+    let r = a.rip;
+    let face = Quat::from_rotation_z(PI);
+    let free = kicking(t);
+    // Четыре рывка с короткой отдачей, между ними бомба тянет назад.
+    let strain = (PI * r * 4.).sin().powi(2);
+    let twitch = if a.pull { 0.11 } else { 0.035 };
+    let center = v(0., 9.5, 0.6);
+    let o = center + v(
+        (r * TAU * 2.).sin() * 0.5 + twitch * (t * 39.).sin(),
+        4.6 * r - 0.52 * strain,
+        0.27 * strain + twitch * (t * 32.).cos() - 0.6 * r,
+    );
+    let rot = face * Quat::from_rotation_y(0.15 * (TAU * 2. * r).sin() + 0.03 * (t * 8.).sin() * (1. - r));
+    let body = Transform::from_translation(o).with_rotation(rot);
+    let grip = ease((r - 0.44) / 0.17);
+    let hug = pose(HUG_A, HUG_A, HUG_L, HUG_L);
+    let limbs = std::array::from_fn(|i| {
+        // Пока присоска на лице, при растяжении выпрямляется локоть. Потом лапа отскакивает.
+        let tip = rot.inverse() * (center + face * hug[i][1] - o);
+        let joint = hug[i][0].lerp((ROOT[i] + tip) * 0.5, r * 0.86);
+        let pop = ease((r * 4. - [2., 1., 3., 0.][i] - 0.68) / 0.32);
+        let away = if i == 1 { REACH } else { free[i] };
+        [joint.lerp(away[0], pop), tip.lerp(away[1], pop)]
+    });
+    let fists = [1., -1.].map(|side| {
+        let brace = body.transform_point(v(-side * 3.65, 1.85, -0.75 + side * strain * 0.48));
+        let grab = if side > 0. { brace.lerp(body.transform_point(WRIST), grip) } else { brace };
+        v(side * 6., 6., -7.).lerp(grab, ease(a.t / 0.18))
+    });
+    Catch { body, limbs, fists }
+}
+
+/// Ось проходит через кулак. Первое движение поднимает бомбу, свободные лапы отстают.
+fn wind_up(elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
+    let k = ease(elapsed / 0.28);
+    let angle = elapsed * TAU * 1.27 * (1. - 0.78 * (-elapsed * 5.).exp());
+    let (sin, cos) = angle.sin_cos();
+    let face = Quat::from_rotation_z(PI);
+    let start = v(0., 14.1, 0.) + face * WRIST;
+    let (pivot, spin) = if let Some(hand) = outside {
+        (hand, Quat::from_rotation_z(-angle) * Quat::from_rotation_x(0.45 * k))
+    } else {
+        let at = v(14.3 - 1.05 * cos, 18.5 + 0.6 * cos, -0.7 + 1.05 * sin);
+        (start.lerp(at, k), Quat::from_rotation_z(-0.24 * k) * Quat::from_rotation_y(angle))
+    };
+    let rot = spin * face;
+    let mut limbs = kicking(t);
+    limbs[1] = [REACH[0].lerp(ROOT[1].lerp(WRIST, 0.5), k), WRIST];
+    let body = Transform::from_translation(pivot - rot * WRIST).with_rotation(rot);
+    let left = v(-3.65, 12.25, -0.75).lerp(v(-6., 7., -6. + sin * 0.35), k);
+    Catch { body, limbs, fists: [pivot, left] }
+}
+
 /// Что рисуется: сюда складываются шары и палочки в мире.
 struct Paint<'a> {
     s: &'a mut Shape,
     /// Ось бомбы в мире.
     at: Transform,
+    /// Поправка на свет фонарика в центре кадра.
+    exposure: f32,
 }
 
 const INK: Vec3 = Vec3::new(0.0039, 0.0026, 0.0021);
-/// Метка контура в шейдере: видна только изнанка.
-const INKED: f32 = 0.7;
 const CREAM: Vec3 = Vec3::new(1., 0.92, 0.76);
-const SHELL: Vec3 = Vec3::new(0.035, 0.07, 0.09);
+const SHELL: Vec3 = Vec3::new(0.055, 0.105, 0.18);
 const RED: Vec3 = Vec3::new(0.82, 0.05, 0.03);
 const WHITE: Vec3 = Vec3::ONE;
 const GOLD: Vec3 = Vec3::new(1., 0.5, 0.05);
 
 impl Paint<'_> {
-    /// Грань: `out` — наружу. Свет в две ступени, цвет линейный (лист белый, в руках его ярчат в 1.55).
-    fn face(&mut self, q: [Vec3; 4], out: Vec3, color: Vec3, ink: bool) {
-        let lit = out.normalize_or_zero().dot(Vec3::new(-0.4, -0.25, 0.88));
-        let (color, mark) = if ink { (color, INKED) } else { (color * if lit > 0. { 0.66 } else { 0.4 }, mark::HELD) };
-        self.s.skin(q, [Vec2::ZERO; 4], out, color, mark);
-    }
     fn orb(&mut self, c: Vec3, r: f32, color: Vec3, ink: f32) {
-        const N: usize = 12;
-        const M: usize = 8;
-        let k = self.at.scale.x;
-        let c = self.at.transform_point(c);
-        for (r, color, inked) in [(r * k, color, false), ((r + ink) * k, INK, true)] {
-            if inked && ink == 0. {
-                continue;
-            }
-            let p = |i: usize, j: usize| {
-                let (a, b) = (i as f32 / N as f32 * TAU, j as f32 / M as f32 * PI);
-                Vec3::new(b.sin() * a.cos(), b.sin() * a.sin(), b.cos())
-            };
-            for i in 0..N {
-                for j in 0..M {
-                    let q = [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)];
-                    self.face(q.map(|n| c + n * r), p(i, j) + p(i + 1, j + 1), color, inked);
-                }
-            }
-        }
+        self.oval(c, Vec3::splat(r), color, ink);
+    }
+    fn oval(&mut self, c: Vec3, size: Vec3, color: Vec3, ink: f32) {
+        let from = self.s.len();
+        let rings = if size.max_element() > 1.15 { 14 } else { 8 };
+        self.s.orb(c, size, rings, color * self.exposure, mark::SOLID, ink);
+        self.s.place(from, &self.at);
     }
     fn stick(&mut self, a: Vec3, b: Vec3, r: f32, color: Vec3, ink: f32) {
-        const N: usize = 6;
         let k = self.at.scale.x;
         let (a, b) = (self.at.transform_point(a), self.at.transform_point(b));
-        let Some(z) = (b - a).try_normalize() else { return };
-        let x = z.any_orthonormal_vector();
-        let y = z.cross(x);
-        for (r, color, inked) in [(r * k, color, false), ((r + ink) * k, INK, true)] {
-            if inked && ink == 0. {
-                continue;
-            }
-            let n = |i: usize| {
-                let t = i as f32 / N as f32 * TAU;
-                x * t.cos() + y * t.sin()
-            };
-            for i in 0..N {
-                let (u, w) = (n(i), n(i + 1));
-                self.face([a + u * r, a + w * r, b + w * r, b + u * r], u + w, color, inked);
-            }
-        }
+        self.s.rod(a, b, (r * k, r * k), 10, color * self.exposure, mark::SOLID, ink * k);
     }
-    /// Вся бомба. `heat` 0..1 — фитиль догорает: краснеет, шнур короче.
-    fn bomb(&mut self, limbs: Limbs, heat: f32, t: f32) {
-        for (root, [joint, tip]) in ROOT.into_iter().zip(limbs) {
-            self.stick(root, joint, 0.42, CREAM, 0.25);
-            self.stick(joint, tip, 0.42, CREAM, 0.25);
-            self.orb(joint, 0.42, CREAM, 0.25);
-            self.orb(tip, 0.7, CREAM, 0.25);
+    /// У ботинок толстые подошвы, у лапок красные манжеты. Тонкие палочки
+    /// оставляют между корпусом и лапами просвет даже на дальнем плане.
+    fn bomb(&mut self, limbs: Limbs, heat: f32, t: f32, panic: f32) {
+        for (i, (root, [joint, tip])) in ROOT.into_iter().zip(limbs).enumerate() {
+            self.stick(root, joint, 0.35, CREAM, 0.23);
+            self.stick(joint, tip, 0.35, CREAM, 0.23);
+            self.orb(joint, 0.37, CREAM, 0.21);
+            if i < 2 {
+                self.stick(tip.lerp(joint, 0.1), tip.lerp(joint, 0.32), 0.62, RED, 0.16);
+                self.orb(tip, 0.86, CREAM, 0.2);
+                self.orb(tip + v(if i == 0 { -0.65 } else { 0.65 }, 0., 0.24), 0.39, CREAM, 0.12);
+            } else {
+                self.oval(tip + v(0., 0.53, 0.), v(1., 1.67, 0.74), RED, 0.18);
+                self.oval(tip + v(0., 0.6, -0.5), v(1.04, 1.7, 0.35), CREAM, 0.14);
+            }
         }
-        let hot = heat > 0.75 && (t * 25.).sin() > 0.;
-        self.orb(Vec3::ZERO, R, if hot { RED } else { SHELL.lerp(Vec3::new(0.2, 0.015, 0.015), heat) }, 0.35);
-        for s in [-1., 1.] {
-            self.orb(v(s * 1.5, 3.45, 0.6), 0.95, WHITE, 0.15);
-            self.orb(v(s * 1.4, 4.3, 0.5), 0.42, INK, 0.);
-            self.stick(v(s * 2.7, 3.3, 2.3), v(s * 0.5, 4.15, 1.25), 0.3, RED, 0.);
+        let pulse = ease((heat - 0.67) * 3.) * (0.48 + 0.36 * (t * 17.).sin());
+        let shell = SHELL.lerp(v(0.3, 0.028, 0.039), heat * heat).lerp(RED, pulse);
+        let from = self.s.len();
+        self.s.orb(Vec3::ZERO, v(4.28, 3.92, 4.), 18, shell * self.exposure, mark::SOLID.lerp(mark::GLOSS, 0.3), 0.24);
+        self.s.place(from, &self.at);
+        // Блик на эмали, медный воротник, короткий обгоревший шнур.
+        self.oval(v(2.82, 1.28, 2.68), v(0.52, 0.31, 0.26), v(0.36, 0.54, 0.65), 0.);
+        self.orb(v(3.37, 1.16, 2.15), 0.16, CREAM, 0.);
+        self.stick(v(0., 0., 3.56), v(0., 0., 4.66), 1.38, v(0.48, 0.18, 0.045), 0.17);
+        self.oval(v(0., 0., 4.61), v(1.49, 1.49, 0.34), GOLD, 0.14);
+        self.oval(v(0., 0., 4.9), v(0.78, 0.78, 0.24), INK, 0.);
+        self.expression(t, panic);
+        self.fuse(t, heat);
+    }
+
+    fn expression(&mut self, t: f32, panic: f32) {
+        // Глаза чуть разного размера. Когда отрывают, зрачки съезжаются,
+        // брови взлетают, из-под стиснутых зубов показывается язык.
+        for side in [-1., 1.] {
+            let eye = v(side * 1.31, 3.57, 0.62 + side * 0.09);
+            let tall = 1.26 + side * 0.09 + 0.17 * panic;
+            self.oval(eye, v(1.17, 0.72, tall), CREAM, 0.14);
+            let pupil = eye + v(-side * (0.22 + 0.14 * panic), 0.66, -0.07 + panic * (t * 23.).sin() * 0.14);
+            self.oval(pupil, v(0.49, 0.23, 0.62) * (1. - 0.28 * panic), INK, 0.);
+            self.orb(pupil + v(0.13, 0.2, 0.19), 0.14, WHITE * 1.5, 0.);
+            let outer = v(side * 2.55, 3.05, 2.18 + side * 0.22 - panic * 0.42);
+            let inner = v(side * 0.34, 4.15, 1.26 + panic * 0.98);
+            self.stick(outer, inner, 0.28, RED, 0.14);
+            for p in [outer, inner] {
+                self.orb(p, 0.28, RED, 0.14);
+            }
         }
-        let mouth = [v(-1.7, 3.65, -1.5), v(-0.85, 3.95, -1.), v(0., 4.05, -1.55), v(0.85, 3.95, -1.), v(1.7, 3.65, -1.5)];
-        for i in 1..5 {
-            self.stick(mouth[i - 1], mouth[i], 0.22, CREAM, 0.);
+        let mouth = v(0., 3.61, -1.39);
+        let height = 0.69 + panic * 0.34;
+        self.oval(mouth, v(1.8, 0.52, height), INK, 0.);
+        self.grin(mouth, height, panic);
+        self.oval(mouth + v(0.14, 0.37, -0.46 - panic * 0.17), v(0.79, 0.11, 0.14 + 0.14 * panic), RED, 0.);
+    }
+
+    /// Единый оскал по поверхности рта. Снизу два скола, при испуге
+    /// верхняя губа уходит вверх и открывает язык.
+    fn grin(&mut self, mouth: Vec3, height: f32, panic: f32) {
+        let from = self.s.len();
+        let edge = |u: f32, row: f32| {
+            let notch = |at: f32| (1. - (u - at).abs() * 16.).max(0.);
+            let chip = 0.21 * notch(-0.125) + 0.15 * notch(0.5);
+            let top = height * 0.82 * (1. - u * u * 0.92).sqrt();
+            let bottom = -0.13 + 0.37 * panic - u * u * 0.19 + chip;
+            let z = top.lerp(bottom.lerp(top, ease((u.abs() - 0.84) / 0.16)), row);
+            let x = 1.56 * u;
+            let y = 0.52 * (1. - (x / 1.8).powi(2) - (z / height).powi(2)).max(0.).sqrt();
+            mouth + v(x, y + 0.035 + 0.04 * (PI * row).sin(), z)
+        };
+        for i in -16..16 {
+            let (lo, hi) = (i as f32 / 16., (i + 1) as f32 / 16.);
+            for j in 0..4 {
+                let (a, b) = (j as f32 / 4., (j + 1) as f32 / 4.);
+                let q = [edge(lo, a), edge(hi, a), edge(hi, b), edge(lo, b)];
+                self.s.skin(q, [Vec2::ZERO; 4], Vec3::Y, CREAM * self.exposure, mark::SOLID);
+            }
         }
-        self.stick(v(0., 0., 3.6), v(0., 0., 5.), 1.3, Vec3::splat(0.22), 0.25);
-        let mid = v(0.6 * (1. - heat), 0., 6.3);
-        let tip = v(2.2 * (1. - heat), 0., 6.4 + 0.6 * (1. - heat));
-        self.stick(v(0., 0., 5.), mid, 0.28, CREAM, 0.15);
-        self.stick(mid, tip, 0.28, CREAM, 0.15);
-        for i in 0..5 {
-            let (a, r) = (t * 17. + i as f32 * 1.3, 0.6 + (t * 9. + i as f32 * 0.37).fract());
-            self.stick(tip, tip + v(a.cos(), (a * 1.7).sin(), a.sin()) * r, 0.16, if i % 2 == 0 { GOLD * 1.5 } else { WHITE * 1.5 }, 0.);
+        self.s.place(from, &self.at);
+    }
+
+    fn fuse(&mut self, t: f32, heat: f32) {
+        let cord = |u: f32| {
+            let drift = (t * 13. - u * 2.).sin() * 0.2;
+            v(u * (2.5 * u + drift), -u * 0.7, 5. + u * (4.2 - u * 2.2 + drift))
+        };
+        let mut tip = cord(0.);
+        for i in 1..=6 {
+            let end = cord(i as f32 / 6. * (1. - 0.87 * heat));
+            self.stick(tip, end, 0.26, if i % 2 == 0 { GOLD } else { CREAM }, 0.11);
+            tip = end;
+        }
+        let tip = self.at.transform_point(tip);
+        let k = self.at.scale.x;
+        self.s.orb(tip, Vec3::splat(0.48 * k), 7, GOLD * 2., mark::HELD, 0.);
+        for i in 0..8 {
+            let u = (t * 4. + i as f32 * 0.37).fract();
+            let a = i as f32 * 2.4 + t * 1.3;
+            let ray = v(a.cos(), (a * 2.).sin() * 0.62, a.sin());
+            let ray = self.at.rotation * ray * k;
+            let color = if i % 2 == 0 { GOLD * 2. } else { WHITE * 3. };
+            self.s.rod(tip + ray * (0.2 + u), tip + ray * (1.2 + 0.92 * u), (0.16 * (1. - u) * k, 0.), 5, color, mark::HELD, 0.);
         }
     }
 }
@@ -614,25 +791,38 @@ fn bomb(
     arena: Res<Arena>,
     sight: Res<Sight>,
     troupe: Res<Troupe>,
+    cast: Res<Cast>,
+    look: Res<crate::look::Look>,
     mut meshes: ResMut<Assets<Mesh>>,
-    cams: Query<&Transform, With<Camera2d>>,
+    cams: Query<(&Transform, Has<bevy::camera::Hdr>), With<Camera2d>>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
     spot: Query<&Transform, (With<Spot>, Without<Critter>, Without<Camera2d>)>,
     q: Query<&Mesh2d, With<BombMesh>>,
 ) {
-    let (Ok(cam), Ok(mesh), Ok(spot)) = (cams.single(), q.single(), spot.single()) else { return };
+    let (Ok((cam, hdr)), Ok(mesh), Ok(spot)) = (cams.single(), q.single(), spot.single()) else { return };
     let (a, t, here) = (&*arena, time.elapsed_secs(), spot.translation);
     let mut s = Shape::new(Vec2::ONE);
     // стоит в мире: морда по `yaw` (у фигуры она вдоль +y)
     let stand = |yaw: f32, at: Vec3| Transform::from_translation(at).with_rotation(Quat::from_rotation_z(yaw - PI * 0.5));
     let feet = |i: usize| critters.iter().find(|c| c.0.player == i).map(|c| c.1.translation.truncate());
+    let in_front = Transform { translation: cam.translation, rotation: cam.rotation * Quat::from_rotation_x(-FRAC_PI_2), scale: Vec3::splat(IN_HAND) };
     let (at, limbs) = match a.s {
         S::Hunt if a.alert > 0. || a.prey.is_none() => {
             // выбирает, за кем бежать: крутит башкой
             (stand(a.yaw + (a.alert / ALERT * TAU).sin() * 0.9, here + Vec3::Z * 9.), pose(SIDE, SIDE, LEG, LEG))
         }
-        S::Hunt => (stand(a.yaw, here + Vec3::Z * (9. + 1.2 * (a.step * TAU * 2.).sin().abs())), running(a.step * 4.)),
-        S::Crouch => (stand(a.yaw, here + Vec3::Z * (6. - (t * 40.).sin() * 0.4)), pose(SIDE, SIDE, BENT, BENT)),
+        S::Hunt => running(stand(a.yaw, here), a.step),
+        S::Crouch => {
+            // Гасит последний шаг, подбирает ноги и распрямляется перед прыжком.
+            let (mut at, stride) = running(stand(a.yaw, here), a.step);
+            let down = ease(a.t / 0.12);
+            let spring = ease((a.t - CROUCH + 0.08) / 0.08);
+            let height = 6.1 + 2.9 * spring - (a.t * 36.).sin() * 0.17;
+            at.translation.z = at.translation.z.lerp(here.z + height, down);
+            at.rotation = at.rotation.slerp(stand(a.yaw, here).rotation, down);
+            let ready = mix(pose(SIDE, SIDE, BENT, BENT), pose(HUG_A, HUG_A, LEG, LEG), spring);
+            (at, mix(stride, ready, down))
+        }
         S::Leap => {
             let hand: [Vec3; 2] = [v(6., 4., 3.), v(5., 9., 4.)];
             let foot: [Vec3; 2] = [v(4., -3., -4.), v(4., -8., -5.)];
@@ -641,11 +831,21 @@ fn bomb(
         S::Fly => {
             let mut at = stand(a.yaw, here + Vec3::Z * 4.);
             at.rotation *= Quat::from_rotation_x(a.t * 14.);
-            (at, kicking(t))
+            // Первые 140 мс выпуска плавно переводят бомбу из рук на траекторию.
+            if let Some((c, u)) = sight.follow.filter(|(_, u)| *u < 0.14) {
+                let from = in_front * c.body;
+                let k = ease(u / 0.14);
+                at.translation = from.translation.lerp(at.translation, k);
+                at.rotation = from.rotation.slerp(at.rotation, k);
+                at.scale = from.scale.lerp(at.scale, k);
+                (at, mix(c.limbs, kicking(t), k))
+            } else {
+                (at, kicking(t))
+            }
         }
         S::Daze => {
             // лежит на боку, под конец встаёт
-            let up = ((a.t - a.daze + 0.25) / 0.25).clamp(0., 1.);
+            let up = ease((a.t - a.daze + 0.25) / 0.25);
             let mut at = stand(a.yaw, here + Vec3::Z * (4. + 5. * up));
             at.rotation *= Quat::from_rotation_y((1.35 + (t * 9.).sin() * 0.05) * (1. - up));
             let flat: [Vec3; 2] = [v(7., 0., 3.), v(10., 1., 5.)];
@@ -653,57 +853,46 @@ fn bomb(
             (at, mix(pose(flat, SIDE, splay, LEG), pose(SIDE, SIDE, LEG, LEG), up))
         }
         S::Face | S::Hand => {
-            let me = a.who.and_then(feet).unwrap_or(here.truncate());
-            let inside = sight.inside(a.who);
-            let yaw = if inside { sight.soft.x } else { a.who.map_or(0., |i| a.players[i].look.x) };
-            // оси головы: x вправо, y вперёд, z вверх. Из глаз — камера, со стороны — сверху чушпана
-            let head = if inside {
-                Transform { translation: cam.translation, rotation: cam.rotation * Quat::from_rotation_x(-PI * 0.5), ..default() }
+            let Some(mut catch) = sight.catch else { return };
+            let head = if sight.inside(a.who) {
+                in_front
             } else {
-                stand(yaw, me.extend(EYE + 1.))
+                let Some(i) = a.who else { return };
+                let head = stand(a.players[i].look.x, feet(i).unwrap_or(here.truncate()).extend(EYE + 1.));
+                if a.s == S::Hand {
+                    let fist = troupe.seen(i).and_then(|(pose, base)| {
+                        let key = CHARACTERS[troupe.gait[i].look?.0].key;
+                        Some(base.transform_point(cast.models.get(key)?.fist(pose)))
+                    });
+                    let hand = fist.map_or(v(5., 1., 7.), |p| head.rotation.inverse() * (p - head.translation));
+                    catch = wind_up(a.t, t, Some(hand));
+                }
+                head
             };
-            // из глаз всё рисуем вдвое ближе и мельче: картинка та же, а в стену не уходит
-            let k = if inside { 0.5 } else { 1. };
-            let (on, held) = if inside { (v(0., 6.2, -0.3), v(3.6, 13., -4.6)) } else { (v(0., 8., 0.5), v(0., 11., -2.)) };
-            let grip = troupe.grip.filter(|_| inside).map(|g| head.to_matrix().inverse().transform_point3(g.at.translation) / k);
-            let held = grip.map_or(held, |g| (held + g) * 0.5);
-            let shake = if a.pull { 0.3 } else { 0.07 };
-            let jitter = v((t * 41.).sin(), 0., (t * 37.).cos());
-            let (o, limbs) = if a.s == S::Hand {
-                // со стороны — над головой: всем видно, у кого она
-                let up = if inside { held } else { held.lerp(v(0., 1., 15.5), (a.t / 0.25).min(1.)) };
-                (up + v((t * 23.).sin(), 0., (t * 19.).cos()) * 0.25, kicking(t))
-            } else {
-                let o = on.lerp(held, a.rip * a.rip) + jitter * shake;
-                let hug = cycle(&[pose(HUG_A, HUG_A, HUG_L, HUG_L), pose([HUG_A[0] + v(0.3, 0., 0.3), HUG_A[1] - v(0.2, -0.3, 0.4)], HUG_A, HUG_L, HUG_L)], t * 7.);
-                let free = kicking(t);
-                // пока лапа держится, кончик остаётся на голове, а сама она тянется; отпускают по одной
-                let limbs = std::array::from_fn(|i| {
-                    if [1, 3, 0, 2][i] < a.popped {
-                        return free[i];
-                    }
-                    let [joint, tip] = hug[i];
-                    // в осях головы: бомба мордой к жертве, поэтому x и y у неё наоборот
-                    let anchor = on + tip * v(-1., -1., 1.);
-                    let tip = (anchor - o) * v(-1., -1., 1.);
-                    [joint.lerp((ROOT[i] + tip) * 0.5, (a.rip * 1.6).min(1.)), tip]
-                });
-                (o, limbs)
-            };
-            // мордой к жертве
-            let mut at = Transform { translation: head.transform_point(o * k), rotation: head.rotation * Quat::from_rotation_z(PI), scale: Vec3::splat(k) };
-            if a.s == S::Hand && !inside {
-                at.rotation = head.rotation;
-            }
-            (at, limbs)
+            (head * catch.body, catch.limbs)
         }
         S::Gone => (stand(a.yaw, here.with_z(here.z.max(10.))), pose(SIDE, SIDE, LEG, LEG)),
     };
-    let mut paint = Paint { s: &mut s, at };
+    // Вблизи фонарик выбеливает эмаль, особенно когда петарда бежит в лоб.
+    // Ослабляем только отражённый свет в пятне, искры светятся сами.
+    let exposure = if hdr && look.torch && a.s != S::Gone {
+        let to = at.translation - cam.translation;
+        let cone = ease((cam.forward().dot(to.normalize_or_zero()) - 0.86) / 0.12);
+        let d = to.length();
+        1. / (1. + cone * ease((d - 6.) / 18.) * 21000. / (1500. + d * d))
+    } else {
+        1.
+    };
+    let mut paint = Paint { s: &mut s, at, exposure };
     // крупинка под землёй: на пустую сетку движок ругается каждый кадр
     paint.orb(v(0., 0., -900.), 0.01, RED, 0.);
     if a.s != S::Gone {
-        paint.bomb(limbs, a.heat(), t);
+        let panic = match a.s {
+            S::Face => ease(a.rip * 1.8),
+            S::Hand | S::Fly => 1.,
+            _ => 0.,
+        };
+        paint.bomb(limbs, a.heat(), t, panic);
         if a.s == S::Hunt && a.alert > 0. {
             // заметила другого
             paint.at = stand(cam.rotation.to_euler(EulerRot::ZXY).0 + PI * 0.5, here + Vec3::Z * 9.);
@@ -720,6 +909,7 @@ fn bomb(
     }
     // пар изо рта: запас бега на исходе
     paint.at = Transform::IDENTITY;
+    paint.exposure = 1.;
     for (c, tf) in &critters {
         let Some(f) = a.players.get(c.player).filter(|f| f.out.is_none() && (f.tired || f.stam < STAMINA * PUFF)) else { continue };
         let own = troupe.hide == Some(c.player);
@@ -754,7 +944,7 @@ fn screen(
     let (a, t, i) = (&*arena, time.elapsed_secs(), sight.who.0);
     let (Some(f), Ok(spot)) = (a.players.get(i), spot.single()) else { return };
     let playing = f.out.is_none() && !a.end.over();
-    let mine = a.who == Some(i) && playing;
+    let mine = sight.inside(a.who) && playing;
     let to = spot.translation.truncate() - sight.at;
     // бомба бежит за мной, а я её не вижу: слева, справа или с обеих сторон, если за спиной
     let side = wrap(to.to_angle() - sight.soft.x);
@@ -784,13 +974,17 @@ fn screen(
                 color = Some(Color::srgb(1., 0.32, 0.08).with_alpha(k * (0.6 + 0.4 * (t * 17.).sin())));
             }
             Hud::Cross => color = Some(if mine && a.s == S::Hand { palette::CREAM } else { Color::NONE }),
-            Hud::Rip => {
-                shown = Some(mine && a.s == S::Face);
-                if let Some(mut c) = cue.filter(|c| c.down != a.pull) {
-                    c.down = a.pull;
+            Hud::Prompt(ready) => shown = Some(mine && *ready == (a.s == S::Hand)),
+            Hud::Progress(j) => {
+                node.width = Val::Percent((a.rip * 4. - *j as f32).clamp(0., 1.) * 100.);
+            }
+            Hud::Button => {
+                let down = a.pull || a.s == S::Hand;
+                if let Some(mut c) = cue.filter(|c| c.down != down) {
+                    c.down = down;
                 }
                 if let Some(mut u) = turn {
-                    u.scale = Vec2::splat(if a.pull { 1. } else { 1. + 0.12 * (t * 9.).sin() });
+                    u.scale = Vec2::splat(if down { 1. } else { 1. + 0.09 * (t * 9.).sin() });
                 }
             }
             Hud::Map => shown = Some(sight.who.1 == Cam::Eyes),
@@ -888,5 +1082,44 @@ fn noise(time: Res<Time>, arena: Res<Arena>, sight: Res<Sight>, spot: Query<&Tra
     if f.is_some() && ears.pant <= 0. {
         ears.pant = 0.55;
         out.write(SfxAt { s: Sfx::Pant, pan: 0., gain: 0.8 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wind_up_keeps_wrist_in_fist_and_aim_clear() {
+        let a = Arena { s: S::Face, rip: 1., t: RIP, ..default() };
+        let released = struggle(&a, 0.);
+        let start = wind_up(0., 0., None);
+        assert!(released.body.translation.distance(start.body.translation) < 0.1);
+        assert!(released.fists[0].distance(start.fists[0]) < 0.1);
+        for i in 0..240 {
+            let t = i as f32 / 60.;
+            for outside in [None, Some(v(4., 2., 7.))] {
+                let c = wind_up(t, t, outside);
+                assert!(c.body.transform_point(c.limbs[1][1]).distance(c.fists[0]) < 0.001);
+                if outside.is_none() && t >= 0.28 {
+                    let p = c.body.translation;
+                    assert!(p.xz().length() > 4.5 && p.y > 5., "{p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn planted_foot_stays_put_as_body_runs_past() {
+        for foot in [2, 3] {
+            let step = if foot == 2 { 0. } else { 0.5 };
+            let at = |u: f32| {
+                let (body, limbs) = running(Transform::from_xyz(0., u * STRIDE, 0.), step + u);
+                body.transform_point(limbs[foot][1])
+            };
+            for i in 1..=35 {
+                assert!(at(i as f32 / 100.).distance(at(0.)) < 0.001);
+            }
+        }
     }
 }

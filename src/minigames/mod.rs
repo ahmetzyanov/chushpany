@@ -260,8 +260,8 @@ impl Game {
                 key: "petarda",
                 title: "Петарда",
                 mode: Mode::Ffa,
-                rules: "Отдери бомбу с лица и кинь в соседа",
-                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "отодрать: держи, бросить, толкнуть"), (Ctl::Alt, "бежать: держи")],
+                rules: "Сорви бомбу с лица и кинь в соседа",
+                controls: &[(Ctl::Move, "ходить"), (Ctl::Look, "смотреть"), (Ctl::Fire, "толкнуть / зажать и отпустить"), (Ctl::Alt, "бежать: держи")],
                 limit: 210.0,
             },
             Game::Petarda => GameInfo {

@@ -115,6 +115,8 @@ pub struct Hands {
     pub trick: Trick,
     /// Лапы пустые: обе раскрыты и машут, `trick.at` сдвигает их вместе.
     pub bare: bool,
+    /// Центры хвата правой и левой лапы в осях глаза, когда тянут предмет двумя руками.
+    pub grasp: Option<[Vec3; 2]>,
 }
 /// Середина рукояти пистолета в его осях: её обхватывает кулак, а за рулём на её месте — обод.
 const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
@@ -779,6 +781,14 @@ impl Model {
         let [a, b] = ARMS.map(|arm| pose.spot(arm, self.bones[arm].rest));
         (a + b) * 0.5
     }
+    fn knuckles(&self, hand: usize) -> Vec3 {
+        self.bones[hand].rest.lerp(self.bones[hand + 3].rest, 0.7)
+    }
+    /// Центр правого кулака, за который предмет держится со стороны.
+    pub fn fist(&self, pose: &Pose) -> Vec3 {
+        let hand = ARMS[0] + 2;
+        pose.spot(hand, self.knuckles(hand))
+    }
     pub fn head(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.head, self.bones[self.head].rest)
     }
@@ -1156,6 +1166,15 @@ impl Model {
             if !right && h.weapon != Some(Weapon::Knife) {
                 (palm, wrist) = (Quat::from_rotation_y(h.trick.curl) * palm, wrist + h.trick.palm);
             }
+            if let Some(grasp) = h.grasp {
+                // Кулак тянется к точке захвата, локоть следует за ним. У разных чушпанов
+                // длина пальцев разная, поэтому совмещаем костяшки, а не запястья.
+                let center = eye.transform_point3(grasp[usize::from(!right)]);
+                let toward = (eye.transform_point3(hold.shoulder[0]) - center).normalize();
+                let forearm = palm * (rest(fore) - rest(hand)).normalize();
+                palm = Quat::from_rotation_arc(forearm, toward) * palm;
+                wrist = center - palm * (self.knuckles(hand) - rest(hand));
+            }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
             if h.bare || !right && h.weapon == Some(Weapon::Knife) {
                 // разжать: каждая фаланга ближе к раскрытой ладони
@@ -1406,6 +1425,24 @@ mod tests {
                         assert!(tip.z > 1. || tip.y + 1. < tip.z * 0.68, "{}: {gun:?} рукав {arm} в кадре, {tip}", c.key);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn petarda_grasp_tracks_both_targets() {
+        use crate::minigames::balkon::view::aimed;
+        let grasp = [Vec3::new(11., -2., -14.), Vec3::new(-4., 0., -8.)];
+        let hands = Hands { grasp: Some(grasp), ..default() };
+        let tf = aimed(&Transform::IDENTITY, &default(), 0.31, 0., hands, Vec2::ZERO, Vec2::ZERO).weapon_transform();
+        let eye = tf.to_matrix().inverse() * Mat4::from_scale(tf.scale);
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let pose = m.grip(0., eye, hands);
+            for (arm, target) in ARMS.into_iter().zip(grasp) {
+                let hand = arm + 2;
+                let fist = tf.transform_point(pose.spot(hand, m.knuckles(hand)));
+                assert!(fist.distance(target * tf.scale.x) < 0.001, "{}: {fist}", c.key);
             }
         }
     }

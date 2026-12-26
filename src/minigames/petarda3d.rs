@@ -1,5 +1,5 @@
-//! «Петарда»: горячая картошка с ногами. Живая бомба бежит к ближайшему, прыгает на лицо; её отдирают (ЛКМ держать)
-//! и кидают в соседа. Фитиль горит, только пока она на ком-то: догорел — тот и выбыл.
+//! «Петарда»: горячая картошка с ногами. Живая бомба бежит к ближайшему, прыгает на лицо; зажал — отдираешь,
+//! отпустил после отрыва — бросил в соседа. Фитиль горит, только пока она на ком-то: догорел — тот и выбыл.
 //! Картинка — в `petarda3d_view.rs`. Прежняя плоская «Петарда» (`petarda.rs`) — по `CHUSHPANY_PETARDA2D=1`.
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -51,6 +51,8 @@ const BOMB: f32 = 1.2;
 const BETWEEN: f32 = 1.5;
 /// Сколько секунд держать ЛКМ, чтобы отодрать.
 const RIP: f32 = 1.2;
+/// Длина полного цикла бега. Опорная нога проходит часть этого пути по земле.
+const STRIDE: f32 = 24.;
 const CROUCH: f32 = 0.35;
 const LEAP_T: f32 = 0.3;
 const LEAP_FROM: f32 = 28.;
@@ -221,8 +223,8 @@ impl Arena {
         self.to(S::Daze);
     }
 
-    /// Такт бомбы. `held`, `hit` — что жмёт тот, на ком она. Возвращает, кого взорвала.
-    fn tick(&mut self, alive: &[Alive], held: bool, hit: bool, dt: f32) -> Option<usize> {
+    /// Такт бомбы. `held` — держит ли кнопку тот, на ком она. Возвращает, кого взорвала.
+    fn tick(&mut self, alive: &[Alive], held: bool, dt: f32) -> Option<usize> {
         self.t += dt;
         self.pull = false;
         if self.s == S::Gone {
@@ -259,7 +261,7 @@ impl Arena {
                     let gone = (self.players.len() - alive.len()) as f32;
                     let speed = SPEED * BOMB * (1. + 0.3 * self.heat() + (self.t * 0.05).min(0.4) + (gone * 0.06).min(0.3));
                     self.at = slide(p, way * speed * dt, 3.5).extend(0.);
-                    self.step += speed * dt / 14.;
+                    self.step += self.at.truncate().distance(p) / STRIDE;
                     turn(self, way);
                     if p.distance(q) < LEAP_FROM && clear(p, q, 12.) {
                         self.to(S::Crouch);
@@ -297,15 +299,16 @@ impl Arena {
                 self.pull = held;
                 self.rip = (self.rip + if held { dt / RIP } else { -dt * 2.5 / RIP }).clamp(0., 1.);
                 // лапы отпускают по одной
-                self.popped = ((self.rip * 1.15).min(1.) * 4.) as u32;
+                self.popped = (self.rip * 4.) as u32;
                 if self.rip >= 1. {
+                    self.pull = false;
                     self.to(S::Hand);
                 }
             }
             S::Hand => {
                 let me = place(self.who).unwrap_or(p);
                 self.at = me.extend(0.);
-                if let Some(i) = self.who.filter(|_| hit && self.t > 0.25) {
+                if let Some(i) = self.who.filter(|_| !held) {
                     let look = self.players[i].look;
                     let ahead = dir(look.x);
                     let from = me + ahead * 9.;
@@ -554,8 +557,12 @@ fn bots(
         let calm = !mine && gap > 100.;
         intents.set(i, Intent {
             mv: f.dir * if calm { 0.6 } else { 1. },
-            action: throw || shove,
-            action_held: mine && s == S::Face && t > 0.25 + 0.9 * (1. - sk),
+            action: shove,
+            action_held: mine && match s {
+                S::Face => t > 0.25 + 0.9 * (1. - sk),
+                S::Hand => !throw,
+                _ => false,
+            },
             alt_held: hunted && gap < 60. || !mine && carrier.is_some() && gap < 70. || mine && s == S::Hand,
             ..default()
         });
@@ -622,7 +629,7 @@ fn logic(
     let alive: Vec<Alive> = list.iter().filter(|(b, _, _)| !b.out).map(|(b, t, _)| (b.i, pos(t))).collect();
     let hold = who.filter(|&w| list.iter().all(|(b, _, _)| b.i != w || b.stun <= 0.)).map_or_else(Intent::default, |w| intents.get(w));
     let was = a.s;
-    let hit = a.tick(&alive, hold.action_held, hold.action, dt);
+    let hit = a.tick(&alive, hold.action_held, dt);
     if was == S::Hand && a.s == S::Fly {
         sfx.write(Sfx::Whoosh);
     }
@@ -728,7 +735,7 @@ mod tests {
                 let from = a.at.truncate();
                 assert!(!solid(from, 3.5, 0.), "{from}");
                 for _ in 0..1500 {
-                    a.tick(&[(0, to)], false, false, DT);
+                    a.tick(&[(0, to)], false, DT);
                 }
                 assert_eq!(a.s, S::Face, "застряла: {at} + {d}, стоит {}", a.at);
             }
@@ -742,27 +749,51 @@ mod tests {
         let alive = [(0, me), (1, me + Vec2::Y * 60.)];
         let mut a = hunting(2, me - Vec2::Y * 40.);
         a.players[0].look = Vec2::new(FRAC_PI_2, 0.);
-        let run = |a: &mut Arena, hold: bool, hit: bool, until: S| {
+        let run = |a: &mut Arena, hold: bool, until: S| {
             for k in 0..600 {
-                a.tick(&alive, hold, hit, DT);
+                a.tick(&alive, hold, DT);
                 if a.s == until {
                     return k as f32 * DT;
                 }
             }
             panic!("{:?} вместо {until:?}", a.s);
         };
-        run(&mut a, false, false, S::Face);
+        run(&mut a, false, S::Face);
         assert_eq!(a.who, Some(0));
-        let t = run(&mut a, true, false, S::Hand);
+        let t = run(&mut a, true, S::Hand);
         assert!((t - RIP).abs() < 0.05, "{t}");
-        run(&mut a, false, true, S::Face);
+        run(&mut a, false, S::Face);
         assert_eq!(a.who, Some(1), "бросок в лицо");
         a.fuse = 0.;
-        assert_eq!(a.tick(&alive, false, false, DT), Some(1));
+        assert_eq!(a.tick(&alive, false, DT), Some(1));
         assert_eq!((a.s, a.who), (S::Gone, None));
         // пауза — и новая падает с неба, никого по дороге не задев
-        run(&mut a, false, false, S::Daze);
+        run(&mut a, false, S::Daze);
         assert!(a.fuse > 8.);
+    }
+
+    #[test]
+    fn hold_to_aim_release_to_throw() {
+        let alive = [(0, Vec2::new(-150., -20.))];
+        for extra in [0, 120] {
+            let mut a = hunting(1, alive[0].1);
+            a.grab(0);
+            for _ in 0..90 {
+                a.tick(&alive, true, DT);
+                if a.s == S::Hand {
+                    break;
+                }
+            }
+            assert_eq!(a.s, S::Hand);
+            for _ in 0..extra {
+                a.tick(&alive, true, DT);
+                assert_eq!(a.s, S::Hand);
+            }
+            a.players[0].look = Vec2::new(FRAC_PI_2, 0.);
+            a.tick(&alive, false, DT);
+            assert_eq!((a.s, a.who), (S::Fly, None));
+            assert!((a.fly.y - THROW).abs() < 0.001);
+        }
     }
 
     /// Мимо броска не прилипает; отпустил ЛКМ — вцепилась обратно; от прыжка можно шагнуть в сторону.
@@ -772,17 +803,17 @@ mod tests {
         let mut a = hunting(1, me);
         a.grab(0);
         for _ in 0..40 {
-            a.tick(&[(0, me)], true, false, DT);
+            a.tick(&[(0, me)], true, DT);
         }
         assert!(a.rip > 0.4 && a.popped > 0);
         for _ in 0..40 {
-            a.tick(&[(0, me)], false, false, DT);
+            a.tick(&[(0, me)], false, DT);
         }
         assert_eq!((a.rip, a.popped, a.s), (0., 0, S::Face));
         let mut a = hunting(1, me - Vec2::Y * 26.);
         let mut p = me;
         for _ in 0..200 {
-            a.tick(&[(0, p)], false, false, DT);
+            a.tick(&[(0, p)], false, DT);
             if a.s == S::Leap {
                 p.x += SPEED * SPRINT * DT * 1.5;
             }
