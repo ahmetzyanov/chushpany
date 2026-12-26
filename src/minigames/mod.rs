@@ -39,6 +39,7 @@ pub mod paintball;
 pub mod raid;
 pub mod zhiguli;
 pub mod surf;
+pub mod glide;
 pub mod stub;
 pub(crate) mod tricks;
 pub(crate) mod weapons;
@@ -82,6 +83,7 @@ pub enum Game {
     Nozhichki,
     Balkon,
     Surf,
+    Glide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +121,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 29] = [
+    pub const ALL: [Game; 30] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -149,11 +151,12 @@ impl Game {
         Game::Nozhichki,
         Game::Balkon,
         Game::Surf,
+        Game::Glide,
     ];
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Surf | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Surf | Game::Glide | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Закреплённый вид: из глаз или сбоку. Не зависит от голосования в прошлой игре.
     pub fn fixed_view(self) -> Option<bool> {
@@ -413,6 +416,14 @@ impl Game {
                 controls: &[(Ctl::Left, "на правом скате"), (Ctl::Right, "на левом"), (Ctl::Look, "рулить"), (Ctl::Action, "вернуться"), (Ctl::View, "вид")],
                 limit: 60.0,
             },
+            Game::Glide => GameInfo {
+                key: "glide",
+                title: "На крыльях",
+                mode: Mode::Ffa,
+                rules: "Облетай дома и первым пройди все кольца по порядку",
+                controls: &[(Ctl::Move, "рулить"), (Ctl::Up, "набор высоты"), (Ctl::Down, "пике"), (Ctl::Look, "рулить"), (Ctl::Action, "вернуться"), (Ctl::View, "вид")],
+                limit: 32.,
+            },
             Game::Balkon => GameInfo {
                 key: "balkon",
                 title: "Балкон",
@@ -486,6 +497,7 @@ impl Plugin for MiniGamesPlugin {
         nozhichki::plugin(app);
         balkon::plugin(app);
         surf::plugin(app);
+        glide::plugin(app);
     }
 }
 
@@ -552,4 +564,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     nozhichki::sim_types(r);
     balkon::sim_types(r);
     surf::sim_types(r);
+    glide::sim_types(r);
 }

@@ -80,6 +80,7 @@ pub(super) trait Scene: Stage {
 pub(super) struct Sight {
     pub look: Vec2,
     held: bool,
+    steer: Vec2,
     /// Чьими глазами смотрим.
     pub eyes: Option<usize>,
     /// Насколько пригнулся: сидит под машиной.
@@ -309,7 +310,8 @@ fn take_aim<A: Scene>(
     let Some(arena) = arena else { return };
     let me = eyes(&roster);
     let live = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.over() && !arena.out(me);
-    let peek = live && (A::FREE_LOOK || A::GAME.fixed_view().unwrap_or(inside.0));
+    let flying = arena.flight(me).is_some();
+    let peek = live && (A::FREE_LOOK || flying || A::GAME.fixed_view().unwrap_or(inside.0));
     if let Ok((w, mut c)) = windows.single_mut() {
         let hold = peek && w.focused;
         // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
@@ -318,7 +320,7 @@ fn take_aim<A: Scene>(
         }
         sight.held = hold;
     }
-    if live && !A::FREE_LOOK {
+    if live && !A::FREE_LOOK && !flying {
         local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
         local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
     }
@@ -327,6 +329,15 @@ fn take_aim<A: Scene>(
     }
     let raw = local.it.mv;
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+    if flying {
+        // В полёте мышь отклоняет крылья, а направление камеры задаёт скорость.
+        sight.steer = (sight.steer * (-6. * time.delta_secs()).exp() + Vec2::new(-turn.x, turn.y) * 3.).clamp_length_max(1.);
+        local.it.mv = (local.it.mv + sight.steer).clamp_length_max(1.);
+        if local.it.mv != Vec2::ZERO {
+            local.moved = local.it.mv;
+        }
+        return;
+    }
     sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(TAU), (sight.look.y + turn.y).clamp(-0.9, 0.6));
     if raw != Vec2::ZERO {
         local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
@@ -366,9 +377,13 @@ fn camera<A: Scene>(
     let peek = fixed.unwrap_or(inside.0 && !arena.over() && !arena.out(me));
     sight.eyes = peek.then_some(me);
     troupe.hide = sight.eyes;
-    troupe.follow = A::FREE_LOOK.then_some((me, if peek { 36. } else { 104. }));
     let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.truncate().extend(0.) + arena.lift(w)));
-    let (goal, k) = if !peek && !arena.out(me) && let Some(chase) = arena.chase(feet, sight.look) {
+    let flight = arena.flight(me).filter(|_| !arena.out(me));
+    troupe.follow = (A::FREE_LOOK || flight.is_some()).then_some((me, if peek { 36. } else { 104. }));
+    troupe.pilot = flight.filter(|_| !peek).map(|_| feet);
+    let (goal, k) = if let Some(flight) = flight {
+        (flight.camera(feet, peek, view.fov.to_radians()), 1.)
+    } else if !peek && !arena.out(me) && let Some(chase) = arena.chase(feet, sight.look) {
         (chase, 1.)
     } else if peek {
         if roster.players[me].is_bot {
@@ -409,7 +424,10 @@ fn camera<A: Scene>(
     let (eye, to, fov) = sight.cam.map_or(goal, |c| (c.0.lerp(goal.0, k), c.1.lerp(goal.1, k), c.2 + (goal.2 - c.2) * k));
     sight.cam = Some((eye, to, fov));
     *tf = Transform::from_translation(eye).looking_at(to, Vec3::Z);
-    troupe.grip = peek.then(|| bare(&tf, &view, time.elapsed_secs(), &sight.stride));
+    if let Some(flight) = flight {
+        tf.rotate_local_z(-flight.bank * 0.16);
+    }
+    troupe.grip = (peek && flight.is_none()).then(|| bare(&tf, &view, time.elapsed_secs(), &sight.stride));
     space::set_fov(&mut lens, fov);
     if let Projection::Perspective(p) = &mut *lens {
         p.near = if peek { 1. } else { 4. };
