@@ -156,7 +156,7 @@ const HELP: f32 = 0.8;
 /// Насколько перед цепляется сильнее обычной шины: больше — круче поворачивает и охотнее пускает корму.
 const BITE: f32 = 1.12;
 /// Кузов для столкновений — прямоугольник по модели вместе с бамперами: полдлины и полширины.
-pub(crate) const HULL: Vec2 = Vec2::new(2.11, 0.82);
+pub(crate) const HULL: Vec2 = Vec2::new(2.15, 0.86);
 /// Насколько шершава ограда: какую долю силы удара она отбирает у движения вдоль.
 const RUB: f32 = 0.4;
 
@@ -321,9 +321,11 @@ impl Car {
         self.pedals.hand || (self.pedals.gas < 0. && self.vel.dot(dir(self.yaw)) > 1.)
     }
 
-    /// Крен и клевок кузова. В правила не возвращается, поэтому синусы тут обычные.
+    /// Крен и клевок кузова: подвеска занижена и зажата, иначе губа чертила бы по асфальту. В правила не возвращается,
+    /// поэтому синусы тут обычные.
     pub fn rot(&self) -> Quat {
-        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.lean.y) * Quat::from_rotation_x(self.lean.x)
+        let lean = self.lean * 0.45;
+        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-lean.y) * Quat::from_rotation_x(lean.x)
     }
 
     /// Снимок без гоночного: в гараже трассы нет.
@@ -516,6 +518,8 @@ pub(crate) fn crash(a: &mut Car, b: &mut Car) -> f32 {
 struct Race {
     laps: i32,
     cars: Vec<Car>,
+    /// Что навешано на машины: `Kit::roll` от этих чисел. На правила не влияет.
+    kits: Vec<u16>,
     /// Кто в ком сидел, когда кончилась прозрачность: не бьются, а расходятся.
     inside: Vec<u16>,
     /// Когда всё решилось.
@@ -596,8 +600,9 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Машина на экране. `Critter` — чтобы сеть знала, чья она: чужие не предсказываются, над машиной висят подлянки.
-fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, mut hud: ResMut<HudLine>) {
-    let race = Race::new(roster.len(), mstate.repeats.max(1) as i32 * LAPS);
+fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
+    let mut race = Race::new(roster.len(), mstate.repeats.max(1) as i32 * LAPS);
+    race.kits = roster.ids().map(|_| rng.int(0, 1 << 16) as u16).collect();
     for i in roster.ids() {
         let p = &roster.players[i];
         let critter = Critter { player: i, anim: Anim::Idle, facing_left: false, carry_prop: false, t: 0., last_anim: Anim::Idle, shove: None, character: p.character, hat: p.hat };
@@ -617,7 +622,7 @@ fn hitboxes(mut wires: Wires, race: Res<Race>) {
     let edges = race.cars.iter().flat_map(|c| {
         let q = c.corners().map(|v| v * U);
         (0..4).flat_map(move |i| {
-            let [low, top] = [0.5, 1.45 * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
+            let [low, top] = [0.5, (1.425 - crate::zhiguli_tune::DROP) * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
             [low, top, [low[0], top[0]]]
         })
     });

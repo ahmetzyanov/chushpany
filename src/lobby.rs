@@ -906,8 +906,22 @@ pub fn solo_parking(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     sim
 }
 
+/// Числа из переменной для снимков: наборы — через `;`, числа в них — через запятую.
+fn staged(var: &str) -> Vec<Vec<f32>> {
+    std::env::var(var).map_or(vec![], |s| s.split(';').map(|p| p.split(',').filter_map(|x| x.trim().parse().ok()).collect()).collect())
+}
+
 /// Поставить себя для снимка: `CHUSHPANY_SPOT=x,y,поворот,наклон[,ствол 1..4[,сколько соседей[,темно[,сколько нас за рулём]]]]`.
+/// Машины — `CHUSHPANY_CARS=x,y,поворот,краска[,фары[,набор]];…`: набор — число для `Kit::roll`, без него k; камера — `CHUSHPANY_CAM` (`view.rs`).
 fn pose(sim: &mut LobbySim) {
+    let cars = staged("CHUSHPANY_CARS");
+    if !cars.is_empty() {
+        // фары: за рулём никого, но машина думает, что кто-то есть
+        let ghost = (u8::MAX, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::ZERO) });
+        sim.cars = (cars.iter().enumerate().filter(|(_, v)| v.len() > 3))
+            .map(|(k, v)| parking::Ride { paint: v[3] as u8, kit: v.get(5).map_or(k as u16, |&s| s as u16), car: crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]), driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost) })
+            .collect();
+    }
     let Ok(s) = std::env::var("CHUSHPANY_SPOT") else { return };
     let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     let get = |k: usize| v.get(k).copied().unwrap_or(0.0);

@@ -164,6 +164,7 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 Замер кадров — `CHUSHPANY_PERF=1`, видеокарта в WebGL 2 — `tools/gpu3d.mjs` (на сайте укажите `?renderer=webgl2`).
 Игры в объёме сразу из глаз — `CHUSHPANY_CAB=1` (в игре — голосованием или V, на геймпаде Y).
 Картинка на компьютере — «реализм»; рисованная или «как с нагрудной камеры» — `CHUSHPANY_LOOK=toon|bodycam` (в игре — отладочное окно, F1). На сайте с WebGPU те же режимы доступны через F1 → «Картинка».
+Тюнинг машин напоказ — `CHUSHPANY_KIT="wing3 rims2;roof4 tint3"`: машины берут наборы по кругу, имена деталей — в `src/zhiguli_tune.rs`.
 Если браузер не даёт доступ к WebGPU, загружается версия WebGL 2 с рисованной картинкой. Её можно выбрать вручную через [ссылку](https://chushpany.ahmetzyanoff.ru/?renderer=webgl2).
 
 **Устройство.** Мини-игры не читают клавиатуру: у каждого игрока каждый кадр есть `Intent`
@@ -179,6 +180,7 @@ cargo run -- --autoplay --headless --exit-after-match --screenshots /tmp/shots -
 | `src/space.rs` | объём для мини-игр: камера с перспективой, предметы, оклеенные рисунками и лепные |
 | `src/minigames/yard_view.rs` | общая картинка игр во дворе: «Лужа», «Футбол», «Табуретки», «Мусоровоз», «Зелёнка», «Двойники» |
 | `src/clay.rs`, `assets/art/clay/` | объёмные чушпаны и шапки; лепятся в `tools/cast/`, в игру — `GAME=1 node tools/cast.mjs all && node tools/cast-game.mjs`; стволы — `node tools/guns.mjs` |
+| `src/zhiguli_car.rs`, `src/zhiguli_tune.rs` | машина «Жигулей» и паркинга и её тюнинг: что навешано, решает одно случайное число; все детали — [TUNING.html](docs/TUNING.html) |
 | `src/net/` | игра по сети и протокол |
 | `src/art.rs`, `assets/art/` | рисованные атласы; собираются из `docs/design` через `node tools/art.cjs`, двор «Балкона» — `node tools/balkon.cjs`, машина «Жигулей» — `node tools/zhiguli.cjs` |
 | `server/` | сервер подвалов |

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::{
-    car_entry::{DURATION, Entry, HANDLE, HINGE, METRE},
+    car_entry::{DURATION, Entry, HANDLE, HINGE, LOW, METRE},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
 };
 
@@ -14,7 +14,7 @@ const CARS: (usize, usize) = (9, 14);
 pub(super) const MOST: usize = CARS.1;
 /// Кузов в единицах подвала: полдлины и полширины; высота.
 const BODY_HALF: Vec2 = Vec2::new(HULL.x * METRE, HULL.y * METRE);
-const ROOF: f32 = 27.;
+const ROOF: f32 = 1.425 * METRE - LOW;
 /// На сколько чушпан обходит кузов.
 const ROUND: f32 = 6.;
 /// Когда при посадке захлопнулась дверь: тут заводится мотор и загораются фары.
@@ -38,6 +38,8 @@ fn corners(r: &Rect) -> [Vec2; 4] {
 pub(super) struct Ride {
     /// Краска: чья она в «Жигулях» (`zhiguli_car::enamel`).
     pub paint: u8,
+    /// Что навешано: `Kit::roll` от этого числа.
+    pub kit: u16,
     /// Место — в метрах, как в «Жигулях».
     pub car: Car,
     pub driver: Option<(u8, Entry)>,
@@ -99,9 +101,10 @@ pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
             let yaw = std::f32::consts::FRAC_PI_2 + wry(0.09);
             let back = dice(luck) < 0.5;
             let paint = (dice(luck) * CHARACTERS.len() as f32) as u8;
+            let kit = (dice(luck) * 65536.) as u16;
             let mut car = Car::put(at / METRE, if back { yaw - std::f32::consts::PI } else { yaw });
             car.pedals = PARKED;
-            Ride { paint, car, driver: None }
+            Ride { paint, kit, car, driver: None }
         })
         .collect()
 }
@@ -263,7 +266,7 @@ impl LobbySim {
 pub(super) fn save(cars: &[Ride], w: &mut W) {
     w.u8(cars.len() as u8);
     for c in cars {
-        c.car.save(w.u8(c.paint).bool(c.driver.is_some()));
+        c.car.save(w.u8(c.paint).u16(c.kit).bool(c.driver.is_some()));
         if let Some((slot, e)) = c.driver {
             w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).bool(e.exiting);
         }
@@ -273,8 +276,8 @@ pub(super) fn save(cars: &[Ride], w: &mut W) {
 pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
     let mut cars = vec![];
     for _ in 0..r.u8()? {
-        let (paint, taken) = (r.u8()?.min(CHARACTERS.len() as u8 - 1), r.bool()?);
-        let mut c = Ride { paint, car: Car::load(r)?, driver: None };
+        let (paint, kit, taken) = (r.u8()?.min(CHARACTERS.len() as u8 - 1), r.u16()?, r.bool()?);
+        let mut c = Ride { paint, kit, car: Car::load(r)?, driver: None };
         if taken {
             let slot = r.u8()?;
             let e = Entry { from: Vec2::new(r.f32()?, r.f32()?), time: r.f32()?, exiting: r.bool()? };

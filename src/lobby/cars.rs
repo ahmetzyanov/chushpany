@@ -11,7 +11,7 @@ use super::{plan::*, view::{Scene, Sight}, *};
 use crate::{
     art::ArtLoader,
     audio::AudioSettings,
-    car_entry::{Entry, HINGE, METRE, SCALE, SEAT as CUSHION},
+    car_entry::{Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION},
     clay::Clay,
     flow::Paused,
     minigames::{
@@ -21,6 +21,7 @@ use crate::{
     motor::{Gearbox, Mix, Motors, Tone},
     space::{Light, Sheet3d},
     zhiguli_car::{self as car, Fire},
+    zhiguli_tune::{self, Kit},
 };
 
 /// Машина, какой она видна в этом кадре.
@@ -37,6 +38,8 @@ struct Seen {
 pub(super) struct Fleet {
     cars: Vec<Seen>,
     paint: Vec<Handle<Sheet3d>>,
+    /// Что на машинах навешано и сетки под это: кузов, стёкла, дверь, её стекло, колесо.
+    kits: Vec<(Option<u16>, Kit, [Handle<Mesh>; 5])>,
     /// Во сколько раз ужать чушпана в шапке, чтобы влез под крышу: считается по всем вершинам, поэтому один раз на образ.
     fit: HashMap<(usize, usize), f32>,
 }
@@ -65,29 +68,26 @@ enum What {
 pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, ld: &mut ArtLoader, images: &mut Assets<Image>, (dot, motors): (&Handle<Image>, Option<&mut Assets<Motors>>)) {
     let scope = DespawnOnExit(AppState::Lobby);
     let image = ld.load("zhiguli-car.webp", true);
-    let mut door = car::Door::new();
-    let [shell, glass] = car::shell(Some(&mut door));
-    let cabin = car::cabin(Some(&mut door));
-    // дверь крутится вокруг петли
-    let hinge = Transform::from_translation(-HINGE / SCALE);
-    for part in [&mut door.panel, &mut door.glass] {
-        part.place(0, &hinge);
-    }
-    let solid: Vec<(What, Handle<Mesh>)> = [(What::Shell, shell), (What::Glass, glass), (What::Cabin, cabin), (What::Helm, car::helm()), (What::Door, door.panel), (What::Pane, door.glass)].into_iter().map(|(what, s)| (what, meshes.add(s.mesh()))).collect();
-    let tire = meshes.add(car::wheel().mesh());
+    let cabin = meshes.add(car::cabin(Some(&mut car::Door::new())).mesh());
+    let helm = meshes.add(car::helm().mesh());
     let fires = Fire::ALL.map(|f| (f, f.image(images)));
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
-    let mut paint = vec![];
+    let (mut paint, mut kits) = (vec![], vec![]);
     for k in 0..parking::MOST {
         let sheet = sheets.add(Sheet3d { light: garage::light(), ..Sheet3d::new(image.clone()) });
-        for (what, mesh) in solid.iter().cloned().chain((0..4).map(|w| (What::Wheel(w), tire.clone()))) {
-            commands.spawn((Piece(k, what), Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
+        // сетки пока пустые: что навешано, скажет подвал (`outfit`)
+        let own: [Handle<Mesh>; 5] = std::array::from_fn(|_| meshes.reserve_handle());
+        let [shell, glass, door, pane, tire] = &own;
+        let solid = [(What::Shell, shell), (What::Glass, glass), (What::Door, door), (What::Pane, pane), (What::Cabin, &cabin), (What::Helm, &helm)];
+        for (what, mesh) in solid.into_iter().chain((0..4).map(|w| (What::Wheel(w), tire))) {
+            commands.spawn((Piece(k, what), Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
         }
         commands.spawn((Piece(k, What::Shadow), sprite(dot, Vec2::new(74., 38.), Color::BLACK.with_alpha(0.85)), hidden()));
         for (fire, image) in &fires {
-            let (size, color) = fire.look();
+            let (size, color) = fire.look(&Kit::default());
             commands.spawn((Piece(k, What::Fire(*fire)), sprite(image, size, color), hidden()));
         }
+        kits.push((None, Kit::default(), own));
         paint.push(sheet);
     }
     commands.spawn((Piece(0, What::Pine), Mesh2d(meshes.add(car::pine().mesh())), MeshMaterial2d(paint[0].clone()), NoFrustumCulling, hidden()));
@@ -100,7 +100,25 @@ pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: 
     if let Some(motors) = motors {
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
-    commands.insert_resource(Fleet { paint, ..default() });
+    commands.insert_resource(Fleet { paint, kits, ..default() });
+}
+
+/// Машины расставили заново или в подвал зашёл гость: собрать кузова под их наборы.
+pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: ResMut<Assets<Mesh>>) {
+    // дверь крутится вокруг петли
+    let hinge = Transform::from_translation(-HINGE / SCALE);
+    for (c, (seed, kit, own)) in sim.cars.iter().zip(&mut fleet.kits).filter(|(c, k)| k.0 != Some(c.kit)) {
+        (*seed, *kit) = (Some(c.kit), Kit::roll(c.kit));
+        let mut door = car::Door::new();
+        let [shell, glass] = car::shell(Some(&mut door), kit);
+        car::cabin(Some(&mut door));
+        for part in [&mut door.panel, &mut door.glass] {
+            part.place(0, &hinge);
+        }
+        for (h, s) in own.iter().zip([shell, glass, door.panel, door.glass, zhiguli_tune::wheel(kit)]) {
+            let _ = meshes.insert(h.id(), s.mesh());
+        }
+    }
 }
 
 /// Место сглаживает сеть, поворот, колёса и руль — мы.
@@ -114,6 +132,7 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
         let far = s.tf.translation.distance(tf.translation) > 60.;
         let rot = if fresh || far { tf.rotation } else { s.tf.rotation.slerp(tf.rotation, 1. - (-35. * dt).exp()) };
         s.tf = Transform::from_translation(tf.translation).with_rotation(rot);
+        s.tf.translation.z -= LOW;
         let (u, along) = (c.car.pedals, c.car.vel.dot(dir(c.car.yaw)));
         let turn = along * dt / car::RIM;
         // ручник держит задние колёса
@@ -202,8 +221,8 @@ pub(super) fn place(
 ) {
     let cam = &sight.cam;
     let mine = sim.ride(net.slot);
-    for (c, h) in sim.cars.iter().zip(&fleet.paint) {
-        let color = LinearRgba::from(car::enamel(c.paint as usize));
+    for ((c, h), (_, kit, _)) in sim.cars.iter().zip(&fleet.paint).zip(&fleet.kits) {
+        let color = LinearRgba::from(kit.coat(car::enamel(c.paint as usize)));
         if sheets.get(h).is_some_and(|s| s.tint != color)
             && let Some(mut s) = sheets.get_mut(h)
         {
@@ -215,7 +234,7 @@ pub(super) fn place(
     for (Piece(k, what), mut tf, mut vis, sprite) in &mut pieces {
         let k = if matches!(what, What::Dial(_) | What::Hand(_) | What::Pine) { mine.map_or(usize::MAX, |m| m.0) } else { *k };
         let one = sim.cars.get(k).zip(fleet.cars.get(k)).filter(|(c, _)| match what {
-            What::Fire(f) => c.lit() && (*f != Fire::Beam || mine.is_none_or(|m| m.0 != k)),
+            What::Fire(f) => c.lit() && f.on(&fleet.kits[k].1) && (*f != Fire::Beam || mine.is_none_or(|m| m.0 != k)),
             What::Glass | What::Pane => inside != Some(k),
             _ => true,
         });
@@ -231,16 +250,17 @@ pub(super) fn place(
             What::Door | What::Pane => s.tf * c.driver.map_or(Transform::from_translation(HINGE), |(_, e)| e.door()) * Transform::from_scale(Vec3::splat(SCALE)),
             What::Wheel(w) => {
                 let (steer, roll) = if w < 2 { (c.car.steer, s.roll.x) } else { (0., s.roll.y) };
-                body * Transform::from_translation(car::WHEELS[w].extend(car::RIM) * car::U).with_rotation(Quat::from_rotation_z(steer) * Quat::from_rotation_y(roll))
+                body * car::wheel_on(&fleet.kits[k].1, w, steer, roll)
             }
             What::Shadow => {
                 let nose = (s.tf.rotation * Vec3::X).truncate().to_angle();
                 body.with_translation(s.tf.translation.with_z(0.42)).with_rotation(Quat::from_rotation_z(nose))
             }
             What::Fire(f) => {
-                let (place, bright) = f.burn(&body, cam, c.car.stop());
+                let kit = &fleet.kits[k].1;
+                let (place, bright) = f.burn(&body, cam, c.car.stop(), kit, sim.clock);
                 if let Some(mut s) = sprite {
-                    s.color.set_alpha(bright);
+                    s.color = f.look(kit).1.with_alpha(bright);
                 }
                 place
             }

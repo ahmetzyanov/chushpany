@@ -188,7 +188,7 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     c += panes * smoothstep(0.05, 0.1, r.z) * smoothstep(0.62, 0.5, r.z) * smoothstep(190.0, 70.0, length(p - view.world_position)) * vec3<f32>(0.13, 0.075, 0.02) * lacquer;
     // по краю — холодный кант неба
     c += smoothstep(0.62, 0.8, 1.0 - abs(dot(n, look))) * vec3<f32>(0.02, 0.05, 0.07) * lacquer;
-    c += t.rgb * mix(vec3<f32>(1.0), tint.rgb, painted) * vec3<f32>(0.95, 0.86, 0.6) * shone(p, n) * 0.7;
+    c += t.rgb * shade * mix(vec3<f32>(1.0), tint.rgb, painted) * vec3<f32>(0.95, 0.86, 0.6) * shone(p, n) * 0.7;
     return c;
 }
 
@@ -372,9 +372,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         }
     }
     var c = in.color.rgb;
-    // стекло закрывает одну точку сглаживания из четырёх, блик на нём — две; ровно четвертями, иначе рябит
+    // стекло закрывает одну точку сглаживания из четырёх, блик на нём — две, тонировка — три; ровно четвертями, иначе рябит
+    let film = select(0.0, 0.75, c.g < 0.5);
     if car && mark > 0.966 {
-        let pane = floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25;
+        let pane = floor(max(select(0.25, 0.5, t.g > 0.1), film) * tint.a * 4.0 + 0.5) * 0.25;
         @if(SINGLE && !SOLID) {
             sieve(in.position.xy, pane);
         }
@@ -1072,7 +1073,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
     let room = mark > 0.97 && mark < 0.978;
     // трещины в асфальте и швы кирпича — тоже тушь, но они к месту
-    let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground || room);
+    // а наклейки на машине (низ листа, `tools/zhiguli.html`, левее них — колесо) — напечатаны, их не трогаем
+    let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground || room) * select(1.0, 0.0, car && in.uv.y > select(0.556, 0.656, in.uv.x < 0.117));
     var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
     var h = bright(base) * 0.5;
     var tone = vec3<f32>(1.0);
@@ -1180,8 +1182,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         let bare = select(base, in.color.rgb / max(bright(in.color.rgb), 0.001) * min(in.uv.x, 1.0), moulded);
         return vec4<f32>(air(indoors(base, bare, fine, wet_floor, bumped, in.color.rgb, n, p, away), away), cover * tint.a);
     }
+    // тонировка закрывает три точки сглаживания из четырёх
+    let film = select(0.0, 0.75, in.color.g < 0.5);
     if car && mark > 0.966 {
-        return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(select(0.25, 0.5, t.g > 0.1) * tint.a * 4.0 + 0.5) * 0.25);
+        return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(max(select(0.25, 0.5, t.g > 0.1), film) * tint.a * 4.0 + 0.5) * 0.25);
     }
     n = select(n, bumped, bump);
     return vec4<f32>(air((surface(base, n, p, away, rough, f0, ao) + glow) * tone, away), seen * tint.a);

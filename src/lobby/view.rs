@@ -164,7 +164,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
-            (seat, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place).chain(),
+            (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place).chain(),
             (flash, mirror, dim, sparks, smoke, fly, paint, screen, cars::hum, super::tags).chain(),
         ).chain().run_if(on));
 }
@@ -450,6 +450,11 @@ fn camera(
     sight.move_t = (sight.move_t + dt * 2.8).min(1.);
     let (k, from) = (smooth(sight.move_t), sight.from);
     sight.cam = Transform::from_translation(from.translation.lerp(goal.translation, k)).with_rotation(from.rotation.slerp(goal.rotation, k));
+    // для снимков: `CHUSHPANY_CAM=откуда x,y,z,куда x,y,z;…` — по секунде на вид
+    let shots = staged("CHUSHPANY_CAM");
+    if let Some(&[x, y, z, a, b, c]) = shots.get(sim.clock as usize % shots.len().max(1)).map(|v| &v[..]) {
+        sight.cam = Transform::from_xyz(x, y, z).looking_at(Vec3::new(a, b, c), Vec3::Z);
+    }
     *tf = sight.cam;
     for (hall, mut vis) in &mut halls {
         vis.set_if_neq(if cars::seen(&sight.cam, hall.0) { Visibility::Visible } else { Visibility::Hidden });

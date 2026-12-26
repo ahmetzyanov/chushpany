@@ -2,6 +2,7 @@
 //! На игру не влияет: после своего финиша время на этом экране замедляется, а гонка идёт как шла.
 use super::*;
 use crate::zhiguli_car::*;
+use crate::zhiguli_tune::{self, DROP, Kit};
 use crate::{
     art::{self, Art, ArtLoader, CHARACTERS, HATS, Sheet},
     audio::AudioSettings,
@@ -89,6 +90,7 @@ struct Show {
     fin: Option<f32>,
     /// Как быстро идёт показ.
     rate: f32,
+    kits: Vec<Kit>,
     /// Насколько повернулись передние и задние колёса.
     roll: Vec<Vec2>,
     // камера: курс, угол зрения, тряска, облёт перед стартом (1 — облёт, 0 — за кормой)
@@ -564,10 +566,14 @@ pub(super) fn setup(
     }
 
     // машины
-    let [body, glass, cabin, helm, tire] = shell(None).into_iter().chain([cabin(None), helm(), wheel()]).map(|s| meshes.add(s.mesh())).collect::<Vec<_>>().try_into().unwrap();
+    let [cabin, helm] = [cabin(None), helm()].map(|s| meshes.add(s.mesh()));
+    let kits: Vec<Kit> = race.kits.iter().map(|k| Kit::roll(*k)).collect();
     let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
-        let color = paint(&roster, i);
+        let kit = &kits[i];
+        let [body, glass] = shell(None, kit).map(|s| meshes.add(s.mesh()));
+        let tire = meshes.add(zhiguli_tune::wheel(kit).mesh());
+        let color = kit.coat(paint(&roster, i));
         let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
@@ -589,8 +595,8 @@ pub(super) fn setup(
             }
         }
         commands.spawn((Bit(i, What::Shadow), sprite(&dot, Vec2::new(74., 38.), Color::BLACK), hidden()));
-        for (fire, image) in fires.iter().filter(|f| i != me || f.0 != Fire::Beam) {
-            let (size, color) = fire.look();
+        for (fire, image) in fires.iter().filter(|f| f.0.on(kit) && (i != me || f.0 != Fire::Beam)) {
+            let (size, color) = fire.look(kit);
             commands.spawn((Bit(i, What::Fire(*fire)), sprite(image, size, color), hidden()));
         }
     }
@@ -605,7 +611,7 @@ pub(super) fn setup(
     if settings.enabled {
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
-    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
+    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], kits, roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
     panel(&mut commands, &art, &roster, race.laps, &mut images, [dial, needle]);
 }
 
@@ -768,7 +774,7 @@ fn camera(
 
 impl Look {
     fn body(&self) -> Transform {
-        Transform::from_translation(self.at.extend(0.3)).with_rotation(self.rot)
+        Transform::from_translation(self.at.extend(0.3 - DROP * U)).with_rotation(self.rot)
     }
 
     /// Куда из салона повернуть голову относительно носа: на ходу — в поворот, в заносе — туда, куда машина летит.
@@ -965,17 +971,17 @@ fn dress(
                 *tf = body * Transform::from_translation(at(p) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn));
             }
             What::Wheel(k) => {
-                let w = WHEELS[*k];
+                let (w, camber) = show.kits[*i].wheel(*k);
                 let (steer, roll) = if *k < 2 { (c.steer, show.roll[*i].x) } else { (0., show.roll[*i].y) };
                 let place = (c.at + nose * w.x * U + nose.perp() * w.y * U).extend(RIM * U + 0.1);
-                *tf = Transform::from_translation(place).with_rotation(flat * Quat::from_rotation_z(steer) * Quat::from_rotation_y(roll)).with_scale(Vec3::splat(size));
+                *tf = Transform::from_translation(place).with_rotation(flat * Quat::from_rotation_z(steer) * camber * Quat::from_rotation_y(roll)).with_scale(Vec3::splat(size));
             }
             What::Shadow => {
                 *tf = Transform::from_translation(c.at.extend(0.42)).with_rotation(flat);
                 fade(0.85);
             }
             What::Fire(fire) => {
-                let (place, bright) = fire.burn(&body, cam, c.stop);
+                let (place, bright) = fire.burn(&body, cam, c.stop, &show.kits[*i], show.now + *i as f32 * 0.37);
                 *tf = place;
                 // водители сели — фары загораются, одни за другими
                 fade(if show.lit(*i) { bright } else { 0. });
@@ -1036,10 +1042,11 @@ fn trail(
         }
         show.bump[i] = c.hit;
     }
-    for (c, last) in show.cars.iter().zip(&mut show.last) {
+    for ((c, kit), last) in show.cars.iter().zip(&show.kits).zip(&mut show.last) {
         let nose = (c.rot * Vec3::X).truncate().normalize_or(Vec2::X);
         let v = c.vel.length();
-        for (k, w) in WHEELS.into_iter().enumerate() {
+        for k in 0..4 {
+            let (w, _) = kit.wheel(k);
             let p = c.at + (nose * w.x + nose.perp() * w.y) * U;
             let s = if k < 2 { c.skid } else { c.slip };
             if s > 0.12 && v > 0.6 {
@@ -1569,9 +1576,9 @@ mod tests {
             let car = |ahead: f32, left: f32, turn: f32| Look { at: me + (nose * ahead + nose.perp() * left) * U, rot: Quat::from_rotation_z(yaw + turn), ..default() };
             let my = car(0., 0., 0.);
             assert!((scan(&my, &my).1 + FRAC_PI_2).abs() < 1e-3, "своя носом вверх");
-            let (at, _, gap) = scan(&my, &car(0., 2.64, 0.));
+            let (at, _, gap) = scan(&my, &car(0., 2. * HULL.y + 1., 0.));
             assert!(at.x < -20. && at.y.abs() < 0.1 && (gap - 1.).abs() < 0.01, "слева: {at} {gap}");
-            let (at, turn, gap) = scan(&my, &car(6.22, 0., 0.3));
+            let (at, turn, gap) = scan(&my, &car(2. * HULL.x + 2., 0., 0.3));
             assert!(at.y < -50. && at.x.abs() < 0.1 && (gap - 2.).abs() < 0.01, "спереди: {at} {gap}");
             // повёрнут влево — на экране против часовой
             assert!((turn + FRAC_PI_2 + 0.3).abs() < 1e-3, "{turn}");

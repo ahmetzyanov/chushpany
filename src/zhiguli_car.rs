@@ -1,13 +1,12 @@
-//! Модель «шестёрки» для гонки и парковки. Размеры в метрах, геометрия в единицах двора.
-use crate::{art, minigames::balkon::view::stamp, space::{Shape, mark}};
+//! Модель «шестёрки» для гонки и парковки. Размеры в метрах, геометрия в единицах двора. Что на неё навешано — `zhiguli_tune.rs`.
+use crate::{art, minigames::balkon::view::stamp, space::{Shape, mark}, zhiguli_tune::{self, DROP, Kit, flash}};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
 pub const U: f32 = 12.;
 const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
 
-/// Ось колёс от середины, борт от оси машины, радиус — в метрах, как в развёртке `tools/zhiguli.html`.
-pub const WHEELS: [Vec2; 4] = [Vec2::new(1.21, 0.69), Vec2::new(1.21, -0.69), Vec2::new(-1.21, 0.69), Vec2::new(-1.21, -0.69)];
+/// Радиус колеса — в метрах, как в развёртке `tools/zhiguli.html`. Где они стоят — `Kit::wheel`.
 pub const RIM: f32 = 0.315;
 
 /// Краска машины — масть чушпана, в порядке `CHARACTERS`.
@@ -32,8 +31,8 @@ pub fn enamel(who: usize) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
-/// Огни машины: фара и задний фонарь (с какой стороны), красный отсвет на асфальте за кормой и клин света перед носом.
-/// Одни и те же в гонке и на паркинге.
+/// Огни машины: фара и задний фонарь (с какой стороны), красный отсвет на асфальте за кормой и клин света перед носом;
+/// у тюнингованных — мигалка, стробоскопы и подсветка днища. Одни и те же в гонке и на паркинге.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fire {
     Lamp(f32),
@@ -41,10 +40,23 @@ pub enum Fire {
     Glow,
     /// Своя машина светит по-настоящему, в шейдере (`Light::beam`), клин — только у чужих.
     Beam,
+    Beacon(f32),
+    Strobe(f32),
+    Neon,
 }
 
 impl Fire {
-    pub const ALL: [Fire; 6] = [Fire::Lamp(-1.), Fire::Lamp(1.), Fire::Tail(-1.), Fire::Tail(1.), Fire::Glow, Fire::Beam];
+    pub const ALL: [Fire; 11] = [Fire::Lamp(-1.), Fire::Lamp(1.), Fire::Tail(-1.), Fire::Tail(1.), Fire::Glow, Fire::Beam, Fire::Beacon(-1.), Fire::Beacon(1.), Fire::Strobe(-1.), Fire::Strobe(1.), Fire::Neon];
+
+    /// Есть ли такой огонь на машине с этим набором.
+    pub fn on(self, kit: &Kit) -> bool {
+        match self {
+            Fire::Beacon(side) => kit.beacon(side).is_some(),
+            Fire::Strobe(side) => kit.strobe(side).is_some(),
+            Fire::Neon => kit.neon().is_some(),
+            _ => true,
+        }
+    }
 
     /// Картинка огня: клин фар — тремя ступенями, как в шейдере, остальное — яркая середина с мягким ореолом.
     pub fn image(self, images: &mut Assets<Image>) -> Handle<Image> {
@@ -59,17 +71,20 @@ impl Fire {
     }
 
     /// Размер пятна и его цвет.
-    pub fn look(self) -> (Vec2, Color) {
+    pub fn look(self, kit: &Kit) -> (Vec2, Color) {
         match self {
             Fire::Lamp(_) => (Vec2::splat(9.), Color::srgb(1., 0.9, 0.62)),
             Fire::Tail(_) => (Vec2::splat(9.), Color::srgb(1., 0.10, 0.05)),
             Fire::Glow => (Vec2::new(46., 40.), Color::srgb(0.62, 0.07, 0.03)),
             Fire::Beam => (Vec2::new(190., 95.), Color::srgb(1., 0.86, 0.55)),
+            Fire::Beacon(side) => (Vec2::splat(15.), kit.beacon(side).map_or(Color::NONE, |b| b.1)),
+            Fire::Strobe(side) => (Vec2::splat(13.), kit.strobe(side).map_or(Color::NONE, |b| b.1)),
+            Fire::Neon => (Vec2::new(86., 52.), kit.neon().unwrap_or(Color::NONE)),
         }
     }
 
-    /// Где горит на кузове `body` и насколько ярко. Габариты горят всегда; `stop` — ярче и шире: тормозит.
-    pub fn burn(self, body: &Transform, cam: &Transform, stop: bool) -> (Transform, f32) {
+    /// Где горит на кузове `body` и насколько ярко. Габариты горят всегда; `stop` — ярче и шире: тормозит. `t` — часы вспышек.
+    pub fn burn(self, body: &Transform, cam: &Transform, stop: bool, kit: &Kit, t: f32) -> (Transform, f32) {
         let size = body.scale.x;
         let nose = (body.rotation * Vec3::X).truncate().normalize_or(Vec2::X);
         // выше следов шин, иначе они проступают клочьями
@@ -92,6 +107,13 @@ impl Fire {
             }
             Fire::Glow => (flat(-2.9 * U, 0.56), if stop { 0.4 } else { 0.09 }),
             Fire::Beam => (flat(2. * U + 92., 0.5), 0.26),
+            // мигалку видно со всех сторон
+            Fire::Beacon(side) => (dot(kit.beacon(side).map_or([0.; 3], |b| b.0), 0., 1.).0, 0.12 + 0.88 * flash(t, side)),
+            Fire::Strobe(side) => {
+                let (tf, open) = dot(kit.strobe(side).map_or([0.; 3], |b| b.0), 2., 1.);
+                (tf, open * flash(t, side))
+            }
+            Fire::Neon => (flat(0., 0.54), 0.75),
         }
     }
 }
@@ -101,14 +123,14 @@ pub fn at(p: [f32; 3]) -> Vec3 {
     Vec3::new(p[0], p[2], p[1]) * U
 }
 
-const NOSE: f32 = 2.;
-const TAIL: f32 = -2.03;
+pub const NOSE: f32 = 2.;
+pub const TAIL: f32 = -2.03;
 const ARCH: f32 = 0.385;
 /// Верх крыла сбоку: вдоль, высота.
 const TOPLINE: [(f32, f32); 6] = [(NOSE, 0.8), (1.95, 0.845), (0.8, 0.94), (-1.42, 0.94), (-1.98, 0.905), (TAIL, 0.86)];
 
 /// Полуширина кузова на высоте `h`.
-fn wide(h: f32) -> f32 {
+pub fn wide(h: f32) -> f32 {
     if h < 0.5 {
         f32::lerp(0.765, 0.8, (h - 0.22) / 0.28)
     } else if h < 0.66 {
@@ -136,11 +158,13 @@ fn leaf_uv(side: Side, [x, h, z]: [f32; 3]) -> Vec2 {
         Side::Nose => Vec2::new(1376. + (z + 0.85) * px, (1.5 - h) * px),
         Side::Tail => Vec2::new(1376. + (0.85 - z) * px, 512. + (1.5 - h) * px),
         Side::Top => Vec2::new((x + 2.1) * px, 512. + (z + 0.85) * px),
-        Side::Bare => Vec2::new(1340., 1100.),
+        Side::Bare => BARE,
     }
 }
 
-const CAR_LEAF: Vec2 = Vec2::new(2048., 1344.);
+pub const CAR_LEAF: Vec2 = Vec2::splat(2048.);
+/// Белая точка листа: цвет — у вершины.
+pub const BARE: Vec2 = Vec2::new(1340., 1100.);
 
 /// Свет в салоне и на руле: три ступени по повороту грани.
 fn tone(n: Vec3) -> f32 {
@@ -212,8 +236,8 @@ fn panels(s: &mut Shape, door: Option<&mut Door>, k: f32, a: f32, b: f32, draw: 
     }
 }
 
-/// Кузов и отдельно его стёкла.
-pub fn shell(mut door: Option<&mut Door>) -> [Shape; 2] {
+/// Кузов со всем, что на него навешано, и отдельно его стёкла.
+pub fn shell(mut door: Option<&mut Door>, kit: &Kit) -> [Shape; 2] {
     let mut s = Shape::new(CAR_LEAF);
     let face = |s: &mut Shape, side: Side, v: [[f32; 3]; 4]| {
         let w = v.map(at);
@@ -311,7 +335,7 @@ pub fn shell(mut door: Option<&mut Door>) -> [Shape; 2] {
         s.skin([at([a, 0.225, w]), at([b, 0.225, w]), at([b, 0.225, -w]), at([a, 0.225, -w])], bare, -Vec3::Z, black(0.8), mark::CAR);
     }
     // бамперы с резиной и клыками
-    let chrome = Vec3::new(0.72, 0.68, 0.55);
+    let chrome = Vec3::new(0.6, 0.6, 0.58);
     for (x, k) in [(NOSE, 1.), (TAIL, -1.)] {
         let to = |a: f32, b: f32| if k > 0. { [x + a, x + b] } else { [x - b, x - a] };
         brick(&mut s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome, mark::CAR);
@@ -319,11 +343,53 @@ pub fn shell(mut door: Option<&mut Door>) -> [Shape; 2] {
         for z in [[0.42, 0.47], [-0.47, -0.42]] {
             brick(&mut s, to(0.09, 0.135), [0.345, 0.51], z, chrome, mark::CAR);
         }
+        // заходит на борта
+        for z in [[0.79, 0.835], [-0.835, -0.79]] {
+            brick(&mut s, to(-0.24, 0.02), [0.385, 0.47], z, chrome, mark::CAR);
+        }
     }
+    fittings(&mut s, door.is_none());
     let plate = [[0.49, -0.27], [0.49, 0.27], [0.365, 0.27], [0.365, -0.27]].map(|[h, z]| at([NOSE + 0.12, h, z]));
     s.skin(plate, [Vec2::new(300., 1088.), Vec2::new(473., 1088.), Vec2::new(473., 1128.), Vec2::new(300., 1128.)], Vec3::X, Vec3::ONE, mark::CAR);
     brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14), mark::CAR);
+    zhiguli_tune::dress(&mut s, door.as_deref_mut(), kit);
+    zhiguli_tune::tinted(&mut glass, kit);
+    if let Some(d) = door {
+        zhiguli_tune::tinted(&mut d.glass, kit);
+    }
     [s, glass]
+}
+
+/// Навесное, что на развёртке только нарисовано: фары, рамка решётки, фонари, ручки, дворники. `handle` — и ручка
+/// водительской двери: на паркинге у двери своя.
+fn fittings(s: &mut Shape, handle: bool) {
+    use zhiguli_tune::{RED, RUBBER, STEEL, brick, rod, shiny, turned};
+    for z in [-0.63, -0.42, 0.42, 0.63] {
+        // ободок и выпуклое стекло
+        turned(s, [NOSE, 0.672, z], [NOSE + 1., 0.672, z], &[[0.097, 0.], [0.097, 0.03], [0.088, 0.036], [0.078, 0.02]], 18, STEEL, 0.08);
+        turned(s, [NOSE, 0.672, z], [NOSE + 1., 0.672, z], &[[0.08, 0.018], [0.055, 0.032], [0.025, 0.038], [0., 0.04]], 18, shiny(0.92, 0.86, 0.66), 0.);
+    }
+    for (h, z) in [([0.545, 0.56], [-0.765, 0.765]), ([0.782, 0.797], [-0.765, 0.765]), ([0.545, 0.797], [-0.765, -0.75]), ([0.545, 0.797], [0.75, 0.765])] {
+        brick(s, [NOSE - 0.01, NOSE + 0.022], h, z, STEEL);
+    }
+    brick(s, [NOSE, NOSE + 0.02], [0.655, 0.71], [-0.05, 0.05], RED);
+    let amber = shiny(0.95, 0.3, 0.03);
+    for k in [1., -1.] {
+        let side = |a: f32, b: f32| if k > 0. { [a, b] } else { [-b, -a] };
+        brick(s, [NOSE, NOSE + 0.02], [0.503, 0.542], side(0.54, 0.7), amber);
+        // задний фонарь: белый, красный, жёлтый
+        for (a, b, c) in [(0.405, 0.487, shiny(0.8, 0.78, 0.7)), (0.492, 0.647, RED), (0.652, 0.767, amber)] {
+            brick(s, [TAIL - 0.03, TAIL], [0.624, 0.786], side(a, b), c);
+        }
+        for x in [HANDLE[0], -0.885] {
+            if handle || k < 0. || x != HANDLE[0] {
+                brick(s, [x - 0.075, x + 0.075], [0.79, 0.822], side(0.79, 0.828), STEEL);
+            }
+        }
+    }
+    for z in [-0.42, 0.12] {
+        rod(s, [0.772, 0.985, z], [0.68, 1.05, z + 0.36], 0.007, RUBBER);
+    }
 }
 
 /// Руль: где ступица, радиус обода, завал назад. Глаз водителя и где сидит он сам: вдоль, высота, влево.
@@ -501,7 +567,7 @@ pub fn gauge() -> Image {
     img
 }
 
-/// Колесо: ось вдоль y, середина в нуле.
+/// Заводская штамповка: ось вдоль y, середина в нуле.
 pub fn wheel() -> Shape {
     let mut s = Shape::new(CAR_LEAF);
     let (n, half) = (20, 0.1);
@@ -518,6 +584,12 @@ pub fn wheel() -> Shape {
     }
     s.outline(0, 0.2);
     s
+}
+
+/// Место колеса `k` на кузове: он опущен, а колёса стоят на земле.
+pub fn wheel_on(kit: &Kit, k: usize, steer: f32, roll: f32) -> Transform {
+    let (p, camber) = kit.wheel(k);
+    Transform::from_translation(p.extend(RIM + DROP) * U).with_rotation(Quat::from_rotation_z(steer) * camber * Quat::from_rotation_y(roll))
 }
 
 /// Где руль в машине, без его поворота.
@@ -543,10 +615,11 @@ mod tests {
                     && q.iter().any(|p| p[2] < height * U) && q.iter().any(|p| p[2] > height * U)
             })
         };
-        let [body, glass] = shell(None);
+        let kit = Kit::roll(1);
+        let [body, glass] = shell(None, &kit);
         assert!(covers(body, 0.6) && covers(glass, 1.15) && covers(cabin(None), 0.6));
         let mut door = Door::new();
-        let [body, glass] = shell(Some(&mut door));
+        let [body, glass] = shell(Some(&mut door), &kit);
         let trim = cabin(Some(&mut door));
         assert!(!covers(body, 0.6) && !covers(glass, 1.15) && !covers(trim, 0.6));
         assert!(covers(door.panel, 0.6) && covers(door.glass, 1.15));

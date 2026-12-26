@@ -32,6 +32,7 @@ mod update;
 #[cfg(target_arch = "wasm32")]
 mod weblog;
 mod zhiguli_car;
+mod zhiguli_tune;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};

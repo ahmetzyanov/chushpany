@@ -601,6 +601,13 @@ impl Shape {
         self.normal[from..].iter_mut().for_each(|n| *n = (tf.rotation * Vec3::from(*n)).to_array());
     }
 
+    /// Перекрасить: цвет вершины — по её месту.
+    pub fn dye(&mut self, f: impl Fn(Vec3) -> Vec3) {
+        for (c, p) in self.color.iter_mut().zip(&self.pos) {
+            *c = f(Vec3::from(*p)).extend(c[3]).to_array();
+        }
+    }
+
     /// Всё, что начиная с `from`, растянуть по осям.
     pub fn stretch(&mut self, from: usize, k: Vec3) {
         self.pos[from..].iter_mut().for_each(|p| *p = (Vec3::from(*p) * k).to_array());
@@ -807,10 +814,10 @@ impl Shape {
         }
     }
 
-    /// Светящемуся (`HELD`) без рисунка, начиная с `from`, — белая точка листа `white`.
+    /// Светящемуся (`HELD`) и лакированному (`CAR`) без рисунка, начиная с `from`, — белая точка листа `white`.
     pub fn blank(&mut self, from: usize, white: Vec2) {
         for i in from..self.len() {
-            if self.color[i][3] == mark::HELD {
+            if matches!(self.color[i][3], mark::HELD | mark::CAR) {
                 self.uv[i] = (white / self.size).to_array();
             }
         }

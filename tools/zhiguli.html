@@ -58,6 +58,53 @@ function paintCar(g,trim){
   for(let i=0;i<8;i++){g.rotate(PI/4);g.fillStyle='#1b2422';g.beginPath();g.ellipse(44,0,9,7,0,0,7);g.fill()}g.restore();
   g.fillStyle='#fff';g.fillRect(1320,1080,40,40);
 }
+// Тюнинг: наклейки ниже развёртки, с y=1344. Там же, где их ждёт `src/zhiguli_tune.rs`: 12 спонсоров по 512×160, ряд
+// квадратов 160×160 (номера, значки) и карбон, внизу — две полосы 1024×64 на лобовое. Белые буквы на стёкла — в пустом
+// месте развёртки над спонсорами: там всё, кроме букв, прозрачное.
+const SPONSORS=[
+  g=>{plate(g,'#f4f1e8');['#c8202c','#6a2c8c','#1c8a4a'].forEach((c,i)=>slant(g,18+i*20,14,c,132));word(g,'ЖКХ',212,78,118,'#15171c',{skew:-.18,max:250});word(g,'POWER',420,80,40,'#c8202c',{skew:-.18,max:140})},
+  g=>{plate(g,'#f4f1e8');word(g,'ГР',116,82,120,'#d21f2b',{skew:-.2,max:170});word(g,'ядки',330,86,104,'#1a3f94',{skew:-.2,max:270})},
+  g=>{plate(g,'#16171b');['#f3c21b','#ee7a1c','#b3202a'].forEach((c,i)=>slant(g,22+i*34,24,c,112));word(g,'ТРУД',322,84,112,'#f6f3ea',{skew:-.2,max:320})},
+  g=>{plate(g,'#f6cf1e');g.save();g.translate(78,80);g.rotate(-.5);g.fillStyle='#123c8e';g.beginPath();g.ellipse(0,-32,25,33,0,0,7);g.fill();g.fillRect(-7,-6,14,78);g.restore();word(g,'ЛОЖКА',310,66,86,'#123c8e',{max:350});word(g,'СПОРТ',310,128,34,'#c8202c',{max:300,gap:'14px'})},
+  g=>{plate(g,'#f4f1e8');g.fillStyle='#13803c';g.beginPath();g.arc(82,80,60,0,7);g.fill();g.fillStyle='#d21f2b';g.beginPath();g.arc(82,80,60,-.2,1.3);g.lineTo(82,80);g.fill();g.fillStyle='#fff';g.fillRect(50,66,64,46);g.fillRect(36,70,92,10);g.fillRect(46,54,72,8);g.fillRect(76,44,12,10);word(g,'Кастрюль',330,82,82,'#13803c',{max:340,font:'800 82px Golos'})},
+  g=>{plate(g,'#c4141f');g.strokeStyle='#fff';g.lineWidth=9;for(const r of[56,37,18]){g.beginPath();g.arc(84,80,r,0,7);g.stroke()}word(g,'бревно',330,76,104,'#fff',{max:330,font:'900 104px Golos'})},
+  g=>{plate(g,'#f6cf1e');word(g,'МИМО',256,84,132,'#d21f2b',{max:440,edge:'#15171c',w:16})},
+  g=>{plate(g,'#16171b');word(g,'А',86,82,136,'#e0232e',{skew:-.25,max:130});word(g,'ВАНС',316,84,112,'#f6f3ea',{skew:-.25,max:330})},
+  g=>{plate(g,'#174a9c');word(g,'ТОЛЯ',206,82,122,'#fff',{skew:-.2,max:330});word(g,'TIRES',430,104,42,'#f6cf1e',{skew:-.2,max:120})},
+  g=>{plate(g,'#0d0f10');g.fillStyle='#7ed321';for(const x of[34,66,98]){g.beginPath();g.moveTo(x+22,14);g.lineTo(x-4,84);g.lineTo(x+12,82);g.lineTo(x-8,148);g.lineTo(x+30,68);g.lineTo(x+14,70);g.lineTo(x+34,14);g.fill()}word(g,'МОНТЁР',326,68,80,'#f6f3ea',{max:330});word(g,'ENERGY',326,128,36,'#7ed321',{max:300,gap:'12px'})},
+  g=>{plate(g,'#1b2f7a');g.save();g.beginPath();g.roundRect(9,9,494,142,12);g.clip();g.fillStyle='#c9ced6';g.beginPath();g.moveTo(190,8);g.lineTo(504,8);g.lineTo(504,152);g.lineTo(110,152);g.fill();g.restore();g.fillStyle='#f6c21b';g.beginPath();g.arc(84,80,50,0,7);g.fill();
+    g.fillStyle='#d8601c';g.beginPath();g.ellipse(84,88,44,24,-.12,0,7);g.ellipse(122,66,17,14,.4,0,7);g.fill();g.fillRect(52,96,11,32);g.fillRect(70,100,11,28);g.fillRect(98,98,11,28);g.strokeStyle='#d8601c';g.lineWidth=7;g.beginPath();g.moveTo(128,56);g.quadraticCurveTo(146,48,142,32);g.moveTo(114,54);g.quadraticCurveTo(108,36,120,28);g.stroke();
+    word(g,'РЫЖИЙ БЫК',332,84,70,'#c4141f',{max:310})},
+  g=>{plate(g,'#c4141f');g.fillStyle='#f6cf1e';g.beginPath();g.arc(86,96,62,PI,0);g.lineTo(108,140);g.lineTo(64,140);g.fill();g.strokeStyle='#c4141f';g.lineWidth=6;for(const a of[-.9,-.45,.45,.9]){g.beginPath();g.moveTo(86,140);g.lineTo(86+sin(a)*92,140-cos(a)*92);g.stroke()}g.fillStyle='#16171b';g.fillRect(80,28,12,112);word(g,'ЩЕЛЬ',330,84,112,'#f6cf1e',{max:320})},
+];
+const plate=(g,c)=>{g.fillStyle='#16171b';g.beginPath();g.roundRect(4,4,504,152,16);g.fill();g.fillStyle=c;g.beginPath();g.roundRect(9,9,494,142,12);g.fill()};
+const slant=(g,x,y,c,h)=>{g.fillStyle=c;g.beginPath();g.moveTo(x+h*.24,y);g.lineTo(x+h*.24+18,y);g.lineTo(x+18,y+h);g.lineTo(x,y+h);g.fill()};
+const word=(g,t,x,y,size,c,{skew=0,max=480,font,edge,w,gap}={})=>{g.save();g.translate(x,y);g.transform(1,0,skew,1,0,0);g.font=font||`400 ${size}px Russo`;if(gap)g.letterSpacing=gap;g.textAlign='center';g.textBaseline='middle';const k=min(1,max/g.measureText(t).width);g.scale(k,1);if(edge){g.strokeStyle=edge;g.lineWidth=w;g.lineJoin='round';g.strokeText(t,0,0)}g.fillStyle=c;g.fillText(t,0,0);g.restore()};
+const JP='"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif';
+const BADGES=[
+  ...['06','13','52','86'].map(n=>g=>{for(const[r,c]of[[76,'#16171b'],[70,'#f6f3ea']]){g.beginPath();g.arc(80,80,r,0,7);g.fillStyle=c;g.fill()}word(g,n,80,85,92,'#16171b',{max:112})}),
+  // «вакаба»: лист новичка, жёлтый с зелёным
+  g=>{const half=(s,c)=>{g.beginPath();g.moveTo(80,46);g.lineTo(80+s*50,12);g.lineTo(80+s*50,100);g.lineTo(80,148);g.closePath();g.fillStyle=c;g.fill()};g.lineJoin='round';g.strokeStyle='#f6f3ea';g.lineWidth=16;g.beginPath();g.moveTo(80,46);g.lineTo(130,12);g.lineTo(130,100);g.lineTo(80,148);g.lineTo(30,100);g.lineTo(30,12);g.closePath();g.stroke();half(-1,'#f6cf1e');half(1,'#1c8a4a')},
+  g=>{g.fillStyle='#f6f3ea';g.fillRect(6,6,148,148);g.fillStyle='#c4141f';g.fillRect(12,12,136,136);word(g,'ジグリ',80,64,50,'#f6f3ea',{max:120,font:'900 50px '+JP});word(g,'ЖИГУЛИ',80,120,26,'#f6f3ea',{max:116})},
+  g=>{g.fillStyle='#f6cf1e';g.fillRect(6,6,148,148);g.fillStyle='#16171b';g.fillRect(12,12,136,136);word(g,'НИЗКО',80,44,40,'#f6cf1e',{max:122});g.fillStyle='#f6cf1e';g.beginPath();g.moveTo(64,70);g.lineTo(96,70);g.lineTo(96,102);g.lineTo(122,102);g.lineTo(80,142);g.lineTo(38,102);g.lineTo(64,102);g.fill()},
+  g=>{for(const[r,c]of[[76,'#16171b'],[70,'#f6f3ea'],[50,'#c4141f']]){g.beginPath();g.arc(80,80,r,0,7);g.fillStyle=c;g.fill()}word(g,'ЖДМ',80,83,62,'#f6f3ea',{max:128,edge:'#16171b',w:12})},
+];
+function stickers(g){
+  const cell=(x,y,w,h,draw)=>{g.save();g.beginPath();g.rect(x,y,w,h);g.clip();g.translate(x,y);draw(g);g.restore()};
+  SPONSORS.forEach((d,i)=>cell(i%4*512,1344+(i>>2)*160,512,160,d));
+  BADGES.forEach((d,i)=>cell(i*160,1824,160,160,d));
+  cell(1280,1824,768,160,g=>{g.fillStyle='#191b1f';g.fillRect(0,0,768,160);for(let y=0;y<20;y++)for(let x=0;x<96;x++){g.fillStyle=(x+y)%4<2?'#33363c':'#1f2126';g.fillRect(x*8,y*8,8,7)}});
+  const V='#f6f3ea';
+  cell(240,1140,768,96,g=>word(g,'#СЕЛАДАЛА',384,52,96,V,{max:750}));
+  cell(240,1240,768,100,g=>word(g,'ШЛЮХОВОЗКА',384,55,100,V,{max:750}));
+  cell(1520,1140,520,68,g=>word(g,'#ОТВЕРНИСЬ',260,36,66,V,{max:508,font:'900 66px Golos'}));
+  cell(1024,1140,480,196,g=>{ // две «D» лицом к лицу, слово в рамке
+    for(const[x,s]of[[6,1],[92,-1]]){g.fillStyle=V;g.fillRect(x,8,80,104);g.globalCompositeOperation='destination-out';g.beginPath();const l=s>0?x+17:x+63;g.moveTo(l,23);g.lineTo(l+s*8,23);g.ellipse(l+s*8,60,41,37,0,-PI/2,PI/2,s<0);g.lineTo(l,97);g.fill();g.globalCompositeOperation='source-over'}
+    g.strokeStyle=V;g.lineWidth=8;g.strokeRect(196,12,274,96);word(g,'DOLBIT',333,63,66,V,{max:242,font:'900 66px Golos'});word(g,"NORMAL'NO",240,157,84,V,{max:466,font:'900 84px Golos'})});
+  const band=(x,t,draw)=>cell(x,1984,1024,64,g=>{g.fillStyle='#0c0d0f';g.fillRect(0,0,1024,64);word(g,t,512,35,50,'#f6f3ea',{max:760,gap:'8px'});draw(g)});
+  band(0,'НЕ БИТА · НЕ КРАШЕНА',g=>{for(const x of[60,964]){g.fillStyle='#c4141f';g.beginPath();g.arc(x,32,20,0,7);g.fill()}});
+  band(1024,'ЧУШПАН ДРИФТ',g=>{for(const x of[110,914])word(g,'ジグリ',x,34,46,'#e0232e',{max:150,font:'900 46px '+JP})});
+}
 const canvas=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;document.body.append(c);return c.getContext('2d',{willReadFrequently:true})};
 // Одна картинка вместо двух слоёв: прозрачность говорит шейдеру, что красить. 1 — краска (цвет игрока), 0.25 — стекло,
 // хром и тушь как есть, 0 — вырез под колесо.
@@ -84,7 +131,8 @@ function needle(g){ // смотрит вправо, ось — в середин
 }
 (async()=>{
   await document.fonts.load('24px Russo');await document.fonts.load('700 24px Golos');
-  const W=2048,H=1344,a=canvas(W,H),b=canvas(W,H);paintCar(a,false);paintCar(b,true);
+  await document.fonts.load('900 24px Golos','бревно');await document.fonts.load('24px Russo','ЖКХ');await document.fonts.load('900 24px Golos','DOLBIT');
+  const W=2048,H=2048,a=canvas(W,H),b=canvas(W,H);paintCar(a,false);paintCar(b,true);a.clearRect(240,1140,1808,204);stickers(b);
   const d=canvas(512,512),n=canvas(512,512);dial(d);needle(n);
   const send=(name,w,h,data)=>fetch(`/save?name=${name}&w=${w}&h=${h}`,{method:'POST',body:data}).then(r=>r.text());
   const raw=g=>g.getImageData(0,0,512,512).data;

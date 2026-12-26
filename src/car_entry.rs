@@ -18,6 +18,8 @@ const fn on_door([x, h, z]: [f32; 3]) -> Vec3 {
 }
 pub const HANDLE: Vec3 = on_door(car::HANDLE);
 pub const PULL: Vec3 = on_door(car::PULL);
+/// Кузов опущен, а чушпан стоит на полу: в осях машины пол выше.
+pub const LOW: f32 = crate::zhiguli_tune::DROP * METRE;
 pub const SEAT: Vec3 = Vec3::new(car::SEAT * METRE, car::HELM[2] * METRE, 0.36 * METRE);
 
 /// Точка обода под углом `a` от верха влево; `lift` — насколько кулак отпустил его.
@@ -65,9 +67,9 @@ impl Entry {
         // Шаг к ручке, шаг назад вместе с дверью, затем через порог и вниз на подушку.
         let at = self
             .from
-            .extend(0.)
-            .lerp(Vec3::new(-6., 24., 0.), ease(t, 0., 0.46))
-            .lerp(Vec3::new(-9., 33., 0.), ease(t, 0.48, 0.92))
+            .extend(LOW)
+            .lerp(Vec3::new(-6., 24., LOW), ease(t, 0., 0.46))
+            .lerp(Vec3::new(-9., 33., LOW), ease(t, 0.48, 0.92))
             .lerp(Vec3::new(-1., 20., 0.), ease(t, 1.02, 1.64))
             .lerp(SEAT, ease(t, 1.55, 2.28));
         let step = ease(t, 1.26, 1.84) * (1. - ease(t, 1.84, 2.28));
