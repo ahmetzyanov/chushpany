@@ -193,7 +193,7 @@ fn logic(
     let me = roster.me().unwrap_or(0);
     let prev = race.pilots[me].clone();
     for (i, p) in race.pilots.iter_mut().enumerate() {
-        if p.finish.is_none() && intents.get(i).action {
+        if p.finish.is_none() && intents.get(i).reload {
             p.reset(&race.gates, i);
         }
     }

@@ -421,7 +421,7 @@ impl Game {
                 title: "На крыльях",
                 mode: Mode::Ffa,
                 rules: "Облетай дома и первым пройди все кольца по порядку",
-                controls: &[(Ctl::Move, "рулить"), (Ctl::Up, "набор высоты"), (Ctl::Down, "пике"), (Ctl::Look, "рулить"), (Ctl::Action, "вернуться"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Move, "рулить"), (Ctl::Up, "набор высоты"), (Ctl::Down, "пике"), (Ctl::Look, "рулить"), (Ctl::Reload, "вернуться"), (Ctl::View, "вид")],
                 limit: 32.,
             },
             Game::Balkon => GameInfo {

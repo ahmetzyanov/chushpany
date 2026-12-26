@@ -277,7 +277,7 @@ pub(crate) fn read_input(
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
             it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
-            it.reload |= game == Game::Surf && pad.just_pressed(GamepadButton::West);
+            it.reload |= matches!(game, Game::Surf | Game::Glide) && pad.just_pressed(GamepadButton::West);
         }
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
@@ -415,8 +415,8 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,
             _ => k(Bind::Alt),
         },
         duck,
-        // «Сёрф»: вернуться на рампу
-        reload: game == Game::Surf && kj(Bind::Reload),
+        // «Сёрф» и «На крыльях»: вернуться на трассу
+        reload: matches!(game, Game::Surf | Game::Glide) && kj(Bind::Reload),
         ..default()
     }
 }
@@ -3817,6 +3817,15 @@ fn podium_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_to_track_is_r_not_space() {
+        for (code, back) in [(KeyCode::KeyR, true), (KeyCode::Space, false)] {
+            let mut keys = ButtonInput::default();
+            keys.press(code);
+            assert_eq!([Game::Surf, Game::Glide].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 2], "{code:?}");
+        }
+    }
 
     #[test]
     fn raid_jump_keys_preserve_running_speed() {
