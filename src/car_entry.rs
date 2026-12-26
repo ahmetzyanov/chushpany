@@ -1,5 +1,5 @@
-//! Посадка в левую переднюю дверь. Всё в осях машины (+X вперёд, +Y влево, +Z вверх).
-//! В симуляции храним только исходную точку, время и направление. Дверь, силуэт и обе
+//! Посадка через передние двери. Всё в осях машины (+X вперёд, +Y влево, +Z вверх).
+//! В симуляции храним место, исходную точку, время и направление. Дверь, силуэт и обе
 //! камеры берут один и тот же кадр, в том числе сразу после подключения зрителя.
 use std::f32::consts::FRAC_PI_2;
 
@@ -35,8 +35,36 @@ pub const SHOULDER: Vec3 = Vec3::new(3.8, 0., -13.);
 
 pub const DURATION: f32 = 3.2;
 
+/// Обход с противоположного борта идёт до нулевого кадра посадки.
+pub const AROUND: f32 = 2.1;
+pub const STEP: Vec2 = Vec2::new(-7., 28.);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seat {
+    Driver,
+    Passenger,
+}
+
+impl Seat {
+    pub const BOTH: [Self; 2] = [Self::Driver, Self::Passenger];
+
+    pub fn side(self) -> f32 {
+        if self == Self::Driver { 1. } else { -1. }
+    }
+
+    pub fn mirror(self, p: Vec3) -> Vec3 {
+        p.with_y(p.y * self.side())
+    }
+
+    pub fn outside(self) -> Vec2 {
+        STEP.with_y(STEP.y * self.side())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
+    pub seat: Seat,
+    pub front: bool,
     pub from: Vec2,
     pub time: f32,
     pub exiting: bool,
@@ -49,7 +77,7 @@ fn ease(t: f32, start: f32, end: f32) -> f32 {
 
 impl Entry {
     pub fn new(from: Vec2) -> Self {
-        Self { from, time: 0., exiting: false }
+        Self { seat: Seat::Driver, front: false, from, time: 0., exiting: false }
     }
 
     pub fn seated(self) -> bool {
@@ -61,35 +89,57 @@ impl Entry {
         if take && self.seated() {
             self.exiting = true;
         }
-        self.time = (self.time + if self.exiting { -dt } else { dt }).clamp(0., DURATION);
+        if self.time < 0. && self.time + dt >= 0. {
+            self.from = self.seat.outside();
+            self.front = false;
+        }
+        self.time = if self.exiting { (self.time - dt).max(0.) } else { (self.time + dt).min(DURATION) };
         self.exiting && self.time == 0.
     }
 
+    /// Скругляем углы пути вокруг бамперов. Та же траектория нужна для проверки прохода.
+    pub fn path(self, time: f32) -> Vec2 {
+        let end = self.seat.outside();
+        let x = if self.front { 53. } else { -53. };
+        let a = Vec2::new(x, -end.y);
+        let b = Vec2::new(x, end.y);
+        let u = 3. * (1. + time / AROUND);
+        let point = |t: f32| self.from.lerp(a, t.clamp(0., 1.))
+            + (b - a) * (t - 1.).clamp(0., 1.) + (end - b) * (t - 2.).clamp(0., 1.);
+        let radius = 0.19_f32.min(u).min(3. - u).max(0.);
+        (point(u - radius) + point(u) * 2. + point(u + radius)) * 0.25
+    }
+
     pub fn position(self) -> Vec3 {
+        if self.time < 0. {
+            return self.path(self.time).extend(LOW);
+        }
         let t = self.time;
         // Шаг к ручке, шаг назад вместе с дверью, затем через порог и вниз на подушку.
-        let at = self
-            .from
-            .extend(LOW)
+        let at = self.seat.mirror(self.from.extend(LOW))
             .lerp(Vec3::new(-6., 24., LOW), ease(t, 0., 0.46))
             .lerp(Vec3::new(-9., 33., LOW), ease(t, 0.48, 0.92))
             .lerp(Vec3::new(-1., 20., 0.), ease(t, 1.02, 1.64))
             .lerp(SEAT, ease(t, 1.55, 2.28));
         let step = ease(t, 1.26, 1.84) * (1. - ease(t, 1.84, 2.28));
-        at + Vec3::Z * (3.1 * step - 0.45 * ease(t, 2.18, 2.31) * (1. - ease(t, 2.31, 2.54)))
+        self.seat.mirror(at) + Vec3::Z * (3.1 * step - 0.45 * ease(t, 2.18, 2.31) * (1. - ease(t, 2.31, 2.54)))
+    }
+
+    pub fn angle(self) -> f32 {
+        // Лапа тянет дверь за собой уже при опускании на сиденье.
+        let open = ease(self.time, 0.5, 1.18) * (1. - 0.70 * ease(self.time, 1.76, 2.33) - 0.30 * ease(self.time, 2.33, 2.93));
+        -1.24 * open * self.seat.side()
     }
 
     pub fn door(self) -> Transform {
-        // Лапа тянет дверь за собой уже при опускании на сиденье.
-        let open = ease(self.time, 0.5, 1.18) * (1. - 0.70 * ease(self.time, 1.76, 2.33) - 0.30 * ease(self.time, 2.33, 2.93));
-        Transform::from_translation(HINGE).with_rotation(Quat::from_rotation_z(-1.24 * open))
+        Transform::from_translation(self.seat.mirror(HINGE)).with_rotation(Quat::from_rotation_z(self.angle()))
     }
 
     fn duck(self) -> f32 {
         ease(self.time, 1.18, 1.85) * (1. - ease(self.time, 1.87, 2.43))
     }
 
-    fn turn(self) -> f32 {
+    pub fn turn(self) -> f32 {
         ease(self.time, 0., 0.48)
     }
 
@@ -101,7 +151,7 @@ impl Entry {
     fn eye(self) -> Vec3 {
         let (duck, pull) = (self.duck(), self.reach());
         let seated = car::at(car::EYE) * SCALE - SEAT;
-        self.position() + (Vec3::Z * 14.5).lerp(seated, ease(self.time, 1.86, 2.54)) + Vec3::new(1.8 * duck, 1.3 * pull, -3. * duck - 0.7 * pull)
+        self.position() + (Vec3::Z * 14.5).lerp(seated, ease(self.time, 1.86, 2.54)) + Vec3::new(1.8 * duck, self.seat.side() * 1.3 * pull, -3. * duck - 0.7 * pull)
     }
 
     /// Из глаз следим за ручкой, ныряем под крышу, переводим взгляд с двери на дорогу.
@@ -110,21 +160,21 @@ impl Entry {
         let t = self.time;
         let pos = self.position();
         let target = if behind {
-            let focus = pos.lerp(SEAT, 0.32).with_z(11.);
-            let eye = Vec3::new(-44., 81., 36.).lerp(Vec3::new(-22., 69., 24.), ease(t, 1., 2.6));
-            Transform::from_translation(eye).looking_at(focus, Vec3::Z)
+            let focus = pos.lerp(self.seat.mirror(SEAT), 0.32).with_z(11.);
+            let eye = Vec3::new(-44., 81., 35.).lerp(Vec3::new(-22., 69., 31.), ease(t, 1., 2.6));
+            Transform::from_translation(self.seat.mirror(eye)).looking_at(focus, Vec3::Z)
         } else {
             let (duck, pull, eye) = (self.duck(), self.reach(), self.eye());
-            let handle = self.door().transform_point(HANDLE);
+            let handle = self.door().transform_point(self.seat.mirror(HANDLE));
             let ahead = Vec3::new(1., 0., -0.19);
-            let wheel = (car::at(car::HELM) * SCALE - eye).normalize_or(ahead);
+            let dash = (self.seat.mirror(car::at(car::HELM) * SCALE) - eye).normalize_or(ahead);
             let dir = (handle - eye)
                 .normalize_or(ahead)
-                .lerp(wheel, ease(t, 0.88, 1.55))
+                .lerp(dash, ease(t, 0.88, 1.55))
                 .lerp(ahead, ease(t, 1.72, 2.17))
-                .lerp(Vec3::new(0.54, 0.8, -0.44), pull);
+                .lerp(self.seat.mirror(Vec3::new(0.54, 0.8, -0.44)), pull);
             let mut cam = Transform::from_translation(eye).looking_to(dir, Vec3::Z);
-            cam.rotation *= Quat::from_rotation_z(0.11 * duck - 0.055 * pull);
+            cam.rotation *= Quat::from_rotation_z(self.seat.side() * (0.11 * duck - 0.055 * pull));
             cam
         };
         let k = self.turn();
@@ -137,8 +187,17 @@ impl Entry {
     pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32, own: bool) -> (Transform, Pose) {
         let t = self.time;
         let k = self.turn();
+        let sign = self.seat.side();
+        let passenger = self.seat == Seat::Passenger;
+        let helm = if passenger { 0. } else { helm };
         let face = -1.25 * (1. - ease(t, 0.62, 1.53)) - 0.5 * self.duck();
-        let rotation = Quat::from_rotation_z(yaw - FRAC_PI_2).slerp(Quat::from_rotation_z(face - FRAC_PI_2), k);
+        let run = ease(t, -AROUND, -AROUND + 0.23) * (1. - ease(t, -0.28, 0.));
+        let mut walking = Quat::from_rotation_z(yaw - FRAC_PI_2);
+        if run > 0. {
+            let way = self.path(t + 0.16) - self.path(t - 0.16);
+            walking = walking.slerp(Quat::from_rotation_z(way.to_angle() - FRAC_PI_2), run);
+        }
+        let rotation = walking.slerp(Quat::from_rotation_z(sign * face - FRAC_PI_2), k);
         let scale = 1. + (seated_scale - 1.) * ease(t, 1.19, 1.93);
         let base = Transform::from_translation(self.position()).with_rotation(rotation).with_scale(Vec3::splat(scale));
         let door = self.door();
@@ -147,19 +206,30 @@ impl Entry {
             // со стороны поворота перехватывают раньше
             let (slip, lift) = regrip(helm.abs(), if side * helm > 0. { 0.75 } else { 1.35 });
             let slip = slip * helm.signum();
-            let rim = local(rim(side * GRIP + slip, lift));
-            let ready = Vec3::new(-side * 4.8, 3., 6.8);
-            let target = if side < 0. {
-                ready.lerp(rim, ease(t, 1.68, 2.24))
+            // Пассажир опирается на торпеду, затем опускает кулаки на колени.
+            let rest = if passenger {
+                Vec3::new(-side * 3.2, 4.6, 4.8)
             } else {
-                let outside = local(door.transform_point(HANDLE));
-                let inside = local(door.transform_point(PULL));
-                outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rim, ease(t, 2.87, 3.19))
+                local(rim(side * GRIP + slip, lift))
+            };
+            let ready = Vec3::new(-side * 4.8, 3., 6.8);
+            let outer = side == sign;
+            let target = if !outer {
+                if passenger {
+                    let dash = local(car::at([0.44, 0.92, -0.21]) * SCALE);
+                    ready.lerp(dash, ease(t, 1.65, 2.13)).lerp(rest, ease(t, 2.34, 2.89))
+                } else {
+                    ready.lerp(rest, ease(t, 1.68, 2.24))
+                }
+            } else {
+                let outside = local(door.transform_point(self.seat.mirror(HANDLE)));
+                let inside = local(door.transform_point(self.seat.mirror(PULL)));
+                outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rest, ease(t, 2.87, 3.19))
             };
             let axle = rotation.inverse() * car::wheel_at().rotation * Vec3::X;
             let fist = Quat::from_axis_angle(axle, -slip) * Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-side * 0.41);
-            let grip = if side > 0. {
-                let bar = rotation.inverse() * door.rotation * Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_y(FRAC_PI_2);
+            let grip = if outer {
+                let bar = rotation.inverse() * door.rotation * Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_y(sign * FRAC_PI_2);
                 bar.slerp(fist, ease(t, 0.72, 1.06) - ease(t, 1.62, 2.22) + ease(t, 2.87, 3.19))
             } else {
                 fist
@@ -169,16 +239,19 @@ impl Entry {
         let pull = ease(t, 1.85, 2.29) * (1. - ease(t, 2.35, 2.95));
         let drive = Drive {
             hands,
-            lean: Quat::from_rotation_y(-0.32 * pull) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
-            look: Quat::from_rotation_z(0.46 * pull + (helm * 0.26).clamp(-0.75, 0.75)) * Quat::from_rotation_x(0.35 * self.duck()),
+            lean: Quat::from_rotation_y(-0.32 * sign * pull) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
+            look: Quat::from_rotation_z(0.46 * sign * pull + (helm * 0.26).clamp(-0.75, 0.75)) * Quat::from_rotation_x(0.35 * self.duck()),
             wind: 1.1 * ease(t, 1.18, 1.78),
         };
         let rest = model.frame(clay::IDLE, clock);
         let step = |start: f32| ease(t, start, start + 0.17) * (1. - ease(t, start + 0.17, start + 0.35));
-        let knees = [0.25 * step(0.04) + 0.28 * step(0.81) + ease(t, 1.22, 1.73), 0.32 * step(0.48) + 0.33 * step(1.09) + ease(t, 1.68, 2.23)];
+        let mut knees = [0.25 * step(0.04) + 0.28 * step(0.81) + ease(t, 1.22, 1.73), 0.32 * step(0.48) + 0.33 * step(1.09) + ease(t, 1.68, 2.23)];
+        if passenger {
+            knees.reverse();
+        }
         let mut pose = model.board(hat, |_| Quat::IDENTITY, rest, &drive, knees);
         if k < 1. {
-            let idle = model.pose(hat, |_| Quat::IDENTITY, &[(clay::IDLE, rest, 1.)], None);
+            let idle = model.pose(hat, |_| Quat::IDENTITY, &[(clay::IDLE, rest, 1. - run), (clay::RUN, model.frame(clay::RUN, clock), run)], None);
             pose = model.rise(&idle, &Transform::IDENTITY, &pose, &Transform::IDENTITY, k);
         }
         if own {
@@ -195,9 +268,15 @@ mod tests {
 
     #[test]
     fn parking_views_follow_the_same_entry_and_reverse() {
-        let from = Vec2::new(-7., 29.);
-        let mut entry = Entry::new(from);
-        let walking = Transform::from_translation(from.extend(14.5)).looking_to(Vec3::NEG_Y, Vec3::Z);
+        for seat in Seat::BOTH {
+            check_entry(seat);
+        }
+    }
+
+    fn check_entry(seat: Seat) {
+        let from = seat.outside();
+        let mut entry = Entry { seat, ..Entry::new(from) };
+        let walking = Transform::from_translation(from.extend(14.5)).looking_to(seat.mirror(Vec3::NEG_Y), Vec3::Z);
         for i in 0..=192 {
             entry.time = DURATION * i as f32 / 192.;
             let eyes = entry.camera(walking, false);
@@ -214,13 +293,13 @@ mod tests {
             let closest = Vec2::new(p.x.clamp(car::POST * METRE - HINGE.x, 0.), 0.);
             assert!(p.truncate().distance(closest) > 6., "door at {}", entry.time);
             if i == 0 || i == 192 {
-                assert!(entry.door().transform_point(HANDLE).distance(HINGE + HANDLE) < 0.001);
+                assert!(entry.door().transform_point(seat.mirror(HANDLE)).distance(seat.mirror(HINGE + HANDLE)) < 0.001);
             }
             entry.exiting = true;
             assert_eq!(eyes, entry.camera(walking, false));
             entry.exiting = false;
         }
-        assert!(entry.position().distance(SEAT) < 0.001);
+        assert!(entry.position().distance(seat.mirror(SEAT)) < 0.001);
         assert!(entry.camera(walking, false).forward().x > 0.95);
     }
 }

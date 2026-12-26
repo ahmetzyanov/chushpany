@@ -376,6 +376,11 @@
       // WebGL потерял видеокарту: игра этого не замечает и рисует в пустоту (про WebGPU скажет сама, src/main.rs)
       addEventListener("webglcontextlost", (e) => fail("crash", new Error(`webglcontextlost ${e.statusMessage}`)), true);
       addEventListener("TrunkApplicationStarted", (e) => { chushpanyBox.memory = e.detail.wasm.memory; });
+      // Ctrl+W (присел на Ctrl и пошёл вперёд) странице не отменить, но посреди игры браузер переспросит.
+      // `chushpanyPlaying` ставит игра (guard_tab в src/flow.rs); упавшую перезагружаем без вопросов.
+      addEventListener("beforeunload", (e) => {
+        if (window.chushpanyPlaying && state !== "crash") { e.preventDefault(); e.returnValue = true; }
+      });
       if (typeof WebAssembly !== "object") fail("wasm");
       // В общей сборке tools/web-bundle.mjs подставляет обе пары адресов вместо автозапуска Trunk.
       window.startGame = async (webgpu, webgl2) => {

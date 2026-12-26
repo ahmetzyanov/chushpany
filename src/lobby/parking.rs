@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::{
-    car_entry::{DURATION, Entry, HANDLE, HINGE, LOW, METRE},
+    car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, LOW, METRE, SCALE, STEP, Seat},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
     zhiguli_car::{PAINTS, deal},
 };
@@ -23,7 +23,29 @@ const SHUT: f32 = 2.93;
 /// Стоит без водителя: на ручнике.
 const PARKED: Pedals = Pedals { wheel: 0., gas: 0., hand: true };
 /// Куда выходят, в осях машины: через свою дверь, а если она прижата — где свободно.
-const OUT: [Vec2; 6] = [Vec2::new(-7., 28.), Vec2::new(-7., -28.), Vec2::new(-56., 0.), Vec2::new(56., 0.), Vec2::new(-56., 28.), Vec2::new(56., -28.)];
+const OUT: [Vec2; 6] = [STEP, Vec2::new(-7., -28.), Vec2::new(-56., 0.), Vec2::new(56., 0.), Vec2::new(-56., 28.), Vec2::new(56., -28.)];
+
+/// Треугольники в единицах подвала. Стёкла пропускают луч, стойки и крыша — нет.
+static METAL: LazyLock<[Vec<[Vec3; 3]>; 3]> = LazyLock::new(|| {
+    let mut parts = crate::zhiguli_car::metal();
+    for face in parts.iter_mut().flatten() {
+        *face = face.map(|p| p * SCALE);
+    }
+    parts
+});
+
+/// Луч пересекает грань с любой стороны (в том числе на выходе из салона).
+fn hit_face(from: Vec3, way: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let (u, v, p) = (b - a, c - a, from - a);
+    let q = way.cross(v);
+    let det = u.dot(q);
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let r = p.cross(u);
+    let (x, y, t) = (p.dot(q) / det, way.dot(r) / det, v.dot(r) / det);
+    (x >= -1e-6 && y >= -1e-6 && x + y <= 1.000001 && t > 0.).then_some(t)
+}
 
 /// Стены и столбы, о которые бьются машины, — в метрах.
 static WALLS: LazyLock<Vec<Rect>> = LazyLock::new(|| {
@@ -44,11 +66,29 @@ pub(super) struct Ride {
     /// Место — в метрах, как в «Жигулях».
     pub car: Car,
     pub driver: Option<(u8, Entry)>,
+    pub passenger: Option<(u8, Entry)>,
 }
 
 impl Ride {
     pub fn entry(&self, slot: u8) -> Option<Entry> {
-        self.driver.filter(|d| d.0 == slot).map(|d| d.1)
+        self.occupants().find(|d| d.0 == slot).map(|d| d.1)
+    }
+    pub fn occupants(&self) -> impl Iterator<Item = (u8, Entry)> {
+        [self.driver, self.passenger].into_iter().flatten()
+    }
+    pub fn release(&mut self, slot: u8) {
+        if self.driver.is_some_and(|d| d.0 == slot) {
+            (self.driver, self.car.pedals) = (None, PARKED);
+        }
+        if self.passenger.is_some_and(|d| d.0 == slot) {
+            self.passenger = None;
+        }
+    }
+    fn place(&mut self, seat: Seat) -> &mut Option<(u8, Entry)> {
+        match seat {
+            Seat::Driver => &mut self.driver,
+            Seat::Passenger => &mut self.passenger,
+        }
     }
     /// Мотор работает, фары и габариты горят.
     pub fn lit(&self) -> bool {
@@ -70,22 +110,80 @@ impl Ride {
     fn asleep(&self) -> bool {
         self.car.pedals.gas == 0. && self.car.vel == Vec2::ZERO && self.car.spin == 0.
     }
-    /// Дотянется ли `p` до ручки водительской двери — и смотрит ли туда.
-    pub fn reach(&self, p: &LPlayer) -> bool {
+    /// Обе ручки доступны. Место закрепляется с первого шага, в том числе на обходе.
+    pub fn board(&self, p: &LPlayer, cars: &[Ride]) -> Option<Entry> {
+        if self.car.vel.length() >= 0.5 || !p.m.ground || p.m.act != Gait::Walk || p.lying() {
+            return None;
+        }
         let q = self.local(p.pos);
-        let to = self.world((HINGE + HANDLE).truncate()) - p.pos;
-        self.driver.is_none() && self.car.vel.length() < 0.5 && q.y > HINGE.y && q.y < 42. && q.x.abs() < 34. && p.m.ground && p.m.act == Gait::Walk && !p.lying() && to.normalize_or_zero().dot(p.ahead()) > 0.3
+        if q.y.abs() <= HINGE.y || q.y.abs() >= 42. || q.x.abs() >= 34. {
+            return None;
+        }
+        let handle = (HINGE + HANDLE).truncate();
+        let to = self.world(handle.with_y(handle.y.copysign(q.y))) - p.pos;
+        if to.normalize_or_zero().dot(p.ahead()) <= 0.3 {
+            return None;
+        }
+        let seat = match (self.driver, self.passenger) {
+            (None, _) => Seat::Driver,
+            (_, None) => Seat::Passenger,
+            _ => return None,
+        };
+        let mut e = Entry { seat, ..Entry::new(q) };
+        if q.y * seat.side() > 0. {
+            return Some(e);
+        }
+        // Сначала пробуем ближайший бампер, у стены — второй.
+        e.time = -AROUND;
+        for front in [q.x > 0., q.x <= 0.] {
+            e.front = front;
+            if (1..=36).all(|i| free(cars, self.world(e.path(AROUND * (i as f32 / 36. - 1.))))) {
+                return Some(e);
+            }
+        }
+        None
     }
     /// Подъехала носом к шлагбауму и встала: отсюда водитель отмечается, как у двери.
     pub fn gate(&self) -> bool {
         let (p, nose) = (self.at(), dir(self.car.yaw));
         nose.x < -0.7 && p.x < plan::ARM.0 + BODY_HALF.x + 34. && (plan::RAMP.0..plan::RAMP.1).contains(&p.y) && self.car.vel.length() < 2.
     }
-    /// Докуда долетит луч до кузова.
-    fn pierce(&self, from: Vec3, to: Vec3, far: f32) -> Option<f32> {
+    fn local_ray(&self, from: Vec3, to: Vec3) -> (Vec3, Vec3) {
         let nose = dir(self.car.yaw);
         let way = Vec3::new(to.truncate().dot(nose), nose.perp_dot(to.truncate()), to.z);
-        pierce(self.local(from.truncate()).extend(from.z), way, (-BODY_HALF).extend(0.), BODY_HALF.extend(ROOF), far).map(|h| h.0)
+        (self.local(from.truncate()).extend(from.z), way)
+    }
+
+    fn bullet_hit(&self, from: Vec3, to: Vec3, far: f32) -> Option<f32> {
+        let (from, way) = self.local_ray(from, to);
+        // Габарит с распахнутыми дверями, включая случай, когда стрелок стоит у ручки.
+        let half = BODY_HALF.with_y(36.);
+        if from.truncate().abs().cmpgt(half).any() && pierce(from, way, (-half).extend(0.), half.extend(ROOF), far).is_none() {
+            return None;
+        }
+        let from = from + Vec3::Z * LOW;
+        let [body, left, right] = &*METAL;
+        // Днище, пороги и колёса.
+        let mut best = pierce(from, way, (-BODY_HALF).extend(LOW), BODY_HALF.extend(0.3 * METRE), far).map_or(far, |h| h.0);
+        let mut check = |faces: &[[Vec3; 3]], origin, ray| {
+            for &face in faces {
+                if let Some(t) = hit_face(origin, ray, face) {
+                    best = best.min(t);
+                }
+            }
+        };
+        check(body, from, way);
+        for (faces, rider) in [(left, self.driver), (right, self.passenger)] {
+            if let Some((_, e)) = rider.filter(|(_, e)| e.angle() != 0.) {
+                let pivot = e.seat.mirror(HINGE);
+                let turn = dir(-e.angle());
+                let rotate = |v: Vec3| turn.rotate(v.truncate()).extend(v.z);
+                check(faces, pivot + rotate(from - pivot), rotate(way));
+            } else {
+                check(faces, from, way);
+            }
+        }
+        (best < far).then_some(best)
     }
 }
 
@@ -105,7 +203,7 @@ pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
             let back = dice(luck) < 0.5;
             let mut car = Car::put(at / METRE, if back { yaw - std::f32::consts::PI } else { yaw });
             car.pedals = PARKED;
-            Ride { paint, kit, car, driver: None }
+            Ride { paint, kit, car, ..default() }
         })
         .collect()
 }
@@ -117,34 +215,47 @@ fn free(cars: &[Ride], at: Vec2) -> bool {
 }
 
 /// Куда на самом деле шагнёт пеший: сквозь машину не пройти.
-pub(super) fn around(cars: &[Ride], mut p: Vec2) -> Vec2 {
+pub(super) fn around(cars: &[Ride], from: Vec2, mut to: Vec2) -> Vec2 {
+    let half = BODY_HALF + ROUND;
+    // Луч с самой границы тоже должен пересекать грань, даже после поворота в оси машины.
+    let inner = half - 0.001;
     for c in cars {
-        let (q, half) = (c.local(p), BODY_HALF + ROUND);
-        let deep = half - q.abs();
-        if deep.min_element() > 0. {
-            p = c.world(if deep.x < deep.y { Vec2::new(half.x.copysign(q.x), q.y) } else { Vec2::new(q.x, half.y.copysign(q.y)) });
+        let (a, mut b) = (c.local(from), c.local(to));
+        if a.min(b).cmpge(half).any() || a.max(b).cmple(-half).any() {
+            continue;
         }
+        if let Some((_, axis)) = pierce(a.extend(0.), (b - a).extend(0.), (-inner).extend(-1.), inner.extend(1.), 1.) {
+            // Даже на длинном кадре остаёмся у ближнего борта, вдоль него скользим.
+            b[axis] = half[axis].copysign(a[axis]);
+        } else if b.abs().cmplt(half).all() {
+            // Машина сама наехала на игрока — вытолкнуть за ближайшую грань.
+            let deep = half - b.abs();
+            let axis = (deep.y <= deep.x) as usize;
+            b[axis] = half[axis].copysign(b[axis]);
+        } else {
+            continue;
+        }
+        to = c.world(b);
     }
-    p
+    to
 }
 
 /// Ход того, кто сидит в машине, садится в неё или вылезает. `way` — вправо и вперёд. `false` — он пеший.
 pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, dt: f32, fx: &mut Vec<Fx>) -> bool {
     if p.lying() {
-        // подстрелили у двери — машина снова ничья
-        cars.iter_mut().filter(|c| c.entry(p.slot).is_some()).for_each(|c| (c.driver, c.car.pedals) = (None, PARKED));
+        cars.iter_mut().for_each(|c| c.release(p.slot));
         return false;
     }
-    let (k, mut e, mut take) = match cars.iter().position(|c| c.entry(p.slot).is_some()) {
-        Some(k) => (k, cars[k].entry(p.slot).unwrap(), it.alt),
-        // порядок игроков общий: нажали вдвоём — место займёт первый
-        None => match cars.iter().position(|c| it.alt && c.reach(p)) {
-            Some(k) => {
-                (p.m, p.vel, p.go, p.up, p.cue, p.moving) = (Moves { ground: true, ..default() }, Vec2::ZERO, Vec2::ZERO, false, false, false);
-                (k, Entry::new(cars[k].local(p.pos)), false)
-            }
-            None => return false,
-        },
+    let (k, mut e, mut take) = if let Some((k, e)) = cars.iter().enumerate().find_map(|(k, c)| Some((k, c.entry(p.slot)?))) {
+        (k, e, it.alt)
+    } else {
+        if !it.alt {
+            return false;
+        }
+        // Порядок игроков общий: нажали вдвоём — за руль сядет первый.
+        let Some((k, e)) = cars.iter().enumerate().find_map(|(k, c)| Some((k, c.board(p, cars)?))) else { return false };
+        (p.m, p.vel, p.go, p.up, p.cue, p.moving) = (Moves { ground: true, ..default() }, Vec2::ZERO, Vec2::ZERO, false, false, false);
+        (k, e, false)
     };
     if take && e.seated() && cars[k].gate() {
         if p.cd <= 0. {
@@ -155,12 +266,13 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     // на ходу не выходят
     take &= e.seated() && cars[k].car.vel.length() < 2.;
     if take {
-        match OUT.iter().position(|&q| free(cars, cars[k].world(q))) {
-            Some(0) => e.from = OUT[0],
+        let exits = OUT.map(|q| q.with_y(q.y * e.seat.side()));
+        match exits.iter().position(|&q| free(cars, cars[k].world(q))) {
+            Some(0) => e.from = exits[0],
             // дверь прижата: вылезает, где свободно
             Some(i) => {
-                p.pos = cars[k].world(OUT[i]);
-                (cars[k].driver, cars[k].car.pedals) = (None, PARKED);
+                p.pos = cars[k].world(exits[i]);
+                cars[k].release(p.slot);
                 fx.push(Fx::Door(p.pos, true));
                 return true;
             }
@@ -177,8 +289,10 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
         fx.push(Fx::Door(p.pos, past(SHUT) != e.exiting));
     }
     let c = &mut cars[k];
-    c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.action_held, ..default() }.into() } else { PARKED };
-    c.driver = (!done).then_some((p.slot, e));
+    if e.seat == Seat::Driver {
+        c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.action_held, ..default() }.into() } else { PARKED };
+    }
+    *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
     true
 }
@@ -189,9 +303,16 @@ impl LobbySim {
         self.cars.iter().enumerate().find_map(|(k, c)| Some((k, c.entry(slot)?)))
     }
 
-    /// Первая на пути луча машина, кроме `skip`.
-    pub(super) fn metal(&self, from: Vec3, to: Vec3, far: f32, skip: Option<usize>) -> Option<f32> {
-        self.cars.iter().enumerate().filter(|(k, _)| Some(*k) != skip).filter_map(|(_, c)| c.pierce(from, to, far)).min_by(f32::total_cmp)
+    pub(super) fn bullet_hit(&self, from: Vec3, to: Vec3, far: f32) -> Option<f32> {
+        self.cars.iter().filter_map(|c| c.bullet_hit(from, to, far)).min_by(f32::total_cmp)
+    }
+
+    /// Первая на пути камеры машина, кроме `skip`.
+    pub(super) fn camera_hit(&self, from: Vec3, to: Vec3, far: f32, skip: Option<usize>) -> Option<f32> {
+        self.cars.iter().enumerate().filter(|(k, _)| Some(*k) != skip).filter_map(|(_, c)| {
+            let (p, way) = c.local_ray(from, to);
+            pierce(p, way, (-BODY_HALF).extend(0.), BODY_HALF.extend(ROOF), far).map(|h| h.0)
+        }).min_by(f32::total_cmp)
     }
 
     /// Машины проехали `dt` и разошлись со стенами и друг с другом.
@@ -228,7 +349,8 @@ impl LobbySim {
     /// Машины едут, бьются о стены и друг о друга и сбивают пеших.
     pub(super) fn drive(&mut self, dt: f32, fx: &mut Vec<Fx>) {
         let was: Vec<f32> = self.cars.iter().map(|c| c.car.hit).collect();
-        for c in self.cars.iter_mut().filter(|c| c.driver.is_none()) {
+        // Проверяем после ввода обоих, чтобы порядок слотов не влиял на ручник.
+        for c in self.cars.iter_mut().filter(|c| c.driver.is_none() || c.passenger.is_some_and(|(_, e)| !e.seated())) {
             c.car.pedals = PARKED;
         }
         // в одиночной игре такт длиной с кадр: рывок на четверть секунды пронёс бы машину сквозь стену
@@ -236,7 +358,7 @@ impl LobbySim {
         for _ in 0..parts as usize {
             self.roll(dt / parts);
         }
-        for (slot, c, e) in self.cars.iter().filter_map(|c| c.driver.map(|(slot, e)| (slot, c, e))) {
+        for (slot, c, e) in self.cars.iter().flat_map(|c| c.occupants().map(move |(slot, e)| (slot, c, e))) {
             if let Some(p) = self.players.iter_mut().find(|p| p.slot == slot) {
                 p.pos = c.world(e.position().truncate());
             }
@@ -267,25 +389,39 @@ impl LobbySim {
 pub(super) fn save(cars: &[Ride], w: &mut W) {
     w.u8(cars.len() as u8);
     for c in cars {
-        c.car.save(w.u8(c.paint).u16(c.kit).bool(c.driver.is_some()));
-        if let Some((slot, e)) = c.driver {
-            w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).bool(e.exiting);
+        let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1;
+        c.car.save(w.u8(c.paint).u16(c.kit).u8(seats));
+        for (slot, e) in c.occupants() {
+            w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).u8(e.exiting as u8 | (e.front as u8) << 1);
         }
     }
 }
 
 pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
-    let mut cars = vec![];
-    for _ in 0..r.u8()? {
-        let (paint, kit, taken) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.bool()?);
-        let mut c = Ride { paint, kit, car: Car::load(r)?, driver: None };
-        if taken {
+    let n = r.u8()? as usize;
+    if n > MOST {
+        return None;
+    }
+    let mut cars = Vec::with_capacity(n);
+    let mut occupied = [false; 256];
+    for _ in 0..n {
+        let (paint, kit, seats) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.u8()?);
+        if seats > 3 {
+            return None;
+        }
+        let mut c = Ride { paint, kit, car: Car::load(r)?, ..default() };
+        for (i, seat) in Seat::BOTH.into_iter().enumerate() {
+            if seats & (1 << i) == 0 {
+                continue;
+            }
             let slot = r.u8()?;
-            let e = Entry { from: Vec2::new(r.f32()?, r.f32()?), time: r.f32()?, exiting: r.bool()? };
-            if !(0.0..=DURATION).contains(&e.time) || !e.from.is_finite() || !players.iter().any(|p| p.slot == slot) {
+            let (from, time, flags) = (Vec2::new(r.f32()?, r.f32()?), r.f32()?, r.u8()?);
+            if !(-AROUND..=DURATION).contains(&time) || !from.is_finite() || flags > 2 || (time < 0. && flags == 1) || (time >= 0. && flags == 2)
+                || occupied[slot as usize] || !players.iter().any(|p| p.slot == slot) {
                 return None;
             }
-            c.driver = Some((slot, e));
+            occupied[slot as usize] = true;
+            *c.place(seat) = Some((slot, Entry { seat, from, time, exiting: flags == 1, front: flags == 2 }));
         }
         cars.push(c);
     }
@@ -349,7 +485,7 @@ mod tests {
     #[test]
     fn parking_ride_is_the_same_for_a_guest() {
         let mut sim = garage(9);
-        assert!(sim.cars.iter().any(|c| c.reach(&sim.players[0])));
+        assert!(sim.cars.iter().any(|c| c.board(&sim.players[0], &sim.cars).is_some()));
         only(&mut sim, true, Vec2::ZERO);
         let (k, _) = sim.ride(3).expect("не сел");
         run(&mut sim, 1.4, Vec2::Y);
@@ -383,6 +519,123 @@ mod tests {
         }
         assert!(sim.ride(3).is_none() && !sim.cars[k].lit());
         assert!(free(&sim.cars, sim.players[0].pos), "вышел в стену: {}", sim.players[0].pos);
+    }
+
+    fn two_doors(side: f32) -> LobbySim {
+        let mut sim = garage(9);
+        sim.cars.truncate(1);
+        let c = &mut sim.cars[0];
+        c.car = Car::put(Vec2::new(-380., -10.) / METRE, 0.);
+        for (p, x) in sim.players.iter_mut().zip([-7., 5.]) {
+            p.pos = c.world(Vec2::new(x, STEP.y * side));
+            p.look = LOOK.with_x(LOOK.x * side);
+        }
+        let aim = pack(sim.players[0].look, Vec2::ZERO);
+        sim.step(|_| Intent { alt: true, aim, ..default() }, DT);
+        sim
+    }
+
+    #[test]
+    fn parking_both_sides_reserve_driver_first_and_sync_the_other_door() {
+        for side in [1., -1.] {
+            let mut sim = two_doors(side);
+            let c = &sim.cars[0];
+            assert_eq!(c.entry(3).unwrap().seat, Seat::Driver);
+            assert_eq!(c.entry(7).unwrap().seat, Seat::Passenger);
+            assert!(c.board(&sim.players[0], &sim.cars).is_none());
+            assert_eq!(c.entry(7).unwrap().time < 0., side > 0.);
+            let mut guest = LobbySim::decode(&sim.encode()).unwrap();
+            for i in 0..330 {
+                for s in [&mut sim, &mut guest] {
+                    only(s, false, if i < 300 { Vec2::Y } else { Vec2::ZERO });
+                }
+                assert_eq!(sim, guest);
+                if i == 205 {
+                    assert!(sim.cars[0].asleep());
+                    guest = LobbySim::decode(&sim.encode()).unwrap();
+                }
+            }
+            let c = &sim.cars[0];
+            for (p, seat) in sim.players.iter().zip(Seat::BOTH) {
+                assert!(c.entry(p.slot).unwrap().seated());
+                assert!(c.local(p.pos).distance(seat.mirror(crate::car_entry::SEAT).truncate()) < 0.01);
+            }
+            // Пассажир не может поехать или поставить машину на ручник.
+            let gas = pack(LOOK, Vec2::Y);
+            sim.step(|s| Intent { aim: if s == 7 { gas } else { pack(LOOK, Vec2::ZERO) }, ..default() }, DT);
+            assert!(sim.cars[0].asleep());
+            only(&mut sim, false, Vec2::Y);
+            assert!(sim.cars[0].car.vel.length() > 0.);
+            sim.leave(3);
+            assert!(!sim.cars[0].lit() && sim.cars[0].car.pedals == PARKED);
+            assert_eq!(sim.ride(7).unwrap().1.seat, Seat::Passenger);
+            assert_eq!(LobbySim::decode(&sim.encode()), Some(sim.clone()));
+        }
+    }
+
+    #[test]
+    fn parking_passenger_exits_on_the_right_without_displacing_driver() {
+        let mut sim = two_doors(1.);
+        run(&mut sim, 5.5, Vec2::ZERO);
+        sim.step(|s| Intent { alt: s == 7, ..default() }, DT);
+        run(&mut sim, 1.5, Vec2::Y);
+        let e = sim.ride(7).unwrap().1;
+        assert!(e.exiting && e.angle() > 0. && sim.cars[0].asleep());
+        assert_eq!(LobbySim::decode(&sim.encode()), Some(sim.clone()));
+        run(&mut sim, 2., Vec2::ZERO);
+        assert!(sim.ride(7).is_none() && sim.ride(3).unwrap().1.seated());
+        assert!(sim.cars[0].local(sim.players[1].pos).y < -HINGE.y);
+    }
+
+    #[test]
+    fn parking_glass_passes_shots_but_doors_posts_and_roof_stop_them() {
+        let mut sim = two_doors(1.);
+        run(&mut sim, 5.5, Vec2::ZERO);
+        let c = &sim.cars[0];
+        let height = 1.15 * METRE - LOW;
+        for (i, seat) in Seat::BOTH.into_iter().enumerate() {
+            let at = sim.players[i].pos.extend(height);
+            for way in [Vec3::Y * seat.side(), Vec3::X, Vec3::NEG_X] {
+                let from = at + way * 62.;
+                assert!(sim.ray(2, from, -way).1 == Mark::Man(i));
+                assert!(sim.camera_hit(from, -way, 100., None).is_some());
+                assert!(sim.bullet_hit(from, -way, 100.).is_none());
+                assert!(sim.ray(2, from.with_z(12.), -way).1 == Mark::Car);
+            }
+        }
+        let post = c.world(Vec2::new(-0.36 * METRE, 55.)).extend(height);
+        assert!(sim.ray(2, post, Vec3::NEG_Y).1 == Mark::Car);
+        assert!(sim.ray(2, c.at().extend(40.), Vec3::NEG_Z).1 == Mark::Car);
+        let mut car = c.clone();
+        car.car.yaw = 1.17;
+        let ray = dir(car.car.yaw).perp().extend(0.);
+        let origin = car.world(Vec2::new(-2., -45.)).extend(height);
+        assert!(car.bullet_hit(origin, ray, 100.).is_none());
+        assert!(car.bullet_hit(origin.with_z(12.), ray, 45.).is_some());
+        car.passenger.as_mut().unwrap().1.time = 1.4;
+        assert!(car.bullet_hit(origin.with_z(12.), ray, 45.).is_none());
+        assert!(car.bullet_hit(origin.with_z(12.), ray, 100.).is_some());
+    }
+
+    #[test]
+    fn parking_shooting_the_passenger_only_frees_their_seat() {
+        let mut sim = two_doors(1.);
+        run(&mut sim, 5.5, Vec2::ZERO);
+        sim.join(&Joined { slot: 1, name: "стрелок".into(), character: 0, hat: 0 });
+        let target = sim.players[1].pos;
+        let shooter = &mut sim.players[2];
+        shooter.pos = target - Vec2::Y * 48.;
+        shooter.arms.take(Weapon::Ak);
+        (shooter.own, shooter.up) = (1, true);
+        let aim = pack(Vec2::new(std::f32::consts::FRAC_PI_2, 0.13), Vec2::ZERO);
+        let fire = |slot| if slot == 1 { Intent { aim, action: true, action_held: true, ads: true, ..default() } } else { Intent::default() };
+        assert!((0..120).any(|_| {
+            sim.step(fire, DT);
+            sim.players[1].dead > 0.
+        }));
+        only(&mut sim, false, Vec2::ZERO);
+        assert!(sim.ride(7).is_none() && sim.ride(3).unwrap().1.seated());
+        assert_eq!(sim.players[0].hp, HP);
     }
 
     /// Как ни гоняй, из паркинга не выехать: ни сквозь шлагбаум, ни сквозь стену, ни в подвал.
@@ -471,6 +724,31 @@ mod tests {
         assert!(!sim.players[0].ready);
         run(&mut sim, 3.3, Vec2::ZERO);
         assert!(sim.ride(3).is_none());
+    }
+
+    #[test]
+    fn parking_sprint_dive_and_slide_stop_at_the_near_side() {
+        for (side, slide, dt) in [(1., false, DT), (-1., true, DT), (-1., false, 0.25)] {
+            let mut sim = garage(9);
+            sim.cars.truncate(1);
+            sim.cars[0].car = Car::put(Vec2::new(-380., -10.) / METRE, 0.7);
+            let c = sim.cars[0].clone();
+            let p = &mut sim.players[0];
+            p.pos = c.world(Vec2::new(0., side * 60.));
+            p.boost = 2.;
+            let aim = pack(Vec2::new(c.car.yaw - side * std::f32::consts::FRAC_PI_2, 0.), Vec2::Y);
+            for frame in 0..80 {
+                let start = frame == 13;
+                let it = Intent { aim, alt_held: true, jump: start && !slide, duck: start && slide, ..default() };
+                sim.step(|s| if s == 3 { it } else { Intent::default() }, if start { dt } else { DT });
+                let p = &sim.players[0];
+                if start {
+                    assert_eq!(p.m.act, if slide { Gait::Slide } else { Gait::Dive });
+                }
+                let y = c.local(p.pos).y * side;
+                assert!(y >= BODY_HALF.y + ROUND - 0.01, "кадр {frame}, {:?}, борт {side}, y={y}", p.m.act);
+            }
+        }
     }
 
     /// Сквозь машину не пройти, а едущая сбивает с ног; ушёл из игры — место свободно.

@@ -343,7 +343,7 @@ impl LobbySim {
 
     pub fn leave(&mut self, slot: u8) {
         self.players.retain(|p| p.slot != slot);
-        self.cars.iter_mut().filter(|c| c.entry(slot).is_some()).for_each(|c| c.driver = None);
+        self.cars.iter_mut().for_each(|c| c.release(slot));
         self.crowd();
     }
 
@@ -375,6 +375,15 @@ impl LobbySim {
         !self.players.is_empty() && self.players.iter().all(|p| p.ready)
     }
 
+    /// Высота цели при посадке отсчитывается от подушки, а не от пола паркинга.
+    fn target_body(&self, p: &LPlayer) -> (Vec3, f32) {
+        let (mut feet, tall) = p.body();
+        if let Some((_, e)) = self.ride(p.slot) {
+            feet.z = e.position().z - crate::car_entry::LOW;
+        }
+        (feet, tall)
+    }
+
     /// Первое на пути луча игрока `me`: сколько до него и что это.
     /// ponytail: по сети стреляют в то место, где чужой сейчас, а не где его видно; мешает — завести `Trail`, как в «Стрелке».
     fn ray(&self, me: usize, from: Vec3, dir: Vec3) -> (f32, Mark) {
@@ -385,7 +394,7 @@ impl LobbySim {
             }
         };
         for (j, o) in self.players.iter().enumerate().filter(|(j, o)| *j != me && o.dead <= 0.0) {
-            let (feet, tall) = o.body();
+            let (feet, tall) = self.target_body(o);
             near(touch(from - Vec3::Z * feet.z, dir, feet.truncate(), tall), Mark::Man(j));
         }
         for k in (0..TARGETS).filter(|&k| self.down[k] <= 0.0) {
@@ -394,7 +403,7 @@ impl LobbySim {
         }
         let along = (self.ball - from).dot(dir);
         near((along > 0.0 && (from + dir * along).distance(self.ball) < BALL_R).then_some(along), Mark::Ball);
-        near(self.metal(from, dir, FAR, None), Mark::Car);
+        near(self.bullet_hit(from, dir, FAR), Mark::Car);
         best
     }
 
@@ -502,8 +511,9 @@ impl LobbySim {
                 continue;
             }
             let fell = -p.m.vz;
-            let to = parking::around(&self.cars, to);
             let (q, beat) = p.m.step(&GROUND, p.pos, to - p.pos, p.ahead(), it, *fast, dt);
+            // Нырок и подкат заменяют обычный шаг внутри step.
+            let q = parking::around(&self.cars, p.pos, q);
             p.go = (q - p.pos) / dt.max(0.001);
             p.pos = q;
             if let Some(beat) = beat {
@@ -601,8 +611,8 @@ impl LobbySim {
                     fx.push(Fx::Target(k, at));
                 }
                 Mark::Man(j) => {
+                    let (feet, tall) = self.target_body(&self.players[j]);
                     let o = &mut self.players[j];
-                    let (feet, tall) = o.body();
                     head = at.z - feet.z > tall * HEAD;
                     // двое попали разом: второму достаётся уже лежачий
                     if o.dead > 0.0 {
@@ -919,7 +929,7 @@ fn pose(sim: &mut LobbySim) {
         // фары: за рулём никого, но машина думает, что кто-то есть
         let ghost = (u8::MAX, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::ZERO) });
         sim.cars = (cars.iter().enumerate().filter(|(_, v)| v.len() > 3))
-            .map(|(k, v)| parking::Ride { paint: v[3] as u8, kit: v.get(5).map_or(k as u16, |&s| s as u16), car: crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]), driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost) })
+            .map(|(k, v)| parking::Ride { paint: v[3] as u8, kit: v.get(5).map_or(k as u16, |&s| s as u16), car: crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]), driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost), passenger: None })
             .collect();
     }
     let Ok(s) = std::env::var("CHUSHPANY_SPOT") else { return };
@@ -1256,6 +1266,7 @@ enum Show {
     /// Подсказка с клавишами — до первых шагов и первого толчка; за рулём своя — пока хоть раз не вышел.
     Keys,
     Wheel,
+    Passenger,
     /// У имени и на голове в углу: отметился, плохая связь, свернул игру.
     Tick(u8),
     Lag(u8),
@@ -1327,7 +1338,7 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         }
     });
     // слева снизу, пока не освоился, — клавиши
-    for (show, keys) in [(Show::Keys, &KEYS[..]), (Show::Wheel, &WHEEL)] {
+    for (show, keys) in [(Show::Keys, &KEYS[..]), (Show::Wheel, &WHEEL), (Show::Passenger, &WHEEL[2..])] {
         commands.spawn((abs(Some(18.0), None, None, Some(18.0)), scope.clone(), show)).with_children(|p| {
             for &(key, what) in keys {
                 p.spawn(hbox(9.0)).with_children(|p| {
@@ -1360,7 +1371,7 @@ fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
     if let Some((k, e)) = sim.ride(p.slot) {
         return (e.seated() && sim.cars[k].gate()).then_some(leave);
     }
-    let Some(spot) = p.spot() else { return sim.cars.iter().any(|c| c.reach(p)).then_some(whole(Icon::Next)) };
+    let Some(spot) = p.spot() else { return sim.cars.iter().any(|c| c.board(p, &sim.cars).is_some()).then_some(whole(Icon::Next)) };
     Some(match spot {
         Spot::Mirror => whole(Icon::Hanger),
         Spot::Board => (Icon::Gear, T_INK),
@@ -1531,15 +1542,17 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Pause
     }
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     let ride = sim.ride(net.slot);
-    let (driving, gate) = (ride.is_some(), ride.is_some_and(|r| sim.cars[r.0].gate()));
+    let driving = ride.is_some_and(|(_, e)| e.seat == crate::car_entry::Seat::Driver);
+    let gate = ride.is_some_and(|r| sim.cars[r.0].gate());
     learned.3 |= learned.2 && !driving;
     learned.2 = driving;
     for (m, mut node) in &mut marks {
         let on = match *m {
             Show::Code => !paused.0,
-            Show::Keys => !driving && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
+            Show::Keys => ride.is_none() && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             // у шлагбаума та же клавиша отмечается, а не выпускает
             Show::Wheel => driving && !gate && !settings.on(crate::settings::Opt::Skip) && !learned.3,
+            Show::Passenger => ride.is_some() && !driving && !gate && !settings.on(crate::settings::Opt::Skip),
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Show::Away(s) => ping(s) == u16::MAX,

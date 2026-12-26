@@ -3,7 +3,7 @@
 //! Посмотреть нужное: `CHUSHPANY_KIT="wing3 rims2;roof4 tint3"` — машины берут наборы отсюда по кругу.
 use crate::{
     space::{Shape, mark},
-    zhiguli_car::{self, BARE, CAR_LEAF, Door, HINGE_X, NOSE, POST, RIM, TAIL, U, at, wide},
+    zhiguli_car::{self, BARE, CAR_LEAF, Doors, HINGE_X, NOSE, POST, RIM, TAIL, U, at, wide},
 };
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -305,8 +305,8 @@ pub fn tinted(glass: &mut Shape, kit: &Kit) {
     });
 }
 
-/// Всё, что навешано на кузов. На водительской двери (`door`) — то, что должно открываться вместе с ней.
-pub fn dress(s: &mut Shape, mut door: Option<&mut Door>, kit: &Kit) {
+/// Всё, что навешано на кузов. На передних дверях — то, что должно открываться вместе с ней.
+pub fn dress(s: &mut Shape, mut doors: Option<&mut Doors>, kit: &Kit) {
     front(s, kit);
     sides(s, kit);
     rear(s, kit);
@@ -319,8 +319,8 @@ pub fn dress(s: &mut Shape, mut door: Option<&mut Door>, kit: &Kit) {
     let ad = |i: usize| sponsor((kit[Brand] as usize + i * 5) % 12);
     for k in [1., -1.] {
         let mut put = |x: f32, h: f32, w: f32, cell: Cell| {
-            let on_door = k > 0. && x < HINGE_X && x > POST;
-            flank(door.as_deref_mut().filter(|_| on_door).map_or(&mut *s, |d| &mut d.panel), k, [x, h], w, cell);
+            let on_door = x < HINGE_X && x > POST;
+            flank(doors.as_deref_mut().filter(|_| on_door).map_or(&mut *s, |pair| &mut pair[(k < 0.) as usize].panel), k, [x, h], w, cell);
         };
         if kit.has(Number) {
             put(0.17, 0.6, 0.37, badge(kit[Number] as usize - 1));
@@ -339,11 +339,11 @@ pub fn dress(s: &mut Shape, mut door: Option<&mut Door>, kit: &Kit) {
     }
     if kit.has(Away) {
         for k in [1., -1.] {
-            // низ стекла у стойки, как в `shell`; на водительской двери — вместе с ней
+            // низ стекла у стойки, как в `shell`; вместе с дверью
             let to = |x: f32, h: f32| [x, h, k * f32::lerp(0.735, 0.59, (h - 0.955) / 0.415)];
             let (a, b) = if k > 0. { (0.27, -0.25) } else { (-0.25, 0.27) };
             let v = [to(a, 1.066), to(b, 1.066), to(b, 1.002), to(a, 1.002)];
-            sticker(door.as_deref_mut().filter(|_| k > 0.).map_or(&mut *s, |d| &mut d.panel), v, Vec3::new(0., k, 0.35), AWAY);
+            sticker(doors.as_deref_mut().map_or(&mut *s, |pair| &mut pair[(k < 0.) as usize].panel), v, Vec3::new(0., k, 0.35), AWAY);
         }
     }
     // под жалюзи надписей не видно
@@ -724,9 +724,9 @@ mod tests {
     #[test]
     fn zhiguli_door_takes_its_stickers() {
         let kit = Kit::parse("number1 ads2 skirt flares away back3");
-        let (mut whole, mut body, mut door) = (Shape::new(CAR_LEAF), Shape::new(CAR_LEAF), Door::new());
+        let (mut whole, mut body, mut door) = (Shape::new(CAR_LEAF), Shape::new(CAR_LEAF), zhiguli_car::Door::pair());
         dress(&mut whole, None, &kit);
         dress(&mut body, Some(&mut door), &kit);
-        assert!(door.panel.len() > 0 && body.len() + door.panel.len() == whole.len());
+        assert!(door.iter().all(|d| d.panel.len() > 0) && body.len() + door.iter().map(|d| d.panel.len()).sum::<usize>() == whole.len());
     }
 }
