@@ -30,6 +30,7 @@ use crate::ui::*;
 use plan::{CEIL, CELLAR, GOAL, GROUND, SOLIDS, Spot, TARGETS, TYRE};
 
 mod leaf;
+mod parking;
 mod plan;
 mod room;
 mod view;
@@ -225,6 +226,8 @@ pub struct LobbySim {
     clock: f32,
     /// Сбитые мишени тира: через сколько поднимутся.
     down: [f32; TARGETS],
+    /// Только у тестовой локации. В снимке едет вместе с позой водителя.
+    parking: Option<parking::Lot>,
     /// Случай для ботов.
     luck: u32,
 }
@@ -281,6 +284,9 @@ impl LobbySim {
 
     /// Ботов столько, сколько просит доска: они уже в подвале, бродят и готовы идти.
     fn crowd(&mut self) {
+        if self.parking.is_some() {
+            return;
+        }
         let people = self.people().count();
         let all = if people == 0 { 0 } else { people + self.night.bots_for(people) };
         self.players.truncate(all);
@@ -313,6 +319,9 @@ impl LobbySim {
         };
         let k = self.people().count();
         p.stand(k);
+        if self.parking.is_some() {
+            parking::spawn(&mut p, k);
+        }
         self.players.insert(k, p);
         self.crowd();
         self.door_t = COUNTDOWN;
@@ -320,6 +329,9 @@ impl LobbySim {
 
     pub fn leave(&mut self, slot: u8) {
         self.players.retain(|p| p.slot != slot);
+        if let Some(lot) = &mut self.parking {
+            lot.leave(slot);
+        }
         self.crowd();
     }
 
@@ -376,6 +388,10 @@ impl LobbySim {
     pub fn step(&mut self, input: impl Fn(u8) -> Intent, dt: f32) -> Vec<Fx> {
         let mut fx = vec![];
         self.clock += dt;
+        if let Some(lot) = &mut self.parking {
+            lot.step(&mut self.players, input, dt);
+            return fx;
+        }
         for d in &mut self.down {
             *d = (*d - dt).max(0.0);
         }
@@ -705,6 +721,10 @@ impl LobbySim {
             w.f32(d);
         }
         w.u32(self.luck);
+        // Обычный подвал оставляет прежний формат.
+        if let Some(lot) = self.parking {
+            lot.save(&mut w);
+        }
         w.0
     }
 
@@ -756,6 +776,9 @@ impl LobbySim {
             *d = r.f32()?;
         }
         s.luck = r.u32()?;
+        if !r.0.is_empty() {
+            s.parking = Some(parking::Lot::load(r, &s.players)?);
+        }
         r.0.is_empty().then_some(s)
     }
 }
@@ -837,7 +860,7 @@ fn roster_events(
     for j in &tick.joins {
         sim.join(j);
         let name = crate::net::proto::clean_name(&j.name);
-        toast.0 = format!("{name} спустился в подвал");
+        toast.0 = if sim.parking.is_some() { format!("{name} на парковке") } else { format!("{name} спустился в подвал") };
         toast.1 = 4.0;
         sfx.write(Sfx::Coin);
         if *state.get() == AppState::Lobby {
@@ -858,10 +881,23 @@ fn roster_events(
 
 /// Одиночная игра: подвал с одним собой.
 pub fn solo(lobby: &LobbySettings, s: &Settings) -> LobbySim {
+    local_scene(lobby, s, false)
+}
+
+pub fn solo_parking(lobby: &LobbySettings, s: &Settings) -> LobbySim {
+    local_scene(lobby, s, true)
+}
+
+fn local_scene(lobby: &LobbySettings, s: &Settings, parking: bool) -> LobbySim {
     let mut sim = LobbySim::new(lobby.night, rand::random());
+    if parking {
+        sim.open_parking();
+    }
     let name = if s.name.trim().is_empty() { CHARACTERS[lobby.character].name.to_string() } else { s.name.clone() };
     sim.join(&Joined { slot: 0, name, character: lobby.character as u8, hat: lobby.hat as u8 });
-    pose(&mut sim);
+    if !parking {
+        pose(&mut sim);
+    }
     sim
 }
 
@@ -916,6 +952,9 @@ fn step(
 ) {
     let inputs = &tick.inputs;
     fx.0 = sim.step(|slot| inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default(), time.delta_secs());
+    if sim.parking.is_some() {
+        return;
+    }
     for (s, c) in &tick.cmds {
         match *c {
             Cmd::Look { character, hat } => {
@@ -1030,6 +1069,9 @@ fn visuals(
         } else {
             Anim::Idle
         };
+    }
+    if sim.parking.is_some() {
+        return;
     }
     if ball.is_empty() {
         commands.spawn((BallAt, Transform::from_translation(sim.ball), scope.clone()));
@@ -1215,7 +1257,7 @@ pub(crate) fn invite_badge(p: &mut ChildSpawnerCommands, code: &str, button: imp
     });
 }
 
-fn spawn_hud(commands: &mut Commands, net: &Net) {
+fn spawn_hud(commands: &mut Commands, net: &Net, parking: bool) {
     let scope = DespawnOnExit(AppState::Lobby);
     let abs = |left: Option<f32>, right: Option<f32>, top: Option<f32>, bottom: Option<f32>| Node {
         position_type: PositionType::Absolute,
@@ -1236,7 +1278,9 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
     });
     // слева снизу, пока не освоился, — клавиши
     commands.spawn((abs(Some(18.0), None, None, Some(18.0)), scope.clone(), Show::Keys)).with_children(|p| {
-        for (key, what) in KEYS {
+        let lot = [(Ctl::Move, "ходить"), (Ctl::Take, "сесть / выйти"), (Ctl::View, "вид")];
+        let keys: &[_] = if parking { &lot } else { &KEYS };
+        for &(key, what) in keys {
             p.spawn(hbox(9.0)).with_children(|p| {
                 p.spawn(cue(Press::Do(key)));
                 p.spawn(hud_text(what, SMALL, HUD_TEXT));
@@ -1262,6 +1306,9 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
 /// Значок того, что будет, если нажать «взять», и его цвет. Нечего брать — None.
 fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
     let whole = |i: Icon| (i, Color::WHITE);
+    if let Some(lot) = sim.parking {
+        return lot.hint(p).map(whole);
+    }
     Some(match p.spot()? {
         Spot::Mirror => whole(Icon::Hanger),
         Spot::Board => (Icon::Gear, T_INK),
@@ -1287,7 +1334,7 @@ fn hud(
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
 ) {
     if heads.is_empty() {
-        spawn_hud(&mut commands, &net);
+        spawn_hud(&mut commands, &net, sim.parking.is_some());
     }
     toast.1 -= time.delta_secs();
     let windows = board.open || wardrobe.open;
@@ -1354,7 +1401,7 @@ fn tags(
         let at = head
             .filter(|&at| {
                 let (to, far) = ((at - eye).normalize_or_zero(), at.distance(eye));
-                strike(&SOLIDS, eye, to, far).is_none() && !(sim.dark && far > 60.0)
+                strike(sim.obstacles(), eye, to, far).is_none() && !(sim.dark && far > 60.0)
             })
             .and_then(|at| cam.world_to_viewport(&from, at).ok());
         vis.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
@@ -1424,10 +1471,11 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Pause
         learned.1 |= p.cd > 0.0 || p.hits > 0;
     }
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
+    let driving = sim.parking.and_then(|lot| lot.entry(net.slot)).is_some();
     for (m, mut node) in &mut marks {
         let on = match *m {
             Show::Code => !paused.0,
-            Show::Keys => !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
+            Show::Keys => !driving && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Show::Away(s) => ping(s) == u16::MAX,
@@ -1475,6 +1523,9 @@ fn board(
     mut texts: Query<(&mut Text, Option<&BoardValue>, Option<&BoardNote>)>,
     mut sfx: MessageWriter<Sfx>,
 ) {
+    if sim.parking.is_some() {
+        return;
+    }
     let host = sim.host() == Some(net.slot);
     let me = sim.player(net.slot);
     // свой вид запоминаем: в следующий раз придёшь таким же (и после перезапуска — в настройках)
@@ -1623,6 +1674,9 @@ fn wardrobe(
     panels: Query<&bevy::ui::RelativeCursorPosition, With<WardrobePanel>>,
     mut sfx: MessageWriter<Sfx>,
 ) {
+    if sim.parking.is_some() {
+        return;
+    }
     let Some(me) = sim.player(net.slot) else { return };
     if !ui.open {
         let near = me.spot() == Some(Spot::Mirror);

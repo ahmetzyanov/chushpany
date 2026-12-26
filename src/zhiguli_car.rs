@@ -1,0 +1,490 @@
+//! Модель «шестёрки» для гонки и парковки. Размеры в метрах, геометрия в единицах двора.
+use crate::{art, space::{Shape, mark}};
+use bevy::prelude::*;
+use std::f32::consts::PI;
+
+pub const U: f32 = 12.;
+const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
+
+/// Ось колёс от середины, борт от оси машины, радиус — в метрах, как в развёртке `tools/zhiguli.html`.
+pub const WHEELS: [Vec2; 4] = [Vec2::new(1.21, 0.69), Vec2::new(1.21, -0.69), Vec2::new(-1.21, 0.69), Vec2::new(-1.21, -0.69)];
+pub const RIM: f32 = 0.315;
+
+/// Краска машины — масть чушпана, в порядке `CHARACTERS`.
+#[rustfmt::skip]
+const PAINT: [u32; art::CHARACTERS.len()] = [
+    0x8b98a8, // Шнырь: серая шерсть
+    0x4f8fc4, // Батон: сизый
+    0xe794a2, // Сёма: розовые уши
+    0x5b4db0, // Карга: вороной с синим отливом
+    0x7fae45, // Зина: зелёный
+    0xf4f0e8, // Дохлик: белый
+    0xf5c02e, // Базар: жёлтый клюв
+    0x9c3b66, // Висяк: сливовый
+    0xee6a24, // Фифа: рыжий
+    0xb5763c, // Блоха: подпалины
+    0xe8d29a, // Пушок: кремовый
+    0x44424e, // Очкарик: чёрный бархат
+];
+
+pub fn enamel(who: usize) -> Color {
+    let [_, r, g, b] = PAINT[who].to_be_bytes();
+    Color::srgb_u8(r, g, b)
+}
+
+/// Точка машины (вперёд, вверх, влево), метры → мир.
+pub fn at(p: [f32; 3]) -> Vec3 {
+    Vec3::new(p[0], p[2], p[1]) * U
+}
+
+const NOSE: f32 = 2.;
+const TAIL: f32 = -2.03;
+const ARCH: f32 = 0.385;
+/// Верх крыла сбоку: вдоль, высота.
+const TOPLINE: [(f32, f32); 6] = [(NOSE, 0.8), (1.95, 0.845), (0.8, 0.94), (-1.42, 0.94), (-1.98, 0.905), (TAIL, 0.86)];
+
+/// Полуширина кузова на высоте `h`.
+fn wide(h: f32) -> f32 {
+    if h < 0.5 {
+        f32::lerp(0.765, 0.8, (h - 0.22) / 0.28)
+    } else if h < 0.66 {
+        f32::lerp(0.8, 0.815, (h - 0.5) / 0.16)
+    } else {
+        f32::lerp(0.815, 0.785, (h - 0.66) / 0.28)
+    }
+}
+
+/// С какой стороны нарисована грань: проекция прямая, поэтому рисунок нигде не тянется.
+#[derive(Clone, Copy)]
+enum Side {
+    Flank,
+    Nose,
+    Tail,
+    Top,
+    /// Без рисунка.
+    Bare,
+}
+
+fn leaf_uv(side: Side, [x, h, z]: [f32; 3]) -> Vec2 {
+    let px = 320.;
+    match side {
+        Side::Flank => Vec2::new((x + 2.1) * px, (1.5 - h) * px),
+        Side::Nose => Vec2::new(1376. + (z + 0.85) * px, (1.5 - h) * px),
+        Side::Tail => Vec2::new(1376. + (0.85 - z) * px, 512. + (1.5 - h) * px),
+        Side::Top => Vec2::new((x + 2.1) * px, 512. + (z + 0.85) * px),
+        Side::Bare => Vec2::new(1340., 1100.),
+    }
+}
+
+const CAR_LEAF: Vec2 = Vec2::new(2048., 1344.);
+
+/// Свет в салоне и на руле: три ступени по повороту грани.
+fn tone(n: Vec3) -> f32 {
+    let k = n.normalize_or_zero().dot(Vec3::new(-0.62, -0.2, 0.76));
+    if k > 0.45 { 1. } else if k > -0.15 { 0.66 } else { 0.4 }
+}
+
+/// Кирпич: бампер, зеркало, труба; `mark` — `CAR` снаружи, `PLAIN` в салоне.
+fn brick(s: &mut Shape, x: [f32; 2], h: [f32; 2], z: [f32; 2], c: Vec3, mark: f32) {
+    let from = s.len();
+    let mid = at([(x[0] + x[1]) * 0.5, (h[0] + h[1]) * 0.5, (z[0] + z[1]) * 0.5]);
+    let v = |i: usize, j: usize, k: usize| at([x[i], h[j], z[k]]);
+    for i in [0, 1] {
+        for f in [[v(i, 1, 0), v(i, 1, 1), v(i, 0, 1), v(i, 0, 0)], [v(0, 1, i), v(1, 1, i), v(1, 0, i), v(0, 0, i)], [v(0, i, 0), v(1, i, 0), v(1, i, 1), v(0, i, 1)]] {
+            let out = (f[0] + f[2]) * 0.5 - mid;
+            s.skin(f, [leaf_uv(Side::Bare, [0.; 3]); 4], out, if mark == mark::PLAIN { c * tone(out) } else { c }, mark);
+        }
+    }
+    s.outline(from, 0.16);
+}
+
+/// Грань с окнами: рама — в `s`, стёкла — в `glass`. `to` — точка грани по месту вдоль неё и высоте, `ends` — края грани
+/// у низа и у верха, `h` — низ грани, низ и верх стёкол, верх грани; у стекла — края внизу и вверху.
+fn window(s: &mut Shape, glass: &mut Shape, side: Side, to: impl Fn(f32, f32) -> [f32; 3], ends: ([f32; 2], [f32; 2]), h: [f32; 4], holes: &[[[f32; 2]; 2]]) {
+    let put = |s: &mut Shape, a: [f32; 2], b: [f32; 2], low: f32, high: f32, mark: f32| {
+        let v = [to(a[1], high), to(b[1], high), to(b[0], low), to(a[0], low)];
+        let mid = v.map(at).iter().sum::<Vec3>() * 0.25;
+        s.skin(v.map(at), v.map(|p| leaf_uv(side, p)), mid - Vec3::new(mid.x.clamp(-0.7 * U, 0.1 * U), 0., 0.9 * U), Vec3::ONE, mark);
+    };
+    // край грани на высотах окна
+    let cut = |e: [f32; 2]| [h[1], h[2]].map(|z| f32::lerp(e[0], e[1], (z - h[0]) / (h[3] - h[0])));
+    let (a, b) = (cut(ends.0), cut(ends.1));
+    put(s, [ends.0[0], a[0]], [ends.1[0], b[0]], h[0], h[1], mark::CAR);
+    put(s, [a[1], ends.0[1]], [b[1], ends.1[1]], h[2], h[3], mark::CAR);
+    let mut from = a;
+    for [l, r] in holes {
+        put(s, from, *l, h[1], h[2], mark::CAR);
+        put(glass, *l, *r, h[1], h[2], mark::PANE);
+        from = *r;
+    }
+    put(s, from, b, h[1], h[2], mark::CAR);
+}
+
+// Швы и ручка на развёртке tools/zhiguli.html.
+pub const POST: f32 = -0.34;
+pub const HINGE_X: f32 = 0.68;
+pub const HANDLE: [f32; 3] = [-0.165, 0.806, 0.838];
+pub const PULL: [f32; 3] = [0.14, 0.73, 0.66];
+
+pub struct Door {
+    pub panel: Shape,
+    pub glass: Shape,
+}
+
+impl Door {
+    pub fn new() -> Self {
+        Self { panel: Shape::new(CAR_LEAF), glass: Shape::new(CAR_LEAF) }
+    }
+}
+
+/// В гонке борт цельный. Для посадки выделяем одну и ту же часть кузова и обшивки.
+fn panels(s: &mut Shape, door: Option<&mut Door>, k: f32, a: f32, b: f32, draw: impl Fn(&mut Shape, f32, f32)) {
+    if k > 0. && let Some(d) = door {
+        draw(s, a, POST);
+        draw(&mut d.panel, POST, HINGE_X);
+        draw(s, HINGE_X, b);
+    } else {
+        draw(s, a, b);
+    }
+}
+
+/// Кузов и отдельно его стёкла.
+pub fn shell(mut door: Option<&mut Door>) -> [Shape; 2] {
+    let mut s = Shape::new(CAR_LEAF);
+    let face = |s: &mut Shape, side: Side, v: [[f32; 3]; 4]| {
+        let w = v.map(at);
+        let mid = (w[0] + w[1] + w[2] + w[3]) * 0.25;
+        s.skin(w, v.map(|p| leaf_uv(side, p)), mid - Vec3::new(mid.x.clamp(-1.2 * U, 1.2 * U), 0., 0.55 * U), Vec3::ONE, mark::CAR);
+    };
+    let edge = 0.74;
+    // крыша: низ стёкол, верх, верх крыши; по ширине и вдоль спереди и сзади
+    let (base, rail, roof) = (0.955, 1.37, 1.425);
+    let (zb, zr, zt) = (0.735, 0.59, 0.5);
+    let (front, rear) = ([0.8, 0.22, 0.1], [-1.42, -0.96, -0.84]);
+    for k in [1., -1.] {
+        for (a, b) in [(0.22, 0.5), (0.5, 0.66)] {
+            panels(&mut s, door.as_deref_mut(), k, TAIL, NOSE, |s, x, y| {
+                face(s, Side::Flank, [[x, b, k * wide(b)], [y, b, k * wide(b)], [y, a, k * wide(a)], [x, a, k * wide(a)]]);
+            });
+        }
+        for w in TOPLINE.windows(2) {
+            let (p, q) = (w[0], w[1]);
+            let cut = if q.0 == rear[0] { door.as_deref_mut() } else { None };
+            panels(&mut s, cut, k, q.0, p.0, |s, x, y| {
+                face(s, Side::Flank, [[x, q.1, k * wide(q.1)], [y, p.1, k * wide(p.1)], [y, 0.66, k * wide(0.66)], [x, 0.66, k * wide(0.66)]]);
+                face(s, Side::Top, [[x, q.1, k * wide(q.1)], [y, p.1, k * wide(p.1)], [y, p.1 + 0.015, k * edge], [x, q.1 + 0.015, k * edge]]);
+            });
+        }
+        face(&mut s, Side::Top, [[rear[2], roof, k * zt], [front[2], roof, k * zt], [front[1], rail, k * zr], [rear[1], rail, k * zr]]);
+    }
+    for w in TOPLINE.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        // между капотом и багажником — салон
+        if q.0 == rear[0] {
+            continue;
+        }
+        face(&mut s, Side::Top, [[q.0, q.1 + 0.015, edge], [p.0, p.1 + 0.015, edge], [p.0, p.1 + 0.015, -edge], [q.0, q.1 + 0.015, -edge]]);
+    }
+    for (side, x, top) in [(Side::Nose, NOSE, 0.8), (Side::Tail, TAIL, 0.86)] {
+        for (a, b) in [(0.22, 0.5), (0.5, 0.66), (0.66, top)] {
+            face(&mut s, side, [[x, b, -wide(b)], [x, b, wide(b)], [x, a, wide(a)], [x, a, -wide(a)]]);
+        }
+        face(&mut s, Side::Top, [[x, top, -wide(top)], [x, top, wide(top)], [x, top + 0.015, edge], [x, top + 0.015, -edge]]);
+    }
+    for x in [front, rear] {
+        face(&mut s, Side::Top, [[x[2], roof, -zt], [x[2], roof, zt], [x[1], rail, zr], [x[1], rail, -zr]]);
+    }
+    face(&mut s, Side::Top, [[rear[2], roof, -zt], [front[2], roof, -zt], [front[2], roof, zt], [rear[2], roof, zt]]);
+    s.outline(0, 0.34);
+    if let Some(d) = door.as_deref_mut() {
+        d.panel.outline(0, 0.34);
+    }
+    // окна — после контура: он закрыл бы их изнутри
+    let mut glass = Shape::new(CAR_LEAF);
+    let up = |h: f32| (h - base) / (rail - base);
+    for k in [1., -1.] {
+        // передняя дверь, задняя дверь
+        let holes = [[[0.61, 0.185], [-0.32, -0.32]], [[-0.4, -0.4], [-1.09, -0.89]]];
+        let to = |x: f32, h: f32| [x, h, k * f32::lerp(zb, zr, up(h))];
+        let heights = [base, 1.005, 1.315, rail];
+        let (a, b) = ([front[0], front[1]], [rear[0], rear[1]]);
+        if k > 0. && let Some(d) = door.as_deref_mut() {
+            let frame = [HINGE_X, 0.16];
+            window(&mut s, &mut glass, Side::Flank, to, (a, frame), heights, &[]);
+            window(&mut d.panel, &mut d.glass, Side::Flank, to, (frame, [POST; 2]), heights, &holes[..1]);
+            window(&mut s, &mut glass, Side::Flank, to, ([POST; 2], b), heights, &holes[1..]);
+        } else {
+            window(&mut s, &mut glass, Side::Flank, to, (a, b), heights, &holes);
+        }
+    }
+    for (side, x, low, high) in [(Side::Nose, front, 1.0, 1.32), (Side::Tail, rear, 1.012, 1.312)] {
+        let to = |z: f32, h: f32| [f32::lerp(x[0], x[1], up(h)), h, z];
+        let z = [low, high].map(|h| f32::lerp(zb, zr, up(h)) - 0.075);
+        window(&mut s, &mut glass, side, to, ([zb, zr], [-zb, -zr]), [base, low, high, rail], &[[z, z.map(|z| -z)]]);
+    }
+    // колёсные ниши и днище с вырезами под колёса
+    let black = |k: f32| Vec3::new(0.012, 0.015, 0.014) * k;
+    let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
+    for k in [1., -1.] {
+        for x in [1.21, -1.21] {
+            let p = |i: usize, z: f32| {
+                let a = i as f32 / 12. * PI * 1.16 - PI * 0.08;
+                at([x + a.cos() * ARCH, RIM + a.sin() * ARCH, k * z])
+            };
+            for i in 0..12 {
+                s.skin([p(i, 0.81), p(i + 1, 0.81), p(i + 1, 0.42), p(i, 0.42)], bare, at([x, RIM, k * 0.6]) - p(i, 0.6), black(1.6), mark::CAR);
+                let hub = at([x, RIM, k * 0.42]);
+                s.skin([p(i, 0.42), p(i + 1, 0.42), hub, hub], bare, Vec3::Y * k, black(1.), mark::CAR);
+            }
+        }
+        // зеркала
+        let z = |a: f32, b: f32| if k > 0. { [a, b] } else { [-b, -a] };
+        let mirror = door.as_deref_mut().filter(|_| k > 0.).map_or(&mut s, |d| &mut d.panel);
+        brick(mirror, [0.56, 0.62], [0.99, 1.08], z(0.8, 0.95), Vec3::splat(0.2), mark::CAR);
+        brick(mirror, [0.57, 0.61], [0.965, 0.995], z(0.74, 0.84), Vec3::splat(0.2), mark::CAR);
+    }
+    for (a, b, w) in [(TAIL, NOSE, 0.42), (TAIL, -1.6, 0.76), (-0.82, 0.82, 0.76), (1.6, NOSE, 0.76)] {
+        s.skin([at([a, 0.225, w]), at([b, 0.225, w]), at([b, 0.225, -w]), at([a, 0.225, -w])], bare, -Vec3::Z, black(0.8), mark::CAR);
+    }
+    // бамперы с резиной и клыками
+    let chrome = Vec3::new(0.72, 0.68, 0.55);
+    for (x, k) in [(NOSE, 1.), (TAIL, -1.)] {
+        let to = |a: f32, b: f32| if k > 0. { [x + a, x + b] } else { [x - b, x - a] };
+        brick(&mut s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome, mark::CAR);
+        brick(&mut s, to(0.1, 0.115), [0.41, 0.445], [-0.8, 0.8], black(1.), mark::CAR);
+        for z in [[0.42, 0.47], [-0.47, -0.42]] {
+            brick(&mut s, to(0.09, 0.135), [0.345, 0.51], z, chrome, mark::CAR);
+        }
+    }
+    let plate = [[0.49, -0.27], [0.49, 0.27], [0.365, 0.27], [0.365, -0.27]].map(|[h, z]| at([NOSE + 0.12, h, z]));
+    s.skin(plate, [Vec2::new(300., 1088.), Vec2::new(473., 1088.), Vec2::new(473., 1128.), Vec2::new(300., 1128.)], Vec3::X, Vec3::ONE, mark::CAR);
+    brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14), mark::CAR);
+    [s, glass]
+}
+
+/// Руль: где ступица, радиус обода, завал назад. Глаз водителя и где сидит он сам: вдоль, высота, влево.
+pub const HELM: [f32; 3] = [0.27, 0.9, 0.36];
+pub const RING: f32 = 0.165;
+const RAKE: f32 = 0.45;
+pub const EYE: [f32; 3] = [-0.24, 1.15, 0.36];
+pub const SEAT: f32 = -0.1;
+/// Приборы: где середина, радиус. Первый — спидометр, второй — тахометр, дальше бензин и вода.
+pub const DIALS: [([f32; 3], f32); 4] = [([0.452, 0.935, 0.433], 0.062), ([0.452, 0.935, 0.287], 0.062), ([0.452, 0.9, 0.1], 0.034), ([0.452, 0.9, 0.01], 0.034)];
+
+/// Подушка: скруглённый кирпич, `turn` — завал назад; середина светлее, как чехол.
+fn pad(s: &mut Shape, mid: [f32; 3], half: [f32; 3], turn: f32, c: Vec3) {
+    let (from, n, m) = (s.len(), 14, 8);
+    let soft = |x: f32| x.signum() * x.abs().powf(0.45);
+    let p = |i: usize, j: usize| {
+        let (a, b) = (i as f32 / n as f32 * 2. * PI, (j as f32 / m as f32 - 0.5) * PI);
+        Vec3::new(soft(b.cos()) * soft(a.cos()), soft(b.cos()) * soft(a.sin()), soft(b.sin()))
+    };
+    let (size, spin) = (Vec3::new(half[0], half[2], half[1]) * U, Quat::from_rotation_y(-turn));
+    for (i, j) in (0..n).flat_map(|i| (0..m).map(move |j| (i, j))) {
+        let v = [p(i, j + 1), p(i + 1, j + 1), p(i + 1, j), p(i, j)];
+        let out = v.iter().sum::<Vec3>() * 0.25;
+        let trim = if out.y.abs() < 0.62 { 1.5 } else { 1. };
+        s.skin(v.map(|p| at(mid) + spin * (p * size)), [leaf_uv(Side::Bare, [0.; 3]); 4], spin * (out / size), c * trim * tone(spin * (out / size)), mark::PLAIN);
+    }
+    s.outline(from, 0.14);
+}
+
+/// Салон: обшивка, торпеда, сиденья.
+pub fn cabin(mut door: Option<&mut Door>) -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
+    let (vinyl, soot, cloth, wood) = (Vec3::new(0.10, 0.062, 0.045), Vec3::new(0.022, 0.024, 0.026), Vec3::new(0.23, 0.045, 0.04), Vec3::new(0.30, 0.13, 0.05));
+    for k in [1., -1.] {
+        let z = 0.715 * k;
+        panels(&mut s, door.as_deref_mut(), k, -1.36, 0.8, |s, x, y| {
+            let out = Vec3::Y * -k;
+            for (a, b, c) in [(0.3, 0.72, vinyl), (0.72, 0.8, cloth), (0.8, 0.955, vinyl * 1.5)] {
+                s.skin([[x, b, z], [y, b, z], [y, a, z], [x, a, z]].map(at), bare, out, c * tone(out), mark::PLAIN);
+            }
+        });
+        panels(&mut s, door.as_deref_mut(), k, -1.42, 0.8, |s, x, y| {
+            s.skin([[x, 0.957, z], [y, 0.957, z], [y, 0.957, 0.75 * k], [x, 0.957, 0.75 * k]].map(at), bare, Vec3::Z, soot * tone(Vec3::Z), mark::PLAIN);
+        });
+    }
+    if let Some(d) = door.as_deref_mut() {
+        // Из открытой двери видны торец торпеды и пространство над педалями.
+        brick(&mut s, [0.77, 0.8], [0.3, 0.955], [-0.715, 0.715], soot, mark::PLAIN);
+        brick(&mut s, [0.495, 0.79], [0.65, 0.94], [0.695, 0.71], soot, mark::PLAIN);
+        // Торцы полотна и проёма между краской и обшивкой.
+        for x in [POST, HINGE_X] {
+            for (a, b) in [(0.3, 0.5), (0.5, 0.66), (0.66, 0.94)] {
+                let edge = [[x, b, 0.715], [x, b, wide(b)], [x, a, wide(a)], [x, a, 0.715]].map(at);
+                d.panel.plain(edge, vinyl);
+                s.plain(edge, soot);
+            }
+        }
+        brick(&mut s, [POST, HINGE_X], [0.22, 0.299], [0.715, 0.768], soot, mark::PLAIN);
+        for ([x, h, z], c) in [(HANDLE, Vec3::splat(0.62)), (PULL, soot)] {
+            brick(&mut d.panel, [x - 0.083, x + 0.083], [h - 0.017, h + 0.017], [z - 0.02, z + 0.02], c, mark::PLAIN);
+            for end in [x - 0.07, x + 0.07] {
+                brick(&mut d.panel, [end - 0.012, end + 0.012], [h - 0.017, h + 0.017], [z.min(0.754), z.max(0.754)], c, mark::PLAIN);
+            }
+        }
+    }
+    let mut wall = |v: [[f32; 3]; 4], out: Vec3, c: Vec3| s.skin(v.map(at), bare, out, c * tone(out), mark::PLAIN);
+    wall([[-1.36, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [-1.36, 0.3, 0.72]], Vec3::Z, soot);
+    wall([[-1.36, 0.955, -0.72], [-1.36, 0.955, 0.72], [-1.36, 0.3, 0.72], [-1.36, 0.3, -0.72]], Vec3::X, soot);
+    wall([[-1.42, 0.955, -0.73], [-1.1, 0.955, -0.73], [-1.1, 0.955, 0.73], [-1.42, 0.955, 0.73]], Vec3::Z, soot * 1.6);
+    wall([[-0.84, 1.41, -0.5], [0.1, 1.41, -0.5], [0.1, 1.41, 0.5], [-0.84, 1.41, 0.5]], -Vec3::Z, Vec3::splat(0.5));
+    // торпеда: верх, козырёк, доска «под дерево», низ
+    let from = s.len();
+    let shape = [(0.8, 0.945), (0.5, 0.96), (0.455, 0.94), (0.47, 0.86), (0.475, 0.78), (0.56, 0.64), (0.8, 0.64)];
+    for (w, c) in shape.windows(2).zip([soot * 1.5, soot * 2., soot * 1.5, wood, soot, soot]) {
+        let ((a, b), (d, e)) = (w[0], w[1]);
+        let out = Vec3::new(b - e, 0., d - a) * -1.;
+        s.skin([[a, b, -0.71], [a, b, 0.71], [d, e, 0.71], [d, e, -0.71]].map(at), bare, out, c * tone(out), mark::PLAIN);
+    }
+    s.outline(from, 0.14);
+    let p = mark::PLAIN;
+    // щиток приборов с козырьком, рулевая колонка
+    brick(&mut s, [0.46, 0.62], [0.86, 1.005], [0.21, 0.51], soot * 1.4, p);
+    brick(&mut s, [0.425, 0.62], [1.0, 1.016], [0.2, 0.52], soot * 2., p);
+    brick(&mut s, [0.29, 0.5], [0.83, 0.88], [0.335, 0.385], soot * 1.5, p);
+    // приёмник, решётки печки, бардачок
+    brick(&mut s, [0.462, 0.5], [0.79, 0.85], [-0.045, 0.155], soot * 1.4, p);
+    brick(&mut s, [0.459, 0.47], [0.815, 0.838], [-0.015, 0.125], Vec3::new(1.9, 0.8, 0.16), p);
+    for z in [-0.12, -0.24] {
+        brick(&mut s, [0.452, 0.48], [0.875, 0.925], [z - 0.05, z + 0.05], soot, p);
+        for h in [0.888, 0.903] {
+            brick(&mut s, [0.449, 0.46], [h, h + 0.005], [z - 0.045, z + 0.045], Vec3::splat(0.16), p);
+        }
+    }
+    brick(&mut s, [0.468, 0.48], [0.79, 0.855], [-0.62, -0.2], wood * 0.7, p);
+    brick(&mut s, [0.458, 0.47], [0.835, 0.845], [-0.45, -0.37], Vec3::splat(0.5), p);
+    // зеркало: в нём закат
+    brick(&mut s, [0.2, 0.22], [1.245, 1.325], [-0.12, 0.12], soot, p);
+    for (x, z, low, wide, tall) in [(0.199, 0., 1.253, 0.112, 0.064), (0.557, 0.875, 0.997, 0.066, 0.076), (0.557, -0.875, 0.997, 0.066, 0.076)] {
+        let mirror = door.as_deref_mut().filter(|_| z > 0.).map_or(&mut s, |d| &mut d.panel);
+        for (a, b, c) in [(0., 0.35, Vec3::new(0.06, 0.08, 0.09)), (0.35, 0.5, Vec3::new(0.5, 0.24, 0.1)), (0.5, 1., Vec3::new(0.13, 0.22, 0.28))] {
+            let v = |h: f32, z: f32| at([x, low + h * tall, z]);
+            mirror.skin([v(b, z - wide), v(b, z + wide), v(a, z + wide), v(a, z - wide)], bare, -Vec3::X, c, p);
+        }
+    }
+    // передние сиденья и диван сзади
+    for z in [0.36, -0.36] {
+        pad(&mut s, [-0.12, 0.5, z], [0.25, 0.09, 0.24], 0., cloth);
+        pad(&mut s, [-0.39, 0.76, z], [0.07, 0.25, 0.23], 0.18, cloth);
+    }
+    pad(&mut s, [-0.95, 0.5, 0.], [0.24, 0.1, 0.66], 0., cloth);
+    pad(&mut s, [-1.2, 0.74, 0.], [0.08, 0.22, 0.66], 0.25, cloth);
+    s
+}
+
+/// Руль: ступица в нуле, ось вдоль x, водитель — со стороны минуса.
+pub fn helm() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
+    let (n, m, fat) = (32, 8, 0.0165);
+    let p = |i: usize, j: usize| {
+        let ((sin, cos), (y, x)) = ((i as f32 / n as f32 * 2. * PI).sin_cos(), (j as f32 / m as f32 * 2. * PI).sin_cos());
+        (at([x * fat, (RING + y * fat) * cos, (RING + y * fat) * sin]), Vec3::new(x, y * sin, y * cos))
+    };
+    for (i, j) in (0..n).flat_map(|i| (0..m).map(move |j| (i, j))) {
+        let v = [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)];
+        let out = v[0].1 + v[2].1;
+        // метка сверху: видно, насколько повёрнут
+        let c = if i == 0 || i == n - 1 { Vec3::new(0.8, 0.16, 0.05) } else { Vec3::new(0.05, 0.05, 0.052) };
+        s.skin(v.map(|v| v.0), bare, out, c * tone(out), mark::PLAIN);
+    }
+    s.outline(0, 0.09);
+    // две спицы вниз наискось и ступица с ладьёй
+    let (steel, soot) = (Vec3::splat(0.32), Vec3::new(0.045, 0.045, 0.048));
+    for k in [1., -1.] {
+        let (from, a): (usize, f32) = (s.len(), 1.95 * k);
+        let along = |r: f32, w: f32| at([0.004, r * a.cos() - w * a.sin(), r * a.sin() + w * a.cos()]);
+        s.skin([along(0.02, 0.017), along(RING, 0.012), along(RING, -0.012), along(0.02, -0.017)], bare, -Vec3::X, steel, mark::PLAIN);
+        s.outline(from, 0.08);
+    }
+    pad(&mut s, [0., -0.006, 0.], [0.022, 0.036, 0.066], 0., soot);
+    brick(&mut s, [-0.0245, -0.02], [-0.016, 0.006], [-0.02, 0.02], Vec3::splat(0.6), mark::PLAIN);
+    s
+}
+
+/// Ёлочка-вонючка: висит вниз от нуля.
+pub fn pine() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let v = |x: f32, h: f32| at([0., h, x]);
+    s.plain([v(-0.001, 0.), v(0.001, 0.), v(0.001, -0.05), v(-0.001, -0.05)], Vec3::splat(0.7));
+    for (grow, c, x) in [(0.005, DARK, 0.03), (0., Vec3::new(0.24, 0.66, 0.30), 0.)] {
+        for (top, low, w) in [(-0.045, -0.075, 0.02), (-0.06, -0.098, 0.028), (-0.08, -0.125, 0.036)] {
+            let v = |z: f32, h: f32| v(z, h) + Vec3::X * x;
+            s.plain([v(-0.002 - grow, top + grow), v(0.002 + grow, top + grow), v(w + grow * 1.4, low - grow), v(-w - grow * 1.4, low - grow)], c);
+        }
+    }
+    s
+}
+
+/// Прибор без цифр: риски, красная зона справа.
+pub fn gauge() -> Image {
+    let n = 128;
+    let data = (0..n * n)
+        .flat_map(|k| {
+            let p = (Vec2::new((k % n) as f32 + 0.5, (k / n) as f32 + 0.5) / n as f32 - 0.5) * 2.;
+            // доля шкалы: от левого низа по часовой
+            let (r, a) = (p.length(), (p.to_angle() - PI * 0.75).rem_euclid(2. * PI) / (PI * 1.5));
+            let tick = a < 1.02 && r > 0.6 && ((a * 8.).fract() - 0.5).abs() > 0.43;
+            let c = if r > 0.86 { Vec3::new(217., 207., 174.) } else if r > 0.8 { Vec3::new(12., 20., 18.) } else if tick { Vec3::new(255., 234., 192.) } else if a > 0.8 && a < 1. && r > 0.64 { Vec3::new(192., 67., 47.) } else { Vec3::new(20., 44., 36.) + 26. * (1. - r) };
+            [c.x as u8, c.y as u8, c.z as u8, ((1. - r) * 50.).clamp(0., 1.).mul_add(255., 0.) as u8]
+        })
+        .collect();
+    let mut img = art::rgba_image(n as u32, n as u32, data);
+    img.sampler = bevy::image::ImageSampler::linear();
+    img
+}
+
+/// Колесо: ось вдоль y, середина в нуле.
+pub fn wheel() -> Shape {
+    let mut s = Shape::new(CAR_LEAF);
+    let (n, half) = (20, 0.1);
+    let uv = |a: f32, r: f32| Vec2::new(120. + a.cos() * r, 1198. - a.sin() * r);
+    for i in 0..n {
+        let [a, b] = [i, i + 1].map(|i| i as f32 / n as f32 * 2. * PI);
+        let p = |a: f32, r: f32, z: f32| at([a.cos() * r, a.sin() * r, z]);
+        for k in [1., -1.] {
+            let hub = at([0., 0., half * 0.8 * k]);
+            s.skin([p(a, RIM * 0.9, half * k), p(b, RIM * 0.9, half * k), hub, hub], [uv(a, 104.), uv(b, 104.), uv(a, 0.), uv(a, 0.)], Vec3::Y * k, Vec3::splat(0.9), mark::CAR);
+            s.skin([p(a, RIM, half * 0.7 * k), p(b, RIM, half * 0.7 * k), p(b, RIM * 0.9, half * k), p(a, RIM * 0.9, half * k)], [leaf_uv(Side::Bare, [0.; 3]); 4], p(a, 1., 0.) + Vec3::Y * k, Vec3::splat(0.035), mark::CAR);
+        }
+        s.skin([p(a, RIM, half * 0.7), p(b, RIM, half * 0.7), p(b, RIM, -half * 0.7), p(a, RIM, -half * 0.7)], [leaf_uv(Side::Bare, [0.; 3]); 4], p(a, 1., 0.), Vec3::splat(if i % 2 == 0 { 0.028 } else { 0.05 }), mark::CAR);
+    }
+    s.outline(0, 0.2);
+    s
+}
+
+/// Где руль в машине, без его поворота.
+pub fn wheel_at() -> Transform {
+    Transform::from_translation(at(HELM)).with_rotation(Quat::from_rotation_y(RAKE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn parking_only_the_moving_door_covers_the_opening() {
+        // Проверяем поперечное сечение у середины двери. В нём не должно оставаться
+        // неподвижного металла, обивки или стекла на месте подвижной детали.
+        let covers = |shape: Shape, height: f32| {
+            let mesh = shape.mesh();
+            let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+            pos.chunks_exact(4).any(|q| {
+                q.iter().all(|p| p[1] > 0.56 * U)
+                    && q.iter().any(|p| p[0] < 0.) && q.iter().any(|p| p[0] > 0.)
+                    && q.iter().any(|p| p[2] < height * U) && q.iter().any(|p| p[2] > height * U)
+            })
+        };
+        let [body, glass] = shell(None);
+        assert!(covers(body, 0.6) && covers(glass, 1.15) && covers(cabin(None), 0.6));
+        let mut door = Door::new();
+        let [body, glass] = shell(Some(&mut door));
+        let trim = cabin(Some(&mut door));
+        assert!(!covers(body, 0.6) && !covers(glass, 1.15) && !covers(trim, 0.6));
+        assert!(covers(door.panel, 0.6) && covers(door.glass, 1.15));
+    }
+}

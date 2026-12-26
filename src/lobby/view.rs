@@ -102,6 +102,9 @@ impl Stage for LobbySim {
         DespawnOnExit(AppState::Lobby)
     }
     fn light(&self) -> Light {
+        if self.parking.is_some() {
+            return parking::light();
+        }
         room::light(self, self.dark as u8 as f32, std::iter::empty())
     }
     fn armed(&self, i: usize) -> bool {
@@ -130,7 +133,7 @@ impl Stage for LobbySim {
         self.players.get(i).filter(|p| p.dead > 0.).map(|p| p.blow)
     }
     fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
-        SOLIDS.iter().copied()
+        self.obstacles().iter().copied()
     }
     fn tint(&self, i: usize) -> LinearRgba {
         // неуязвимый мерцает
@@ -147,11 +150,15 @@ impl Stage for LobbySim {
 
 pub(super) fn plugin(app: &mut App) {
     let on = in_state(AppState::Lobby).and_then(resource_exists::<Scene>).and_then(resource_exists::<LobbySim>);
+    let cellar = |sim: Option<Res<LobbySim>>| sim.is_some_and(|s| s.parking.is_none());
     app.add_systems(OnEnter(AppState::Lobby), setup)
         .add_systems(OnExit(AppState::Lobby), (space::leave, cleanup, |look: Option<ResMut<crate::look::Look>>| look.into_iter().for_each(|mut l| l.dim = 0.)))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
-        .add_systems(EachFrame, (seat, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, flash, mirror, dim, sparks, smoke, fly, paint, screen, super::tags).chain().run_if(on));
+        .add_systems(EachFrame, (
+            seat, camera, stand, rack.run_if(cellar), hold.run_if(cellar), dress::<LobbySim>, act::<LobbySim>, flash.run_if(cellar), mirror.run_if(cellar), dim.run_if(cellar),
+            sparks.run_if(cellar), smoke.run_if(cellar), fly.run_if(cellar), paint.run_if(cellar), screen.run_if(cellar), parking::animate, super::tags,
+        ).chain().run_if(on));
 }
 
 /// Свет в подвале приглушён: на столько ступеней темнее, чем камера выбрала бы сама; погасили лампы — ещё темнее.
@@ -188,12 +195,22 @@ fn setup(
         *v = Visibility::Hidden;
     }
     let scope = DespawnOnExit(AppState::Lobby);
-    let look = sim.as_ref().and_then(|s| s.player(net.slot)).map_or(Vec2::new(SPAWN_YAW, 0.), |p| p.look);
+    let lot = sim.as_ref().is_some_and(|s| s.parking.is_some());
+    let default_look = if lot { parking::LOOK } else { Vec2::new(SPAWN_YAW, 0.) };
+    let look = sim.as_ref().and_then(|s| s.player(net.slot)).map_or(default_look, |p| p.look);
     commands.insert_resource(Sight { look, shot: look, slow: 1., move_t: 1., ..default() });
     commands.insert_resource(Bits::default());
     commands.insert_resource(Troupe::default());
     if cast.is_none() {
         commands.insert_resource(Cast::default());
+    }
+    if lot {
+        commands.insert_resource(Scene::default());
+        parking::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, &art.soft_shadow);
+        for i in 0..MAX_PLAYERS {
+            commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), Visibility::Hidden, scope.clone()));
+        }
+        return;
     }
     let ([room, glass], image) = match walls {
         Some(w) => (w.0.clone(), w.1.clone()),
@@ -282,6 +299,12 @@ fn take_aim(
     if !on {
         return;
     }
+    if sim.parking.and_then(|lot| lot.entry(net.slot)).is_some() {
+        // V остаётся доступна. Движения мыши не должны накопиться к выходу.
+        (it.aim, it.mv) = (pack(sight.look, Vec2::ZERO), Vec2::ZERO);
+        local.moved = Vec2::ZERO;
+        return;
+    }
     let arms = &sim.players[me].arms;
     if armed {
         arms.assist(it, &prefs, sim.players[me].own, roll);
@@ -301,7 +324,7 @@ fn take_aim(
     it.alt_held &= !sight.zoom;
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-0.7, 0.7));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
-    sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
+    sight.shot = if sight.behind && sim.parking.is_none() { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
     local.moved = Vec2::ZERO;
 }
@@ -351,8 +374,10 @@ fn camera(
     } else {
         Cam::Eyes
     };
+    let entry = sim.parking.and_then(|lot| lot.entry(net.slot));
     if how != sight.how {
-        (sight.move_t, sight.how, sight.from, sight.since) = (0., how, sight.cam, 0.);
+        // В салоне при смене вида не летим камерой сквозь крышу.
+        (sight.move_t, sight.how, sight.from, sight.since) = (if entry.is_some() { 1. } else { 0. }, how, sight.cam, 0.);
     }
     sight.since += dt;
     let p = body.translation.truncate();
@@ -360,7 +385,7 @@ fn camera(
     sight.eye = if sight.eye.distance(eye) > 40. { eye } else { eye.truncate().extend(sight.eye.z + (eye.z - sight.eye.z) * ease(28.)) };
     let eye = sight.eye;
     let dir = look_dir(sight.look);
-    sight.spot = plan::spot(eye, look_dir(sight.shot)).filter(|_| !f.lying() && !sim.go);
+    sight.spot = plan::spot(eye, look_dir(sight.shot)).filter(|_| sim.parking.is_none() && !f.lying() && !sim.go);
     // завал: в подкате и нырке, а выглядывая — в ту сторону
     let tip = match f.m.act {
         Gait::Slide => 0.04,
@@ -371,7 +396,7 @@ fn camera(
     sight.roll += (tip - sight.roll) * ease(8.);
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.look);
-    let far = strike(&SOLIDS, eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
+    let far = strike(sim.obstacles(), eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
     sight.stride.walk(if f.m.act == Gait::Walk && f.m.ground { f.go.length() } else { 0. }, dt);
     let goal = match how {
@@ -397,13 +422,15 @@ fn camera(
             Transform::from_translation(at + back * far).looking_at(at, Vec3::Z)
         }
     };
+    let goal = entry.map_or(goal, |e| e.camera(goal, sight.behind));
     sight.move_t = (sight.move_t + dt * 2.8).min(1.);
     let (k, from) = (smooth(sight.move_t), sight.from);
     sight.cam = Transform::from_translation(from.translation.lerp(goal.translation, k)).with_rotation(from.rotation.slerp(goal.rotation, k));
     *tf = sight.cam;
     // своими глазами себя не видно, а вплотную к голове фигура закрыла бы экран
     let near = matches!(how, Cam::Eyes | Cam::Back) && sight.cam.translation.distance(eye) < 9.;
-    troupe.hide = near.then_some(me);
+    let hide = if entry.is_some() { how == Cam::Eyes } else { near };
+    troupe.hide = hide.then_some(me);
     // вскидывает, когда ствол опущен после бега; в нырке и на пузе не до прицела
     let gun = f.arms.gun();
     let up = gun != Weapon::Knife && sight.zoom && matches!(how, Cam::Eyes | Cam::Back) && f.m.run <= 0. && matches!(f.m.act, Gait::Walk | Gait::Slide) && f.arms.idle();
@@ -417,7 +444,7 @@ fn camera(
     sight.slow = if how == Cam::Dress { 1. } else { (fov * 0.5).tan() / (wide * 0.5).tan() };
     space::set_fov(&mut lens, fov);
     if let Projection::Perspective(p) = &mut *lens {
-        p.near = 1.;
+        p.near = if entry.is_some() { 0.3 } else { 1. };
     }
 }
 
@@ -445,6 +472,7 @@ fn stand(
             .copied()
             .flatten()
             .filter(|_| troupe.hide != Some(*i))
+            .filter(|_| sim.parking.and_then(|lot| lot.entry(sim.players[*i].slot)).is_none_or(|e| e.time < 1.65))
             .and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p).filter(|_| settings.shadow(&sight.cam, p)) })
             .filter(|_| !*ring || sim.players[*i].dead <= 0.);
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });

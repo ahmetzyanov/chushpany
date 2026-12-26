@@ -11,6 +11,7 @@ extern crate tracing;
 mod art;
 mod art_data;
 mod audio;
+mod car_entry;
 mod clay;
 mod common;
 mod debug;
@@ -30,6 +31,7 @@ mod ui;
 mod update;
 #[cfg(target_arch = "wasm32")]
 mod weblog;
+mod zhiguli_car;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
@@ -41,6 +43,7 @@ use minigames::Game;
 fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
     let mut cfg = Config {
         autoplay: false,
+        parking: false,
         only_game: None,
         rounds: None,
         repeats: None,
@@ -81,6 +84,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
             "--fullscreen" => fullscreen = true,
             "--headless" => headless = true,
             "--hitboxes" => hitboxes = true,
+            "--parking" => cfg.parking = true,
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
@@ -160,6 +164,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
                      Для проверок: --autoplay (все боты, меню сами), --monkey (то же, но игрок 0 жмёт кнопки наугад)\n\
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
+                     --parking (тестовая парковка: E — сесть или выйти, V — сменить вид)\n\
                      --range (полигон: «Стрелка» без часов, мишени встают снова) --gun ak|pistol|rifle|knife (с чем)\n\
                      --screenshots DIR --screenshot-every SECS --hitboxes (как в отладочном окне по F1)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\

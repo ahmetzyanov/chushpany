@@ -67,6 +67,8 @@ pub enum AppState {
 pub struct Config {
     /// Все игроки боты, меню проходятся сами. Для проверок.
     pub autoplay: bool,
+    /// Отдельная тестовая локация вместо подвала, без старта ночи.
+    pub parking: bool,
     /// Играть только эту мини-игру.
     pub only_game: Option<Game>,
     pub rounds: Option<usize>,
@@ -622,7 +624,7 @@ fn enter_boot(mut commands: Commands, art: Res<Art>) {
 /// Сколько загружено из нужного после заставки: меню хватает своих картинок, всему остальному (приглашение,
 /// запуск для проверок) — ещё и чушпанов с реквизитом.
 fn boot_part(ld: &crate::art::ArtLoader, cfg: &Config) -> f32 {
-    let menu = cfg.podium.is_none() && !cfg.net_create && cfg.net_join.is_none() && !cfg.autoplay && cfg.only_game.is_none() && crate::net::ws::invite_code().is_none();
+    let menu = !cfg.parking && cfg.podium.is_none() && !cfg.net_create && cfg.net_join.is_none() && !cfg.autoplay && cfg.only_game.is_none() && crate::net::ws::invite_code().is_none();
     if menu { ld.menu_part() } else { ld.part() }
 }
 
@@ -692,6 +694,9 @@ fn boot(
     } else if let Some(code) = crate::net::ws::invite_code() {
         net.invite = Some(code);
         next.set(AppState::Net);
+    } else if cfg.parking {
+        commands.insert_resource(crate::lobby::solo_parking(&lobby, &settings));
+        next.set(AppState::Lobby);
     } else if cfg.autoplay || cfg.only_game.is_some() {
         // ponytail: `--game` для проверок — сразу в игру, без меню
         commands.insert_resource(crate::lobby::solo(&lobby, &settings));
