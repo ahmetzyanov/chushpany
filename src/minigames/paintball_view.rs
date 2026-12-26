@@ -20,7 +20,7 @@ use crate::{
 use bevy::{
     camera::visibility::NoFrustumCulling,
     input::mouse::AccumulatedMouseMotion,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -207,7 +207,7 @@ pub(super) fn plugin(app: &mut App) {
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     for mut c in &mut cursors {
-        (c.visible, c.grab_mode) = (true, CursorGrabMode::None);
+        crate::cursor::release(&mut c);
     }
     commands.remove_resource::<Arena>();
 }
@@ -478,12 +478,10 @@ fn take_aim(
     let me = eyes(&roster);
     let on = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.end.over();
     if let Ok((w, mut c)) = windows.single_mut() {
-        let hold = on && w.focused;
-        // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
-        if sight.held != hold || hold && mouse.just_pressed(MouseButton::Left) {
-            (c.visible, c.grab_mode) = (!hold, if hold { CursorGrabMode::Locked } else { CursorGrabMode::None });
+        crate::cursor::sync(&mut c, on && w.focused, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        if !sight.held {
+            *filter = Vec2::ZERO;
         }
-        sight.held = hold;
     }
     // под гипнозом кнопки мыши меняются местами: стреляет правая — она же второе действие, целится левая
     let swap = effects.0.get(me).is_some_and(|e| e.swap > 0.);

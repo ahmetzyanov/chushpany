@@ -19,7 +19,7 @@ use crate::{
 use bevy::{
     camera::visibility::NoFrustumCulling,
     input::mouse::{AccumulatedMouseMotion, MouseWheel},
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 use std::{
     collections::HashMap,
@@ -464,7 +464,7 @@ pub(in crate::minigames) fn eyes(roster: &Roster) -> usize {
 
 fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     for mut c in &mut cursors {
-        (c.visible, c.grab_mode) = (true, CursorGrabMode::None);
+        crate::cursor::release(&mut c);
     }
     commands.remove_resource::<Arena>();
 }
@@ -1267,13 +1267,11 @@ fn take_aim(
     let window = windows.single_mut().ok();
     let mut cursor = None;
     if let Some((w, mut c)) = window {
-        // курсор прячем: прицел всегда посередине экрана. Бегун крутит головой — мышь ещё и заперта;
-        // в браузере Esc отпускает её сам, поэтому щелчок запирает заново
-        let hold = run && w.focused;
-        if c.visible == (on || hold) || sight.held != hold || hold && mouse.just_pressed(MouseButton::Left) {
-            (c.visible, c.grab_mode) = (!(on || hold), if hold { CursorGrabMode::Locked } else { CursorGrabMode::None });
+        // У стрелка свой прицел вместо курсора, бегуну от первого лица нужен захват мыши.
+        crate::cursor::sync(&mut c, run && w.focused, on, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        if run && !sight.held {
+            *filter = Vec2::ZERO;
         }
-        sight.held = hold;
         cursor = w.cursor_position().map(|p| p / w.size());
     }
     let roll: f32 = wheel.read().map(|w| w.y).sum();

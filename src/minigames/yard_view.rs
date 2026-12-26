@@ -9,7 +9,7 @@ use bevy::{
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 
 use super::{
@@ -241,7 +241,7 @@ pub(super) fn plugin<A: Scene, M>(app: &mut App, paint: impl IntoSystem<(), (), 
 
 fn cleanup<A: Scene>(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     for mut c in &mut cursors {
-        (c.visible, c.grab_mode) = (true, CursorGrabMode::None);
+        crate::cursor::release(&mut c);
     }
     commands.remove_resource::<A>();
     commands.remove_resource::<Bits>();
@@ -313,12 +313,10 @@ fn take_aim<A: Scene>(
     let flying = arena.flight(me).is_some();
     let peek = live && (A::FREE_LOOK || flying || A::GAME.fixed_view().unwrap_or(inside.0));
     if let Ok((w, mut c)) = windows.single_mut() {
-        let hold = peek && w.focused;
-        // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
-        if sight.held != hold || hold && mouse.just_pressed(MouseButton::Left) {
-            (c.visible, c.grab_mode) = (!hold, if hold { CursorGrabMode::Locked } else { CursorGrabMode::None });
+        crate::cursor::sync(&mut c, peek && w.focused, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        if !sight.held {
+            *filter = Vec2::ZERO;
         }
-        sight.held = hold;
     }
     if live && !A::FREE_LOOK && !flying {
         local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
