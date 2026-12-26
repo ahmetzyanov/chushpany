@@ -262,8 +262,9 @@ impl Material2d for Ghost3d {
 pub struct Eyes {
     /// Рисовать, обо что бьются выстрелы.
     pub hitboxes: bool,
-    /// Угол обзора по высоте, градусы.
+    /// Угол обзора по высоте, градусы: на ногах и в машине.
     pub fov: f32,
+    pub car: f32,
     /// Сдвиг рук от места, что задала игра: вправо, вверх, вперёд.
     pub hands: Vec3,
     pub left: bool,
@@ -274,7 +275,7 @@ pub struct Eyes {
 
 impl Default for Eyes {
     fn default() -> Self {
-        Eyes { hitboxes: false, fov: 90., hands: Vec3::ZERO, left: false, gun: Weapon::Ak, range: Range::Off }
+        Eyes { hitboxes: false, fov: 90., car: 75., hands: Vec3::ZERO, left: false, gun: Weapon::Ak, range: Range::Off }
     }
 }
 

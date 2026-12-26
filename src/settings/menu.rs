@@ -63,6 +63,7 @@ fn page_entries(ui: &SettingsUi) -> (Vec<Entry>, usize) {
     // Разделяем экран и частоту кадров, общие клавиши и стрельбу.
     let count = match ui.group {
         0 | 1 => 9,
+        2 => 11,
         _ => 10,
     };
     let pages = rows.len().div_ceil(count);
@@ -151,7 +152,7 @@ fn option(p: &mut ChildSpawnerCommands, row: usize, s: &Settings, k: Opt, edit: 
         let progress = (v - d.min) as f32 / (d.max - d.min) as f32;
         slider(p, 184., progress, (Hot(row, Act::Pick(DRAG)), Slider(k)));
         let suffix = match k {
-            Opt::Fov => "°",
+            Opt::Fov | Opt::CarFov => "°",
             Opt::Red | Opt::Green | Opt::Blue | Opt::Size | Opt::Width | Opt::Gap | Opt::Dot | Opt::Outline => "",
             _ => "%",
         };
@@ -575,7 +576,7 @@ mod tests {
                 assert_eq!(rows.contains(&Entry::Copy) && rows.contains(&Entry::Code), group == 3);
                 assert_eq!(rows.contains(&Entry::Test), group == 4);
                 let controls = rows.into_iter().take_while(|e| matches!(e, Entry::Key(_) | Entry::Option(_))).collect::<Vec<_>>();
-                assert!((1..=10).contains(&controls.len()));
+                assert!((1..=11).contains(&controls.len()));
                 seen.extend(controls);
             }
             assert_eq!(seen, entries(group));

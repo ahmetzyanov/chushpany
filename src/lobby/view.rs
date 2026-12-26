@@ -467,7 +467,8 @@ fn camera(
     let gun = f.arms.gun();
     let up = gun != Weapon::Knife && sight.zoom && matches!(how, Cam::Eyes | Cam::Back) && f.m.run <= 0. && matches!(f.m.act, Gait::Walk | Gait::Slide) && f.arms.idle();
     lift(&mut sight.ads, up, gun, dt);
-    let wide = view.fov.to_radians();
+    // угол меняется, пока садится: от двери до сиденья
+    let wide = view.fov.lerp(view.car, entry.map_or(0., |(_, e)| smooth((e.time - 1.) / 1.5))).to_radians();
     let fov = match how {
         Cam::Eyes => narrow(wide, gun, sight.ads, troupe.gait.get(me).map_or(0., |g| g.kick)),
         Cam::Dress => 0.8,

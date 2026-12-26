@@ -6,6 +6,7 @@ use crate::zhiguli_tune::{self, DROP, Kit};
 use crate::{
     art::{self, Art, ArtLoader, CHARACTERS, HATS, Sheet},
     audio::AudioSettings,
+    car_entry::{SCALE, SHOULDER},
     clay::{self, Clay, Drive},
     flow::{AppState, Paused},
     minigames::{
@@ -714,7 +715,7 @@ fn camera(
     state: Res<State<AppState>>,
     roster: Res<Roster>,
     race: Res<Race>,
-    inside: Res<space::Inside>,
+    (view, inside): (Res<space::Eyes>, Res<space::Inside>),
     mut troupe: ResMut<Troupe>,
     mut show: ResMut<Show>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
@@ -765,7 +766,7 @@ fn camera(
         let buzz = Vec3::Z * ((show.now * 47.).sin() + (show.now * 31.).sin()) * 0.0012 * (v / 12.).min(1.) * if c.off { 4. } else { 1. };
         let dir = Quat::from_rotation_z(show.gaze) * Vec3::new(1., 0., -0.13);
         *tf = Transform::from_translation(body.transform_point(self::at(EYE) + (sway + buzz + jolt * 0.35) * U)).looking_to(c.rot * dir, c.rot * Vec3::Z);
-        space::set_fov(&mut lens, 1.02 + v * 0.004);
+        space::set_fov(&mut lens, view.car.to_radians() + v * 0.004);
     }
     if let Projection::Perspective(p) = &mut *lens {
         p.near = if show.cab { 0.7 } else { 1.5 };
@@ -834,9 +835,7 @@ fn seat(
         let eyes = bare - 4.5;
         let (roof, sill) = (1.385 * U, 1.1 * U);
         let size = ((roof - sill) / (tall - eyes)).min(0.62);
-        // из салона плечи ниже и дальше: край лап не виден, а кулаки всё равно на руле
-        let back = if hide == Some(i) { Vec3::new(-0.12, 0., -0.14) * U } else { Vec3::ZERO };
-        let base = Transform::from_translation(Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size) + back).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
+        let base = Transform::from_translation(Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size)).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
         let (wheel, turn, back) = (wheel_at(), show.helm[i], base.to_matrix().inverse());
         let hands = [-1f32, 1.].map(|side| {
             // со стороны поворота перехватывают раньше
@@ -860,6 +859,11 @@ fn seat(
         let key = HATS[cap].key;
         let t = show.now + i as f32 * 1.7;
         let mut pose = m.drive(hat, |side| g.sway.swing(key, CHARACTERS[who].key, side), m.frame(clay::IDLE, t), &drive);
+        if hide == Some(i) {
+            // машина тут мельче, чем на паркинге
+            let shoulder = |side: f32| self::at(EYE) + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.)) / SCALE;
+            m.sleeves(&mut pose, [1., -1.].map(|side| back.transform_point3(shoulder(side))));
+        }
         pose.lid = clay::blink(t);
         g.sway.step(m.head(&pose), c.acc.y * 0.4, (c.vel.length() / 25.).min(0.6), dt);
         let body = c.body() * base;

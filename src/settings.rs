@@ -648,7 +648,7 @@ fn apply_display(
     mut last: Local<Option<(i32, i32)>>,
 ) {
     if s.is_changed() {
-        eyes.fov = s.val(Opt::Fov) as f32;
+        (eyes.fov, eyes.car) = (s.val(Opt::Fov) as f32, s.val(Opt::CarFov) as f32);
         eyes.left = s.on(Opt::LeftHand);
     }
     for (p, mut msaa) in &mut cams {
