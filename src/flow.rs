@@ -598,7 +598,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
-        "none" | "raid" => "roof",
+        "none" | "raid" | "surf" => "roof",
         "paintball" | "dvoyniki" | "balkon" => "zelenka",
         k => k,
     }
@@ -1978,6 +1978,7 @@ fn enter_intro(
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
     input: Res<MenuInput>,
+    (game, art): (Res<State<Game>>, Option<Res<crate::art::ArtLoader>>),
     paused: Res<Paused>,
     net: Res<Net>,
     tick: Res<TickIn>,
@@ -2029,6 +2030,11 @@ fn intro_update(
     }
     *last_sec = sec;
     if t.0 <= 0.0 {
+        // На сёрфе летим сразу со старта. На холодном запуске дождаться города и моделей.
+        // В сети такт старта у всех один и от скорости загрузки экрана не зависит.
+        if !net.online && *game.get() == Game::Surf && t.0 > -10. && art.is_some_and(|ld| !ld.idle()) {
+            return;
+        }
         sfx.write(Sfx::Go);
         next.set(AppState::MiniGame);
     }
