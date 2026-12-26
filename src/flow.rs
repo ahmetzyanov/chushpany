@@ -277,6 +277,7 @@ pub(crate) fn read_input(
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
             it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
+            it.reload |= game == Game::Surf && pad.just_pressed(GamepadButton::West);
         }
         if pad.just_pressed(GamepadButton::East) {
             pad_back = true;
@@ -414,6 +415,8 @@ fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>,
             _ => k(Bind::Alt),
         },
         duck,
+        // «Сёрф»: вернуться на рампу
+        reload: game == Game::Surf && kj(Bind::Reload),
         ..default()
     }
 }

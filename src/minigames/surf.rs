@@ -18,6 +18,8 @@ const GRAVITY: f32 = 800. * UNIT;
 const BANK: f32 = 1.25;
 const STEP: f32 = 1. / 120.;
 const COUNT: usize = 15;
+/// Во сколько раз шире разрывы после второй рампы. Растёт и перепад высоты, иначе до следующей не долететь.
+const SPREAD: f32 = 1.4;
 
 /// Прямой участок ската. У соседних граней совпадают рёбра, в том числе на загибе трамплина.
 #[derive(Clone, Copy)]
@@ -98,8 +100,9 @@ fn course(variant: usize) -> Vec<Ramp> {
             z += slope * dy;
         }
         ramps.push(Ramp { start, end: Vec3::new(start.x, y, z), fork, width, faces });
-        y += [75., 110., 135., 85., 100.][kind];
-        z -= [62., 72., 78., 70., 69.][kind];
+        let gap = if i == 0 { 1. } else { SPREAD };
+        y += [75., 110., 135., 85., 100.][kind] * gap;
+        z -= [62., 72., 78., 70., 69.][kind] * gap;
     }
     ramps
 }
@@ -164,10 +167,11 @@ impl Rider {
         self.vel.z -= GRAVITY * STEP * 0.5;
         let end = ramps.last().unwrap().end;
         let r = &ramps[self.checkpoint];
-        if self.pos.y >= end.y && self.pos.x.abs() <= 185. && self.pos.z >= end.z - 210. && self.checkpoint >= COUNT - 2 {
+        // Финиш — вся плоскость арки: выше, ниже и сбоку от неё тоже.
+        if self.pos.y >= end.y {
             self.finish = Some(now);
             self.vel = Vec3::ZERO;
-        } else if self.pos.z < r.end.z - 365. || self.pos.y > end.y || self.pos.y < r.start.y - 15. || self.pos.x.abs() > 365. || self.vel.y < 15. {
+        } else if self.pos.z < r.end.z - 365. || self.pos.y < r.start.y - 15. || self.pos.x.abs() > 365. || self.vel.y < 15. {
             self.reset(ramps, i);
         }
     }
@@ -264,7 +268,7 @@ fn logic(
     let me = roster.me().unwrap_or(0);
     let prev = race.riders[me].clone();
     for (i, r) in race.riders.iter_mut().enumerate() {
-        if r.finish.is_none() && intents.get(i).action {
+        if r.finish.is_none() && intents.get(i).reload {
             r.reset(&race.ramps, i);
         }
     }
@@ -402,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn fall_preserves_progress_and_cannot_win() {
+    fn fall_preserves_progress_and_whole_wall_wins() {
         let ramps = course(1);
         let mut r = Rider { checkpoint: 4, best: ramps[4].end.y, ..default() };
         r.step(&ramps, 0, Vec2::ZERO, 1.);
@@ -410,10 +414,13 @@ mod tests {
         assert_eq!(r.pos.y, ramps[4].start.y);
         assert_eq!(r.best, ramps[4].end.y);
         let end = ramps.last().unwrap().end;
-        // Над финишем, без касания последнего ската.
-        r.pos = end + Vec3::Z * 20.;
-        r.step(&ramps, 0, Vec2::ZERO, 2.);
-        assert!(r.finish.is_none());
+        // Стена финиша засчитывается целиком, даже мимо арки и без касания последних рамп.
+        for off in [Vec3::ZERO, Vec3::Z * 600., Vec3::new(300., 0., 90.), Vec3::new(-300., 0., -200.)] {
+            let mut r = Rider { pos: end + off - Vec3::Y, vel: Vec3::Y * 240., ..r.clone() };
+            r.checkpoint = COUNT - 3;
+            r.step(&ramps, 0, Vec2::ZERO, 2.);
+            assert_eq!(r.finish, Some(2.), "{off}");
+        }
         let score = |t| Rider { finish: t, ..r }.score(60., end.y);
         assert!(score(None) < score(Some(59.)) && score(Some(20.)) > score(Some(30.)));
     }

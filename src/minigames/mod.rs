@@ -413,7 +413,7 @@ impl Game {
                 title: "Сёрф",
                 mode: Mode::Ffa,
                 rules: "Жми в сторону гребня и долети до финиша первым",
-                controls: &[(Ctl::Left, "на правом скате"), (Ctl::Right, "на левом"), (Ctl::Look, "рулить"), (Ctl::Action, "вернуться"), (Ctl::View, "вид")],
+                controls: &[(Ctl::Left, "на правом скате"), (Ctl::Right, "на левом"), (Ctl::Look, "рулить"), (Ctl::Reload, "вернуться"), (Ctl::View, "вид")],
                 limit: 60.0,
             },
             Game::Glide => GameInfo {
