@@ -5,6 +5,7 @@ use crate::{
     clay::{self, Clay, Hands, Model, Pose, Sway, Trick, doll::{Blow, Doll}},
     flow::AppState,
     minigames::{
+        glide::view::Flight,
         moves::{Act, Moves},
         on_screen,
         paintball::view::Stride,
@@ -68,6 +69,9 @@ pub(crate) trait Stage: Resource {
     fn armed(&self, i: usize) -> bool;
     fn weapon(&self, i: usize) -> Option<Weapon> {
         self.armed(i).then_some(Weapon::Rifle)
+    }
+    fn flight(&self, _i: usize) -> Option<Flight> {
+        None
     }
     /// Несёт что-то без ствола: из какого движения и мига взять лапы выше пояса.
     fn carries(&self, _i: usize) -> Option<(usize, f32)> {
@@ -157,6 +161,9 @@ pub(crate) struct Troupe {
     pub gait: Vec<Gait>,
     /// Его глазами смотрим: вместо фигуры — одни лапы на стволе.
     pub hide: Option<usize>,
+    /// В гонке соперники проходят насквозь. Ближние не должны закрывать того, за кем едет камера.
+    pub follow: Option<(usize, f32)>,
+    pub pilot: Option<Vec3>,
     pub grip: Option<Grip>,
     daze: Daze,
 }
@@ -248,6 +255,15 @@ impl Troupe {
     pub fn new(n: usize) -> Self {
         Troupe { gait: vec![default(); n], ..default() }
     }
+    pub fn clear_of_camera(&self, i: usize, feet: Vec3, eye: Vec3) -> bool {
+        // В полёте соседи по бокам видны и на одной высоте с нами.
+        if let Some(p) = self.pilot && self.follow.is_some_and(|(me, _)| me != i) {
+            let d = (feet - p).abs();
+            return eye.distance(feet) > 44. && (d.x > 34. || d.z > 23. || d.y > 68.);
+        }
+        let near = self.follow.filter(|&(me, _)| me != i).map_or(9.5, |(_, d)| d);
+        eye.distance(feet + Vec3::Z * 13.) > near
+    }
     pub fn nose(&self, i: usize) -> Option<Vec3> {
         self.gait.get(i)?.nose
     }
@@ -329,6 +345,7 @@ pub(crate) struct Cast {
     meshes: HashMap<Look, [Handle<Mesh>; 2]>,
     pub paws: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
     trunks: HashMap<usize, Handle<Mesh>>,
+    wings: HashMap<usize, Handle<Mesh>>,
 }
 impl Cast {
     /// Попросить модель `key`: разберёт её `dress`.
@@ -1421,7 +1438,18 @@ pub(crate) fn dress<A: Stage>(
         cast.wait.remove(key);
         return;
     }
-    if let Some((who, armed)) = troupe.hide.map(look).map(|l| (l.0, l.2)).filter(|w| !cast.paws.contains_key(w))
+    // Готовим крылья и для вида со стороны, чтобы V не запиналась на сборке сетки.
+    let flying = troupe.follow.map(|(i, _)| i).filter(|&i| arena.flight(i).is_some());
+    if let Some(i) = flying {
+        let who = look(i).0;
+        let key = CHARACTERS[who].key;
+        if clay::winged(key) && !cast.wings.contains_key(&who) && let Some(m) = cast.models.get(key) {
+            let wings = meshes.add(m.wings(key));
+            cast.wings.insert(who, wings);
+            return;
+        }
+    }
+    if let Some((who, armed)) = troupe.hide.filter(|_| flying.is_none()).map(look).map(|l| (l.0, l.2)).filter(|w| !cast.paws.contains_key(w))
         && let Some(m) = cast.models.get(CHARACTERS[who].key)
         && (armed.is_none() || cast.models.contains_key("guns"))
     {
@@ -1524,6 +1552,7 @@ pub(crate) fn act<A: Stage>(
     let (hide, grip, down) = (troupe.hide, troupe.grip, troupe.daze.k);
     for (e, c, tf) in &critters {
         let i = arena.figure(c.player);
+        let visible = troupe.clear_of_camera(i, tf.translation, cam.translation);
         // своя дуга толчка — пятно поперёк глаз: вместо неё лапы
         if hide == Some(i) {
             arcs.iter_mut().filter(|a| a.0.parent() == e).for_each(|mut a| a.1.color = Color::NONE);
@@ -1581,6 +1610,23 @@ pub(crate) fn act<A: Stage>(
         let (who, cap) = (CHARACTERS[look.0].key, HATS[hat].key);
         let worn = (hat > 0).then(|| (hat, &*cast.models[cap]));
         let tall = |at: Vec3| 10. / (cam.translation.distance(at) * (lens.fov * 0.5).tan());
+        if let Some(flight) = arena.flight(i) {
+            let first = hide == Some(i);
+            let beat = flight.beat(who, time.elapsed_secs(), i);
+            let mut pose = m.glide(who, worn, |side| g.sway.swing(cap, who, side), beat, first);
+            pose.lid = clay::blink(g.rest + i as f32 * 1.7);
+            g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), 0., dt);
+            let base = flight.body(tf.translation);
+            places[i] = if first {
+                pose.view_scale = Vec2::splat((lens.fov * 0.5).tan());
+                clay::winged(who).then(|| flight.tips(&cam, who))
+            } else {
+                (visible && c.anim != Anim::Hidden).then_some(base)
+            };
+            g.show(&mut clays, &pose, arena.tint(i), first);
+            g.size(tall(base.translation));
+            continue;
+        }
         let dead = arena.fallen(i);
         let floor = tf.translation.z + arena.lift(i).z;
         let mut stun = c.anim != Anim::Hidden && (c.anim == Anim::Fail || effects.stunned(c.player));
@@ -1729,7 +1775,7 @@ pub(crate) fn act<A: Stage>(
             }))
         } else {
             // сосед вплотную: камера у него в голове — не рисуем, иначе экран чёрный
-            (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 9.5).then_some(base)
+            (c.anim != Anim::Hidden && visible).then_some(base)
         };
         if hide == Some(i) {
             // Дым, вспышка и след ножа рисуются камерой мира. Совмещаем их со стволом на экране.
@@ -1765,7 +1811,13 @@ pub(crate) fn act<A: Stage>(
     }
     for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
         let g = &troupe.gait[*i];
-        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&(l.0, l.2))) } else { Some(&g.meshes[g.far as usize]) };
+        let shape = if hide != Some(*i) {
+            Some(&g.meshes[g.far as usize])
+        } else if arena.flight(*i).is_some() {
+            g.look.and_then(|l| cast.wings.get(&l.0))
+        } else {
+            g.look.and_then(|l| cast.paws.get(&(l.0, l.2)))
+        };
         let shown = places[*i].zip(shape);
         vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some((base, shape)) = shown {

@@ -159,9 +159,12 @@ impl MatchState {
     pub fn is_final(&self) -> bool {
         self.round + 1 == self.total
     }
-    /// Раундов в этом испытании. «Жигули» едут один заезд: число раундов там задаёт круги.
+    /// Число раундов задаёт длину единственной гонки — круги или кольца.
+    fn single_race(&self) -> bool {
+        matches!(self.current(), Game::Zhiguli | Game::Glide)
+    }
     pub fn rounds(&self) -> usize {
-        if self.current() == Game::Zhiguli { 1 } else { self.repeats }
+        if self.single_race() { 1 } else { self.repeats }
     }
     /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу),
     /// для игры с двумя видами — ещё и за вид.
@@ -598,7 +601,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
-        "none" | "raid" => "roof",
+        "none" | "raid" | "glide" => "roof",
         "paintball" | "dvoyniki" | "balkon" => "zelenka",
         k => k,
     }
@@ -1910,7 +1913,7 @@ fn enter_intro(
     ready.reset(roster.len());
     let g = mstate.current();
     let mut info = g.info();
-    if g == Game::Zhiguli {
+    if mstate.single_race() {
         // один заезд вместо серии: времени — на все её раунды
         info.limit *= mstate.repeats.max(1) as f32;
     }
@@ -1978,6 +1981,7 @@ fn enter_intro(
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
     input: Res<MenuInput>,
+    (game, art): (Res<State<Game>>, Option<Res<crate::art::ArtLoader>>),
     paused: Res<Paused>,
     net: Res<Net>,
     tick: Res<TickIn>,
@@ -2029,6 +2033,11 @@ fn intro_update(
     }
     *last_sec = sec;
     if t.0 <= 0.0 {
+        // Над крышами летим сразу со старта. На холодном запуске дождаться города и моделей.
+        // В сети такт старта у всех один и от скорости загрузки экрана не зависит.
+        if !net.online && *game.get() == Game::Glide && t.0 > -10. && art.is_some_and(|ld| !ld.idle()) {
+            return;
+        }
         sfx.write(Sfx::Go);
         next.set(AppState::MiniGame);
     }
@@ -4005,11 +4014,10 @@ mod tests {
         assert_eq!(w.resource::<Roster>().players[0].caps, 8);
     }
 
-    /// «Жигули» — один заезд, сколько бы раундов ни стояло в настройках; остальные игры — серия.
     #[test]
-    fn zhiguli_is_one_race() {
+    fn laps_and_rings_extend_one_race() {
         let state = |g| MatchState { schedule: vec![g], total: 1, repeats: 5, ..default() };
-        assert_eq!([Game::Zhiguli, Game::Kucha].map(|g| state(g).rounds()), [1, 5]);
+        assert_eq!([Game::Zhiguli, Game::Glide, Game::Kucha].map(|g| state(g).rounds()), [1, 1, 5]);
     }
 
     fn shop_world() -> World {

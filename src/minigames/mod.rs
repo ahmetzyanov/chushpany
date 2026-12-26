@@ -37,6 +37,7 @@ pub mod stometrovka;
 pub mod paintball;
 pub mod raid;
 pub mod zhiguli;
+pub mod glide;
 pub mod stub;
 pub(crate) mod tricks;
 pub(crate) mod weapons;
@@ -79,6 +80,7 @@ pub enum Game {
     Dvoyniki,
     Nozhichki,
     Balkon,
+    Glide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +118,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 28] = [
+    pub const ALL: [Game; 29] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -145,11 +147,12 @@ impl Game {
         Game::Dvoyniki,
         Game::Nozhichki,
         Game::Balkon,
+        Game::Glide,
     ];
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Glide | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Перед игрой выбирают вид, а в ней работает V. «Петарда» — всегда из глаз: бомба должна закрывать лицо.
     pub fn two_views(self) -> bool {
@@ -393,6 +396,14 @@ impl Game {
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "метнуть нож"), (Ctl::Alt, "рывок")],
                 limit: 45.0,
             },
+            Game::Glide => GameInfo {
+                key: "glide",
+                title: "На крыльях",
+                mode: Mode::Ffa,
+                rules: "Облетай дома и первым пройди все кольца по порядку",
+                controls: &[(Ctl::Move, "рулить"), (Ctl::Up, "набор высоты"), (Ctl::Down, "пике"), (Ctl::Look, "рулить"), (Ctl::Action, "вернуться"), (Ctl::View, "вид")],
+                limit: 32.,
+            },
             Game::Balkon => GameInfo {
                 key: "balkon",
                 title: "Балкон",
@@ -465,6 +476,7 @@ impl Plugin for MiniGamesPlugin {
         futbol::plugin(app);
         nozhichki::plugin(app);
         balkon::plugin(app);
+        glide::plugin(app);
     }
 }
 
@@ -530,4 +542,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     futbol::sim_types(r);
     nozhichki::sim_types(r);
     balkon::sim_types(r);
+    glide::sim_types(r);
 }

@@ -17,6 +17,10 @@ use crate::{common::Weapon, space::Light};
 
 pub mod doll;
 
+pub fn winged(who: &str) -> bool {
+    matches!(who, "golub" | "vorona" | "chayka" | "mysh" | "mol")
+}
+
 /// Движения в том порядке, в каком их кладёт `cast-game.mjs`.
 pub const IDLE: usize = 0;
 pub const RUN: usize = 1;
@@ -1063,6 +1067,63 @@ impl Model {
         self.carry(q, p, fore, hand, pin, wrist - (wrist - elbow).normalize() * low, lower * was.inverse());
     }
 
+    // Перья птиц растут на руках. У моли и летучей мыши крылья — отдельные ветки груди.
+    fn wing_roots(&self, who: &str) -> Vec<usize> {
+        match who {
+            "golub" | "vorona" | "chayka" => ARMS.to_vec(),
+            "mysh" | "mol" => (0..self.bones.len()).filter(|&b| self.bones[b].up == 2 && b != NECK && !ARMS.contains(&b)).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Из глаз видны те же маховые перья или перепонки, без головы, шапки и туловища.
+    pub fn wings(&self, who: &str) -> Mesh {
+        let roots = self.wing_roots(who);
+        let mut wings = Model { index: default(), ..self.clone() };
+        for t in self.index[0].chunks_exact(3) {
+            if t.iter().all(|&v| self.on(v, &roots) >= 128) {
+                wings.index[0].extend_from_slice(t);
+            }
+        }
+        let [mesh, _] = wings.mesh(None, None);
+        mesh
+    }
+
+    /// За точку отсчёта берём грудь. Взмах поворачивает всё крыло вокруг плеча,
+    /// включая веер перьев. Шея компенсирует наклон тела, морда смотрит вперёд.
+    pub fn glide(&self, who: &str, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, beat: f32, first: bool) -> Pose {
+        let (mut q, mut p, _) = self.blend(&[(IDLE, 0., 1.)]);
+        let chest = p[2];
+        for at in &mut p {
+            *at -= chest;
+        }
+        let neck = p[NECK];
+        self.carry(&mut q, &mut p, NECK, usize::MAX, neck, neck, Quat::from_rotation_x(0.82));
+        // Встречный воздух вытягивает пушистый хвост за ногами, вдали от головы.
+        if matches!(who, "lisa" | "enot" | "blokha" | "opossum" | "krysa") {
+            let mut tail = ARMS[1] + 15;
+            while tail + 1 < p.len() && self.bones[tail + 1].up == tail {
+                let pin = p[tail];
+                let d = (p[tail + 1] - pin).normalize_or(-Vec3::Z);
+                let back = Vec3::new(0.08 * beat, -0.38, -1.).normalize();
+                self.carry(&mut q, &mut p, tail, usize::MAX, pin, pin, Quat::from_rotation_arc(d, back));
+                tail += 1;
+            }
+        }
+        for root in self.wing_roots(who) {
+            let side = self.bones[root].rest.x.signum();
+            let spread = if ARMS.contains(&root) { 0.82 } else if who == "mol" { 0.32 } else { 0. };
+            let turn = Quat::from_rotation_z(-side * beat) * Quat::from_rotation_y(-side * spread);
+            let origin = self.bones[root].rest;
+            let pin = origin - self.bones[2].rest + if first { Vec3::X * (side * 4.5) } else { Vec3::ZERO };
+            for b in (root..q.len()).filter(|&b| self.under(b, root)) {
+                q[b] = turn;
+                p[b] = pin + turn * (self.bones[b].rest - origin);
+            }
+        }
+        self.wear(q, p, Vec3::new(1., 1., 0.), hat, swing)
+    }
+
     /// Поза за рулём: ноги вперёд, кулаки на ободе — сжаты, как правая на рукояти (`AIM`), левый — её отражение.
     /// До обода лапы дотягиваются растяжкой: у чушпана они короткие. `at` — кадр покоя: водитель дышит.
     pub fn drive(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, at: f32, d: &Drive) -> Pose {
@@ -1321,6 +1382,30 @@ impl Material2d for Clay {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS};
+
+    #[test]
+    fn glide_wings_follow_the_same_joints_in_both_views() {
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let roots = m.wing_roots(c.key);
+            assert_eq!(winged(c.key), !roots.is_empty(), "{}", c.key);
+            let pose = |beat| m.glide(c.key, None, |_| Quat::IDENTITY, beat, false);
+            let (up, down) = (pose(0.4), pose(-0.4));
+            assert!(m.head(&up).is_finite());
+            if roots.is_empty() { continue; }
+            let mesh = m.wings(c.key);
+            let mut moving = [0; 2];
+            for v in mesh.indices().unwrap().iter() {
+                assert!(m.on(v as u32, &roots) >= 128);
+                let p = Vec3::from_slice(&m.pos[v].map(|x| x as f32 / m.grain));
+                let b = m.bone[v][0] as usize;
+                if up.spot(b, p).distance(down.spot(b, p)) > 3. {
+                    moving[usize::from(p.x > 0.)] += 1;
+                }
+            }
+            assert!(moving.into_iter().all(|n| n > 100), "{}: {moving:?}", c.key);
+        }
+    }
 
     /// Бежит и смотрит прямо — своё тело в кадр не лезет: у края разве что лапы.
     #[test]
