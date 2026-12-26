@@ -308,9 +308,15 @@ fn take_aim(
         sight.rest = if turn.length() > 1e-4 { 0. } else { sight.rest + time.delta_secs() };
         sight.gaze += turn;
         sight.gaze = if sight.behind { Vec2::new(wrap(sight.gaze.x), sight.gaze.y.clamp(-0.7, 0.2)) } else { sight.gaze.clamp(Vec2::new(-2.5, -0.6), Vec2::new(2.5, 0.5)) };
-        if e.time > 0.5 {
+        if e.time < 0. {
+            // При обходе держим машину в кадре, к концу смотрим на нужную ручку.
+            let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE).truncate();
+            let to = target.with_y(target.y * e.seat.side()) - e.position().truncate();
+            let yaw = sim.cars[k].car.yaw + to.to_angle();
+            sight.look.x = wrap(sight.look.x + wrap(yaw - sight.look.x) * (1. - (-10. * time.delta_secs()).exp()));
+        } else if e.time > 0.5 {
             // вылез — стоит лицом к двери
-            sight.look = Vec2::new(wrap(sim.cars[k].car.yaw + parking::LOOK.x), parking::LOOK.y);
+            sight.look = Vec2::new(wrap(sim.cars[k].car.yaw + parking::LOOK.x * e.seat.side()), parking::LOOK.y);
             sight.shot = sight.look;
         }
         it.action_held = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
@@ -413,7 +419,7 @@ fn camera(
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.look);
     let wall = strike(&ALL, eye + Vec3::Z * 3., back, long).map_or(long, |h| h.0);
-    let far = wall.min(sim.metal(eye + Vec3::Z * 3., back, long, None).unwrap_or(long));
+    let far = wall.min(sim.camera_hit(eye + Vec3::Z * 3., back, long, None).unwrap_or(long));
     let far = if far < long { (far - 1.5).max(4.) } else { long };
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
     sight.stride.walk(if f.m.act == Gait::Walk && f.m.ground { f.go.length() } else { 0. }, dt);

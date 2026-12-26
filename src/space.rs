@@ -895,6 +895,10 @@ impl Shape {
         self.mark(from, 0.);
     }
 
+    pub fn faces(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        self.index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| self.pos[t[k] as usize].into()))
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> Vec<([Vec3; 3], [Vec2; 3])> {
         self.index.chunks(3).map(|t| ([0, 1, 2].map(|k| self.pos[t[k] as usize].into()), [0, 1, 2].map(|k| self.uv[t[k] as usize].into()))).collect()

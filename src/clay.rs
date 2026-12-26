@@ -1572,23 +1572,25 @@ mod tests {
 
     #[test]
     fn parking_grips_follow_the_door_and_wheel() {
-        use crate::car_entry::{DURATION, Entry, GRIP, HANDLE, PULL, rim};
+        use crate::car_entry::{DURATION, Entry, GRIP, HANDLE, PULL, Seat, rim};
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            let mut e = Entry::new(Vec2::new(-7., 29.));
-            for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
-                e.time = t;
-                let (base, pose) = e.pose(&m, None, -1.33, t, 1., 0., false);
-                assert!(pose.bones.iter().all(|q| q.is_finite()), "{} at {t}", c.key);
-                let wrist = |b: usize| base.transform_point(pose.spot(b, m.bones[b].rest));
-                if (0.5..=0.71).contains(&t) || (2.3..=2.85).contains(&t) {
-                    let handle = e.door().transform_point(if t < 1. { HANDLE } else { PULL });
-                    assert!(wrist(24).distance(handle) < 3., "{} at {t}", c.key);
-                }
-                if e.seated() {
-                    for (b, side) in [(8, -1.), (24, 1.)] {
-                        let rim = rim(side * GRIP, 0.);
-                        assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
+            for seat in Seat::BOTH {
+                let mut e = Entry { seat, ..Entry::new(seat.outside()) };
+                for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
+                    e.time = t;
+                    let (base, pose) = e.pose(&m, None, -1.33 * seat.side(), t, 1., 0., false);
+                    assert!(pose.bones.iter().all(|q| q.is_finite()), "{} at {t}", c.key);
+                    let wrist = |b: usize| base.transform_point(pose.spot(b, m.bones[b].rest));
+                    if (0.5..=0.71).contains(&t) || (2.3..=2.85).contains(&t) {
+                        let handle = e.door().transform_point(seat.mirror(if t < 1. { HANDLE } else { PULL }));
+                        assert!(wrist(if seat == Seat::Driver { 24 } else { 8 }).distance(handle) < 3., "{} at {t}", c.key);
+                    }
+                    if e.seated() && seat == Seat::Driver {
+                        for (b, side) in [(8, -1.), (24, 1.)] {
+                            let rim = rim(side * GRIP, 0.);
+                            assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
+                        }
                     }
                 }
             }
