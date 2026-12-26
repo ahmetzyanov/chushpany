@@ -115,6 +115,10 @@ pub struct Hands {
     pub trick: Trick,
     /// Лапы пустые: обе раскрыты и машут, `trick.at` сдвигает их вместе.
     pub bare: bool,
+    /// Центры хвата правой и левой лапы в осях глаза, когда тянут предмет двумя руками.
+    pub grasp: Option<[Vec3; 2]>,
+    /// Насколько раскрылась правая лапа при выпуске предмета.
+    pub open: f32,
 }
 /// Середина рукояти пистолета в его осях: её обхватывает кулак, а за рулём на её месте — обод.
 const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
@@ -779,6 +783,14 @@ impl Model {
         let [a, b] = ARMS.map(|arm| pose.spot(arm, self.bones[arm].rest));
         (a + b) * 0.5
     }
+    fn knuckles(&self, hand: usize) -> Vec3 {
+        self.bones[hand].rest.lerp(self.bones[hand + 3].rest, 0.7)
+    }
+    /// Центр правого кулака, за который предмет держится со стороны.
+    pub fn fist(&self, pose: &Pose) -> Vec3 {
+        let hand = ARMS[0] + 2;
+        pose.spot(hand, self.knuckles(hand))
+    }
     pub fn head(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.head, self.bones[self.head].rest)
     }
@@ -913,9 +925,17 @@ impl Model {
                 let (r, by) = toss(gun, trick.spin, trick.air);
                 (q[self.gun], up[self.gun]) = (own * r, at + own * by);
             }
+            let throwing = weapon.is_none() && clip == JUMP && trick.turn != Vec3::ZERO;
+            if throwing {
+                // Бросок из поднятой руки. Ведём всё предплечье с кистью вокруг плеча.
+                let arm = ARMS[0];
+                let pin = up[arm];
+                let turn = Quat::from_euler(EulerRot::ZXY, trick.turn.z, trick.turn.x, trick.turn.y);
+                self.carry(&mut q, &mut up, arm, usize::MAX, pin, pin, turn);
+            }
             // ствол в лапах скачет вслед за тазом вполсилы: иначе на бегу его трясёт
             let lift = (p[1] - up[1]) * Vec3::new(1., 1., 0.6);
-            if run > 0. {
+            if !throwing && run > 0. {
                 self.tote(&mut raw, &mut p, &q, &up, knife.then_some(trick));
             }
             for b in (0..raw.len()).filter(|&b| self.above(b)) {
@@ -1181,13 +1201,25 @@ impl Model {
             if !right && h.weapon != Some(Weapon::Knife) {
                 (palm, wrist) = (Quat::from_rotation_y(h.trick.curl) * palm, wrist + h.trick.palm);
             }
+            // При броске локоть согнут под кистью, рукав уходит вниз из кадра.
+            let shoulder = if h.grasp.is_some() && right { Vec3::new(5.6, -14., 1.) } else { hold.shoulder[0] };
+            if let Some(grasp) = h.grasp {
+                // Кулак тянется к точке захвата, локоть следует за ним. У разных чушпанов
+                // длина пальцев разная, поэтому совмещаем костяшки, а не запястья.
+                let center = eye.transform_point3(grasp[usize::from(!right)]);
+                let toward = (eye.transform_point3(shoulder) - center).normalize();
+                let forearm = palm * (rest(fore) - rest(hand)).normalize();
+                palm = Quat::from_rotation_arc(forearm, toward) * palm;
+                wrist = center - palm * (self.knuckles(hand) - rest(hand));
+            }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
-            if h.bare || !right && h.weapon == Some(Weapon::Knife) {
+            let curl = if h.bare { 0.45 } else if right { 1. - h.open * 0.86 } else if h.weapon == Some(Weapon::Knife) { OPEN } else { 1. };
+            if curl < 1. {
                 // разжать: каждая фаланга ближе к раскрытой ладони
                 let (was, spot) = (q.to_vec(), p[hand]);
                 for b in (hand + 1..q.len()).filter(|&b| self.under(b, hand)) {
                     let up = self.bones[b].up;
-                    q[b] = q[up] * Quat::IDENTITY.slerp(was[up].inverse() * was[b], if h.bare { 0.45 } else { OPEN });
+                    q[b] = q[up] * Quat::IDENTITY.slerp(was[up].inverse() * was[b], curl);
                     p[b] = p[up] + q[up] * (rest(b) - rest(up));
                 }
                 p[hand] = spot;
@@ -1197,7 +1229,7 @@ impl Model {
                 let knuckle = p[hand + 1];
                 self.carry(q, p, hand + 1, usize::MAX, knuckle, knuckle, Quat::from_rotation_z(h.pull * 0.4));
             }
-            let to = eye.transform_point3(if h.bare { flip } else { Vec3::ONE } * hold.shoulder[0].lerp(hold.shoulder[1], h.run));
+            let to = eye.transform_point3(if h.bare { flip } else { Vec3::ONE } * shoulder.lerp(hold.shoulder[1], h.run));
             let (calm, want) = (palm * (rest(fore) - rest(hand)).normalize(), (to - wrist).normalize());
             // С ножом кисть доворачивается на взмахе, а вытянутое предплечье идёт от плеча.
             let limit = if right && h.weapon == Some(Weapon::Knife) { 1.15 } else { BEND };
@@ -1431,6 +1463,24 @@ mod tests {
                         assert!(tip.z > 1. || tip.y + 1. < tip.z * 0.68, "{}: {gun:?} рукав {arm} в кадре, {tip}", c.key);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn petarda_grasp_tracks_both_targets() {
+        use crate::minigames::balkon::view::aimed;
+        let grasp = [Vec3::new(11., -2., -14.), Vec3::new(-4., 0., -8.)];
+        let hands = Hands { grasp: Some(grasp), ..default() };
+        let tf = aimed(&Transform::IDENTITY, &default(), 0.31, 0., hands, Vec2::ZERO, Vec2::ZERO).weapon_transform();
+        let eye = tf.to_matrix().inverse() * Mat4::from_scale(tf.scale);
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let pose = m.grip(0., eye, hands);
+            for (arm, target) in ARMS.into_iter().zip(grasp) {
+                let hand = arm + 2;
+                let fist = tf.transform_point(pose.spot(hand, m.knuckles(hand)));
+                assert!(fist.distance(target * tf.scale.x) < 0.001, "{}: {fist}", c.key);
             }
         }
     }

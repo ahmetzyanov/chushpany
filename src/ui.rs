@@ -507,13 +507,56 @@ pub fn cue_big(press: Press, scale: f32) -> (Cue, Node) {
     (Cue { press, scale, down: false, odd: false }, Node { flex_shrink: 0.0, ..hbox(3.0 * scale) })
 }
 
+const MOUSE_SIZE: Vec2 = Vec2::new(25., 33.);
+
+#[derive(Resource)]
+pub struct MouseIcons {
+    idle: Handle<Image>,
+    lit: Handle<Image>,
+    swapped: Handle<Image>,
+    down: Handle<Image>,
+}
+
+/// Кнопка и корпус нарисованы в одной маске: при любом масштабе и наклоне
+/// заливка остаётся внутри контура. Для ПКМ отражаем картинку целиком.
+fn mouse_image(button: Color) -> Image {
+    const SCALE: f32 = 4.;
+    let size = (MOUSE_SIZE * SCALE).as_uvec2();
+    let [ink, paper, active] = [INK, KEY, button].map(|c| c.to_srgba().to_u8_array());
+    let mut bytes = Vec::with_capacity((size.x * size.y * 4) as usize);
+    for y in 0..size.y {
+        for x in 0..size.x {
+            let p = (Vec2::new(x as f32, y as f32) + 0.5) / SCALE - MOUSE_SIZE * 0.5;
+            let edge = 12. - (p.abs() - (MOUSE_SIZE * 0.5 - 12.)).max(Vec2::ZERO).length();
+            let seam = p.y + 2.;
+            let mut pixel = if edge < 2. || seam.abs() < 1. || seam < 0. && p.x.abs() < 1. {
+                ink
+            } else if seam < 0. && p.x < 0. {
+                active
+            } else {
+                paper
+            };
+            pixel[3] = ((edge * 2. + 0.5).clamp(0., 1.) * 255.) as u8;
+            bytes.extend(pixel);
+        }
+    }
+    let mut image = crate::art::rgba_image(size.x, size.y, bytes);
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
+}
+
+pub fn install_mouse(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let [idle, lit, swapped, down] = [KEY, T_ORANGE, T_RED, T_GOLD].map(|color| images.add(mouse_image(color)));
+    commands.insert_resource(MouseIcons { idle, lit, swapped, down });
+}
+
 /// Рисует подсказки под текущий ввод и настройки.
-pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Settings>, cues: Query<(Entity, Ref<Cue>)>) {
+pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Settings>, mouse: Res<MouseIcons>, cues: Query<(Entity, Ref<Cue>)>) {
     let all = device.is_changed() || settings.is_changed();
     for (e, cue) in &cues {
         if all || cue.is_changed() {
             commands.entity(e).despawn_related::<Children>().with_children(|p| match *device {
-                Device::Keys => draw_keys(p, &cue, &settings),
+                Device::Keys => draw_keys(p, &cue, &settings, &mouse),
                 Device::Pad => draw_pad(p, &cue),
             });
         }
@@ -521,8 +564,8 @@ pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Set
 }
 
 /// Мышь: водить (стрелки по бокам) или щёлкать (горит кнопка, у прицела правая; под гипнозом — другая).
-fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, ctl: Ctl) {
-    let look = ctl == Ctl::Look;
+fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, mouse: &MouseIcons, button: Option<MouseButton>) {
+    let look = button.is_none();
     let k = it.scale;
     let lit = if it.odd { T_RED } else { T_ORANGE };
     let side = |p: &mut ChildSpawnerCommands, turn: f32| {
@@ -531,35 +574,22 @@ fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, ctl: Ctl) {
         }
     };
     side(p, 270.0);
-    let line = Val::Px(2.0 * k);
-    let body = Node { width: Val::Px(25.0 * k), height: Val::Px(33.0 * k), border: UiRect::all(line), border_radius: BorderRadius::all(Val::Px(12.0 * k)), overflow: Overflow::clip(), flex_shrink: 0.0, ..default() };
-    p.spawn((body, BackgroundColor(KEY), BorderColor::all(INK))).with_children(|p| {
-        for right in [false, true] {
-            let r = Val::Px(10.0 * k);
-            let button = Node {
-                width: Val::Percent(50.0),
-                height: Val::Percent(44.0),
-                border: UiRect { bottom: line, right: if right { Val::ZERO } else { line }, ..default() },
-                border_radius: if right { BorderRadius::top_right(r) } else { BorderRadius::top_left(r) },
-                ..default()
-            };
-            let on = !look && right == (it.odd != (ctl == Ctl::Scope));
-            p.spawn((button, BorderColor::all(INK), BackgroundColor(if on && it.down { T_GOLD } else if on { lit } else { Color::NONE })));
-        }
-    });
+    let image = if look { &mouse.idle } else if it.down { &mouse.down } else if it.odd { &mouse.swapped } else { &mouse.lit };
+    let body = Node { width: Val::Px(MOUSE_SIZE.x * k), height: Val::Px(MOUSE_SIZE.y * k), flex_shrink: 0., ..default() };
+    p.spawn((body, ImageNode { flip_x: button == Some(MouseButton::Right), ..ImageNode::new(image.clone()) }));
     side(p, 90.0);
 }
 
-fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings) {
+fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &MouseIcons) {
     if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire | Ctl::Hit | Ctl::Scope)) = it.press {
         if ctl == Ctl::Hit {
             key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
         }
-        let name = s.name(if it.odd != (ctl == Ctl::Scope) { Bind::Aim } else { Bind::Fire });
-        if ctl == Ctl::Look || name == if it.odd != (ctl == Ctl::Scope) { "ПКМ" } else { "ЛКМ" } {
-            draw_mouse(p, it, ctl);
-        } else {
-            key(p, name, it.scale, it.down, it.odd);
+        let bind = if it.odd != (ctl == Ctl::Scope) { Bind::Aim } else { Bind::Fire };
+        match s.keys[bind as usize].iter().flatten().next() {
+            _ if ctl == Ctl::Look => draw_mouse(p, it, mouse, None),
+            Some(crate::settings::Button::Mouse(button @ (MouseButton::Left | MouseButton::Right))) => draw_mouse(p, it, mouse, Some(*button)),
+            _ => key(p, s.name(bind), it.scale, it.down, it.odd),
         }
         return;
     }
@@ -773,11 +803,56 @@ pub fn paint_rows(
 mod tests {
     use super::*;
 
+    fn cue_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Device>()
+            .init_resource::<Settings>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Startup, install_mouse)
+            .add_systems(Update, dress_cues);
+        app
+    }
+
+    #[test]
+    fn mouse_fill_never_changes_outline() {
+        let idle = mouse_image(KEY).data.unwrap();
+        let paper = KEY.to_srgba().to_u8_array();
+        for color in [T_ORANGE, T_RED, T_GOLD] {
+            let lit = mouse_image(color).data.unwrap();
+            assert_ne!(idle, lit);
+            for (before, after) in idle.chunks_exact(4).zip(lit.chunks_exact(4)) {
+                if before != after {
+                    assert_eq!(before, paper);
+                    assert_eq!(after, color.to_srgba().to_u8_array());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mouse_tracks_button_and_binding() {
+        let mut app = cue_app();
+        let e = app.world_mut().spawn(cue(Press::Do(Ctl::Fire))).id();
+        let icon = |app: &mut App| {
+            app.update();
+            let world = app.world();
+            let child = world.get::<Children>(e).unwrap()[0];
+            let img = world.get::<ImageNode>(child).unwrap();
+            (img.flip_x, img.image == world.resource::<MouseIcons>().down)
+        };
+        assert_eq!(icon(&mut app), (false, false));
+        app.world_mut().get_mut::<Cue>(e).unwrap().down = true;
+        assert_eq!(icon(&mut app), (false, true));
+        app.world_mut().get_mut::<Cue>(e).unwrap().press = Press::Do(Ctl::Scope);
+        assert_eq!(icon(&mut app), (true, true));
+        app.world_mut().resource_mut::<Settings>().keys.swap(Bind::Fire as usize, Bind::Aim as usize);
+        assert_eq!(icon(&mut app), (false, true));
+    }
+
     /// Подсказка перерисовывается сама: сменили клавишу в настройках, взяли геймпад.
     #[test]
     fn cue_follows_settings_and_device() {
-        let mut app = App::new();
-        app.init_resource::<Device>().init_resource::<Settings>().add_systems(Update, dress_cues);
+        let mut app = cue_app();
         let e = app.world_mut().spawn(cue(Press::Do(Ctl::Jump))).id();
         let labels = |app: &mut App| -> Vec<String> {
             app.update();
