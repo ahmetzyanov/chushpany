@@ -544,8 +544,9 @@ mod tests {
                 assert!(doll.calm(), "{} {n}: не затих", who.key);
                 let gun = &doll.parts[GUN];
                 assert!(gun.x.z < 9. && gun.x.distance(at.translation) < 36., "{} {n}: ствол не рядом: {}", who.key, gun.x - at.translation);
-                // у стены может и сесть, а в поле только лежит: полулёжа, на хвосте или шапке, выходит до 0,65, сидя — от 0,8
-                assert!(!boxes.is_empty() || (doll.parts[1].q * Vec3::Z).z < 0.7, "{} {n}: сидит", who.key);
+                // у стены может и сесть, а в поле только лежит: полулёжа, на хвосте или шапке, выходит до 0,78, сидя — от 0,8.
+                // Как именно ляжет, решают последние знаки чисел: на Linux и маке по-разному
+                assert!(!boxes.is_empty() || (doll.parts[1].q * Vec3::Z).z < 0.8, "{} {n}: сидит", who.key);
                 if !boxes.is_empty() {
                     let deep = ends().filter_map(|p| out(p, doll.parts[0].x, wall)).map(|o| o.1).fold(0., f32::max);
                     assert!(deep < 0.6, "{} {n}: в стене на {deep}", who.key);
