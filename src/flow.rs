@@ -369,7 +369,7 @@ fn last_device(was: Device, connected: bool, pad: bool, key: bool) -> Device {
 }
 
 // На крышах вертикаль не участвует в движении: при W+D скорость бега сохраняется.
-fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Intent {
+pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Intent {
     let k = |b: Bind| settings.active(b, keys, mouse, false);
     let kj = |b: Bind| settings.active(b, keys, mouse, true);
     let mut mv = Vec2::ZERO;

@@ -6,7 +6,8 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::prelude::*;
 
 use crate::clay::{self, Drive, Model, Pose};
-use crate::minigames::zhiguli::view::regrip;
+use crate::common::Weapon;
+use crate::minigames::{balkon::view::sight_line, zhiguli::view::regrip};
 use crate::zhiguli_car as car;
 
 // На парковке сохраняем рост пешего чушпана. В гонке меньше и водитель, и машина.
@@ -30,8 +31,19 @@ pub fn rim(a: f32, lift: f32) -> Vec3 {
 /// Где кулаки держат руль, когда он стоит прямо.
 pub const GRIP: f32 = 1.2;
 
-/// Правое плечо от глаза, в осях чушпана: настолько ниже, чтобы и при самом широком угле обзора остаться под кадром.
+/// Правое плечо от глаза в гонке, в осях чушпана: настолько ниже, чтобы и при самом широком угле обзора остаться под кадром.
+/// Вниз там не посмотреть, поэтому и туловища нет.
 pub const SHOULDER: Vec3 = Vec3::new(3.8, 0., -13.);
+
+/// Лапа с оружием за окном и глаз того, кто сам туда высунулся: вперёд, вверх, наружу, в метрах.
+const FIST: [f32; 3] = [0.34, 1.18, 0.95];
+const LEAN: [f32; 3] = [0.04, 1.2, 0.98];
+
+/// Нижний край стекла передней двери от её петли: сюда оно уходит.
+pub const SILL: Vec3 = Vec3::new(0., 0.7175 * METRE - HINGE.y, 1.005 * METRE);
+/// Насколько при этом сдвигается таз, в метрах, и кренится корпус.
+const RISE: Vec3 = Vec3::new(0., 0.26, 0.14);
+const TILT: f32 = 0.7;
 
 pub const DURATION: f32 = 3.2;
 
@@ -59,6 +71,20 @@ impl Seat {
     pub fn outside(self) -> Vec2 {
         STEP.with_y(STEP.y * self.side())
     }
+}
+
+/// Оружие в окне, каким его видно в этом кадре.
+#[derive(Clone, Copy, Default)]
+pub struct Armed {
+    pub gun: Option<Weapon>,
+    /// Насколько вынес его за окно и насколько высунулся сам, 0..1.
+    pub out: f32,
+    pub lean: f32,
+    /// Куда целится: поворот от носа машины и наклон.
+    pub look: Vec2,
+    /// Ствол задран: перезаряжает или в ту сторону из окна не достать.
+    pub tip: f32,
+    pub kick: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +121,27 @@ impl Entry {
         }
         self.time = if self.exiting { (self.time - dt).max(0.) } else { (self.time + dt).min(DURATION) };
         self.exiting && self.time == 0.
+    }
+
+    /// Откуда стреляют, в осях машины: из-за окна; `lean` — насколько сам высунулся, `yaw` — куда целится от носа.
+    pub fn muzzle(self, lean: f32, yaw: f32) -> Vec3 {
+        // чем дальше вбок смотрит, тем дальше назад вдоль окна держит: иначе лапа ляжет поперёк перекрестья
+        let back = Vec3::X * 0.42 * METRE * ((self.aside(yaw) - 0.4) / 0.6).clamp(0., 1.);
+        self.seat.mirror((car::at(FIST) * SCALE - back).lerp(car::at(LEAN) * SCALE, lean))
+    }
+
+    /// Сколько от носа машины до взгляда, если считать в сторону своего окна.
+    fn aside(self, yaw: f32) -> f32 {
+        // чуть за корму — ещё своя сторона
+        (yaw * self.seat.side() + 1.9).rem_euclid(std::f32::consts::TAU) - 1.9
+    }
+    /// Достаёт ли туда оружие из своего окна: вперёд поверх капота, вбок и назад. `yaw` — от носа машины.
+    pub fn covers(self, yaw: f32) -> bool {
+        (-0.7..3.4).contains(&self.aside(yaw))
+    }
+    /// Ближайшее направление, куда достаёт.
+    pub fn limit(self, yaw: f32) -> f32 {
+        self.aside(yaw).clamp(-0.68, 3.3) * self.seat.side()
     }
 
     /// Скругляем углы пути вокруг бамперов. Та же траектория нужна для проверки прохода.
@@ -183,8 +230,9 @@ impl Entry {
 
     /// Кулаки привязаны к подвижным ручкам и ободу. Переводим точки в оси скелета
     /// до решения локтей, чтобы кисти не скользили при повороте корпуса. `helm` — насколько повёрнут руль,
-    /// `own` — смотрим его глазами: видны одни рукава.
-    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32, own: bool) -> (Transform, Pose) {
+    /// `own` — смотрим его глазами: рукава отдельно от туловища.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32, own: bool, arm: &Armed) -> (Transform, Pose) {
         let t = self.time;
         let k = self.turn();
         let sign = self.seat.side();
@@ -199,7 +247,11 @@ impl Entry {
         }
         let rotation = walking.slerp(Quat::from_rotation_z(sign * face - FRAC_PI_2), k);
         let scale = 1. + (seated_scale - 1.) * ease(t, 1.19, 1.93);
-        let base = Transform::from_translation(self.position()).with_rotation(rotation).with_scale(Vec3::splat(scale));
+        // высунулся — привстал и подался к двери
+        let rise = self.seat.mirror(RISE * METRE) * arm.lean;
+        // своими глазами: ворот под глазом, как у пешего, а не перед ним
+        let back = rotation * Vec3::Y * if own { 2. * scale } else { 0. };
+        let base = Transform::from_translation(self.position() + rise - back).with_rotation(rotation).with_scale(Vec3::splat(scale));
         let door = self.door();
         let local = |p: Vec3| rotation.inverse() * (p - base.translation) / scale;
         let hands = [-1., 1.].map(|side: f32| {
@@ -234,14 +286,29 @@ impl Entry {
             } else {
                 fist
             };
-            (target, grip)
+            if !outer || arm.out <= 0. {
+                return (target, grip);
+            }
+            // Ствол смотрит, куда целятся. Сидя держит его на вытянутой за окном, высунувшись — перед глазом.
+            let gun = arm.gun.unwrap_or_default();
+            let turn = Quat::from_rotation_z(self.limit(arm.look.x) - FRAC_PI_2)
+                * Quat::from_rotation_x(arm.look.y.lerp(1.25, arm.tip) + arm.kick * 0.14 * (1. - 0.7 * arm.lean));
+            let line = sight_line(gun);
+            let sight = Vec3::new(0., (-line.x).max(8.5) - arm.kick, -line.y) + clay::HANDLE;
+            let at = self.muzzle(0., arm.look.x).lerp(self.muzzle(1., arm.look.x) + turn * sight * scale, arm.lean);
+            (target.lerp(local(at), arm.out), grip.slerp(rotation.inverse() * turn, arm.out))
         });
         let pull = ease(t, 1.85, 2.29) * (1. - ease(t, 2.35, 2.95));
+        // целится — грудь доворачивается к цели, остальное добирает шея
+        let aside = self.limit(arm.look.x);
+        let twist = (aside * 0.4).clamp(-0.9, 0.9) * arm.out;
+        let turn = (helm * 0.26).clamp(-0.75, 0.75).lerp((aside - twist).clamp(-1.3, 1.3), arm.out);
         let drive = Drive {
             hands,
-            lean: Quat::from_rotation_y(-0.32 * sign * pull) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
-            look: Quat::from_rotation_z(0.46 * sign * pull + (helm * 0.26).clamp(-0.75, 0.75)) * Quat::from_rotation_x(0.35 * self.duck()),
+            lean: Quat::from_rotation_y(-0.32 * sign * pull - TILT * sign * arm.lean) * Quat::from_rotation_z(twist) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
+            look: Quat::from_rotation_z(0.46 * sign * pull + turn) * Quat::from_rotation_x(0.35 * self.duck() + arm.look.y * arm.out) * Quat::from_rotation_y(TILT * 0.8 * sign * arm.lean),
             wind: 1.1 * ease(t, 1.18, 1.78),
+            gun: arm.gun.map(|_| usize::from(sign > 0.)),
         };
         let rest = model.frame(clay::IDLE, clock);
         let step = |start: f32| ease(t, start, start + 0.17) * (1. - ease(t, start + 0.17, start + 0.35));
@@ -255,7 +322,14 @@ impl Entry {
             pose = model.rise(&idle, &Transform::IDENTITY, &pose, &Transform::IDENTITY, k);
         }
         if own {
-            model.sleeves(&mut pose, [1., -1.].map(|side| local(self.eye() + rotation * (SHOULDER * Vec3::new(side, 1., 1.)))));
+            // Рукав длиннее лапы: за плечом он уходит назад по боку, а не клином под подбородок.
+            let [right, left] = model.shoulders(&pose);
+            let out = (right - left).normalize();
+            let wide = out * (3.3 - right.distance(left) * 0.5).max(0.);
+            let back = out.cross(Vec3::Z) * 6.;
+            // лапа с оружием лежит поверх края двери, а не проходит сквозь него
+            let over = [-sign, sign].map(|k| Vec3::Z * 1.8 * arm.out * k.max(0.));
+            model.sleeves(&mut pose, [right + wide + back + over[0], left - wide + back + over[1]]);
         }
         pose.lid = clay::blink(clock);
         (base, pose)

@@ -511,7 +511,7 @@ struct Pose {
     lid: f32,
     slide: f32,
     gun: i32,
-    // левая лапа отпустила ствол: пальцы больше не огибают цевьё
+    // левая лапа отпустила ствол: пальцы больше не огибают цевьё; −1 — отпустила правая
     free: f32,
     // магазин: сдвиг и наклон
     mag: vec4<f32>,
@@ -614,7 +614,7 @@ fn vertex(in: Skin) -> Shown {
                 hand.y = press(hand.y, 2.24);
             }
         }
-        p = origin + turned(rot, mix(hand, loose, select(0.0, pose.free, left)));
+        p = origin + turned(rot, mix(hand, loose, clamp(select(-pose.free, pose.free, left), 0.0, 1.0)));
     }
     let foot = vec3<f32>(0.0, 0.0, pose.squash.w);
     p = (p - foot) * pose.squash.xyz + foot;

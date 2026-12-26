@@ -206,6 +206,10 @@ impl LPlayer {
         self.cd = 0.4;
         fx.push(Fx::Ready(self.pos, self.ready));
     }
+    /// Насколько высунулся из окна машины: целится — высовывается.
+    fn lean(&self) -> f32 {
+        if self.up { self.arms.ads } else { 0.0 }
+    }
     /// Держит ли в лапах именно это.
     fn holds(&self, gun: Weapon) -> bool {
         self.up && self.own > 0 && self.arms.gun() == gun
@@ -380,6 +384,10 @@ impl LobbySim {
         let (mut feet, tall) = p.body();
         if let Some((_, e)) = self.ride(p.slot) {
             feet.z = e.position().z - crate::car_entry::LOW;
+            if e.seated() {
+                // высунулся — попадают в того, кто за бортом
+                feet = feet.lerp(self.muzzle(p, 1.0).with_z(feet.z + 2.0), p.lean());
+            }
         }
         (feet, tall)
     }
@@ -403,7 +411,8 @@ impl LobbySim {
         }
         let along = (self.ball - from).dot(dir);
         near((along > 0.0 && (from + dir * along).distance(self.ball) < BALL_R).then_some(along), Mark::Ball);
-        near(self.bullet_hit(from, dir, FAR), Mark::Car);
+        let own = self.players.get(me).and_then(|p| self.gunner(p.slot)).map(|r| r.0);
+        near(self.bullet_hit(from, dir, FAR, own), Mark::Car);
         best
     }
 
@@ -443,9 +452,9 @@ impl LobbySim {
             }
             let ahead = p.ahead();
             if parking::ride(&mut self.cars, p, &it, way, dt, &mut fx) {
-                // толкотни с ним нет, а стрелять и пинать нечем
+                // толкотни с ним нет, пинать нечем, а стрелять — из окна
                 want.push((p.pos, 0.0));
-                its.push((Intent::default(), 0.0));
+                its.push((Intent { mv: Vec2::ZERO, ..it }, 0.0));
                 continue;
             }
             it.mv = ahead * way.y - ahead.perp() * way.x;
@@ -554,6 +563,16 @@ impl LobbySim {
         // выстрелы одного такта одновременны: сперва все целятся, потом всем достаётся
         let mut hits = vec![];
         for (i, &(mut it, _)) in its.iter().enumerate() {
+            let (riding, gunner) = (self.ride(self.players[i].slot).is_some(), self.gunner(self.players[i].slot).is_some());
+            if gunner {
+                // нож в окне ни к чему
+                it.knife = false;
+                if !self.reach(&self.players[i]) {
+                    (it.action, it.action_held) = (false, false);
+                }
+            } else if riding {
+                it = Intent::default();
+            }
             let p = &mut self.players[i];
             if p.lying() {
                 p.cue = false;
@@ -568,7 +587,7 @@ impl LobbySim {
             }
             if !(p.up && p.own > 0) {
                 p.cue = false;
-                if it.action && p.cd <= 0.0 {
+                if it.action && p.cd <= 0.0 && !riding {
                     self.shove(i, fx);
                 }
                 continue;
@@ -583,7 +602,8 @@ impl LobbySim {
             }
             p.shot = 0.0;
             let off = p.arms.spread(p.shaky());
-            let (slot, gun, hurt, eye, look) = (p.slot, p.arms.gun(), p.arms.hurt(), p.eye(), p.look + off);
+            let (slot, gun, hurt, look) = (p.slot, p.arms.gun(), p.arms.hurt(), p.look + off);
+            let eye = self.muzzle(&self.players[i], self.players[i].lean());
             let knife = gun == Weapon::Knife;
             let fan = if knife { [0.0, ARC, -ARC].as_slice() } else { &[0.0] };
             let aimed = |a: &f32| {

@@ -7,15 +7,16 @@ use bevy::{
     camera::visibility::NoFrustumCulling,
 };
 
-use super::{plan::*, view::{Scene, Sight}, *};
+use super::{parking::clear, plan::*, view::{Scene, Sight}, *};
 use crate::{
     art::ArtLoader,
     audio::AudioSettings,
-    car_entry::{Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, Seat},
+    car_entry::{Armed, Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, SILL, Seat},
     clay::Clay,
     flow::Paused,
     minigames::{
-        balkon::view::{Cast, Skin, Troupe, smooth, sprite},
+        balkon::view::{Cast, LENS, Skin, Stage, Troupe, Trunk, smooth, sprite},
+        weapons::SWAP,
         zhiguli::dir,
     },
     motor::{Gearbox, Mix, Motors, Tone},
@@ -32,6 +33,8 @@ struct Seen {
     roll: Vec2,
     helm: f32,
     motor: Gearbox,
+    /// Оружие в левом и правом окне.
+    arms: [Armed; 2],
 }
 
 #[derive(Resource, Default)]
@@ -141,6 +144,24 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
         s.roll += Vec2::new(turn, if u.hand { 0. } else { turn * (1. + c.car.slip) });
         s.helm += (c.car.steer * 3.4 - s.helm) * (1. - (-16. * dt).exp());
         s.motor.step(dt, along, u.gas, u.hand, c.car.burn.min(1.));
+        for (a, rider) in s.arms.iter_mut().zip([c.driver, c.passenger]) {
+            let Some((i, e)) = rider.and_then(|(slot, e)| Some((sim.players.iter().position(|p| p.slot == slot)?, e))) else {
+                *a = default();
+                continue;
+            };
+            let p = &sim.players[i];
+            let go = |v: &mut f32, to: f32, secs: f32| *v += (to - *v).clamp(-dt / secs, dt / secs);
+            // меняет ствол — прячет один и достаёт другой
+            let gun = sim.weapon(i).filter(|_| e.seated());
+            go(&mut a.out, (gun.is_some() && p.arms.swap <= SWAP * 0.5) as u8 as f32, 0.26);
+            go(&mut a.lean, if gun.is_some() { smooth(p.arms.ads) } else { 0. }, 0.12);
+            let to = Vec2::new(wrap(p.look.x - c.car.yaw), p.look.y);
+            // только достал — уже смотрит куда надо
+            a.look = if a.gun.is_none() { to } else { a.look + Vec2::new(wrap(to.x - a.look.x), to.y - a.look.y) * (1. - (-20. * dt).exp()) };
+            let load = p.arms.loading().map_or(0., |(_, k)| smooth((0.5 - (k - 0.5).abs()) * 8.));
+            go(&mut a.tip, load.max(!e.covers(to.x) as u8 as f32), 0.18);
+            a.gun = gun;
+        }
     }
 }
 
@@ -175,6 +196,11 @@ pub(super) fn light(sim: &LobbySim, fleet: &Fleet, cam: Vec3) -> Light {
 /// возвращается к дороге; со спины — сперва сбоку, потом за кормой.
 pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (usize, Entry), walking: Transform, dt: f32) -> Transform {
     let Some(seen) = fleet.cars.get(k) else { return walking };
+    // для снимков: `CHUSHPANY_GAZE=поворот,наклон[,прицел];…` — по секунде на взгляд
+    let shots = staged("CHUSHPANY_GAZE");
+    if let Some(&[x, y, ref ads @ ..]) = shots.get(sim.clock as usize % shots.len().max(1)).map(|v| &v[..]) {
+        (sight.gaze, sight.rest, sight.ads) = (Vec2::new(x, y), 0., ads.first().copied().unwrap_or(0.));
+    }
     let (car, v) = (seen.tf, sim.cars[k].car.vel.length());
     let ease = |rate: f32| 1. - (-rate * dt).exp();
     if sight.rest > 0.8 {
@@ -185,6 +211,9 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let mut own = e.camera(walking, sight.behind);
     if !sight.behind {
         let k = smooth((e.time - 2.6) / 0.6);
+        // целится — глаз за окном; у самой стены — насколько пускает
+        let out = clear(car.transform_point(own.translation), car.transform_point(e.muzzle(1., 0.)));
+        own.translation = own.translation.lerp(back * (out - car.translation), smooth(sight.ads));
         own.rotation = Quat::from_rotation_z(sight.gaze.x * k) * own.rotation * Quat::from_rotation_x(sight.gaze.y * k);
         return car.mul_transform(own);
     }
@@ -235,7 +264,7 @@ pub(super) fn place(
             s.tint = color;
         }
     }
-    // изнутри своих стёкол не видно
+    // изнутри своих стёкол не видно, а высунулся — видно, но своё опущено
     let inside = mine.filter(|(_, e)| troupe.hide.is_some() && e.position().y.abs() < HINGE.y).map(|m| m.0);
     for (Piece(k, what), mut tf, mut vis, sprite) in &mut pieces {
         let k = if matches!(what, What::Dial(_) | What::Hand(_) | What::Pine) { mine.map_or(usize::MAX, |m| m.0) } else { *k };
@@ -256,7 +285,9 @@ pub(super) fn place(
             What::Door(seat) | What::Pane(seat) => {
                 let rider = if seat == Seat::Driver { c.driver } else { c.passenger };
                 let door = rider.map_or(Transform::from_translation(seat.mirror(HINGE)), |(_, e)| e.door());
-                s.tf * door * Transform::from_scale(Vec3::splat(SCALE))
+                // достал оружие — стекло уходит вниз, под обшивку
+                let up = if matches!(what, What::Pane(_)) { 1. - 0.98 * smooth(s.arms[seat as usize].out) } else { 1. };
+                s.tf * door * Transform { translation: seat.mirror(SILL) * (1. - up), rotation: Quat::IDENTITY, scale: Vec3::new(1., up, up) * SCALE }
             }
             What::Wheel(w) => {
                 let (steer, roll) = if w < 2 { (c.car.steer, s.roll.x) } else { (0., s.roll.y) };
@@ -293,33 +324,59 @@ pub(super) fn place(
 
 /// Водитель и пассажир: у общей труппы уже есть шапка, контур и сетка одних лап для вида из глаз — меняем только позу и место.
 pub(super) fn seat(
-    (sim, cast, troupe, sight): (Res<LobbySim>, Res<Cast>, Res<Troupe>, Res<Sight>),
+    (sim, cast, sight): (Res<LobbySim>, Res<Cast>, Res<Sight>),
+    mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut fleet: ResMut<Fleet>,
     mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility)>,
+    mut trunk: Query<(&mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>), (With<Trunk>, Without<Skin>)>,
 ) {
-    let fleet = &mut *fleet;
+    let (fleet, hide) = (&mut *fleet, troupe.hide);
     for (c, s, (slot, e)) in sim.cars.iter().zip(&fleet.cars).flat_map(|(c, s)| c.occupants().map(move |r| (c, s, r))) {
         let Some(i) = sim.players.iter().position(|p| p.slot == slot) else { continue };
-        let Some(g) = troupe.gait.get(i) else { continue };
-        let Some((who, cap, _)) = g.look else { continue };
-        let mesh = if troupe.hide == Some(i) {
-            let Some(paws) = cast.paws.get(&(who, None)) else { continue };
+        let Some(g) = troupe.gait.get_mut(i) else { continue };
+        let Some((who, cap, gun)) = g.look else { continue };
+        let own = hide == Some(i);
+        let mesh = if own {
+            // лапы с этим стволом ещё не собраны — пока без него
+            let Some(paws) = cast.paws.get(&(who, gun)).or_else(|| cast.paws.get(&(who, None))) else { continue };
             paws
         } else {
             &g.meshes[g.far as usize]
         };
         let model = &cast.models[CHARACTERS[who].key];
+        // своими глазами шапки не видно, и ужиматься под неё незачем
+        let cap = if own { 0 } else { cap };
         let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
         // высокую шапку прячем под крышу
         let scale = *fleet.fit.entry((who, cap)).or_insert_with(|| ((1.385 * METRE - CUSHION.z) / model.crown(hat)).min(1.));
-        let (base, pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, troupe.hide == Some(i));
+        let mut arm = Armed { gun: s.arms[e.seat as usize].gun.and(gun), kick: g.kick, ..s.arms[e.seat as usize] };
+        if own {
+            // своё — ровно туда, куда смотрит камера этого кадра
+            let way = s.tf.rotation.inverse() * *sight.cam.forward();
+            (arm.lean, arm.look) = (smooth(sight.ads), Vec2::new(way.y.atan2(way.x), way.z.clamp(-1., 1.).asin()));
+        }
+        let (base, mut pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, own, &arm);
+        pose.slide = 0.92 * ((g.kick - 0.32) / 0.68).max(0.);
+        g.nose = arm.gun.map(|gun| (s.tf * base).transform_point(model.nose(&pose, gun)));
+        // глаз в трубе драгуновки: ни ствола, ни лап не видно
+        let lens = own && gun == Some(Weapon::Rifle) && sight.ads >= LENS;
         for skin in &g.skins {
             if let Some(mut m) = clays.get_mut(skin) {
                 m.pose = pose.clone();
             }
         }
-        let on = through(sight.cam.translation, c.at(), 40.);
+        let on = through(sight.cam.translation, c.at(), 40.) && !lens;
+        for (mut shape, mut tf, mut vis, skin) in trunk.iter_mut().filter(|_| own) {
+            let Some(body) = cast.trunks.get(&who).filter(|_| on) else { continue };
+            shape.set_if_neq(Mesh2d(body.clone()));
+            (*tf, *vis) = (s.tf * base, Visibility::Visible);
+            let same = clays.get(&g.skins[0]).map(|c| (c.tint, c.light));
+            if let Some(mut m) = clays.get_mut(&skin.0) {
+                m.pose = pose.clone();
+                (m.tint, m.light) = same.unwrap_or((m.tint, m.light));
+            }
+        }
         for (_, mut shape, mut tf, mut vis) in skins.iter_mut().filter(|x| x.0.0 == i) {
             shape.set_if_neq(Mesh2d(mesh.clone()));
             *tf = s.tf * base;

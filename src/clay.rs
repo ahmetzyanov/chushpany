@@ -125,7 +125,7 @@ pub struct Hands {
     pub open: f32,
 }
 /// Середина рукояти пистолета в его осях: её обхватывает кулак, а за рулём на её месте — обод.
-const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
+pub const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
 /// Чушпан за рулём, всё в его осях (вперёд — y, вверх — z): правая и левая кисть — где обод и как повёрнут кулак (z — вдоль обода,
 /// y — от водителя), наклон туловища, поворот головы, насколько ветер прижал уши (0..1).
 pub struct Drive {
@@ -133,6 +133,8 @@ pub struct Drive {
     pub lean: Quat,
     pub look: Quat,
     pub wind: f32,
+    /// В какой из `hands` оружие, любое — как пистолет: место и поворот там — его рукояти.
+    pub gun: Option<usize>,
 }
 struct Hold {
     /// Доворот кисти и сдвиг запястья от `AIM`, в осях пистолета; скрутка предплечья.
@@ -212,7 +214,7 @@ pub struct Pose {
     pub slide: f32,
     /// Индекс кватерниона оружия для посадки пальцев. У пистолета отрицательный, без оружия ноль.
     pub gun: i32,
-    /// Левая лапа отпустила ствол, 0..1.
+    /// Левая лапа отпустила ствол, 0..1; −1 — держит она одна, а отпустила правая.
     pub free: f32,
     /// Магазин: сдвиг в осях ствола и наклон.
     pub mag: Vec4,
@@ -1202,9 +1204,11 @@ impl Model {
         for (k, arm) in ARMS.into_iter().enumerate() {
             let (hand, left) = (arm + 2, k == 1);
             let (rim, roll) = d.hands[k];
-            // кость правого кулака относительно обода; у левого — в зеркале
+            // кость правого кулака относительно обода; у левого — в зеркале. На рукояти он сидит, как в `seat`
+            let grip = back * (spot[fist] - spot[self.gun]);
+            let (shift, turn) = if d.gun == Some(k) { seat(Weapon::Pistol, ARMS[0], grip) } else { default() };
             let held = |b: usize| {
-                let (r, o) = (back * aim[b], back * (spot[b] - spot[self.gun]) - HANDLE);
+                let (r, o) = (turn * back * aim[b], grip + shift + turn * (back * (spot[b] - spot[fist])) - HANDLE);
                 let (r, o) = if left { (Quat::from_xyzw(r.x, -r.y, -r.z, r.w), o * Vec3::new(-1., 1., 1.)) } else { (r, o) };
                 (roll * r, rim + roll * o)
             };
@@ -1218,7 +1222,19 @@ impl Model {
             }
             self.limb(q, p, arm, wrist, Vec3::new(if left { -0.8 } else { 0.8 }, -0.3, -0.7));
         }
-        self.wear(turn, place, Vec3::new(1., 1., 0.), hat, swing)
+        let mut free = 0.;
+        if let Some(k) = d.gun {
+            let (at, own) = d.hands[k];
+            (q[self.gun], p[self.gun]) = (own, at - own * HANDLE);
+            // пальцы огибают рукоять только у той лапы, что её держит
+            free = if k == 0 { 1. } else { -1. };
+        }
+        Pose { gun: d.gun.map_or(0, |_| -self.gun_index()), free, ..self.wear(turn, place, Vec3::new(1., 1., 0.), hat, swing) }
+    }
+
+    /// Плечи, правое и левое, там, где они на туловище: лапа к ним и приходит, как бы далеко ни тянулась.
+    pub fn shoulders(&self, pose: &Pose) -> [Vec3; 2] {
+        ARMS.map(|a| pose.spot(self.bones[a].up, self.bones[a].rest))
     }
 
     /// Поза для `paws` в осях пистолета: пальцы сжаты, как в `AIM` (кадр `at`), кисти лежат по `HOLD`, а на бегу левая машет по `SWING`.
@@ -1579,7 +1595,7 @@ mod tests {
                 let mut e = Entry { seat, ..Entry::new(seat.outside()) };
                 for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
                     e.time = t;
-                    let (base, pose) = e.pose(&m, None, -1.33 * seat.side(), t, 1., 0., false);
+                    let (base, pose) = e.pose(&m, None, -1.33 * seat.side(), t, 1., 0., false, &default());
                     assert!(pose.bones.iter().all(|q| q.is_finite()), "{} at {t}", c.key);
                     let wrist = |b: usize| base.transform_point(pose.spot(b, m.bones[b].rest));
                     if (0.5..=0.71).contains(&t) || (2.3..=2.85).contains(&t) {
@@ -1597,10 +1613,11 @@ mod tests {
         }
     }
 
-    /// Своими глазами из машины: кисти остаются на руле, а рукава идут к плечам, и те ниже кадра при самом широком угле обзора.
+    /// Своими глазами из машины: кисти остаются на руле, рукава проходят через плечи туловища, а не растут из сиденья,
+    /// и обрываются за кадром, даже если смотреть себе под ноги при самом широком угле обзора.
     #[test]
-    fn driver_sleeves_leave_below_the_view() {
-        use crate::car_entry::{DURATION, Entry, SHOULDER};
+    fn driver_sleeves_come_from_the_shoulders() {
+        use crate::car_entry::{DURATION, Entry};
         let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.)) };
         let eye = e.camera(Transform::IDENTITY, false);
         // шире 100° настройка не пускает
@@ -1608,17 +1625,23 @@ mod tests {
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
             for helm in [-3., -1.6, 0., 0.9, 3.] {
-                let [(_, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own));
-                for (arm, side) in ARMS.into_iter().zip([1., -1.]) {
+                let [(place, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own, &default()));
+                for ((arm, side), shoulder) in ARMS.into_iter().zip([1., -1.]).zip(m.shoulders(&own)) {
                     let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
-                    assert!(own.spot(arm + 2, wrist).distance(body.spot(arm + 2, wrist)) < 0.01, "{}: кисть съехала с руля", c.key);
-                    let to = eye.translation + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.));
-                    let elbow = base.transform_point(own.spot(arm + 1, fore));
-                    // рукав за локтем вылеплен вдоль предплечья
-                    let end = base.transform_point(own.spot(arm, fore + (fore - wrist).normalize() * elbow.distance(to)));
-                    assert!(end.distance(to) < 0.05, "{}: рукав {arm} идёт мимо плеча при руле {helm}: {end} вместо {to}", c.key);
-                    let seen = eye.to_matrix().inverse().transform_point3(end);
-                    assert!(seen.y < seen.z * edge, "{}: плечо {arm} в кадре, {seen}", c.key);
+                    let hand = base.transform_point(own.spot(arm + 2, wrist));
+                    assert!(hand.distance(place.transform_point(body.spot(arm + 2, wrist))) < 0.01, "{}: кисть съехала с руля", c.key);
+                    // рукав за локтем вылеплен вдоль предплечья, всего в нём 20 (`arms`)
+                    let elbow = own.spot(arm + 1, fore);
+                    let way = (own.spot(arm, fore + (fore - wrist).normalize()) - elbow).normalize();
+                    let off = (shoulder - elbow).reject_from_normalized(way).length();
+                    assert!(off < 2.5, "{}: рукав {arm} мимо плеча на {off} при руле {helm}", c.key);
+                    let end = base.transform_point(elbow + way * (20. - fore.distance(wrist)));
+                    for pitch in [0., -0.95] {
+                        let cam = eye * Transform::from_rotation(Quat::from_rotation_x(pitch));
+                        let seen = cam.to_matrix().inverse().transform_point3(end);
+                        assert!(seen.z > 0. || seen.y < seen.z * edge, "{}: конец рукава {arm} в кадре, {seen}", c.key);
+                        assert!(helm != 0. || seen.x * side > 1., "{}: рукава сошлись клином, {seen}", c.key);
+                    }
                 }
             }
         }
@@ -1738,7 +1761,7 @@ mod tests {
                 // за рулём: кулаки на ободе, уши, крылья и усики не торчат сквозь двери: от водителя до них полметра
                 let size = (3.42 / (m.crown(Some((h + 1, hat))) - m.crown(None) + 4.5)).min(0.62) / 12.;
                 let rim = [Vec3::new(3., 7., 7.), Vec3::new(-3., 7., 7.)];
-                let drive = m.drive(Some((h + 1, hat)), |_| Quat::IDENTITY, 0., &Drive { hands: rim.map(|r| (r, Quat::IDENTITY)), lean: Quat::IDENTITY, look: Quat::IDENTITY, wind: 1.15 });
+                let drive = m.drive(Some((h + 1, hat)), |_| Quat::IDENTITY, 0., &Drive { hands: rim.map(|r| (r, Quat::IDENTITY)), lean: Quat::IDENTITY, look: Quat::IDENTITY, wind: 1.15, gun: None });
                 span(&worn, &drive);
                 for (hand, rim) in ARMS.map(|a| a + 2).into_iter().zip(rim) {
                     assert!(at(&drive, hand).distance(rim) < 3., "{}: кулак не на руле", c.key);

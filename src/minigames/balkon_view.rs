@@ -292,7 +292,7 @@ pub(crate) type Look = (usize, usize, Option<Weapon>);
 pub(crate) struct Gait {
     /// Насколько в подкате, нырке, на пузе и в воздухе.
     form: [f32; 4],
-    nose: Option<Vec3>,
+    pub nose: Option<Vec3>,
     pub kick: f32,
     /// Что лапы делают с оружием, что вышло в этом кадре и сколько раз уже просил покрутить.
     pub flair: Flair,
@@ -348,7 +348,7 @@ pub(crate) struct Cast {
     pub models: HashMap<&'static str, Arc<Model>>,
     meshes: HashMap<Look, [Handle<Mesh>; 2]>,
     pub paws: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
-    trunks: HashMap<usize, Handle<Mesh>>,
+    pub trunks: HashMap<usize, Handle<Mesh>>,
     wings: HashMap<usize, Handle<Mesh>>,
 }
 impl Cast {
@@ -941,6 +941,11 @@ struct Raise {
     /// Отдача в прицеле: подброс и откат.
     jump: f32,
     back: f32,
+}
+
+/// Где глаз, когда целится, — в осях ствола: назад от рукояти и вверх.
+pub(crate) fn sight_line(gun: Weapon) -> Vec2 {
+    to_eye(gun).eye
 }
 
 fn to_eye(gun: Weapon) -> Raise {

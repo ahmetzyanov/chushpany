@@ -49,7 +49,7 @@ pub(super) struct Sight {
     pub behind: bool,
     v: bool,
     zoom: bool,
-    ads: f32,
+    pub ads: f32,
     slow: f32,
     how: Cam,
     pub cam: Transform,
@@ -121,7 +121,7 @@ impl Stage for LobbySim {
     }
     fn weapon(&self, i: usize) -> Option<Weapon> {
         // у убитого ствол падает рядом
-        self.armed(i).then(|| self.players[i].arms.gun())
+        self.armed(i).then(|| self.players[i].arms.gun()).filter(|g| *g != Weapon::Knife || self.ride(self.players[i].slot).is_none())
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         self.players.get(i).filter(|p| !p.lying()).map(|p| look_dir(p.look))
@@ -302,10 +302,17 @@ fn take_aim(
     }
     if let Some((k, e)) = sim.ride(net.slot) {
         // за рулём мышь вертит головой, а ход — это руль и педали; стрелки тоже рулят
-        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &default(), &pads, &mut Vec2::default(), time.delta_secs());
-        sight.rest = if turn.length() > 1e-4 { 0. } else { sight.rest + time.delta_secs() };
+        let (p, armed) = (&sim.players[me], armed && e.seated());
+        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &default(), &pads, &mut Vec2::default(), time.delta_secs())
+            * sight.slow
+            * prefs.zoom_speed(sight.ads, p.arms.gun() == Weapon::Rifle);
+        // с оружием голова сама к дороге не возвращается: сбила бы прицел
+        sight.rest = if armed || turn.length() > 1e-4 { 0. } else { sight.rest + time.delta_secs() };
         sight.gaze += turn;
-        sight.gaze = if sight.behind { Vec2::new(wrap(sight.gaze.x), sight.gaze.y.clamp(-0.7, 0.2)) } else { sight.gaze.clamp(Vec2::new(-2.5, -0.6), Vec2::new(2.5, 0.5)) };
+        sight.gaze = if sight.behind { Vec2::new(wrap(sight.gaze.x), sight.gaze.y.clamp(-0.7, 0.2)) } else { sight.gaze.clamp(Vec2::new(-2.5, -0.95), Vec2::new(2.5, 0.5)) };
+        // высунулся в своё окно — в чужое уже не смотрит; сзади камера ходит по кругу, поэтому доворачивает коротким путём
+        let to = if sight.behind { e.limit(sight.gaze.x) } else { (sight.gaze.x * e.seat.side()).max(-0.68) * e.seat.side() };
+        sight.gaze.x += wrap(to - sight.gaze.x) * sight.ads;
         if e.time < 0. {
             // При обходе держим машину в кадре, к концу смотрим на нужную ручку.
             let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE).truncate();
@@ -317,9 +324,22 @@ fn take_aim(
             sight.look = Vec2::new(wrap(sim.cars[k].car.yaw + parking::LOOK.x * e.seat.side()), parking::LOOK.y);
             sight.shot = sight.look;
         }
-        it.action_held = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
+        // ручник едет вместо приседа: огонь — отдельная кнопка (`parking::ride`)
+        it.duck = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
+        if e.seated() {
+            fire(it, &prefs, &keys, &mouse, &pads);
+        }
+        it.ads = armed && sight.zoom;
+        if armed {
+            // нож в окне ни к чему
+            p.arms.assist(it, &prefs, p.own & 3, roll);
+            // глаз в салоне, а ствол за окном: сводим их на том, что под перекрестьем
+            let way = *sight.cam.forward();
+            let look = Vec2::new(way.y.atan2(way.x), way.z.clamp(-1., 1.).asin());
+            sight.shot = converge(sim.muzzle(p, sight.ads), sight.cam.translation, look, |from, dir| sim.ray(me, from, dir).0);
+        }
         // ponytail: ход едет по сети восемью сторонами, как у пешего; аналоговому рулю на геймпаде нужно своё поле
-        (it.aim, it.mv) = (pack(sight.look, it.mv), Vec2::ZERO);
+        (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
         local.moved = Vec2::ZERO;
         return;
     }
@@ -331,13 +351,7 @@ fn take_aim(
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs())
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
-    for pad in &pads {
-        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-
-    }
-    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
+    fire(it, &prefs, &keys, &mouse, &pads);
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
@@ -346,6 +360,15 @@ fn take_aim(
     sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
     local.moved = Vec2::ZERO;
+}
+
+fn fire(it: &mut Intent, prefs: &crate::settings::Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) {
+    for pad in pads {
+        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
+        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
+    }
+    it.action |= prefs.active(crate::settings::Bind::Fire, keys, mouse, true);
+    it.action_held |= prefs.active(crate::settings::Bind::Fire, keys, mouse, false);
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -715,8 +738,10 @@ fn screen(
         sight.head = p.heads > sight.heads;
     }
     (sight.hits, sight.heads) = (p.hits, p.heads);
-    let playing = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && sim.ride(p.slot).is_none() && windows.is_empty();
     let armed = sim.armed(i);
+    let (ride, gunner) = (sim.ride(p.slot).is_some(), sim.gunner(p.slot).is_some());
+    let here = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && windows.is_empty();
+    let playing = here && (!ride || gunner && armed);
     let rim = if p.safe > 0. {
         // неуязвим: край экрана мерцает, под конец тает
         Color::srgb(0.35, 1., 0.8).with_alpha(p.safe.min(1.) * (0.3 + 0.12 * (p.safe * 11.).sin()))
@@ -730,13 +755,15 @@ fn screen(
         ads: sight.ads,
         kick: troupe.gait.get(i).map_or(0., |g| g.kick),
         shaky: p.shaky(),
-        run: p.m.run > 0.,
-        on_foe: armed && playing && matches!(sim.ray(i, sight.eye, look_dir(sight.shot)).1, super::Mark::Man(_)),
+        // не бежит, но и не достаёт: ствол так же задран, и перекрестья нет
+        run: p.m.run > 0. || !sim.reach(p),
+        on_foe: armed && playing && matches!(sim.ray(i, if gunner { sim.muzzle(p, sight.ads) } else { sight.eye }, look_dir(sight.shot)).1, super::Mark::Man(_)),
         mark: sight.mark,
         head: sight.head,
         hp: p.hp,
         rim,
-        own: if playing { p.own } else { 0 },
+        // в машине видно, что можно достать, — ножа там нет
+        own: if playing && !ride { p.own } else if here && gunner { p.own & 3 } else { 0 },
     };
     for (mut t, mut c) in &mut ammo {
         aimer.count(&mut t, &mut c);
@@ -770,4 +797,54 @@ fn frame_goes_in_order() {
     let mut frame = app.world_mut().resource_mut::<Schedules>().remove(EachFrame).unwrap();
     frame.set_build_settings(ScheduleBuildSettings { ambiguity_detection: LogLevel::Error, ..default() });
     frame.initialize(app.world_mut()).unwrap();
+}
+
+/// В машине с оружием: левая кнопка стреляет, правая целится, пробел — ручник, 1 и 2 — оружие; одно не нажимает другое.
+#[cfg(test)]
+#[test]
+fn car_keys_shoot_aim_and_brake_apart() {
+    use crate::car_entry::{DURATION, Entry};
+    let run = |key: Option<KeyCode>, button: Option<MouseButton>, set: fn(&mut Sight)| {
+        let mut sim = LobbySim::new(Night { bots: 0, ..default() }, 9);
+        sim.join(&Joined { slot: 0, name: "я".into(), character: 0, hat: 0 });
+        parking::valet(&mut sim, 0);
+        sim.cars[0].driver = Some((0, Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 28.)) }));
+        (sim.players[0].own, sim.players[0].up) = (7, true);
+        let (mut keys, mut mouse) = (ButtonInput::default(), ButtonInput::default());
+        key.into_iter().for_each(|k| keys.press(k));
+        button.into_iter().for_each(|b| mouse.press(b));
+        let prefs = crate::settings::Settings::default();
+        let mut sight = Sight { slow: 1., ..default() };
+        set(&mut sight);
+        let mut w = World::new();
+        w.insert_resource(LocalInput { it: crate::flow::keyboard_intent(Game::Paintball, &prefs, &keys, &mouse), ..default() });
+        w.insert_resource(sim);
+        w.insert_resource(prefs);
+        w.insert_resource(keys);
+        w.insert_resource(mouse);
+        w.insert_resource(sight);
+        w.init_resource::<Net>();
+        w.init_resource::<WardrobeUi>();
+        w.insert_resource(Time::<Real>::default());
+        w.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        w.init_resource::<AccumulatedMouseMotion>();
+        let id = w.register_system(take_aim);
+        w.run_system(id).unwrap();
+        (w.resource::<LocalInput>().it, w.resource::<Sight>().gaze.x)
+    };
+    let keys = |key, button| {
+        let it = run(key, button, |_| ()).0;
+        [it.action_held, it.ads, it.duck, it.main, it.side]
+    };
+    assert_eq!(keys(None, Some(MouseButton::Left)), [true, false, false, false, false]);
+    assert_eq!(keys(None, Some(MouseButton::Right)), [false, true, false, false, false]);
+    assert_eq!(keys(Some(KeyCode::Space), None), [false, false, true, false, false]);
+    assert_eq!(keys(Some(KeyCode::Digit1), None), [false, false, false, true, false]);
+    assert_eq!(keys(Some(KeyCode::Digit2), None), [false, false, false, false, true]);
+    // смотрел за корму с чужой стороны и прицелился — взгляд доворачивает рядом, а не через весь круг
+    let back = run(None, Some(MouseButton::Right), |s| (s.behind, s.gaze.x, s.ads) = (true, -2.8, 0.5)).1;
+    assert!(wrap(back + 2.8).abs() < 0.3, "{back}");
+    // из глаз — к ближнему краю своего окна
+    let own = run(None, Some(MouseButton::Right), |s| (s.gaze.x, s.ads) = (-2., 1.)).1;
+    assert!((own + 0.68).abs() < 0.01, "{own}");
 }

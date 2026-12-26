@@ -208,6 +208,12 @@ pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
         .collect()
 }
 
+/// Точка `to` — или ближе, если до неё от `from` стена.
+pub(super) fn clear(from: Vec3, to: Vec3) -> Vec3 {
+    let (way, far) = ((to - from).normalize_or(Vec3::Z), to.distance(from));
+    from + way * strike(&plan::ALL, from, way, far + 2.).map_or(far, |h| (h.0 - 2.).max(0.))
+}
+
 /// Не встанет ли чушпан в стену или в другую машину.
 fn free(cars: &[Ride], at: Vec2) -> bool {
     let near = Vec2::splat(ROUND) + BODY_HALF;
@@ -282,6 +288,10 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
             }
         }
     }
+    if take {
+        // дверь открывают той же лапой
+        (p.up, p.arms.ads) = (false, 0.);
+    }
     let was = e.time;
     let done = e.advance(take, dt);
     let past = |t: f32| (was < t) != (e.time < t);
@@ -290,7 +300,8 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     }
     let c = &mut cars[k];
     if e.seat == Seat::Driver {
-        c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.action_held, ..default() }.into() } else { PARKED };
+        // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа
+        c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.duck, ..default() }.into() } else { PARKED };
     }
     *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
@@ -303,8 +314,29 @@ impl LobbySim {
         self.cars.iter().enumerate().find_map(|(k, c)| Some((k, c.entry(slot)?)))
     }
 
-    pub(super) fn bullet_hit(&self, from: Vec3, to: Vec3, far: f32) -> Option<f32> {
-        self.cars.iter().filter_map(|c| c.bullet_hit(from, to, far)).min_by(f32::total_cmp)
+    /// Кто стреляет из машины: она сама, его место и направление от носа. Сидит — значит, может.
+    pub(super) fn gunner(&self, slot: u8) -> Option<(usize, Entry)> {
+        self.ride(slot).filter(|(_, e)| e.seated())
+    }
+
+    /// Откуда летит пуля: пеший бьёт от глаза, а из машины — от лапы за окном; высунулся (`lean`) — тоже от глаза.
+    pub(super) fn muzzle(&self, p: &LPlayer, lean: f32) -> Vec3 {
+        let Some((k, e)) = self.gunner(p.slot) else { return p.eye() };
+        let c = &self.cars[k];
+        let out = |v: Vec3| c.world(v.truncate()).extend(v.z - LOW);
+        // прижался боком к стене — сквозь неё лапу не высунуть
+        let to = out(e.muzzle(lean, wrap(p.look.x - c.car.yaw)));
+        clear(out(e.seat.mirror(crate::car_entry::SEAT)).with_z(to.z), to)
+    }
+
+    /// Достаёт ли он туда, куда смотрит: из левого окна вправо не стреляют.
+    pub(super) fn reach(&self, p: &LPlayer) -> bool {
+        self.gunner(p.slot).is_none_or(|(k, e)| e.covers(wrap(p.look.x - self.cars[k].car.yaw)))
+    }
+
+    /// Первая на пути пули машина; `skip` — та, из которой стреляют.
+    pub(super) fn bullet_hit(&self, from: Vec3, to: Vec3, far: f32, skip: Option<usize>) -> Option<f32> {
+        self.cars.iter().enumerate().filter(|(k, _)| Some(*k) != skip).filter_map(|(_, c)| c.bullet_hit(from, to, far)).min_by(f32::total_cmp)
     }
 
     /// Первая на пути камеры машина, кроме `skip`.
@@ -599,7 +631,7 @@ mod tests {
                 let from = at + way * 62.;
                 assert!(sim.ray(2, from, -way).1 == Mark::Man(i));
                 assert!(sim.camera_hit(from, -way, 100., None).is_some());
-                assert!(sim.bullet_hit(from, -way, 100.).is_none());
+                assert!(sim.bullet_hit(from, -way, 100., None).is_none());
                 assert!(sim.ray(2, from.with_z(12.), -way).1 == Mark::Car);
             }
         }
@@ -636,6 +668,68 @@ mod tests {
         only(&mut sim, false, Vec2::ZERO);
         assert!(sim.ride(7).is_none() && sim.ride(3).unwrap().1.seated());
         assert_eq!(sim.players[0].hp, HP);
+    }
+
+    /// 1 и 2 достают оружие, нож — нет; стреляют из своего окна мимо своей машины, в чужое окно не достать, ручник от огня отдельно.
+    #[test]
+    fn parking_riders_shoot_out_of_their_own_window() {
+        for (i, side) in [(0, 1.), (1, -1.)] {
+            let mut sim = two_doors(1.);
+            run(&mut sim, 5.5, Vec2::ZERO);
+            sim.join(&Joined { slot: 1, name: "мишень".into(), character: 0, hat: 0 });
+            let slot = sim.players[i].slot;
+            sim.players[i].arms.take(Weapon::Rifle);
+            sim.players[i].own = 7;
+            let press = |sim: &mut LobbySim, it: Intent| {
+                let it = Intent { aim: pack(sim.players[i].look, Vec2::ZERO), ..it };
+                sim.step(|s| if s == slot { it } else { Intent::default() }, DT)
+            };
+            let wait = |sim: &mut LobbySim, it: Intent| (0..90).for_each(|_| drop(press(sim, it)));
+            press(&mut sim, Intent { knife: true, ..default() });
+            assert!(!sim.players[i].up, "достал в машине нож");
+            press(&mut sim, Intent { main: true, ..default() });
+            assert!(sim.players[i].holds(Weapon::Rifle));
+            wait(&mut sim, default());
+            press(&mut sim, Intent { side: true, ..default() });
+            wait(&mut sim, default());
+            assert!(sim.players[i].holds(Weapon::Pistol));
+
+            // из чужого окна: сколько ни жми, не стреляет
+            sim.players[i].look = Vec2::new(-side * std::f32::consts::FRAC_PI_2, 0.);
+            for _ in 0..60 {
+                assert!(!press(&mut sim, Intent { action: true, action_held: true, ..default() }).iter().any(|f| matches!(f, Fx::Shot { .. })));
+            }
+
+            sim.players[2].pos = sim.players[i].pos + Vec2::Y * side * 48.;
+            for ads in [false, true] {
+                sim.players[2].hp = HP;
+                sim.players[i].look = Vec2::new(side * std::f32::consts::FRAC_PI_2, 0.);
+                wait(&mut sim, Intent { ads, ..default() });
+                let from = sim.muzzle(&sim.players[i], sim.players[i].lean());
+                assert!(sim.cars[0].local(from.truncate()).y * side > BODY_HALF.y, "ствол не за бортом: {from}");
+                let way = sim.players[2].pos.extend(6.) - from;
+                sim.players[i].look = Vec2::new(way.y.atan2(way.x), way.z.atan2(way.truncate().length()));
+                assert!(sim.ray(i, from, way.normalize()).1 == Mark::Man(2));
+                let mut guest = LobbySim::decode(&sim.encode()).unwrap();
+                let hit = (0..120).any(|_| {
+                    let it = Intent { action: true, action_held: true, ads, ..default() };
+                    press(&mut guest, it);
+                    press(&mut sim, it);
+                    assert_eq!(sim, guest);
+                    sim.players[2].hp < HP
+                });
+                assert!(hit, "не попал из окна, прицел: {ads}");
+                assert!(!sim.cars[0].car.pedals.hand, "огонь дёрнул ручник");
+            }
+            // высунулся — сам торчит за бортом
+            let (feet, _) = sim.target_body(&sim.players[i]);
+            assert!(sim.cars[0].local(feet.truncate()).y * side > BODY_HALF.y);
+
+            press(&mut sim, Intent { duck: true, ..default() });
+            assert_eq!(sim.cars[0].car.pedals.hand, i == 0, "ручник — только у водителя");
+            press(&mut sim, Intent { alt: true, ..default() });
+            assert!(sim.ride(slot).unwrap().1.exiting && !sim.players[i].up, "вылезает с оружием наперевес");
+        }
     }
 
     /// Как ни гоняй, из паркинга не выехать: ни сквозь шлагбаум, ни сквозь стену, ни в подвал.
