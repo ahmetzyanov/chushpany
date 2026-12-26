@@ -164,9 +164,11 @@ jobs:
           path: target/release/chushpany-server
 
   # Игра для компьютера — тогда же, когда и веб: играть вместе можно только из одного коммита.
+  # Временно выключена: GitHub не даёт раннер macOS. За ней пропускается и release,
+  # deploy выкладывает без version.txt. Вернуть — git revert коммита с этой строкой.
   native:
     needs: reuse
-    if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id"
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -242,12 +244,11 @@ jobs:
 
   # Сам после пуша в main, если собралось и тесты зелёные. На push задача reuse пропущена — это не ошибка.
   deploy:
-    needs: [reuse, web, server, test, release]
+    needs: [reuse, web, server, test]
     if: >-
       !cancelled() && !failure() && github.ref == 'refs/heads/main' &&
       (needs.reuse.outputs.run_id ||
-       (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success' &&
-        needs.release.result == 'success'))
+       (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success'))
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -274,13 +275,9 @@ jobs:
         shell: bash
         env:
           WT_HOST: ${{ vars.WT_HOST }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test -s backend/chushpany-server
-          # по нему игра на компьютере узнаёт, что отстала
-          gh release download "build-${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY" --pattern version.txt --dir dist
-          test "$(head -n1 dist/version.txt)" = "${GITHUB_SHA::7}"
           test ! -e dist/chushpany-server
           node <<'JS'
           const fs = require('node:fs'), assert = require('node:assert/strict');
