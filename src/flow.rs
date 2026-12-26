@@ -174,7 +174,7 @@ impl MatchState {
     }
     /// Можно ли менять вид на V: выбрали третье лицо, а я не стрелок на балконе — тот всегда смотрит из глаз.
     pub fn can_peek(&self, roster: &Roster) -> bool {
-        self.view != Some(true) && !(self.current() == Game::Balkon && roster.me() == Some(crate::minigames::balkon::on_duty(roster, self)))
+        self.current().two_views() && self.view != Some(true) && !(self.current() == Game::Balkon && roster.me() == Some(crate::minigames::balkon::on_duty(roster, self)))
     }
     /// Клавиши мини-игры для подсказок: V — только тому, у кого она работает.
     fn keys(&self, roster: &Roster) -> impl Iterator<Item = (Ctl, &'static str)> {
@@ -1977,8 +1977,8 @@ fn enter_intro(
 
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
+    (game, troupe, loader): (Res<State<Game>>, Option<Res<crate::minigames::balkon::view::Troupe>>, Option<Res<crate::art::ArtLoader>>),
     input: Res<MenuInput>,
-    (game, art): (Res<State<Game>>, Option<Res<crate::art::ArtLoader>>),
     paused: Res<Paused>,
     net: Res<Net>,
     tick: Res<TickIn>,
@@ -2011,6 +2011,13 @@ fn intro_update(
         *last_sec = 0;
         return;
     }
+    let loading = loader.is_some_and(|ld| !ld.idle());
+    // При быстром старте двор и модели могут ещё грузиться. В сети отсчёт у всех общий.
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych)
+        && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
+    {
+        t.0 = t.0.max(1.);
+    }
     set_bar(&mut bars, 0.0);
     let sec = t.0.ceil() as i32;
     if let Ok(mut b) = btn.single_mut() {
@@ -2032,7 +2039,7 @@ fn intro_update(
     if t.0 <= 0.0 {
         // На сёрфе летим сразу со старта. На холодном запуске дождаться города и моделей.
         // В сети такт старта у всех один и от скорости загрузки экрана не зависит.
-        if !net.online && *game.get() == Game::Surf && t.0 > -10. && art.is_some_and(|ld| !ld.idle()) {
+        if !net.online && *game.get() == Game::Surf && t.0 > -10. && loading {
             return;
         }
         sfx.write(Sfx::Go);
@@ -4232,6 +4239,12 @@ mod tests {
         let state = |g, view| MatchState { schedule: vec![g], total: 1, repeats: 3, view, ..default() };
         assert_eq!(MatchState::default().next_screen(), AppState::Vote);
         assert_eq!([Game::Kucha, Game::Petarda].map(|g| state(g, None).next_screen()), [AppState::Intro; 2]);
+        for (g, first) in [(Game::Palych, true), (Game::Kanat, false), (Game::Vyshibaly, false)] {
+            assert!(g.deep());
+            assert_eq!(g.fixed_view(), Some(first));
+            assert_eq!(state(g, None).next_screen(), AppState::Intro);
+            assert!(!state(g, Some(false)).can_peek(&Roster::default()));
+        }
         for g in [Game::Zhiguli, Game::Paintball, Game::Balkon] {
             assert_eq!([None, Some(false), Some(true)].map(|v| state(g, v).next_screen()), [AppState::View, AppState::Intro, AppState::Intro]);
             let mut roster = shop_world().remove_resource::<Roster>().unwrap();

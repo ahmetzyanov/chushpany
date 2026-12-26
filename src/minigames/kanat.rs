@@ -4,24 +4,24 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{Art, Sheet};
+use super::{court, yard::{self, Bits, Yard}};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
-use crate::palette;
-use crate::scenery;
+
+#[path = "kanat_view.rs"]
+mod view;
 
 const G: Game = Game::Kanat;
-const GROUND: f32 = -62.0;
+const GROUND: f32 = -44.;
 /// Канат перетянут, когда отметка ушла на столько.
 const WIN_AT: f32 = 34.0;
 /// Сила нажатия гаснет за ~1/DECAY с; скорость каната = разница сил × PULL.
 const DECAY: f32 = 3.0;
 const PULL: f32 = 7.0;
-const PUDDLE_W: f32 = 40.0;
 const GAP: f32 = 32.0;
 const STEP: f32 = 19.0;
-const GRIP: f32 = GROUND + 7.5;
+const GRIP: f32 = 9.;
 
 #[derive(Resource, Clone)]
 struct St {
@@ -43,15 +43,11 @@ struct Puller {
     k: usize,
 }
 
-#[derive(Component, Clone)]
-struct Rope;
-#[derive(Component, Clone)]
-struct Ribbon;
-
 #[derive(Resource, Default, Clone)]
 struct Brains(Vec<f32>);
 
 pub fn plugin(app: &mut App) {
+    yard::plugin::<St, _>(app, view::paint);
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
@@ -62,44 +58,27 @@ fn side(team: u8) -> f32 {
     if team == 0 { -1.0 } else { 1.0 }
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
-    let scope = DespawnOnExit(G);
-    let n = roster.len();
-    scenery::backdrop(&mut commands, G.info().key, scope.clone());
-    // лужа посередине и отметки мелом
-    commands.spawn((art.prop(Sheet::Field, 5, PUDDLE_W * 1.45), Transform::from_xyz(0.0, GROUND - 2.0, 2.0), scope.clone()));
-    for s in [-1.0, 1.0] {
-        commands.spawn((Sprite::from_color(palette::CREAM, Vec2::new(1.0, 10.0)), Transform::from_xyz(s * WIN_AT, GROUND - 3.0, 2.2), scope.clone()));
-    }
-    // Неподвижная середина и флажок, привязанный за верхний шнур к канату.
-    for i in -3..=4 {
-        commands.spawn((Sprite::from_color(crate::ui::PAPER, Vec2::new(0.8, 2.8)), Transform::from_xyz(0.0, GRIP + i as f32 * 5.0, 2.2), scope.clone()));
-    }
-    let length = 2.0 * GAP + n.saturating_sub(2) as f32 * STEP + 16.0;
-    commands.spawn((Rope, art.rope(length), Transform::from_xyz(0.0, GRIP, 20.0), scope.clone()));
-    commands.spawn((Ribbon, art.prop(Sheet::Teams, 9, 18.0), Transform::from_xyz(0.0, GRIP - 5.6, 21.0), scope.clone()));
+fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
+    let n = y.roster.len();
+    court::build(&mut y, G, view::ground());
     let team = split_teams(n, &mut rng);
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
-        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(side(team[i]) * (GAP + k as f32 * STEP), GROUND));
-        commands.entity(e).insert((Puller { i, k }, scope.clone())).remove::<YSort>();
-        let right = team[i] == 1;
-        commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = right);
+        let p = Vec2::new(side(team[i]) * (GAP + k as f32 * STEP), GROUND);
+        y.critter(G, i, p, Puller { i, k }, Some(court::TEAM[team[i] as usize]));
     }
-    commands.insert_resource(St { team, power: vec![0.0; n], presses: vec![0; n], rope: 0.0, vel: 0.0, winner: None, end: End::default() });
-    commands.insert_resource(Brains(vec![0.0; n]));
-    hud.0 = String::new();
+    y.commands.insert_resource(St { team, power: vec![0.0; n], presses: vec![0; n], rope: 0.0, vel: 0.0, winner: None, end: End::default() });
+    y.commands.insert_resource(Brains(vec![0.0; n]));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn logic(
-    mut commands: Commands,
+    mut bits: ResMut<Bits>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
     roster: Res<Roster>,
     mut st: ResMut<St>,
-    mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
     mut hud: ResMut<HudLine>,
 ) {
@@ -142,7 +121,7 @@ fn logic(
     sfx.write(Sfx::Splash);
     sfx.write(Sfx::Win);
     let p = Vec2::new(st.rope.signum() * -8.0, GROUND);
-    burst(&mut commands, &mut rng, p, palette::PUDDLE_LIGHT, 18, 80.0, 25.0);
+    bits.splash(p);
     hud.0 = match st.winner {
         Some(w) => format!("Перетянули {}!", if w == 0 { "левые" } else { "правые" }),
         None => "Ничья!".into(),
@@ -164,10 +143,9 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 }
 
 /// Шеренги стоят по канату; проигравшие съезжают в лужу.
-fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mut Transform, &mut Critter)>, mut rope: Query<(&mut Transform, &mut Sprite), (With<Rope>, Without<Puller>, Without<Ribbon>)>, mut ribbon: Query<&mut Transform, (With<Ribbon>, Without<Puller>, Without<Rope>)>) {
+fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mut Transform, &mut Critter)>) {
     let Some(st) = st else { return };
     let r = st.rope.clamp(-WIN_AT - 6.0, WIN_AT + 6.0);
-    let mut span = (f32::INFINITY, f32::NEG_INFINITY);
     for (p, mut tf, mut c) in &mut q {
         let t = st.team[p.i];
         let lost = st.winner.is_some_and(|w| w != t);
@@ -176,25 +154,14 @@ fn place(st: Option<Res<St>>, clock: Res<RoundClock>, mut q: Query<(&Puller, &mu
         let (x, y) = if lost {
             // съезжают к луже
             let slide = (since * 3.0).min(1.0);
-            let bank = side(t) * (p.k as f32 * 8.0 - 12.0);
-            let depth = if p.k % 2 == 0 { -5.0 } else { 3.0 };
+            let bank = side(t) * (p.k as f32 * 8.0 - 16.0);
+            let depth = if p.k % 2 == 0 { -7.0 } else { 7.0 };
             (x + (bank - x) * slide, GROUND + depth * slide)
         } else {
             (x, GROUND)
         };
-        tf.translation = Vec3::new(x, y, 10.0 + p.k as f32 * 0.1);
+        tf.translation = Vec3::new(x, y, 0.);
         c.anim = if lost { Anim::Fail } else if st.winner.is_some() { Anim::Win } else if st.power[p.i] > 0.8 { Anim::Run } else { Anim::Idle };
-        span.0 = span.0.min(x - 8.0);
-        span.1 = span.1.max(x + 8.0);
-    }
-    if let Ok((mut tf, mut sprite)) = rope.single_mut() {
-        tf.translation.x = (span.0 + span.1) * 0.5;
-        let width = span.1 - span.0;
-        sprite.custom_size = Some(Vec2::new(width, 3.5));
-        sprite.rect = Some(Rect::new(0.0, 0.0, width * 8.0, 28.0));
-    }
-    if let Ok(mut tf) = ribbon.single_mut() {
-        tf.translation.x = r;
     }
 }
 
@@ -221,8 +188,30 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>,
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Puller>();
-    r.comp::<Rope>();
-    r.comp::<Ribbon>();
     r.res::<St>();
     r.res::<Brains>();
+}
+
+#[test]
+fn winning_pull_moves_the_other_team_into_the_water() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    w.init_resource::<Time>();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+    w.init_resource::<Bits>();
+    w.init_resource::<Roster>();
+    w.init_resource::<Messages<Sfx>>();
+    w.init_resource::<HudLine>();
+    w.insert_resource(RoundClock { limit: 30., ..default() });
+    w.insert_resource(Intents(vec![Intent { action: true, ..default() }, default()]));
+    w.insert_resource(St { team: vec![0, 1], power: vec![0.; 2], presses: vec![0; 2], rope: -WIN_AT + 0.01, vel: 0., winner: None, end: default() });
+    let id = w.spawn((Puller { i: 1, k: 0 }, Transform::default(), Critter::test(1))).id();
+    w.run_system_once(logic).unwrap();
+    assert_eq!(w.resource::<St>().winner, Some(0));
+    w.resource_mut::<RoundClock>().elapsed = 0.5;
+    w.run_system_once(place).unwrap();
+    let p = w.get::<Transform>(id).unwrap().translation;
+    assert!(p.truncate().distance(Vec2::Y * GROUND) < 22.);
+    assert_eq!(p.z, 0.);
+    assert_eq!(w.get::<Critter>(id).unwrap().anim, Anim::Fail);
 }

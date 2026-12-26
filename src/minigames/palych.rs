@@ -3,13 +3,15 @@
 //! того заметают в совок и отправляют обратно на старт. Цель — добежать до подъезда.
 use bevy::prelude::*;
 
-use super::{on_screen, playing, Game};
-use crate::art::{rgba_image, Art, Sheet};
+use super::{court, playing, Game, yard::{self, Bits, Yard}};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
-use crate::palette;
-use crate::scenery;
+
+#[path = "palych_view.rs"]
+mod view;
+
+const G: Game = Game::Palych;
 
 // ---------------------------------------------------------------- константы
 
@@ -18,14 +20,14 @@ const START_Y: f32 = -80.0;
 const FINISH_Y: f32 = 29.0;
 const XMIN: f32 = -150.0;
 const XMAX: f32 = 150.0;
-/// Скорость зверька, пикселей в секунду.
+/// Скорость чушпана, единиц двора в секунду.
 const SPEED: f32 = 11.0;
 /// Прощение после разворота.
 const GRACE: f32 = 0.15;
 /// Порог «двигается».
 const MOVE_EPS: f32 = 0.12;
 /// Где стоит Палыч (ноги).
-const PALYCH: Vec2 = Vec2::new(34.0, 38.0);
+const PALYCH: Vec2 = Vec2::new(0., 61.);
 const R: f32 = 4.5;
 const END_PAUSE: f32 = 1.3;
 /// Скорость «заметания» обратно.
@@ -60,6 +62,7 @@ struct PState {
     end_at: Option<f32>,
     finished: Vec<usize>,
     places: Vec<u32>,
+    face: Vec<Vec2>,
 }
 
 impl PState {
@@ -81,25 +84,6 @@ struct PPlayer {
     times_caught: u32,
 }
 
-#[derive(Component, Clone)]
-struct PalychBody;
-#[derive(Component, Clone)]
-struct PalychBroom;
-#[derive(Component, Clone)]
-struct PalychIcon;
-#[derive(Component, Clone)]
-struct VisionCone;
-
-/// Метла с совком, которые заметают пойманного.
-#[derive(Component, Clone)]
-#[require(Rides)]
-struct SweepFx {
-    player: usize,
-    t: f32,
-    from: Vec2,
-}
-
-
 #[derive(Clone, Default)]
 struct BotMind {
     seq: u32,
@@ -114,99 +98,23 @@ struct BotMind {
 #[derive(Resource, Default, Clone)]
 struct Bots(Vec<BotMind>);
 
-// ---------------------------------------------------------------- рисунок
-
-/// Размер Палыча (ячейка actors2) и где центр ячейки относительно ног.
-const PALYCH_SIZE: f32 = 52.0;
-const PALYCH_UP: f32 = 18.0;
-
-/// Конус взгляда от Палыча вниз на весь двор: мягкий золотой клин.
-fn cone_image() -> Image {
-    let (cw, ch) = (160u32, 64u32);
-    let mut d = vec![0u8; (cw * ch * 4) as usize];
-    let apex = (PALYCH.x + 160.0) / 2.0;
-    for y in 0..ch {
-        let half = 3.0 + y as f32;
-        for x in 0..cw {
-            let dx = (x as f32 + 0.5 - apex).abs();
-            let edge = (half - dx).clamp(0.0, 1.5) / 1.5;
-            let a = edge * (0.08 + 0.1 * (1.0 - y as f32 / ch as f32));
-            let i = ((y * cw + x) * 4) as usize;
-            d[i..i + 4].copy_from_slice(&[255, 191, 66, (a * 255.0) as u8]);
-        }
-    }
-    let mut img = rgba_image(cw, ch, d);
-    img.sampler = bevy::image::ImageSampler::linear();
-    img
-}
-
-// ---------------------------------------------------------------- плагин
-
 pub fn plugin(app: &mut App) {
-    let g = Game::Palych;
-    app.add_systems(OnEnter(g), setup)
-        .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(g)))
-        .add_systems(Update, (palych_logic, move_players, sweep_fx, end_check).chain().in_set(GameSet::Logic).run_if(playing(g)))
-        .add_systems(Update, palych_visual.in_set(GameSet::Visual).run_if(on_screen(g)));
+    yard::plugin::<PState, _>(app, view::paint);
+    app.add_systems(OnEnter(G), setup)
+        .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
+        .add_systems(Update, (palych_logic, move_players, end_check).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
-fn setup(
-    mut commands: Commands,
-    art: Res<Art>,
-    roster: Res<Roster>,
-    mut images: ResMut<Assets<Image>>,
-    mut rng: ResMut<GameRng>,
-) {
-    let g = Game::Palych;
-    let scope = DespawnOnExit(g);
-    let n = roster.len();
-    commands.insert_resource(PState { phase: Phase::Sweep, t: 0.0, dur: rng.range(2.2, 3.4), ..default() });
-    commands.insert_resource(Bots(vec![BotMind::default(); n]));
-    draw_scene(&mut commands, scope.clone());
-
-    // Палыч
-    commands
-        .spawn((
-            Transform::from_xyz(PALYCH.x, PALYCH.y, 10.0),
-            Visibility::default(),
-            YSort { base: 10.0 },
-            scope.clone(),
-        ))
-        .with_children(|p| {
-            p.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.6), custom_size: Some(Vec2::new(22.0, 6.0)), ..default() }, Transform::from_xyz(0.0, 0.0, -0.2)));
-            p.spawn((PalychBody, art.prop(Sheet::Actors2, 0, PALYCH_SIZE), Transform::from_xyz(0.0, PALYCH_UP, 0.0)));
-            p.spawn((PalychBroom, Transform::default(), Visibility::Hidden));
-            p.spawn((PalychIcon, art.prop(Sheet::Signals, 5, 19.0), Transform::from_xyz(0.0, 44.0, 30.0)));
-        });
-    commands.spawn((
-        VisionCone,
-        Sprite { image: images.add(cone_image()), custom_size: Some(Vec2::new(320.0, 128.0)), ..default() },
-        Transform::from_xyz(0.0, FINISH_Y + 6.0 - 64.0, 3.0),
-        Visibility::Hidden,
-        scope.clone(),
-    ));
-
-    // зверьки на старте, каждый в своей «дорожке»
+fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
+    let n = y.roster.len();
+    view::setup(&mut y);
+    y.commands.insert_resource(PState { dur: rng.range(2.2, 3.4), face: vec![Vec2::Y; n], ..default() });
+    y.commands.insert_resource(Bots(vec![BotMind::default(); n]));
     for i in 0..n {
-        let x = (-112.0 + 224.0 * (i as f32 + 0.5) / n as f32).round();
-        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, START_Y));
-        commands.entity(e).insert((PPlayer { i, finished: false, slot: None, swept: None, lane_x: x, times_caught: 0 }, scope.clone()));
+        let x = (i as f32 - (n - 1) as f32 * 0.5) * 16.;
+        y.critter(G, i, Vec2::new(x, START_Y), PPlayer { i, finished: false, slot: None, swept: None, lane_x: x, times_caught: 0 }, None);
     }
 }
-
-/// Двор у подъезда — карта; поверх меловые линии старта и финиша.
-fn draw_scene(commands: &mut Commands, s: DespawnOnExit<Game>) {
-    scenery::backdrop(commands, "palych", s.clone());
-    for (y, a) in [(FINISH_Y, 0.9), (START_Y - 1.0, 0.6)] {
-        let mut x = -158.0;
-        while x < 160.0 {
-            commands.spawn((Sprite::from_color(Color::srgba(1.0, 0.84, 0.55, a), Vec2::new(5.0, 0.8)), Transform::from_xyz(x + 2.5, y, 0.86), s.clone()));
-            x += 8.0;
-        }
-    }
-}
-
-// ---------------------------------------------------------------- Палыч
 
 fn palych_logic(
     time: Res<Time>,
@@ -246,64 +154,14 @@ fn palych_logic(
     st.seq += 1;
 }
 
-fn palych_visual(
-    time: Res<Time>,
-    st: Option<Res<PState>>,
-    art: Res<Art>,
-    mut body: Query<(&mut Sprite, &mut Transform), (With<PalychBody>, Without<PalychBroom>, Without<PalychIcon>)>,
-    mut broom: Query<(&mut Transform, &mut Visibility), (With<PalychBroom>, Without<PalychBody>, Without<PalychIcon>)>,
-    mut icon: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PalychIcon>, Without<PalychBody>, Without<PalychBroom>)>,
-    mut cone: Query<&mut Visibility, (With<VisionCone>, Without<PalychBroom>, Without<PalychIcon>)>,
-) {
-    let Some(st) = st else { return };
-    let tt = time.elapsed_secs();
-    let Ok((mut bs, mut btf)) = body.single_mut() else { return };
-    let Ok((_, mut brvis)) = broom.single_mut() else { return };
-    let Ok((mut is, mut itf, mut ivis)) = icon.single_mut() else { return };
-    btf.translation.x = 0.0;
-    btf.rotation = Quat::IDENTITY;
-    *brvis = Visibility::Hidden;
-    *ivis = Visibility::Inherited;
-    itf.translation.y = 44.0;
-    let mut cone_on = false;
-    match st.phase {
-        Phase::Sweep | Phase::TurnBack => {
-            art.set_prop(&mut bs, Sheet::Actors2, if st.phase == Phase::TurnBack { 1 } else { 0 });
-            // метёт: качается в такт метле
-            btf.rotation = Quat::from_rotation_z((tt * 7.0).sin_x() * 0.05);
-            art.set_prop(&mut is, Sheet::Signals, 5);
-        }
-        Phase::Grumble { .. } => {
-            art.set_prop(&mut bs, Sheet::Actors2, if st.t > st.dur * 0.6 { 1 } else { 0 });
-            // дёргается
-            btf.translation.x = if ((st.t * 14.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
-            art.set_prop(&mut is, Sheet::Signals, 6);
-            itf.translation.y = 45.0 + if ((st.t * 8.0) as i32) % 2 == 0 { 0.0 } else { 1.0 };
-        }
-        Phase::Watch => {
-            art.set_prop(&mut bs, Sheet::Actors2, 2);
-            if st.angry > 0.0 {
-                btf.translation.x = if ((st.angry * 20.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
-            }
-            art.set_prop(&mut is, Sheet::Signals, if st.angry > 0.0 { 7 } else { 4 });
-            cone_on = true;
-        }
-    }
-    if let Ok(mut cv) = cone.single_mut() {
-        *cv = if cone_on { Visibility::Inherited } else { Visibility::Hidden };
-    }
-}
-
 // ---------------------------------------------------------------- игроки
 
 #[allow(clippy::too_many_arguments)]
 fn move_players(
-    mut commands: Commands,
+    mut bits: ResMut<Bits>,
     time: Res<Time>,
     intents: Res<Intents>,
-    art: Res<Art>,
     mut st: ResMut<PState>,
-    mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
     mut q: Query<(&mut PPlayer, &mut Transform, &mut Critter)>,
 ) {
@@ -319,10 +177,10 @@ fn move_players(
                 if d.length() > 1.0 {
                     p += d.clamp_length_max(40.0 * dt);
                     c.anim = Anim::Run;
-                    c.facing_left = d.x < 0.0;
+                    st.face[pp.i] = d.normalize();
                 } else if c.anim == Anim::Run {
                     c.anim = Anim::Idle;
-                    c.facing_left = false;
+                    st.face[pp.i] = -Vec2::Y;
                 }
             }
             tf.translation.x = p.x;
@@ -337,9 +195,7 @@ fn move_players(
                 // едет обратно на старт
                 p.y = (p.y - SWEEP_BACK * dt).max(START_Y);
                 p.x += (pp.lane_x - p.x).clamp(-SWEEP_BACK * dt * 0.5, SWEEP_BACK * dt * 0.5);
-                if rng.chance(0.5) {
-                    spawn_particle(&mut commands, p + Vec2::new(rng.range(-5.0, 5.0), 2.0), Vec2::new(0.0, 12.0), palette::CURB, 0.4, 0.0, 25.0, 1.0);
-                }
+                bits.dust(p, 1);
                 if p.y <= START_Y + 0.01 {
                     pp.swept = None;
                     c.anim = Anim::Idle;
@@ -358,12 +214,7 @@ fn move_players(
             pp.times_caught += 1;
             c.anim = Anim::Fail;
             caught_any = true;
-            commands.spawn((
-                SweepFx { player: pp.i, t: 0.0, from: PALYCH + Vec2::new(10.0, 12.0) },
-                art.prop(Sheet::Rigging, 7, 22.0),
-                Transform::from_translation((PALYCH + Vec2::new(10.0, 12.0)).extend(28.0)),
-                DespawnOnExit(Game::Palych),
-            ));
+            bits.stars(p);
             continue;
         }
         p += mv * SPEED * dt;
@@ -371,9 +222,7 @@ fn move_players(
         p.y = p.y.clamp(START_Y - 4.0, FINISH_Y + 2.0);
         if moving {
             c.anim = Anim::Run;
-            if mv.x.abs() > 0.2 {
-                c.facing_left = mv.x < 0.0;
-            }
+            st.face[pp.i] = mv.normalize();
         } else {
             c.anim = Anim::Idle;
         }
@@ -381,12 +230,11 @@ fn move_players(
         tf.translation.y = p.y;
         if p.y >= FINISH_Y {
             pp.finished = true;
-            let k = st.finished.len();
             st.finished.push(pp.i);
-            // места на крыльце: слева от двери
-            pp.slot = Some(Vec2::new(-16.0 - 13.0 * k as f32, FINISH_Y + 8.0));
+            // За финишем остаёмся у своей дорожки: из глаз не проезжаем сквозь соседей.
+            pp.slot = Some(Vec2::new(pp.lane_x, FINISH_Y + 12.));
             sfx.write(Sfx::Coin);
-            burst(&mut commands, &mut rng, p + Vec2::new(0.0, 8.0), palette::LAMP, 10, 60.0, 25.0);
+            bits.paper(p.extend(10.), 20, &[yard::GOLD, yard::CREAM]);
         }
     }
     if caught_any {
@@ -411,52 +259,6 @@ fn move_players(
             }
             k += 1;
         }
-    }
-}
-
-/// Метла летит к пойманному, метёт, совок увозит его вниз.
-fn sweep_fx(
-    mut commands: Commands,
-    time: Res<Time>,
-    art: Res<Art>,
-    mut fx: Query<(Entity, &mut SweepFx, &mut Transform, &mut Sprite, &mut Rides), Without<PPlayer>>,
-    players: Query<(&PPlayer, &Transform), Without<SweepFx>>,
-) {
-    let dt = time.delta_secs();
-    for (e, mut f, mut tf, mut sp, mut on) in &mut fx {
-        f.t += dt;
-        let Some((pp, ptf)) = players.iter().find(|(pp, _)| pp.i == f.player) else {
-            commands.entity(e).despawn();
-            continue;
-        };
-        let target = ptf.translation.truncate();
-        if pp.swept.is_none() {
-            commands.entity(e).despawn();
-            continue;
-        }
-        if f.t < 0.3 {
-            // летит, крутясь
-            let k = f.t / 0.3;
-            let p = f.from.lerp(target + Vec2::new(8.0, 10.0), k);
-            tf.translation.x = p.x;
-            tf.translation.y = p.y;
-            tf.rotation = Quat::from_rotation_z(f.t * 20.0);
-        } else {
-            // метёт рядом, а потом сверху — совок
-            let a = ((f.t - 0.3) * 18.0).sin_x() * 0.6;
-            tf.translation.x = target.x + 7.0;
-            tf.translation.y = target.y + 10.0;
-            tf.rotation = Quat::from_rotation_z(a + 0.3);
-            if f.t > 0.7 {
-                art.set_prop(&mut sp, Sheet::Actors2, 3);
-            }
-            if f.t > 0.7 {
-                tf.rotation = Quat::IDENTITY;
-                tf.translation.x = target.x;
-                tf.translation.y = target.y - 3.0;
-            }
-        }
-        on.0 = Some((f.player, tf.translation.truncate() - target));
     }
 }
 
@@ -601,12 +403,36 @@ fn bots(
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<PPlayer>();
-    r.comp::<PalychBody>();
-    r.comp::<PalychBroom>();
-    r.comp::<PalychIcon>();
-    r.comp::<VisionCone>();
-    r.comp::<SweepFx>();
+    view::sim_types(r);
     r.res::<PState>();
-
     r.res::<Bots>();
+}
+
+#[test]
+fn looking_around_is_safe_but_a_step_sends_you_back() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    w.init_resource::<Time>();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+    w.init_resource::<Bits>();
+    w.init_resource::<Messages<Sfx>>();
+    w.insert_resource(PState { phase: Phase::Watch, t: GRACE + 0.01, face: vec![Vec2::Y], ..default() });
+    let runner = PPlayer { i: 0, finished: false, slot: None, swept: None, lane_x: 8., times_caught: 0 };
+    let id = w.spawn((runner, Transform::from_xyz(8., 0., 0.), Critter::test(0))).id();
+    let step = |w: &mut World, mv| {
+        w.insert_resource(Intents(vec![Intent { mv, look: Intent::look(1.), ..default() }]));
+        w.run_system_once(move_players).unwrap();
+    };
+    step(&mut w, Vec2::ZERO);
+    assert_eq!(w.get::<PPlayer>(id).unwrap().swept, None);
+    step(&mut w, Vec2::Y);
+    assert_eq!(w.get::<PPlayer>(id).unwrap().swept, Some(0.));
+    for _ in 0..30 {
+        step(&mut w, Vec2::ZERO);
+    }
+    assert_eq!(w.get::<Transform>(id).unwrap().translation, Vec3::new(8., START_Y, 0.));
+    assert_eq!(w.get::<PPlayer>(id).unwrap().swept, None);
+    w.resource_mut::<PState>().phase = Phase::Sweep;
+    step(&mut w, Vec2::Y);
+    assert!(w.get::<Transform>(id).unwrap().translation.y > START_Y);
 }
