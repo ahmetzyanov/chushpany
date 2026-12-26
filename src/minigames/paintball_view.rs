@@ -778,7 +778,7 @@ fn mates(
 pub(crate) fn fiddle(g: &mut Gait, arms: &Arms, busy: bool, dt: f32) -> Option<Sfx> {
     let gun = arms.gun();
     // В середине смены ствол уже новый — даём доиграть его доставание.
-    let stowing = arms.swap > SWAP * 0.5 || (gun == Weapon::Knife && arms.swap > 0.);
+    let stowing = arms.swap > SWAP * 0.5;
     // меньше стало — оружие другое, счёт заново
     let ask = arms.shows > std::mem::replace(&mut g.shows, arms.shows);
     // от скуки не перезаряжает: патроны настоящие
@@ -786,13 +786,21 @@ pub(crate) fn fiddle(g: &mut Gait, arms: &Arms, busy: bool, dt: f32) -> Option<S
     let (mut k, sound) = match arms.loading() {
         Some((l, k)) => g.flair.reload(gun, (l.dry, l.n, k)),
         None => match arms.cut {
-            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (g.flair.strike(gun, tricks::cut(kind, t)), None),
+            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (g.flair.strike(gun, kind, t), None),
             _ => g.flair.step(dt, gun, g.kick, busy || stowing, ask, rand::random()),
         },
     };
     // при смене один ствол уходит вниз, а другой достаёт уже трюк
-    let down = tricks::stow((2. - arms.swap / SWAP * 2.) * (arms.swap > SWAP * 0.5) as u8 as f32);
-    (k.at, k.turn) = (k.at + down.at, k.turn + down.turn);
+    if stowing {
+        let down = tricks::stow(2. - arms.swap / SWAP * 2.);
+        if gun == Weapon::Knife {
+            k.palm += down.at * 0.7;
+            k.turn += down.turn * 0.45;
+        } else {
+            k.turn += down.turn;
+        }
+        k.at += down.at;
+    }
     g.trick = k;
     sound
 }

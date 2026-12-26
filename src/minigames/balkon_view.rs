@@ -226,6 +226,20 @@ fn woozy(commands: &mut Commands, art: &Art, scope: impl Bundle + Clone) {
 pub(crate) struct Grip {
     pub at: Transform,
     pub hands: Hands,
+    left: bool,
+}
+impl Grip {
+    pub(crate) fn weapon_transform(&self) -> Transform {
+        self.at * Transform::from_translation(-HELD_CENTER)
+    }
+
+    /// У оружия свой угол обзора. При вскидке сужаем его до того же окуляра, что и у камеры.
+    fn view_scale(&self, fov: f32) -> Vec2 {
+        let Some(gun) = self.hands.weapon else { return Vec2::ONE };
+        let held = narrow(68_f32.to_radians(), gun, self.hands.ads, self.hands.pull);
+        let k = (fov * 0.5).tan() / (held * 0.5).tan();
+        Vec2::new(if self.left { -k } else { k }, k)
+    }
 }
 /// От запястья до центра предмета в лапах. К этой точке также привязана петарда.
 const HELD_CENTER: Vec3 = Vec3::new(0., 61. / 29.3, 56. / 29.3);
@@ -943,30 +957,30 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     } else {
         Quat::from_euler(EulerRot::YXZ, -0.05 - drag.x * 0.4, -0.06 - swing * 0.05, swing * 0.04)
     };
-    // нож, как в CS: из кулака справа внизу к середине, щекой к глазу, лезвием вверх
+    // Нож наготове, остриём к середине и вперёд.
     let knife = hands.weapon == Some(Weapon::Knife);
     let (aim, up) = if knife {
-        let blade = Vec3::new(-0.82, 0.36, -0.44).normalize();
+        let blade = Vec3::new(-0.76, 0.34, -0.55).normalize();
         let cheek = Vec3::new(-0.08, 0.25, 0.96).reject_from(blade).normalize();
         let edge = blade.cross(cheek);
         // клинок в осях оружия наклонён так же, как рукоять (`tools/guns.mjs`)
         let (s, c) = 1.165f32.sin_cos();
         let held = Quat::from_mat3(&Mat3::from_cols(cheek, edge * s + blade * c, blade * s - edge * c)) * Quat::from_rotation_x(FRAC_PI_2);
         let sway = Quat::from_euler(EulerRot::YXZ, -drag.x * 0.4, drag.y * 0.3 + breath * 0.012, drag.x * 0.3 - step.x * 0.08);
-        (sway * held, Quat::from_euler(EulerRot::YXZ, 0.12, -0.12 - swing * 0.05, 0.12) * held)
+        (sway * held, sway * Quat::from_euler(EulerRot::YXZ, -0.18 + swing * 0.15, -0.08, 0.15 + swing * 0.23) * held)
     } else {
         (aim, up)
     };
     let mut at = if long {
         Vec3::new(5.15, -5.35 + breath * 0.05, -10.7 + kick * 0.85).lerp(Vec3::new(5.3, -6.1, -10.4 + swing * 0.35), run)
+    } else if knife {
+        Vec3::new(5.7 + breath * 0.06, -4.35 + breath * 0.09, -11.6)
+            .lerp(Vec3::new(5.45 - swing * 0.65, -4.9 - swing * 0.7, -11. + swing * 1.8), run)
     } else {
         Vec3::new(4.9, -4.6 + breath * 0.05, -10.5 + kick * 1.3).lerp(Vec3::new(5.2, -5.4, -10. + swing * 0.6), run)
     } + (step + drag * Vec2::new(3.2, -2.3)).extend(0.);
-    if knife {
-        at += Vec3::new(0.4, 0.6, -0.5);
-    }
     let (mut turn, mut shift) = (aim.slerp(up, run), view.hands * Vec3::new(1., 1., -1.));
-    if let Some(gun) = hands.weapon.filter(|_| hands.ads > 0.) {
+    if let Some(gun) = hands.weapon.filter(|_| !knife && hands.ads > 0.) {
         let r = to_eye(gun);
         let k = smooth(if gun == Weapon::Rifle { hands.ads / LENS } else { hands.ads });
         // отдача крутит ствол вокруг глаза: стекло подпрыгнуло и вернулось в середину
@@ -978,7 +992,7 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
         shift *= 1. - k;
     }
     at += trick.at;
-    if view.left {
+    if view.left && hands.weapon.is_none() {
         at.x = -at.x;
     }
     let own = Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
@@ -986,7 +1000,7 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     turn = if knife { own * turn } else { turn * own };
     // Из осей чушпана (+y вперёд, +z вверх) в оси камеры.
     let at = Transform { translation: at * size + shift, rotation: turn * Quat::from_rotation_x(-FRAC_PI_2), scale: Vec3::splat(size) };
-    Grip { at: *cam * at * Transform::from_translation(HELD_CENTER), hands }
+    Grip { at: *cam * at * Transform::from_translation(HELD_CENTER), hands, left: view.left }
 }
 
 /// Пустые лапы у нижнего края экрана: стоит — дышат, идёт — машут.
@@ -1682,14 +1696,13 @@ pub(crate) fn act<A: Stage>(
             // с балкона смотрит вниз, в подкате и нырке глаза у самого живота: тело закрыло бы двор.
             // Встаёт после удара — тело уже стоит, а глаза ещё у земли: ждём, пока поднимутся
             if mine && hit.is_none() && down < 0.05 && rail.is_none() && g.form[..3].iter().sum::<f32>() < 0.05 {
-                // ворот — прямо под глазом, откуда бы ни смотрела игра
-                // прицелился — подался грудью вперёд: отступает, чтобы не закрыть ствол
-                let back = Vec2::from_angle(yaw + FRAC_PI_2) * if armed { 2.5 } else { 0. };
-                // в прыжке тело взлетает раньше глаз: ворот не выше, чем стоя, иначе лезет в кадр
-                let up = (base.transform_point(m.head(&pose)).z - cam.translation.z + 3.4).max(0.);
-                // выглядывает — корпус завален вбок, а под глазом всё равно ворот
-                let neck = m.head(&pose);
-                let off = Vec2::from_angle(yaw).rotate((stand.rotation * neck - neck).truncate());
+                // Камера уже наклонена. Если вслед за ней подать вперёд ещё и грудь,
+                // на шаге она перекроет предплечье. Оставляем покачивание самой походки.
+                let head = m.head(&pose);
+                let back = Vec2::from_angle(yaw + FRAC_PI_2) * 1.4;
+                let off = (base.rotation * head).truncate() - Vec2::from_angle(yaw).rotate(head.truncate());
+                // В прыжке тело взлетает раньше глаз. Ворот не выше, чем стоя.
+                let up = (base.transform_point(head).z - cam.translation.z + 3.4).max(0.);
                 let base = Transform { translation: (cam.translation.truncate() - back - off).extend(base.translation.z - up), ..base };
                 own = Some((look.0, pose.clone(), base, g.skins.clone(), arena.tint(i)));
             }
@@ -1701,9 +1714,10 @@ pub(crate) fn act<A: Stage>(
                 if up {
                     g.hands.trick.at.y -= (1. - bare) * 5.;
                 }
-                let tf = g.at * Transform::from_translation(-HELD_CENTER);
+                let tf = g.weapon_transform();
                 let eye = tf.to_matrix().inverse() * cam.to_matrix() * Mat4::from_scale(tf.scale);
                 pose = m.grip(rest(clay::AIM), eye, g.hands);
+                pose.view_scale = g.view_scale(lens.fov);
                 tf
             })
             // пустые лапы видно, только когда толкает: вылетают из нижних углов экрана и опускаются туда же.
@@ -1718,7 +1732,11 @@ pub(crate) fn act<A: Stage>(
             (c.anim != Anim::Hidden && cam.translation.distance(tf.translation + Vec3::Z * 13.) > 9.5).then_some(base)
         };
         if hide == Some(i) {
-            g.nose = places[i].filter(|_| armed).map(|tf| tf.transform_point(m.nose(&pose, gun)));
+            // Дым, вспышка и след ножа рисуются камерой мира. Совмещаем их со стволом на экране.
+            g.nose = places[i].filter(|_| armed).map(|tf| {
+                let tip = cam.rotation.inverse() * (tf.transform_point(m.nose(&pose, gun)) - cam.translation);
+                cam.transform_point(tip * pose.view_scale.extend(1.))
+            });
         }
         // пока ствол в воздухе, пальцы его не огибают
         if armed && trick.spin == Vec3::ZERO && trick.air == Vec3::ZERO {
@@ -2068,6 +2086,31 @@ pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
 fn legs_do_not_flicker() {
     assert_eq!(cadence(0.8), 0.8);
     assert!((1..50).all(|k| cadence(k as f32 * 0.1) > cadence(k as f32 * 0.1 - 0.1)) && cadence(5.) < 2.);
+}
+
+#[cfg(test)]
+#[test]
+fn weapon_framing_is_independent_of_world_fov() {
+    assert_eq!(Eyes::default().fov, 90.);
+    assert_eq!(crate::settings::Settings::default().val(crate::settings::Opt::Fov), 90);
+    for gun in Weapon::ALL {
+        for ads in [0., 0.35, LENS, 1.] {
+            let hands = Hands { weapon: Some(gun), ads, ..default() };
+            for left in [false, true] {
+                let view = Eyes { left, ..default() };
+                let grip = aimed(&Transform::IDENTITY, &view, 0.41, 0., hands, Vec2::ZERO, Vec2::ZERO);
+                let screen = |degrees: f32| {
+                    let fov = narrow(degrees.to_radians(), gun, ads, 0.);
+                    grip.view_scale(fov) / (fov * 0.5).tan()
+                };
+                let target = screen(90.);
+                assert_eq!(target.x, if left { -target.y } else { target.y });
+                for degrees in 30..=110 {
+                    assert!(screen(degrees as f32).distance(target) < 1e-5, "{gun:?} {ads} {degrees}°");
+                }
+            }
+        }
+    }
 }
 
 /// Вскинул — середина стекла (у винтовки — окуляр и объектив) на одной линии с перекрестьем, а обзор сужается без скачка и там, где ствол сменяет труба.

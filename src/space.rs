@@ -274,7 +274,7 @@ pub struct Eyes {
 
 impl Default for Eyes {
     fn default() -> Self {
-        Eyes { hitboxes: false, fov: 60., hands: Vec3::ZERO, left: false, gun: Weapon::Ak, range: Range::Off }
+        Eyes { hitboxes: false, fov: 90., hands: Vec3::ZERO, left: false, gun: Weapon::Ak, range: Range::Off }
     }
 }
 
