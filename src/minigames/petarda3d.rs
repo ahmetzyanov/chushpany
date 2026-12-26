@@ -61,8 +61,6 @@ const LEAP_FAR: f32 = 71.;
 const DAZE: f32 = 1.;
 /// Бросившего не замечает столько секунд после того, как встала.
 const IGNORE: f32 = 1.5;
-/// От отпускания кнопки до разжима пальцев. Направление и остаток фитиля уже зафиксированы.
-const SWING: f32 = 0.18;
 const RECOVER: f32 = 0.42;
 const THROW: f32 = 120.;
 const THROW_UP: f32 = 38.;
@@ -75,6 +73,47 @@ const FICKLE: f32 = 0.5;
 const ALERT: f32 = 0.3;
 const PITCH: f32 = 0.7;
 const BODY_R: f32 = 5.;
+
+/// Вращение без сброса угла на границе круга. Медленные акценты смещаются
+/// относительно оборотов. Время выпуска должно совпадать на всех машинах.
+fn spin_angle(t: f32) -> f32 {
+    let a = t * TAU * 1.27 * (1. - 0.78 * (-t * 5.).exp_x());
+    a + 0.28 * (0.37 * a).sin_x() + 0.14 * (0.81 * a).sin_x() + 0.09 * a.sin_x()
+}
+
+const SWING: f32 = 0.18;
+const RELEASE_ANGLE: f32 = 0.76;
+const TUMBLE: f32 = 13.;
+
+#[derive(Clone, Copy, Default)]
+struct ThrowArc {
+    spun: f32,
+    travel: f32,
+    duration: f32,
+}
+
+impl ThrowArc {
+    fn new(spun: f32) -> Self {
+        // Если на взмах уже не остаётся места, проходим ещё круг.
+        const MIN_ARC: f32 = 1.3;
+        let extra = (RELEASE_ANGLE - spin_angle(spun) - MIN_ARC).rem_euclid(TAU);
+        Self { spun, travel: MIN_ARC + extra, duration: SWING + extra * 0.045 }
+    }
+
+    /// Начинаем с текущей скорости, заканчиваем со скоростью кувырка в полёте.
+    fn angle(self, elapsed: f32) -> f32 {
+        let u = (elapsed / self.duration).clamp(0., 1.);
+        let start = spin_angle(self.spun);
+        let coast = spin_angle(self.spun + elapsed) - start;
+        start + coast * (1. - u).powi(2) + self.travel * u * u * (3. - 2. * u)
+            - TUMBLE * self.duration * u * u * (1. - u)
+    }
+
+    /// Плечо идёт вперёд только на последнем участке дуги.
+    fn stroke(self, elapsed: f32) -> f32 {
+        (1. - (self.duration - elapsed) / SWING).clamp(0., 1.)
+    }
+}
 
 /// Сколько горит фитиль: толпой быстрее, иначе раунд затянется, в дуэли дольше.
 fn fuse_for(alive: usize) -> f32 {
@@ -130,8 +169,7 @@ struct Arena {
     t: f32,
     at: Vec3,
     fly: Vec3,
-    /// Сколько крутили бомбу до замаха.
-    spun: f32,
+    arc: ThrowArc,
     yaw: f32,
     from: Vec2,
     aim: Vec2,
@@ -321,7 +359,7 @@ impl Arena {
                 self.at = me.extend(0.);
                 if let Some(i) = self.who.filter(|_| !held) {
                     let look = self.players[i].look;
-                    self.spun = self.t;
+                    self.arc = ThrowArc::new(self.t);
                     self.yaw = look.x;
                     self.fly = (dir(look.x) * THROW).extend(THROW_UP + look.y.sin_x() * THROW);
                     self.to(S::Throw);
@@ -330,7 +368,7 @@ impl Arena {
             S::Throw => {
                 let me = place(self.who).unwrap_or(p);
                 self.at = me.extend(0.);
-                if let Some(i) = self.who.filter(|_| self.t >= SWING) {
+                if let Some(i) = self.who.filter(|_| self.t >= self.arc.duration) {
                     let from = me + dir(self.yaw) * 9.;
                     self.at = if solid(from, 3., 17.) { me } else { from }.extend(17.);
                     self.players[i].follow = Some(0.);
@@ -793,6 +831,25 @@ mod tests {
     }
 
     #[test]
+    fn release_always_finishes_the_turn_forward() {
+        for frame in 0..1080 {
+            let spun = frame as f32 / 120.;
+            let arc = ThrowArc::new(spun);
+            assert!((SWING..0.47).contains(&arc.duration));
+            let mut last = spin_angle(spun);
+            assert_eq!(arc.angle(0.), last);
+            for step in 1..=120 {
+                let now = arc.angle(arc.duration * step as f32 / 120.);
+                assert!(now > last, "обратный ход при отпускании на {spun}");
+                last = now;
+            }
+            assert!(wrap(last - RELEASE_ANGLE).abs() < 0.0001);
+            let speed = (last - arc.angle(arc.duration - 0.001)) * 1000.;
+            assert!((speed - TUMBLE).abs() < 0.2);
+        }
+    }
+
+    #[test]
     fn hold_to_aim_release_to_throw() {
         let alive = [(0, Vec2::new(-150., -20.))];
         for extra in [0, 120] {
@@ -814,7 +871,7 @@ mod tests {
             assert_eq!((a.s, a.who), (S::Throw, Some(0)));
             let fuse = a.fuse;
             a.players[0].look = Vec2::ZERO;
-            for _ in 0..(SWING / DT).ceil() as usize {
+            for _ in 0..(a.arc.duration / DT).ceil() as usize {
                 a.tick(&alive, true, DT);
             }
             assert_eq!(a.fuse, fuse);
@@ -833,7 +890,7 @@ mod tests {
         a.players[0].look = Vec2::new(FRAC_PI_2, 0.);
         a.fuse = DT * 0.5;
         assert_eq!(a.tick(&alive, false, DT), None);
-        for _ in 0..(SWING / DT).ceil() as usize {
+        for _ in 0..(a.arc.duration / DT).ceil() as usize {
             assert_eq!(a.tick(&alive, false, DT), None);
         }
         assert_eq!(a.s, S::Fly);

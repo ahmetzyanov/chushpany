@@ -64,7 +64,7 @@ impl Stage for Arena {
     }
     fn throw_arm(&self, i: usize) -> (Vec3, f32) {
         let after = self.players[i].follow;
-        let u = if after.is_some() { 1. } else if self.s == S::Throw && self.who == Some(i) { self.t / SWING } else { 0. };
+        let u = if after.is_some() { 1. } else if self.s == S::Throw && self.who == Some(i) { self.arc.stroke(self.t) } else { 0. };
         let t = after.unwrap_or(0.);
         let arc = ease(u * 0.85) + 0.39 * ease(t / 0.14);
         let turn = v(0.35 * (PI * u).sin() - 1.32 * arc, -0.28 * arc, 0.35 * arc);
@@ -458,7 +458,7 @@ fn camera(
     sight.catch = match arena.s {
         S::Face => Some(struggle(&arena, t)),
         S::Hand => Some(wind_up(arena.t, t, None)),
-        S::Throw => Some(swing(arena.spun, arena.t, t, None)),
+        S::Throw => Some(swing(arena.arc, arena.t, t, None)),
         _ => None,
     };
     let own = sight.catch.filter(|_| sight.inside(arena.who));
@@ -536,12 +536,6 @@ const HUG_L: [Vec3; 2] = [v(4.7, 2., -5.), v(1.9, 8.5, -5.5)];
 fn mix(a: Limbs, b: Limbs, k: f32) -> Limbs {
     std::array::from_fn(|i| [a[i][0].lerp(b[i][0], k), a[i][1].lerp(b[i][1], k)])
 }
-/// По кругу кадров, между ними плавно.
-fn cycle(frames: &[Limbs], x: f32) -> Limbs {
-    let n = frames.len();
-    let i = x.floor() as usize % n;
-    mix(frames[i], frames[(i + 1) % n], ease(x.fract()))
-}
 /// При опоре кед идёт ровно назад со скоростью земли. В воздухе пятка
 /// подскакивает к спине, затем нога выбрасывается вперёд почти прямой.
 fn running(mut at: Transform, step: f32) -> (Transform, Limbs) {
@@ -578,7 +572,14 @@ fn kicking(t: f32) -> Limbs {
     let low: [Vec3; 2] = [v(6.5, 2., -2.), v(9., 4., -1.)];
     let a: [Vec3; 2] = [v(3., 4., -5.), v(2., 7., -7.)];
     let b: [Vec3; 2] = [v(3., -1., -6.), v(4., -4., -9.)];
-    cycle(&[pose(high, low, a, b), pose(low, high, b, a)], t * 9.)
+    // Короткие серии пинков с передышкой. Свободная лапа машет не в такт ногам.
+    let beat = t * 8.2 + 0.58 * (t * 5.3).sin();
+    let wave = beat * 0.73 + 0.22 * (t * 8.).sin();
+    let alternate = |x: [Vec3; 2], y: [Vec3; 2], phase: f32| {
+        let k = 0.5 - 0.5 * (PI * phase).cos();
+        [x[0].lerp(y[0], k), x[1].lerp(y[1], k)]
+    };
+    pose(alternate(high, low, wave), alternate(low, high, wave), alternate(a, b, beat), alternate(b, a, beat))
 }
 
 /// В осях головы, +y от глаз вперёд. Поза общая у бомбы и лап чушпана.
@@ -632,51 +633,58 @@ fn struggle(a: &Arena, t: f32) -> Catch {
     Catch { body, limbs, fists }
 }
 
-/// Ось проходит через кулак. Первое движение поднимает бомбу, свободные лапы отстают.
+/// Положение кулаков в момент выпуска и наклон зажатой лапы.
+const RELEASE: Vec3 = v(4.05, 10.6, -1.55);
+const BRACE: Vec3 = v(-7., 9., -5.);
+const GRIP_TILT: f32 = 0.68;
+
 fn wind_up(elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
+    orbit(elapsed, spin_angle(elapsed), 0., t, outside)
+}
+
+fn swing(arc: ThrowArc, elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
+    orbit(arc.spun + elapsed, arc.angle(elapsed), arc.stroke(elapsed), t, outside)
+}
+
+/// Обороты и бросок идут по одной дуге. Кулак служит осью, а плоскость
+/// вращения качается медленнее, чем бомба, и выравнивается к выпуску.
+fn orbit(elapsed: f32, angle: f32, stroke: f32, t: f32, outside: Option<Vec3>) -> Catch {
     let k = ease(elapsed / 0.28);
-    let angle = elapsed * TAU * 1.27 * (1. - 0.78 * (-elapsed * 5.).exp());
     let (sin, cos) = angle.sin_cos();
+    let (sway, lift) = (angle * 0.37).sin_cos();
+    let accent = (angle * 0.61 + 0.8).sin();
+    let drive = ease(stroke);
+    let back = (PI * stroke).sin().powi(2);
     let face = Quat::from_rotation_z(PI);
     let start = v(0., 14.1, 0.) + face * WRIST;
-    let (pivot, spin) = if let Some(hand) = outside {
-        (hand, Quat::from_rotation_z(-angle) * Quat::from_rotation_x(0.45 * k))
-    } else {
-        // Кулак ближе к плечу, а лапа бомбы уходит от него в глубину.
-        let at = v(10.6 - 0.65 * cos, 13.8 + 0.6 * cos, -2.4 + 0.85 * sin);
-        let spin = Quat::from_rotation_z(-0.24 * k) * Quat::from_rotation_y(angle) * Quat::from_rotation_z(-0.74 * k);
-        (start.lerp(at, k), spin)
-    };
-    let rot = spin * face;
+    let pivot = outside.unwrap_or_else(|| {
+        let at = v(
+            10.65 - 0.65 * cos + sway * 0.46,
+            13.65 + 0.6 * cos + 0.38 * accent,
+            -2.25 + 0.74 * sin + lift * 0.52,
+        );
+        let pull = v(0.5 + 0.36 * sway, -1.45 + 0.38 * lift, 2.2 + 0.52 * accent);
+        let reach = stroke * stroke * (2.4 - 1.4 * stroke);
+        start.lerp(at, k).lerp(RELEASE, reach) + pull * back
+    });
+    let tilt = (-0.74 + 0.09 * accent).lerp(-GRIP_TILT, drive) * k;
+    let yaw = (-0.24 + 0.11 * sway).lerp(-0.15, drive) * k;
+    // Со стороны круг проходит над плечом, нижняя точка не задевает землю.
+    let pitch = if outside.is_some() { 0.62 } else { 0.065 + 0.08 * lift };
+    let plane = Quat::from_rotation_x(pitch.lerp(0.09, drive) * k) * Quat::from_rotation_z(yaw);
+    let rot = plane * Quat::from_rotation_y(angle) * Quat::from_rotation_z(tilt) * face;
     let mut limbs = kicking(t);
     limbs[1] = [REACH[0].lerp(ROOT[1].lerp(WRIST, 0.5), k), WRIST];
     let body = Transform::from_translation(pivot - rot * WRIST).with_rotation(rot);
-    let left = v(-3.65, 12.25, -0.75).lerp(v(-6., 7., -6. + sin * 0.35), k);
+    let counter = v(-6. + 0.46 * lift, 7. + 0.42 * sway, -6. + 0.35 * sin - 0.45 * accent);
+    let left = v(-3.65, 12.25, -0.75).lerp(counter, k).lerp(BRACE, drive) + v(-1.2, 2., 1.7) * back;
     Catch { body, limbs, fists: [pivot, left] }
 }
 
-/// Положение кулаков в момент выпуска.
-const RELEASE: Vec3 = v(4.05, 10.6, -1.55);
-const BRACE: Vec3 = v(-7., 9., -5.);
-
-/// Справа налево через плечо. Плоскость вращения разворачивается
-/// вперёд вокруг зажатой лапы.
-fn swing(spun: f32, elapsed: f32, t: f32, outside: Option<Vec3>) -> Catch {
-    let u = (elapsed / SWING).clamp(0., 1.);
-    let mut c = wind_up(spun, t, outside);
-    if outside.is_none() {
-        let k = u * u * (2.4 - 1.4 * u);
-        let back = v(0.5, -1.75, 2.5) * (PI * u).sin();
-        c.fists[0] = c.fists[0].lerp(RELEASE, k) + back;
-        c.fists[1] = c.fists[1].lerp(BRACE, ease(u)) + v(-1.2, 2., 1.7) * (PI * u).sin();
-    }
-    // Конец дуги идёт вдоль взгляда, независимо от фазы раскрутки.
-    let end = Quat::from_rotation_x(0.57) * Quat::from_rotation_z(2.15);
-    let inertia = elapsed * 8. * (1. - ease(u));
-    let axis = if outside.is_some() { Vec3::NEG_Z } else { Vec3::Y };
-    c.body.rotation = Quat::from_axis_angle(axis, inertia) * c.body.rotation.slerp(end, ease(u));
-    c.body.translation = c.fists[0] - c.body.rotation * WRIST;
-    c
+/// Обратный поворот хвата даёт ось последнего оборота в осях самой бомбы.
+fn tumble(release: Quat, elapsed: f32) -> Quat {
+    let axis = Quat::from_rotation_z(GRIP_TILT - PI) * Vec3::Y;
+    release * Quat::from_axis_angle(axis, elapsed * TUMBLE)
 }
 
 /// Кисть продолжает дугу вниз, локоть сгибается и уходит за край кадра.
@@ -879,8 +887,7 @@ fn bomb(
                 let start = from.translation + a.fly * (a.t * from.scale.x);
                 at.translation = start.lerp(at.translation, k);
                 at.scale = from.scale.lerp(at.scale, k);
-                let axis = dir(a.yaw).perp().extend(0.62).normalize();
-                at.rotation = Quat::from_axis_angle(axis, a.t * 13.) * from.rotation;
+                at.rotation = tumble(from.rotation, a.t);
                 (at, mix(limbs, kicking(t), ease(a.t / 0.12)))
             } else {
                 (at, kicking(t))
@@ -908,13 +915,13 @@ fn bomb(
                         Some(base.transform_point(cast.models.get(key)?.fist(pose)))
                     });
                     let hand = fist.map_or(v(5., 1., 7.), |p| head.rotation.inverse() * (p - head.translation));
-                    catch = if a.s == S::Throw { swing(a.spun, a.t, t, Some(hand)) } else { wind_up(a.t, t, Some(hand)) };
+                    catch = if a.s == S::Throw { swing(a.arc, a.t, t, Some(hand)) } else { wind_up(a.t, t, Some(hand)) };
                 }
                 head
             };
             if a.s == S::Throw {
                 let hand = (!sight.inside(a.who)).then_some(catch.fists[0]);
-                let end = swing(a.spun, SWING, t, hand);
+                let end = swing(a.arc, a.arc.duration, t, hand);
                 sight.release = Some((head * end.body, end.limbs));
             } else {
                 sight.release = None;
@@ -1182,14 +1189,31 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_turns_vary_the_grip_and_tempo() {
+        let mut peaks = vec![];
+        let mut prev = 0.;
+        for i in 1..=300 {
+            let t = i as f32 / 60.;
+            let angle = spin_angle(t);
+            if (angle / TAU).floor() > (prev / TAU).floor() {
+                peaks.push((t, wind_up(t, t, None).fists[0]));
+            }
+            prev = angle;
+        }
+        assert!(peaks.windows(2).any(|p| p[0].1.distance(p[1].1) > 0.7));
+        assert!(peaks.windows(3).any(|p| (p[2].0 - 2. * p[1].0 + p[0].0).abs() > 0.04));
+    }
+
+    #[test]
     fn swing_keeps_contact_until_release_at_any_spin_phase() {
         for frame in 0..120 {
             let spun = frame as f32 / 60.;
+            let arc = ThrowArc::new(spun);
             for outside in [None, Some(v(4., 2., 7.))] {
                 let mut prev = wind_up(spun, 0., outside);
-                for step in 0..=24 {
-                    let t = SWING * step as f32 / 24.;
-                    let c = swing(spun, t, t, outside);
+                for step in 0..=60 {
+                    let t = arc.duration * step as f32 / 60.;
+                    let c = swing(arc, t, t, outside);
                     assert!(c.body.transform_point(c.limbs[1][1]).distance(c.fists[0]) < 0.001);
                     assert!(c.body.rotation.angle_between(prev.body.rotation) < 0.3);
                     if outside.is_none() {
@@ -1200,6 +1224,13 @@ mod tests {
                     }
                     prev = c;
                 }
+                // По обе стороны разжима угловые скорости почти совпадают.
+                let before = swing(arc, arc.duration - 0.001, 0., outside).body.rotation;
+                let release = prev.body.rotation;
+                let after = tumble(release, 0.001);
+                let into = (release * before.inverse()).to_scaled_axis();
+                let out = (after * release.inverse()).to_scaled_axis();
+                assert!(into.distance(out) < 0.0004);
                 if outside.is_none() {
                     for (a, b) in prev.fists.into_iter().zip(follow_through(0.)) {
                         assert!(a.distance(b) < 0.001);
