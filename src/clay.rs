@@ -77,7 +77,7 @@ pub struct Trick {
     /// Всё вместе в осях глаза: вправо, вверх, назад; рыскание, задир, завал.
     pub at: Vec3,
     pub turn: Vec3,
-    /// Левая в осях ствола: сдвиг кисти, доворот ладони к стволу сбоку, 0..1 — отпустила.
+    /// Левая в осях ствола (с ножом — глаза): сдвиг кисти, доворот ладони к стволу сбоку, 0..1 — отпустила.
     pub palm: Vec3,
     pub curl: f32,
     pub free: f32,
@@ -208,6 +208,8 @@ pub struct Pose {
     pub free: f32,
     /// Магазин: сдвиг в осях ствола и наклон.
     pub mag: Vec4,
+    /// Проекция своих лап относительно камеры. Отрицательный x отражает весь хват.
+    pub view_scale: Vec2,
 }
 
 /// Рамка, из которой чушпан не вылезает ни в одной позе и шапке: по ней Bevy не рисует тех, кто за кадром
@@ -537,10 +539,60 @@ impl Model {
     /// Своё тело, если опустить глаза: всё, кроме головы и лап, — лапы рисует `paws`. И ничего выше шеи: пух на плечах
     /// торчал бы в кадр.
     pub fn trunk(&self) -> Mesh {
-        let [mut mesh, _] = self.mesh(None, None);
-        let low = |v: u32| self.pos[v as usize][2] as f32 / self.grain <= self.bones[NECK].rest.z && self.on(v, &[NECK, ARMS[0], ARMS[1]]) < 128;
-        let index = self.index[0].chunks_exact(3).filter(|t| t.iter().all(|&v| low(v))).flatten().copied().collect();
-        mesh.insert_indices(Indices::U32(index));
+        let mut body = Model { index: default(), ..self.clone() };
+        // Если просто выкинуть пересечённые треугольники, сверху сквозь ворот видно пол.
+        // Замыкаем рёбра среза на одной точке у основания шеи. Она движется вместе с грудью.
+        let chest = self.bones[NECK].up;
+        let neck = self.bones[NECK].rest - Vec3::Z * 0.8;
+        let [x, y, z] = (neck * self.grain).round().to_array().map(|v| v as i16);
+        let cap = self.pos.len() as u32;
+        // Отсекаем все ветки груди, включая крылья моли. При взмахе они утаскивали ворот за собой.
+        let branches: Vec<_> = (0..self.bones.len()).filter(|&b| self.bones[b].up == chest).collect();
+        let low = |v: u32| self.pos[v as usize][2] <= z && self.on(v, &branches) < 128;
+        // У прилегающих прядей остаётся небольшой вес крыла или плеча. Передаём его груди.
+        for b in body.bone.iter_mut().flatten() {
+            if self.under(*b as usize, chest) {
+                *b = chest as u8;
+            }
+        }
+        let mut rim = BTreeSet::new();
+        for t in self.index[0].chunks_exact(3) {
+            let mut tri = [t[0], t[1], t[2]].map(|v| if low(v) { v } else { cap });
+            if let Some(i) = tri.iter().position(|&v| v == cap) {
+                tri.rotate_left(i);
+                if tri[1..].contains(&cap) { continue; }
+                rim.extend([tri[1], tri[2]]);
+                // На складках и перьях край петляет. Изнанка в реалистичном свете почти чёрная.
+                let side = |v: u32| Vec2::from_slice(&self.pos[v as usize].map(f32::from)) - Vec2::new(x as f32, y as f32);
+                if side(tri[1]).perp_dot(side(tri[2])) < 0. {
+                    tri.swap(1, 2);
+                }
+            }
+            body.index[0].extend(tri);
+        }
+        // Не растягиваем отдельные полоски шерсти и тёмные впадины до середины груди.
+        let color = std::array::from_fn(|i| (rim.iter().map(|&v| self.color[v as usize][i] as usize).sum::<usize>() / rim.len().max(1)) as u8);
+        body.pos.push([x, y, z, OPEN_AIR]);
+        body.nor.push([0; 4]);
+        body.color.push(color);
+        body.lid.push(color);
+        body.extra.push([0; 4]);
+        body.bone.push([0; 4]);
+        body.weight.push([0; 4]);
+        body.far.push(cap);
+        // Срез целиком в одной плоскости на одной кости. Иначе при шаге узкие треугольники
+        // выворачиваются изнанкой к глазу и по меху бегут тёмные полосы.
+        for v in rim.into_iter().chain([cap]).map(|v| v as usize) {
+            body.pos[v][2] = z;
+            body.bone[v] = [chest as u8, 0, 0, 0];
+            body.weight[v] = [255, 0, 0, 0];
+            body.color[v] = color;
+            body.lid[v] = color;
+            body.nor[v] = [0, 0, 127, 0];
+            body.pos[v][3] = OPEN_AIR;
+            body.extra[v] = [0, 0, 0, 255];
+        }
+        let [mesh, _] = body.mesh(None, None);
         mesh
     }
 
@@ -681,7 +733,10 @@ impl Model {
                         let flat = r / thin.lerp(fat, (at - low) / (top - low));
                         let r = thin.lerp(fat, k) * (1. + (flat.min(1.3) - 1.) * 1f32.lerp(0.3, k));
                         let (x, y) = round(a.cos() * r, a.sin() * r);
-                        let p = ((from + way * to * long + out * x + side * y) * self.grain).round();
+                        // За локтем продлеваем рукав до плеча даже у коротколапых. Число треугольников то же.
+                        let end = top + TURNS as f32 * (top - low) * LOOSE;
+                        let length = to * long + (20. - end * long) * ((to - 1.5) / (end - 1.5)).max(0.);
+                        let p = ((from + way * length + out * x + side * y) * self.grain).round();
                         let (nx, ny) = round(nx, ny);
                         let n = (out * nx + side * ny + way * if back { -nz } else { nz }).normalize_or(out) * 127.;
                         m.pos.push([p.x as i16, p.y as i16, p.z as i16, self.pos[i][3].max(OPEN_AIR)]);
@@ -879,12 +934,12 @@ impl Model {
             None => (Quat::from_euler(EulerRot::ZXY, -0.9, 1.05, -0.3), Vec3::new(0.9, 0.4, -0.35)),
             Some(k) => {
                 // влево-вправо ведёт плечо, и корпус доворачивается следом, а голова смотрит, куда смотрела; вперёд — распрямляет
-                let (side, far) = (k.at.x * -0.24, (k.at.z / -4.5).clamp(0., 1.));
+                let (side, far) = (k.at.x * -0.13, (k.at.z / -5.).clamp(0., 1.));
                 for (b, turn) in [(1, side * 0.45), (NECK, side * -0.45)] {
                     let pin = p[b];
                     self.carry(q, p, b, usize::MAX, pin, pin, Quat::from_rotation_z(turn));
                 }
-                let own = eye * Quat::from_euler(EulerRot::YXZ, k.turn.x, k.turn.y, k.turn.z) * eye.inverse();
+                let own = eye * Quat::from_euler(EulerRot::YXZ, k.turn.x * 0.55, k.turn.y, k.turn.z) * eye.inverse();
                 let out = Quat::from_rotation_z(side) * ELBOW[0].lerp(ELBOW[1], far) + Vec3::Z * k.at.y * 0.12;
                 // выпад — остриём прямо
                 (Quat::from_rotation_z(side * 0.6) * own * Quat::from_rotation_x(far * -0.5) * Quat::from_euler(EulerRot::ZXY, KNIFE[0], KNIFE[1], KNIFE[2]), out)
@@ -1081,9 +1136,8 @@ impl Model {
                     let swing = SWING[0][k].lerp(SWING[1][k], sway * 0.5 + 0.5);
                     if h.bare { return flip * swing + if k == 0 { h.trick.at } else { Vec3::ZERO } }
                     if !knife { return swing }
-                    // достаёт нож — и левая поднимается следом, режет влево — убирается с дороги
-                    let low = if k == 0 { Vec3::new((h.trick.at.x + 1.).min(0.) * 0.5, (h.trick.at.y + 1.).min(0.), 0.) } else { Vec3::ZERO };
-                    GUARD[k] + (swing - SWING[0][k]) * 0.35 * h.run + low
+                    let guard = GUARD[k].lerp(swing, 0.48 * h.run);
+                    if k == 0 { guard + h.trick.palm + Vec3::new(0.1, 0.25, -0.55) * sway } else { guard }
                 });
                 // кисть по двум направлениям: куда пальцы и куда большой (от мизинца к указательному)
                 let axes = |tips: Vec3, thumb: Vec3| {
@@ -1094,7 +1148,7 @@ impl Model {
                 let k = if knife || h.bare { 1. } else { h.run };
                 (palm, wrist) = (palm.slerp(free, k), wrist.lerp(eye.transform_point3(place), k));
             }
-            if !right {
+            if !right && h.weapon != Some(Weapon::Knife) {
                 (palm, wrist) = (Quat::from_rotation_y(h.trick.curl) * palm, wrist + h.trick.palm);
             }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
@@ -1115,7 +1169,9 @@ impl Model {
             }
             let to = eye.transform_point3(if h.bare { flip } else { Vec3::ONE } * hold.shoulder[0].lerp(hold.shoulder[1], h.run));
             let (calm, want) = (palm * (rest(fore) - rest(hand)).normalize(), (to - wrist).normalize());
-            let bend = Quat::IDENTITY.slerp(Quat::from_rotation_arc(calm, want), (BEND / calm.angle_between(want).max(BEND)).min(1.));
+            // С ножом кисть доворачивается на взмахе, а вытянутое предплечье идёт от плеча.
+            let limit = if right && h.weapon == Some(Weapon::Knife) { 1.15 } else { BEND };
+            let bend = Quat::IDENTITY.slerp(Quat::from_rotation_arc(calm, want), limit / calm.angle_between(want).max(limit));
             let way = bend * calm;
             let lower = Quat::from_axis_angle(way, if h.bare { 0. } else { hold.twist * (1. - h.run) }) * bend * palm;
             let elbow = wrist + way * rest(fore).distance(rest(hand));
@@ -1149,7 +1205,7 @@ fn toss(gun: Weapon, spin: Vec3, air: Vec3) -> (Quat, Vec3) {
 
 /// Повороты и места костей → то, что понимает шейдер.
 fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Vec4) -> Pose {
-    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO };
+    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE };
     for (b, rest) in rest.into_iter().enumerate() {
         pose.set(b, q[b], p[b] - q[b] * rest);
     }
@@ -1165,7 +1221,7 @@ fn speck() -> Model {
 pub fn blank() -> (Mesh, Pose) {
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO })
+    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE })
 }
 
 /// Ствол сам по себе, без лап: висит на стенде. Поза — из `blank`; с ним — углы его коробки в осях ствола (вперёд — y).
@@ -1202,10 +1258,10 @@ pub struct Clay {
 
 /// Контур; вплотную; целиком непрозрачный — без вырезок и долей, тогда закрытое видеокарта отбрасывает (`space::Lay`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ink(bool, bool, bool);
+pub struct Ink(bool, bool, bool, bool);
 impl From<&Clay> for Ink {
     fn from(c: &Clay) -> Self {
-        Ink(c.ink, c.open, !c.ink && !c.open && c.tint.alpha >= 1.)
+        Ink(c.ink, c.open, !c.ink && !c.open && c.tint.alpha >= 1., c.pose.view_scale.x < 0.)
     }
 }
 
@@ -1220,7 +1276,7 @@ impl Material2d for Clay {
         AlphaMode2d::Opaque
     }
     fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let Ink(ink, open, whole) = key.bind_group_data;
+        let Ink(ink, open, whole, mirrored) = key.bind_group_data;
         d.vertex.buffers = vec![layout.0.get_layout(&[
             POS.at_shader_location(0),
             NOR.at_shader_location(1),
@@ -1244,6 +1300,9 @@ impl Material2d for Clay {
         // тушь заодно закрывает дыры: сквозь рукав видна она, а не двор. В картинке без туши (`look.rs`, только ей нужен
         // запас яркости) вместо неё — изнанка самого чушпана
         let real = key.mesh_key.target_format() == TextureFormat::Rgba16Float;
+        if mirrored {
+            d.primitive.front_face = bevy::render::render_resource::FrontFace::Cw;
+        }
         d.primitive.cull_mode = if ink { Some(Face::Front) } else if real || open { None } else { Some(Face::Back) };
         d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1 && !whole;
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
@@ -1267,6 +1326,31 @@ mod tests {
             let Some(VertexAttributeValues::Snorm16x4(pos)) = mesh.attribute(POS) else { panic!() };
             let Some(VertexAttributeValues::Uint8x4(bone)) = mesh.attribute(BONE) else { panic!() };
             assert!(mesh.indices().unwrap().len() > 3000, "{}: от тела ничего не осталось", c.key);
+            // Сверху ворот закрыт во всех направлениях от шеи.
+            let cap = m.pos.len() as u32;
+            let side = |i: u32| Vec2::from_slice(&pos[i as usize].map(f32::from)) - Vec2::from_slice(&pos[cap as usize].map(f32::from));
+            let Some(Indices::U32(index)) = mesh.indices() else { panic!() };
+            let Some(VertexAttributeValues::Unorm8x4(weight)) = mesh.attribute(WEIGHT) else { panic!() };
+            let chest = m.bones[NECK].up;
+            for i in mesh.indices().unwrap().iter() {
+                for b in bone[i].map(usize::from) {
+                    assert!(b == chest || !m.under(b, chest), "{}: корпус движется вместе с костью {b}", c.key);
+                }
+            }
+            // Все точки среза остаются в плоскости груди даже при взмахе крыльев.
+            for &v in index.chunks_exact(3).filter(|t| t[0] == cap).flatten() {
+                let i = v as usize;
+                assert_eq!(pos[i][2], pos[cap as usize][2], "{}: неровный срез", c.key);
+                assert_eq!((bone[i][0] as usize, weight[i][0]), (chest, 255), "{}: ворот тянется за лапой или крылом", c.key);
+            }
+            for i in 0..32 {
+                let ray = Vec2::from_angle(i as f32 * PI / 16.);
+                let covered = index.chunks_exact(3).filter(|t| t[0] == cap).any(|t| {
+                    let (a, b) = (side(t[1]), side(t[2]));
+                    a.perp_dot(b) > 0. && a.perp_dot(ray) >= 0. && ray.perp_dot(b) >= 0.
+                });
+                assert!(covered, "{}: открыт ворот со стороны {ray}", c.key);
+            }
             for k in 0..12 {
                 let pose = m.posed(None, |_| Quat::IDENTITY, &[(RUN, m.len(RUN) * k as f32 / 12., 1.)], None, ([Vec2::ZERO; 2], 1.4, 0.), default());
                 // глаз — как в `act`: над тазом, на 3,4 выше шеи; камера широкая и чуть опущена
@@ -1283,6 +1367,7 @@ mod tests {
     /// Лапа перед глазами целая: от кисти и дальше локтя кожа закрывает её со всех сторон, сквозь неё ничего не видно.
     #[test]
     fn arms_have_no_holes() {
+        use crate::minigames::balkon::view::aimed;
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key))).arms();
             for arm in ARMS {
@@ -1302,6 +1387,20 @@ mod tests {
                 }
                 let seen = seen.map(|r| r.iter().filter(|s| **s).count());
                 assert!(seen.iter().all(|&n| n >= 23), "{}: лапа {arm} просвечивает, {seen:?}", c.key);
+                // Торец вместе с запасом на мех и контур должен уйти под нижний край кадра.
+                let end = m.pos.iter().zip(&m.bone).filter(|(_, b)| b[0] == arm as u8 + 1 && b[1] == arm as u8)
+                    .map(|(p, _)| (Vec3::from_slice(&p.map(f32::from)) / m.grain - from).dot(way) / long)
+                    .fold(0., f32::max);
+                for gun in [Weapon::Ak, Weapon::Rifle] {
+                    for (run, ads, pull) in [(0., 0., 0.), (1., 0., 0.), (0., 0., 1.), (0., 0.5, 0.), (0., 1., 0.)] {
+                        let h = Hands { weapon: Some(gun), run, ads, pull, ..default() };
+                        let tf = aimed(&Transform::IDENTITY, &default(), 0.41, 0., h, Vec2::ZERO, Vec2::ZERO).weapon_transform();
+                        let eye = tf.to_matrix().inverse() * Mat4::from_scale(tf.scale);
+                        let pose = m.grip(0., eye, h);
+                        let tip = tf.transform_point(pose.spot(arm, from + way.normalize() * end));
+                        assert!(tip.z > 1. || tip.y + 1. < tip.z * 0.68, "{}: {gun:?} рукав {arm} в кадре, {tip}", c.key);
+                    }
+                }
             }
         }
     }

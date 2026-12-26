@@ -501,6 +501,7 @@ struct Pose {
     free: f32,
     // магазин: сдвиг и наклон
     mag: vec4<f32>,
+    view_scale: vec2<f32>,
 }
 @if(CLAY)
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pose: Pose;
@@ -616,6 +617,7 @@ fn vertex(in: Skin) -> Shown {
         out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
     }
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
+    out.position = vec4<f32>(out.position.xy * pose.view_scale, out.position.zw);
     @if(REAL) {
         out.rest = in.place.xyz * 32.767;
     }
