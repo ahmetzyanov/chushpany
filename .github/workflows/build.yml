@@ -138,28 +138,29 @@ jobs:
           path: target/release/chushpany-server
 
   # Игра для компьютера — тогда же, когда и веб: играть вместе можно только из одного коммита.
-  # Временно выключена: GitHub не даёт раннер macOS. За ней пропускается и release,
-  # deploy выкладывает без version.txt. Вернуть — git revert коммита с этой строкой.
+  # macOS собирает свой Mac mini (macm1, docs/SERVER.md): у GitHub раннеров macOS не дождаться.
+  # Репозиторий открытый, поэтому только main: код из чужих PR на своей машине не запускаем.
   native:
     needs: reuse
-    if: false
+    if: "!cancelled() && !failure() && !needs.reuse.outputs.run_id && github.ref == 'refs/heads/main'"
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         # имена файлов знает обновление (src/update.rs)
         include:
-          - { os: ubuntu-latest, file: chushpany-linux-x86_64 }
           - { os: windows-latest, file: chushpany-windows-x86_64.exe }
-          - { os: macos-latest, file: chushpany-macos-arm64.zip }
+          - { os: [self-hosted, macm1], file: chushpany-macos-arm64.zip }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      # на macm1 свой Rust, а собранные библиотеки и так остаются на диске
+      - if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # сервер вшивается в сборку: с ним игра и сверяет версию
       - run: cargo build -p chushpany --release --locked
         env:
@@ -176,7 +177,6 @@ jobs:
           case "$RUNNER_OS" in
             macOS) sh tools/macos-app.sh target/release/chushpany "$FILE" ;;
             Windows) cp target/release/chushpany.exe "$FILE" ;;
-            *) cp target/release/chushpany "$FILE" ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -206,7 +206,7 @@ jobs:
         run: |
           set -euo pipefail
           build=${GITHUB_SHA::7}
-          { echo "$build"; sha256sum chushpany-linux-x86_64 chushpany-windows-x86_64.exe chushpany-macos-arm64.zip; } > version.txt
+          { echo "$build"; sha256sum chushpany-windows-x86_64.exe chushpany-macos-arm64.zip; } > version.txt
           cat version.txt
           # перезапуск той же сборки: релиз уже есть — меняем файлы
           if gh release view "build-$build" > /dev/null 2>&1; then
@@ -218,11 +218,12 @@ jobs:
 
   # Сам после пуша в main, если собралось и тесты зелёные. На push задача reuse пропущена — это не ошибка.
   deploy:
-    needs: [reuse, web, server, test]
+    needs: [reuse, web, server, test, release]
     if: >-
       !cancelled() && !failure() && github.ref == 'refs/heads/main' &&
       (needs.reuse.outputs.run_id ||
-       (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success'))
+       (needs.web.result == 'success' && needs.server.result == 'success' && needs.test.result == 'success' &&
+        needs.release.result == 'success'))
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -249,9 +250,13 @@ jobs:
         shell: bash
         env:
           WT_HOST: ${{ vars.WT_HOST }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test -s backend/chushpany-server
+          # по нему игра на компьютере узнаёт, что отстала
+          gh release download "build-${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY" --pattern version.txt --dir dist
+          test "$(head -n1 dist/version.txt)" = "${GITHUB_SHA::7}"
           test ! -e dist/chushpany-server
           node <<'JS'
           const fs = require('node:fs'), assert = require('node:assert/strict');
