@@ -29,7 +29,7 @@ use std::{
 
 /// Вырезки листа `balkon.webp`.
 #[path = "balkon_art.rs"]
-pub(in crate::minigames) mod leaf;
+pub(crate) mod leaf;
 
 /// Куда падают тени, на единицу высоты.
 pub(in crate::minigames) const SUN: Vec2 = Vec2::new(0.72, -0.55);
@@ -499,7 +499,7 @@ const STOREY: (f32, f32, f32) = (48.75, 33.05, 15.5);
 const PANEL: f32 = 40.;
 
 /// Панелька, `wide` панелей по фасаду. `at` — середина низа.
-pub(in crate::minigames) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
+pub(crate) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
     let from = s.len();
     let seed = at.x * 0.37 + at.y * 0.11;
     let turn = Vec2::from_angle(yaw);
@@ -539,13 +539,20 @@ pub(in crate::minigames) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize
 }
 
 /// Дерево: ствол и крона из рваных шаров.
-pub(in crate::minigames) fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, belts: usize) {
+pub(crate) fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, belts: usize) {
     let color = [Vec3::new(0.62, 0.50, 0.25), Vec3::new(0.50, 0.55, 0.29), Vec3::new(0.70, 0.44, 0.20)][(seed.abs() * 3.) as usize % 3];
     for (x, y, z, r) in [(0., 0., 0.62, 0.30), (-0.22, 0.06, 0.50, 0.22), (0.23, -0.05, 0.52, 0.23), (0.05, 0.12, 0.84, 0.20), (-0.02, -0.2, 0.46, 0.2)] {
         let to = at + Vec2::from_angle(seed).rotate(Vec2::new(x, y)) * h;
         s.puff(to.extend(z * h), Vec3::new(1., 1., 0.86) * r * h, seed + z * 9., leaf::CROWN, color * (0.8 + z * 0.35), belts);
     }
     s.puff(at.extend(h * 0.15), Vec3::new(0.035, 0.035, 0.22) * h, seed, leaf::CROWN, Vec3::new(0.34, 0.26, 0.2), belts);
+}
+
+/// Машина на улице за окнами подвала.
+pub(crate) fn passing_car() -> Shape {
+    let mut s = Shape::new(leaf::LEAF);
+    cover(&mut s, Prop::Car, Vec2::ZERO);
+    s
 }
 
 /// Укрытие: габариты — как в правилах (`Prop::size`), форма — своя.
@@ -832,7 +839,7 @@ fn yard() -> Shape {
 }
 
 /// Земля плиткой `tile` одного рисунка.
-pub(in crate::minigames) fn lay(s: &mut Shape, x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32) {
+pub(crate) fn lay(s: &mut Shape, x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32) {
     let n = Vec2::new((x.1 - x.0) / tile.x, (y.1 - y.0) / tile.y).ceil();
     for (i, j) in (0..n.x as i32).flat_map(|i| (0..n.y as i32).map(move |j| (i, j))) {
         let (a, b) = (x.0 + i as f32 * tile.x, y.0 + j as f32 * tile.y);

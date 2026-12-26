@@ -845,9 +845,14 @@ pub fn clamp_rect(p: Vec2, min: Vec2, max: Vec2) -> Vec2 {
 
 /// Расталкивает круги (позиции, радиусы) друг от друга. Удобно для толкотни в видах сверху.
 pub fn separate(points: &mut [(Vec2, f32)]) {
+    separate_if(points, |_, _| true);
+}
+
+pub fn separate_if(points: &mut [(Vec2, f32)], together: impl Fn(usize, usize) -> bool) {
     let n = points.len();
     for i in 0..n {
         for j in (i + 1)..n {
+            if !together(i, j) { continue; }
             let d = points[j].0 - points[i].0;
             let min = points[i].1 + points[j].1;
             let len = d.length();

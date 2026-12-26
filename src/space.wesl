@@ -18,6 +18,7 @@ struct Light {
     y: array<vec4<f32>, 6>,
     r: array<vec4<f32>, 6>,
     beam: array<vec4<f32>, 3>,
+    decks: vec4<f32>,
     fog: vec4<f32>,
     veil: vec4<f32>,
     reach: array<vec4<f32>, 64>,
@@ -103,9 +104,15 @@ fn four(p: vec3<f32>, h: f32, i: i32) -> vec4<f32> {
     return 1.0 - sqrt(x * x + y * y + h * h) * light.r[i];
 }
 
+// В паркинге на каждом ярусе свой ряд ламп.
+fn height_above_deck(z: f32) -> f32 {
+    let step = light.decks.w;
+    return z - floor((z + 0.5) / max(step, 1.0)) * step;
+}
+
 // Тёплые круги под фонарями, подъездами и у ларька: три ступени, край волной, как вырезано ножницами.
 fn pools(p: vec3<f32>) -> f32 {
-    let h = max(p.z - 40.0, 0.0);
+    let h = max(height_above_deck(p.z) - 40.0, 0.0);
     // без цикла: в WebGL он превращается в `while (true)` с флагами, и видеокарта считает его в разы дольше
     let a = max(max(four(p, h, 0), four(p, h, 1)), max(max(four(p, h, 2), four(p, h, 3)), max(four(p, h, 4), four(p, h, 5))));
     var w = max(max(max(a.x, a.y), max(a.z, a.w)), 0.0);
@@ -115,7 +122,7 @@ fn pools(p: vec3<f32>) -> f32 {
 }
 
 // Свет фар одной машины: два клина на асфальте и на всём, что впереди; тоже ступенями.
-fn cone(p: vec3<f32>, beam: vec4<f32>) -> f32 {
+fn cone(p: vec3<f32>, beam: vec4<f32>, base: f32) -> f32 {
     let to = beam.zw;
     if dot(to, to) < 0.5 {
         return 0.0;
@@ -130,12 +137,16 @@ fn cone(p: vec3<f32>, beam: vec4<f32>) -> f32 {
         return 0.0;
     }
     let n = (noise(p.xy * 0.13 + p.z * 0.2) - 0.5) * 0.16;
-    let w = reach + n - max(p.z - 14.0, 0.0) * 0.02;
+    let height = p.z - base;
+    if light.decks.w > 0.0 && abs(height) > 48.0 {
+        return 0.0;
+    }
+    let w = reach + n - max(height - 14.0, 0.0) * 0.02;
     return smoothstep(0.04, 0.09, w) * 0.4 + smoothstep(0.4, 0.45, w) * 0.35 + smoothstep(0.72, 0.77, w) * 0.25;
 }
 
 fn beams(p: vec3<f32>) -> f32 {
-    return max(cone(p, light.beam[0]), max(cone(p, light.beam[1]), cone(p, light.beam[2])));
+    return max(cone(p, light.beam[0], light.decks[0]), max(cone(p, light.beam[1], light.decks[1]), cone(p, light.beam[2], light.decks[2])));
 }
 
 // То же на грань, что смотрит по `n`: стену, повёрнутую к фарам, видно хорошо, пол — вскользь, а с тыла темно.
@@ -143,9 +154,9 @@ fn beams(p: vec3<f32>) -> f32 {
 // У двора нормалей нет, там хватает `beams`; это — для комнат и столбов.
 fn shone(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let flat = max(n.z, 0.0) * 0.8;
-    let a = cone(p, light.beam[0]) * max(flat, -dot(n.xy, light.beam[0].zw));
-    let b = cone(p, light.beam[1]) * max(flat, -dot(n.xy, light.beam[1].zw));
-    return max(a, max(b, cone(p, light.beam[2]) * max(flat, -dot(n.xy, light.beam[2].zw)))) * smoothstep(33.0, 21.0, p.z);
+    let a = cone(p, light.beam[0], light.decks[0]) * max(flat, -dot(n.xy, light.beam[0].zw));
+    let b = cone(p, light.beam[1], light.decks[1]) * max(flat, -dot(n.xy, light.beam[1].zw));
+    return max(a, max(b, cone(p, light.beam[2], light.decks[2]) * max(flat, -dot(n.xy, light.beam[2].zw)))) * smoothstep(33.0, 21.0, height_above_deck(p.z));
 }
 
 // Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
@@ -888,7 +899,7 @@ fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
         }
         let x = light.x[i] - p.x;
         let y = light.y[i] - p.y;
-        let z = POLE - p.z;
+        let z = POLE - height_above_deck(p.z);
         let d2 = x * x + y * y + z * z;
         // дальше полутора радиусов пятна фонарь не достаёт; не достаёт вся пачка — она из другой комнаты
         let q = d2 * light.r[i] * light.r[i] * 0.4;
@@ -955,7 +966,7 @@ fn air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
         }
         let x = light.x[i] - view.world_position.x;
         let y = light.y[i] - view.world_position.y;
-        let z = POLE - view.world_position.z;
+        let z = POLE - height_above_deck(view.world_position.z);
         let b = x * dir.x + y * dir.y + z * dir.z;
         let inv = inverseSqrt(max(x * x + y * y + z * z - b * b, vec4<f32>(9.0)));
         // вместо арктангенса — похожее без него
@@ -1027,7 +1038,7 @@ fn grit(q: vec2<f32>, width: f32, f: f32) -> f32 {
 @if(REAL)
 fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>, baked: vec3<f32>, flat_n: vec3<f32>, p: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let v = -normalize(away);
-    let floor = flat_n.z > 0.9 && p.z < 0.2;
+    let floor = flat_n.z > 0.9 && height_above_deck(p.z) < 0.2;
     let along = select(p.x + p.y, p.x, floor);
     let up = select(p.z, p.y, floor);
     let dirt = 0.72 + 0.56 * fbm(vec2<f32>(along, up) * 0.3);
@@ -1107,7 +1118,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var seen = cover;
     if room {
         // Та же формула, что у луж в look.wesl.
-        if n.z > 0.9 && p.z < 0.2 {
+        if n.z > 0.9 && height_above_deck(p.z) < 0.2 {
             wet_floor = smoothstep(0.50, 0.60, fbm(p.xy * 0.022));
         }
         height = (h * 0.75 + fine * 0.03) * (1.0 - wet_floor) * smoothstep(240.0, 50.0, length(away));

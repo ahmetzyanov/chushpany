@@ -92,7 +92,7 @@ pub(super) struct Scene {
 
 /// Стены подвала, то же за зеркалом и паркинг: лепятся один раз за запуск.
 #[derive(Resource)]
-pub(super) struct Walls([Handle<Mesh>; 3], Handle<Image>);
+pub(super) struct Walls([Handle<Mesh>; 5], Handle<Image>);
 
 /// Стены паркинга (`true`) или подвала: чего в проём не видно, то и не рисуем.
 #[derive(Component, Clone)]
@@ -164,8 +164,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
-            (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place).chain(),
-            (flash, mirror, dim, sparks, smoke, fly, paint, screen, cars::hum, super::tags).chain(),
+            (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place, cars::rubber).chain(),
+            (flash, mirror, dim, sparks, smoke, fly, paint, screen, street::traffic, cars::hum, super::tags).chain(),
         ).chain().run_if(on));
 }
 
@@ -214,11 +214,11 @@ fn setup(
         commands.insert_resource(Cast::default());
     }
     cars::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, (&art.soft_shadow, motors.as_deref_mut().filter(|_| sound.is_some_and(|s| s.enabled))));
-    let ([room, glass, garage], image) = match walls {
+    let ([room, glass, garage, outside, passing], image) = match walls {
         Some(w) => (w.0.clone(), w.1.clone()),
         None => {
             let [room, glass] = room::fixed();
-            let w = Walls([room, glass, garage::fixed()].map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
+            let w = Walls([room, glass, garage::fixed(), street::fixed(), crate::minigames::balkon::view::passing_car()].map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
             let both = (w.0.clone(), w.1.clone());
             commands.insert_resource(w);
             both
@@ -228,6 +228,12 @@ fn setup(
     let sheet = Sheet3d { light, ..Sheet3d::new(image) };
     let (_, room) = space::under(&mut commands, (&mut depths, &mut sheets), room, sheet.clone(), (Hall(false), Visibility::Visible, NoFrustumCulling, scope.clone()));
     let (_, garage) = space::under(&mut commands, (&mut depths, &mut sheets), garage, Sheet3d { light: garage::light(), ..sheet.clone() }, (Hall(true), Visibility::Visible, NoFrustumCulling, scope.clone()));
+    let street = Sheet3d { light: street::light(), ..Sheet3d::new(ld.load("balkon.webp", true)) };
+    space::under(&mut commands, (&mut depths, &mut sheets), outside, street.clone(), (NoFrustumCulling, scope.clone()));
+    let traffic = sheets.add(street);
+    for i in 0..6 {
+        commands.spawn((street::Passing(i), Mesh2d(passing.clone()), MeshMaterial2d(traffic.clone()), scope.clone()));
+    }
     // отражение — вторая комната за дырой в стене; нет зеркала в кадре — нет и её
     let pane = Aabb::from_min_max(Vec3::new(MIRROR.x - PANE.x, MIRROR.y, 0.), Vec3::new(MIRROR.x + PANE.x, MIRROR.y, PANE.y));
     let (_, glass) = space::under(&mut commands, (&mut depths, &mut sheets), glass, sheet.clone(), (pane, NoAutoAabb, scope.clone()));
@@ -319,6 +325,14 @@ fn take_aim(
             sight.shot = sight.look;
         }
         it.action_held = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
+        // Ось хода уже вычла тормоз из газа. Пока за рулём, передаём обе педали отдельно.
+        let held = |b| prefs.active(b, &keys, &mouse, false);
+        let gas = held(crate::settings::Bind::Up) || pads.iter().any(|p| p.pressed(GamepadButton::RightTrigger2));
+        let brake = held(crate::settings::Bind::Down) || pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger2));
+        it.ads = gas && brake;
+        if gas || brake {
+            it.mv.y = if gas { 1. } else { -1. };
+        }
         // ponytail: ход едет по сети восемью сторонами, как у пешего; аналоговому рулю на геймпаде нужно своё поле
         (it.aim, it.mv) = (pack(sight.look, it.mv), Vec2::ZERO);
         local.moved = Vec2::ZERO;
@@ -516,8 +530,9 @@ fn stand(
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some(p) = place {
             // в прыжке остаются на полу
-            let k = (1. - p.z / 60.).max(0.3);
-            *tf = Transform::from_translation(p.with_z(0.95 + *ring as u8 as f32 * 0.1)).with_scale(Vec3::splat(k));
+            let floor = road(p.truncate(), p.z);
+            let k = (1. - (p.z - floor) / 60.).max(0.3);
+            *tf = Transform::from_translation(p.with_z(floor + 0.95 + *ring as u8 as f32 * 0.1)).with_scale(Vec3::splat(k));
         }
     }
     for (Hung(gun, home, size), mut tf) in &mut hung {
@@ -691,6 +706,7 @@ fn paint(
     let mut s = blank();
     let t = time.elapsed_secs();
     room::moving(&mut s, &sim, &scene.motion, sim.clock, t);
+    cars::tracks(&mut s, &fleet);
     let from = s.len();
     if sim.player(net.slot).is_some_and(|p| !p.ready) {
         room::way_out(&mut s, t);
