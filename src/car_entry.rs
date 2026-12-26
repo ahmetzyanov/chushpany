@@ -30,6 +30,9 @@ pub fn rim(a: f32, lift: f32) -> Vec3 {
 /// Где кулаки держат руль, когда он стоит прямо.
 pub const GRIP: f32 = 1.2;
 
+/// Правое плечо от глаза, в осях чушпана: настолько ниже, чтобы и при самом широком угле обзора остаться под кадром.
+pub const SHOULDER: Vec3 = Vec3::new(3.8, 0., -13.);
+
 pub const DURATION: f32 = 3.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +93,17 @@ impl Entry {
         ease(self.time, 0., 0.48)
     }
 
+    /// Тянется за дверью, чтобы захлопнуть.
+    fn reach(self) -> f32 {
+        ease(self.time, 1.96, 2.32) * (1. - ease(self.time, 2.55, 3.18))
+    }
+
+    fn eye(self) -> Vec3 {
+        let (duck, pull) = (self.duck(), self.reach());
+        let seated = car::at(car::EYE) * SCALE - SEAT;
+        self.position() + (Vec3::Z * 14.5).lerp(seated, ease(self.time, 1.86, 2.54)) + Vec3::new(1.8 * duck, 1.3 * pull, -3. * duck - 0.7 * pull)
+    }
+
     /// Из глаз следим за ручкой, ныряем под крышу, переводим взгляд с двери на дорогу.
     /// Со стороны камера отходит к заднему крылу, чтобы дверь не перекрыла чушпана.
     pub fn camera(self, walking: Transform, behind: bool) -> Transform {
@@ -100,11 +114,7 @@ impl Entry {
             let eye = Vec3::new(-44., 81., 36.).lerp(Vec3::new(-22., 69., 24.), ease(t, 1., 2.6));
             Transform::from_translation(eye).looking_at(focus, Vec3::Z)
         } else {
-            let duck = self.duck();
-            let pull = ease(t, 1.96, 2.32) * (1. - ease(t, 2.55, 3.18));
-            let height = Vec3::Z * 14.5;
-            let seated = car::at(car::EYE) * SCALE - SEAT;
-            let eye = pos + height.lerp(seated, ease(t, 1.86, 2.54)) + Vec3::new(1.8 * duck, 1.3 * pull, -3. * duck - 0.7 * pull);
+            let (duck, pull, eye) = (self.duck(), self.reach(), self.eye());
             let handle = self.door().transform_point(HANDLE);
             let ahead = Vec3::new(1., 0., -0.19);
             let wheel = (car::at(car::HELM) * SCALE - eye).normalize_or(ahead);
@@ -122,8 +132,9 @@ impl Entry {
     }
 
     /// Кулаки привязаны к подвижным ручкам и ободу. Переводим точки в оси скелета
-    /// до решения локтей, чтобы кисти не скользили при повороте корпуса. `helm` — насколько повёрнут руль.
-    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32) -> (Transform, Pose) {
+    /// до решения локтей, чтобы кисти не скользили при повороте корпуса. `helm` — насколько повёрнут руль,
+    /// `own` — смотрим его глазами: видны одни рукава.
+    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32, own: bool) -> (Transform, Pose) {
         let t = self.time;
         let k = self.turn();
         let face = -1.25 * (1. - ease(t, 0.62, 1.53)) - 0.5 * self.duck();
@@ -169,6 +180,9 @@ impl Entry {
         if k < 1. {
             let idle = model.pose(hat, |_| Quat::IDENTITY, &[(clay::IDLE, rest, 1.)], None);
             pose = model.rise(&idle, &Transform::IDENTITY, &pose, &Transform::IDENTITY, k);
+        }
+        if own {
+            model.sleeves(&mut pose, [1., -1.].map(|side| local(self.eye() + rotation * (SHOULDER * Vec3::new(side, 1., 1.)))));
         }
         pose.lid = clay::blink(clock);
         (base, pose)

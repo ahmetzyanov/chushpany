@@ -304,7 +304,7 @@ pub(super) fn seat(
         let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
         // высокую шапку прячем под крышу
         let scale = *fleet.fit.entry((who, cap)).or_insert_with(|| ((1.385 * METRE - CUSHION.z) / model.crown(hat)).min(1.));
-        let (base, pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm);
+        let (base, pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, troupe.hide == Some(i));
         for skin in &g.skins {
             if let Some(mut m) = clays.get_mut(skin) {
                 m.pose = pose.clone();

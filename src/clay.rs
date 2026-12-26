@@ -1063,6 +1063,31 @@ impl Model {
         self.carry(q, p, fore, hand, pin, wrist - (wrist - elbow).normalize() * low, lower * was.inverse());
     }
 
+    /// Рукава перед глазами водителя: кисти остаются на руле, а лапы идут от них через локоть к плечам `to` — под глаз, за край
+    /// кадра при любом угле обзора. За локтем рукав (`arms`) продолжает предплечье, поэтому поза туловища (`limb`) уводит его вбок.
+    pub fn sleeves(&self, pose: &mut Pose, to: [Vec3; 2]) {
+        let rest = |b: usize| self.bones[b].rest;
+        let (mut q, mut p): (Vec<_>, Vec<_>) = (0..self.bones.len()).map(|b| (Quat::from_vec4(pose.bones[b * 2]), pose.spot(b, rest(b)))).unzip();
+        let (q, p) = (&mut q[..], &mut p[..]);
+        for (arm, to) in ARMS.into_iter().zip(to) {
+            let (fore, hand, side) = (arm + 1, arm + 2, rest(arm).x.signum());
+            let wrist = p[hand];
+            // локоть — чуть наружу и вниз
+            let straight = (to - wrist).normalize();
+            let way = (straight + Vec3::new(side * 0.3, 0., -0.3).reject_from_normalized(straight)).normalize();
+            let elbow = wrist + way * rest(fore).distance(rest(hand));
+            let lower = Quat::from_rotation_arc(q[fore] * (rest(fore) - rest(hand)).normalize(), way) * q[fore];
+            let upper = Quat::from_rotation_arc(way, (to - elbow).normalize()) * lower;
+            let (pin, was) = (p[fore], q[fore]);
+            self.carry(q, p, fore, hand, pin, elbow, lower * was.inverse());
+            let (pin, was) = (p[arm], q[arm]);
+            self.carry(q, p, arm, fore, pin, elbow + upper * (rest(arm) - rest(fore)), upper * was.inverse());
+        }
+        for b in 0..q.len() {
+            pose.set(b, q[b], p[b] - q[b] * rest(b));
+        }
+    }
+
     /// Поза за рулём: ноги вперёд, кулаки на ободе — сжаты, как правая на рукояти (`AIM`), левый — её отражение.
     /// До обода лапы дотягиваются растяжкой: у чушпана они короткие. `at` — кадр покоя: водитель дышит.
     pub fn drive(&self, hat: Option<(usize, &Model)>, swing: impl Fn(f32) -> Quat, at: f32, d: &Drive) -> Pose {
@@ -1418,7 +1443,7 @@ mod tests {
             let mut e = Entry::new(Vec2::new(-7., 29.));
             for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
                 e.time = t;
-                let (base, pose) = e.pose(&m, None, -1.33, t, 1., 0.);
+                let (base, pose) = e.pose(&m, None, -1.33, t, 1., 0., false);
                 assert!(pose.bones.iter().all(|q| q.is_finite()), "{} at {t}", c.key);
                 let wrist = |b: usize| base.transform_point(pose.spot(b, m.bones[b].rest));
                 if (0.5..=0.71).contains(&t) || (2.3..=2.85).contains(&t) {
@@ -1430,6 +1455,33 @@ mod tests {
                         let rim = rim(side * GRIP, 0.);
                         assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
                     }
+                }
+            }
+        }
+    }
+
+    /// Своими глазами из машины: кисти остаются на руле, а рукава идут к плечам, и те ниже кадра при самом широком угле обзора.
+    #[test]
+    fn driver_sleeves_leave_below_the_view() {
+        use crate::car_entry::{DURATION, Entry, SHOULDER};
+        let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.)) };
+        let eye = e.camera(Transform::IDENTITY, false);
+        // шире 100° настройка не пускает
+        let edge = 50f32.to_radians().tan();
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            for helm in [-3., -1.6, 0., 0.9, 3.] {
+                let [(_, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own));
+                for (arm, side) in ARMS.into_iter().zip([1., -1.]) {
+                    let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
+                    assert!(own.spot(arm + 2, wrist).distance(body.spot(arm + 2, wrist)) < 0.01, "{}: кисть съехала с руля", c.key);
+                    let to = eye.translation + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.));
+                    let elbow = base.transform_point(own.spot(arm + 1, fore));
+                    // рукав за локтем вылеплен вдоль предплечья
+                    let end = base.transform_point(own.spot(arm, fore + (fore - wrist).normalize() * elbow.distance(to)));
+                    assert!(end.distance(to) < 0.05, "{}: рукав {arm} идёт мимо плеча при руле {helm}: {end} вместо {to}", c.key);
+                    let seen = eye.to_matrix().inverse().transform_point3(end);
+                    assert!(seen.y < seen.z * edge, "{}: плечо {arm} в кадре, {seen}", c.key);
                 }
             }
         }
