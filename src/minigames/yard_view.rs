@@ -43,6 +43,10 @@ pub(super) trait Scene: Stage {
     const CRAMPED: bool = false;
     /// Камера со стороны, когда я в `p`: откуда и куда. Всегда вдоль двора: W на экране — вперёд.
     fn shot(&self, p: Vec2) -> (Vec3, Vec3);
+    /// Начальное направление взгляда и куда смотрит бот.
+    fn gaze(&self, me: usize, _p: Vec2) -> Vec2 {
+        self.vel(me)
+    }
     fn over(&self) -> bool;
     /// Кого показать крупно в конце.
     fn best(&self) -> Option<usize> {
@@ -300,7 +304,7 @@ fn take_aim<A: Scene>(
     let Some(arena) = arena else { return };
     let me = eyes(&roster);
     let live = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.over() && !arena.out(me);
-    let peek = live && inside.0;
+    let peek = live && A::GAME.fixed_view().unwrap_or(inside.0);
     if let Ok((w, mut c)) = windows.single_mut() {
         let hold = peek && w.focused;
         // в браузере Esc отпускает мышь сам, поэтому щелчок запирает её заново
@@ -348,17 +352,18 @@ fn camera<A: Scene>(
     sight.at = p;
     sight.stride.walk(run / dt.max(0.001), dt);
     // в глаза — туда же, куда смотрит сам
-    if !inside.0 || sight.cam.is_none() {
-        sight.look = Vec2::new(arena.vel(me).to_angle(), -0.12);
+    let fixed = A::GAME.fixed_view();
+    if !fixed.unwrap_or(inside.0) || sight.cam.is_none() {
+        sight.look = Vec2::new(arena.gaze(me, p).to_angle(), -0.12);
     }
-    let peek = inside.0 && !arena.over() && !arena.out(me);
+    let peek = fixed.unwrap_or(inside.0 && !arena.over() && !arena.out(me));
     sight.eyes = peek.then_some(me);
     troupe.hide = sight.eyes;
     let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.extend(0.) + arena.lift(w)));
     let (goal, k) = if peek {
         if roster.players[me].is_bot {
             // автоигра: голову ведёт туда, куда бежит
-            let turn = (arena.vel(me).to_angle() - sight.look.x + PI).rem_euclid(TAU) - PI;
+            let turn = (arena.gaze(me, p).to_angle() - sight.look.x + PI).rem_euclid(TAU) - PI;
             sight.look.x += turn * ease(5.);
         }
         let bob = sight.stride.eyes(0., 0.).y;
@@ -381,7 +386,15 @@ fn camera<A: Scene>(
         ((w + from, w + Vec3::Z * 10., 0.8), ease(3.2))
     } else {
         let (eye, to) = arena.shot(p);
-        ((eye, to, FOV), ease(9.))
+        // В боковых играх обе команды должны помещаться и в узком окне.
+        let fov = match &*lens {
+            Projection::Perspective(lens) if fixed == Some(false) => {
+                let ratio = (16. / 9. / lens.aspect_ratio).max(1.);
+                2. * ((FOV * 0.5).tan() * ratio).atan()
+            }
+            _ => FOV,
+        };
+        ((eye, to, fov), ease(9.))
     };
     let (eye, to, fov) = sight.cam.map_or(goal, |c| (c.0.lerp(goal.0, k), c.1.lerp(goal.1, k), c.2 + (goal.2 - c.2) * k));
     sight.cam = Some((eye, to, fov));

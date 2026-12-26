@@ -11,6 +11,7 @@ use crate::flow::AppState;
 use crate::settings::Ctl;
 
 pub mod balkon;
+mod court;
 pub mod divan;
 pub mod domofon;
 pub mod duel;
@@ -149,11 +150,19 @@ impl Game {
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
-    /// Перед игрой выбирают вид, а в ней работает V. «Петарда» — всегда из глаз: бомба должна закрывать лицо.
+    /// Закреплённый вид: из глаз или сбоку. Не зависит от голосования в прошлой игре.
+    pub fn fixed_view(self) -> Option<bool> {
+        match self {
+            Game::Petarda | Game::Palych => Some(true),
+            Game::Kanat | Game::Vyshibaly => Some(false),
+            _ => None,
+        }
+    }
+    /// Перед игрой выбирают вид, а в ней работает V.
     pub fn two_views(self) -> bool {
-        self.deep() && self != Game::Petarda
+        self.deep() && self.fixed_view().is_none()
     }
 
     /// Сколько команд бывает, по предпочтению. Пусто — все против всех.
@@ -204,7 +213,7 @@ impl Game {
                 title: "Палыч проснулся",
                 mode: Mode::Ffa,
                 rules: "Беги к подъезду. Заворчал — замри",
-                controls: &[(Ctl::Move, "бегать, заворчал — замри")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Look, "смотреть")],
                 limit: 35.0,
             },
             Game::Luzha => GameInfo {

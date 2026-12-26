@@ -5,12 +5,13 @@ use bevy::prelude::*;
 
 use super::kit::*;
 use super::{on_screen, playing, Game};
-use crate::art::{Art, Sheet};
+use super::{court, yard::{self, Bits, Yard}};
 use crate::audio::Sfx;
 use crate::common::*;
 use crate::flow::HudLine;
-use crate::palette;
-use crate::scenery;
+
+#[path = "vyshibaly_view.rs"]
+mod view;
 
 const G: Game = Game::Vyshibaly;
 const SPEED: f32 = 64.0;
@@ -41,12 +42,12 @@ struct BallC {
     stuck: f32,
 }
 
-#[derive(Component, Clone)]
-struct BallSprite;
-
 #[derive(Resource, Clone)]
 struct St {
     team: Vec<u8>,
+    face: Vec<Vec2>,
+    /// Левая и правая граница действия для боковой камеры.
+    span: Vec2,
     out_at: Vec<Option<f32>>,
     hits: Vec<u32>,
     /// Сколько держит мяч.
@@ -79,43 +80,32 @@ struct Brain {
 }
 
 pub fn plugin(app: &mut App) {
+    yard::plugin::<St, _>(app, view::paint);
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (ball_look, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
-fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
-    let scope = DespawnOnExit(G);
-    let n = roster.len();
-    scenery::backdrop(&mut commands, G.info().key, scope.clone());
-    // линия посередине — мелом на карте
+fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
+    let n = y.roster.len();
+    court::build(&mut y, G, view::court_lines());
+    y.faces(G);
     let team = split_teams(n, &mut rng);
+    let face: Vec<_> = team.iter().map(|&t| Vec2::X * -side(t)).collect();
     for i in 0..n {
-        let k = (0..i).filter(|&j| team[j] == team[i]).count();
-        let m = (0..n).filter(|&j| team[j] == team[i]).count();
-        let y = -80.0 + 56.0 * (k as f32 + 0.5) / m as f32;
-        let x = side(team[i]) * (70.0 + (k % 2) as f32 * 30.0);
-        let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y).round());
-        let mut b = Body::new(i);
-        b.face = Vec2::X * -side(team[i]);
-        let left = team[i] == 1;
-        commands.entity(e).insert((b, scope.clone()));
-        add_stun_stars(&mut commands, &art, e);
-        commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = left);
+        let k = team[..i].iter().filter(|&&t| t == team[i]).count();
+        let m = team.iter().filter(|&&t| t == team[i]).count();
+        let at = Vec2::new(side(team[i]) * (70. + (k % 2) as f32 * 30.), -80. + 56. * (k as f32 + 0.5) / m as f32);
+        let mut body = Body::new(i);
+        body.face = face[i];
+        y.critter(G, i, at.round(), body, Some(court::TEAM[team[i] as usize]));
     }
-    let balls: &[Vec2] = if n <= 3 { &[Vec2::new(-30.0, -52.0)] } else { &[Vec2::new(-30.0, -52.0), Vec2::new(30.0, -52.0)] };
-    for &p in balls {
-        commands
-            .spawn((BallC { st: Ball::Free, vel: Vec2::ZERO, stuck: 0.0 }, Transform::from_translation(p.extend(9.0)), Visibility::default(), scope.clone()))
-            .with_children(|c| {
-                c.spawn((Sprite { image: art.soft_shadow.clone(), color: Color::srgba(0.02, 0.05, 0.06, 0.55), custom_size: Some(Vec2::new(7.0, 2.4)), ..default() }, Transform::from_xyz(0.0, -1.0, -0.1)));
-                c.spawn((BallSprite, art.prop(Sheet::Field, 3, 10.0), Transform::from_xyz(0.0, 3.0, 0.1)));
-            });
+    for x in [-30., 30.].into_iter().take(if n <= 3 { 1 } else { 2 }) {
+        y.commands.spawn((BallC { st: Ball::Free, vel: Vec2::ZERO, stuck: 0. }, Transform::from_xyz(x, -52., 0.), DespawnOnExit(G)));
     }
-    commands.insert_resource(St { team, out_at: vec![None; n], hits: vec![0; n], hold: vec![0.0; n], winner: None, end: End::default() });
-    commands.insert_resource(Brains(vec![Brain::default(); n]));
-    hud.0 = String::new();
+    y.commands.insert_resource(St { team, face, span: Vec2::new(-100., 100.), out_at: vec![None; n], hits: vec![0; n], hold: vec![0.; n], winner: None, end: End::default() });
+    y.commands.insert_resource(Brains(vec![Brain::default(); n]));
 }
 
 /// Бросок: по направлению, но если враг рядом с ним по углу — прямо в врага.
@@ -130,7 +120,7 @@ pub(super) fn aim(dir: Vec2, from: Vec2, enemies: &[Vec2]) -> Vec2 {
 
 #[allow(clippy::too_many_arguments)]
 fn logic(
-    mut commands: Commands,
+    mut bits: ResMut<Bits>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
@@ -165,7 +155,7 @@ fn logic(
     let pushed = pushes(&mut list, &push_in);
     spare_mates(&mut list, &pushed, &st.team);
     for (_, v) in pushed {
-        burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
+        bits.stars(pos(&list[v].1));
         sfx.write(Sfx::Hit);
     }
     walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if slow[i] { 0.85 } else { 1.0 });
@@ -173,11 +163,11 @@ fn logic(
         if b.out {
             continue;
         }
+        st.face[b.i] = b.face;
         let s = side(st.team[b.i]);
         tf.translation.x = if s < 0.0 { tf.translation.x.min(-LINE_GAP) } else { tf.translation.x.max(LINE_GAP) };
         st.hold[b.i] = if holding[b.i] { st.hold[b.i] + dt } else { 0.0 };
     }
-    let body_at = |list: &Bodies, i: usize| pos(&list[i].1) + Vec2::new(0.0, 6.0);
     for (ball, btf, on) in bl.iter_mut() {
         let mut p = pos(btf);
         on.0 = None;
@@ -195,26 +185,35 @@ fn logic(
                     let base = if it.mv.length() > 0.3 { it.mv.normalize() } else { Vec2::X * -side(t) };
                     let enemies: Vec<Vec2> = (0..n).filter(|&j| st.team[j] != t && !list[j].0.out).map(|j| pos(&list[j].1)).collect();
                     let dir = aim(base, hp, &enemies);
+                    list[h].2.shove(dir);
                     ball.st = Ball::Fly { by: h, t: 0.0 };
                     ball.vel = dir * THROW_V;
                     p = hp + dir * 6.0;
                     sfx.write(Sfx::Whoosh);
                 } else {
-                    let off = Vec2::new(if list[h].2.facing_left { -5.0 } else { 5.0 }, 0.0);
+                    let off = st.face[h] * 7.;
                     p = hp + off;
                     on.0 = Some((h, off));
                 }
             }
             Ball::Fly { by, t } => {
-                p += ball.vel * dt;
+                // На длинном кадре мяч проходит больше диаметра чушпана. Проверяем весь отрезок.
+                let from = p;
+                let step = ball.vel * dt;
+                p += step;
                 let bt = st.team[by];
-                let target = (0..n).filter(|&j| st.team[j] != bt && !list[j].0.out).map(|j| (j, body_at(&list, j).distance(p))).filter(|x| x.1 < HIT_R).min_by(|a, b| a.1.total_cmp(&b.1));
-                if let Some((j, _)) = target {
+                let target = (0..n).filter(|&j| st.team[j] != bt && !list[j].0.out).filter_map(|j| {
+                    let d = pos(&list[j].1) - from;
+                    let u = (d.dot(step) / step.length_squared().max(0.0001)).clamp(0., 1.);
+                    (d.distance(step * u) < HIT_R).then_some((j, u))
+                }).min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((j, u)) = target {
+                    p = from + step * u;
                     st.hits[by] += 1;
                     knock_out(&mut st, &mut list, j, &clock);
                     ball.st = Ball::Free;
                     ball.vel = Vec2::new(-ball.vel.x * 0.2, rng.range(-40.0, 40.0));
-                    burst(&mut commands, &mut rng, p, palette::CREAM, 8, 50.0, 25.0);
+                    bits.stars(p);
                     sfx.write(Sfx::Hit);
                 } else if t + dt > FLY_T || p.x < MIN.x || p.x > MAX.x || p.y < MIN.y || p.y > MAX.y {
                     ball.st = Ball::Free;
@@ -252,7 +251,12 @@ fn logic(
         }
         btf.translation.x = p.x;
         btf.translation.y = p.y;
-        btf.translation.z = 9.0 + (100.0 - p.y) * 0.01 + 0.5;
+    }
+    // Границы кадра по тем, кто ещё в игре, и по обоим мячам.
+    st.span = Vec2::ZERO;
+    for x in list.iter().filter(|b| !b.0.out).map(|b| b.1.translation.x).chain(bl.iter().map(|b| b.1.translation.x)) {
+        st.span.x = st.span.x.min(x);
+        st.span.y = st.span.y.max(x);
     }
     let (a0, a1) = (st.alive(0), st.alive(1));
     if a0 == 0 || a1 == 0 || clock.time_up() {
@@ -304,22 +308,6 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
         None => "Поровну — ничья".into(),
     });
     out.write(r);
-}
-
-/// Мяч в полёте подпрыгивает над тенью.
-fn ball_look(balls: Query<(&BallC, &Children)>, mut q: Query<&mut Transform, With<BallSprite>>) {
-    for (b, children) in &balls {
-        let h = match b.st {
-            Ball::Fly { t, .. } => 5.0 + (t / FLY_T * std::f32::consts::PI).sin_x() * 6.0,
-            Ball::Held(_) => 8.0,
-            Ball::Free => 2.0,
-        };
-        for c in children.iter() {
-            if let Ok(mut tf) = q.get_mut(c) {
-                tf.translation.y = h;
-            }
-        }
-    }
 }
 
 /// Боты: с мячом подходят к линии и бросают в ближнего с ошибкой; без мяча — за свободным,
@@ -386,7 +374,7 @@ fn bots(
             if st.team[by] == t {
                 return None;
             }
-            let rel = p + Vec2::new(0.0, 6.0) - bp;
+            let rel = p - bp;
             let along = rel.dot(bv.normalize_or_zero());
             let miss = (rel - bv.normalize_or_zero() * along).length();
             (along > 0.0 && along < 70.0 && miss < 14.0).then_some((along, bv))
@@ -418,7 +406,30 @@ fn bots(
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BallC>();
-    r.comp::<BallSprite>();
     r.res::<St>();
     r.res::<Brains>();
+}
+
+#[test]
+fn hit_is_centered_on_the_player_in_both_directions() {
+    use bevy::ecs::system::RunSystemOnce;
+    for offset in [-9., -6., 6., 9.] {
+        let mut w = World::new();
+        w.init_resource::<Time>();
+        w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+        w.init_resource::<Roster>();
+        w.init_resource::<Bits>();
+        w.init_resource::<GameRng>();
+        w.init_resource::<Messages<Sfx>>();
+        w.init_resource::<HudLine>();
+        w.insert_resource(RoundClock { limit: 35., ..default() });
+        w.insert_resource(Intents(vec![default(); 2]));
+        w.insert_resource(St { team: vec![0, 1], face: vec![Vec2::X, -Vec2::X], span: Vec2::ZERO, out_at: vec![None; 2], hits: vec![0; 2], hold: vec![0.; 2], winner: None, end: default() });
+        for (i, x) in [-32., 32.].into_iter().enumerate() {
+            w.spawn((Body::new(i), Transform::from_xyz(x, -50., 0.), Critter::test(i)));
+        }
+        w.spawn((BallC { st: Ball::Fly { by: 0, t: 0.3 }, vel: Vec2::X * THROW_V, stuck: 0. }, Transform::from_xyz(23., -50. + offset, 0.)));
+        w.run_system_once(logic).unwrap();
+        assert_eq!(w.resource::<St>().out_at[1].is_some(), offset.abs() < HIT_R);
+    }
 }
