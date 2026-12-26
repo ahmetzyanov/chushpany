@@ -4,11 +4,6 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 const [url, mbit = '0', runs = '3'] = process.argv.slice(2);
 const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-// COLD=1: система и Chrome помнят собранные шейдеры между запусками, а у нового игрока их нет.
-// Дописываем в каждый шейдер ни на что не влияющую строку со случайным числом — собирается с нуля.
-const cold = `{const r=1000+Math.random()*9000,P=WebGL2RenderingContext.prototype,o=P.shaderSource;P.shaderSource=function(s,t){
-  const line=/gl_Position/.test(t)?'if(gl_VertexID==-'+Math.round(r*1000)+'){gl_Position=vec4(1.0);return;}':'if(gl_FragCoord.x<-'+r.toFixed(4)+')discard;';
-  return o.call(this,s,t.replace(/void main\\(\\) *\\{/,(m)=>m+line));};}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function run() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webperf-'));
@@ -23,7 +18,7 @@ async function run() {
   const js = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
   await send('Page.enable'); await send('Network.enable'); await send('Performance.enable');
   if (+mbit) await send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: mbit * 125000, uploadThroughput: mbit * 125000 });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__lt=[];${process.env.COLD ? cold : ''}{let n=0;const P=WebGL2RenderingContext.prototype;for(const k of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced']){const o=P[k];P[k]=function(...a){if(!n++)requestAnimationFrame(()=>{if(n>12)window.__menu??=performance.now();n=0});return o.apply(this,a)}}}new PerformanceObserver(l=>l.getEntries().forEach(e=>__lt.push([Math.round(e.startTime),Math.round(e.duration)]))).observe({type:'longtask',buffered:true});performance.setResourceTimingBufferSize(999);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__lt=[];{let n=0;const P=GPURenderPassEncoder.prototype;for(const k of ['draw','drawIndexed']){const o=P[k];P[k]=function(...a){if(!n++)requestAnimationFrame(()=>{if(n>12)window.__menu??=performance.now();n=0});return o.apply(this,a)}}}new PerformanceObserver(l=>l.getEntries().forEach(e=>__lt.push([Math.round(e.startTime),Math.round(e.duration)]))).observe({type:'longtask',buffered:true});performance.setResourceTimingBufferSize(999);
     new MutationObserver((_, o) => { if (document.querySelector('canvas')) { window.__canvas = performance.now(); o.disconnect(); } }).observe(document, { childList: true, subtree: true });` });
   for (let seen = +(process.env.AGAIN || 0); seen >= 0; seen--) { // AGAIN=2 — мерить третий заход тем же браузером
     await send('Page.navigate', { url: 'about:blank' });

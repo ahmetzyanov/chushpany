@@ -3,7 +3,6 @@
 //! CHUSHPANY_LOOK=toon|bodycam — сразу с ней (снимки, автоигра).
 //!
 //! Свет и материалы — ветка `REAL` в `space.wesl`, камера (отражения, линза, экспозиция, зерно) — `look.wesl`.
-//! WebGL 2 не даёт читать глубину с MSAA. На сайте этот проход доступен в сборке WebGPU.
 use bevy::{
     camera::{CameraProjection, Hdr, primitives::Frustum, visibility::VisibilitySystems},
     core_pipeline::{Core2d, Core2dSystems, FullscreenShader, core_2d::{CORE_2D_DEPTH_FORMAT, prepare_core_2d_depth_textures}},
@@ -47,15 +46,11 @@ pub struct Look {
     pub dim: f32,
 }
 
-pub const SUPPORTED: bool = cfg!(any(not(target_arch = "wasm32"), feature = "webgpu"));
-
 impl Default for Look {
     fn default() -> Self {
         let kind = match std::env::var("CHUSHPANY_LOOK").as_deref() {
             Ok("toon") => Kind::Toon,
             Ok("bodycam") => Kind::Bodycam,
-            // в WebGL этой картинки нет (см. выше)
-            _ if !SUPPORTED => Kind::Toon,
             _ => Kind::Real,
         };
         Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0. }
@@ -67,7 +62,7 @@ impl Look {
         self.kind != Kind::Toon
     }
     pub(crate) fn real(&self, settings: &Settings) -> bool {
-        self.on() && SUPPORTED && settings.on(Opt::Msaa)
+        self.on() && settings.on(Opt::Msaa)
     }
     /// Во сколько раз шире снята сцена: линза сжимает края, а середина остаётся в своём размере — прицел не врёт.
     fn wide(&self) -> f32 {
@@ -93,9 +88,6 @@ pub struct LookPlugin;
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Look>().add_systems(Update, switch);
-        if !SUPPORTED {
-            return;
-        }
         bevy::asset::embedded_asset!(app, "look.wesl");
         app.add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };

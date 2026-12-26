@@ -100,15 +100,12 @@ impl Plugin for SharpPlugin {
                 tone.in_set(Core2dSystems::PostProcess),
             ),
         );
-        // в WebGL 2 остаются проходы Bevy: там после своего окошка (`Viewport`) нужен ещё один, пустой
-        if crate::look::SUPPORTED {
-            render.world_mut().schedule_scope(Core2d, |world, s| {
-                for gone in [s.remove_systems_in_set(main_opaque_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly), s.remove_systems_in_set(main_transparent_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly)] {
-                    assert_eq!(gone.ok(), Some(1), "проходы Bevy не нашлись: сцена нарисуется дважды");
-                }
-            });
-            render.add_systems(Core2d, scene.after(shrink).before(stretch).in_set(Core2dSystems::MainPass));
-        }
+        render.world_mut().schedule_scope(Core2d, |world, s| {
+            for gone in [s.remove_systems_in_set(main_opaque_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly), s.remove_systems_in_set(main_transparent_pass_2d, world, ScheduleCleanupPolicy::RemoveSystemsOnly)] {
+                assert_eq!(gone.ok(), Some(1), "проходы Bevy не нашлись: сцена нарисуется дважды");
+            }
+        });
+        render.add_systems(Core2d, scene.after(shrink).before(stretch).in_set(Core2dSystems::MainPass));
     }
 }
 

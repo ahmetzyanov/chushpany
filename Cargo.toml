@@ -5,8 +5,6 @@ edition = "2024"
 build = "build.rs"
 
 [features]
-default = ["bevy/webgl2"]
-webgpu = ["bevy/webgpu"]
 dvoyniki-bench = []
 
 [dependencies]
@@ -37,9 +35,9 @@ sha2 = "0.11"
 [target.'cfg(all(windows, target_env = "msvc", not(target_arch = "aarch64")))'.dependencies]
 bevy = { version = "0.20", default-features = false, features = ["statically-linked-dxc"] }
 
-# Веб (WASM): время и задачи Bevy через браузер, случайность из crypto.getRandomValues
+# Веб (WASM): только WebGPU; время и задачи Bevy через браузер, случайность из crypto.getRandomValues
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-bevy = { version = "0.20", default-features = false, features = ["web"] }
+bevy = { version = "0.20", default-features = false, features = ["web", "webgpu"] }
 # без списка типов, который Bevy собирает сам, а игра не читает: из-за него браузер на каждом вызове игры
 # заново запускал весь стартовый код (так Bevy выключает его, пока не задана BEVY_REFLECT_AUTO_REGISTER_STATIC)
 bevy_reflect = { version = "0.20", default-features = false, features = ["auto_register_static"] }

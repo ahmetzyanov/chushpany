@@ -396,7 +396,7 @@ impl Model {
     }
 
     /// Дальний ворс делят все фигуры в одной маске. Крупная сетка и лапы в кадре
-    /// обходятся без дополнительной копии, как и рисованный контур WebGL.
+    /// обходятся без дополнительной копии.
     pub(crate) fn layers(&self, hat: Option<(usize, &Model)>, weapon: Option<(Weapon, &Model)>, fur: bool) -> ([Mesh; 2], Option<Mesh>) {
         let head = self.bones[self.head].rest;
         let seat = hat.map(|(h, _)| &self.seats[h - 1]);
@@ -558,7 +558,7 @@ impl Model {
             }
             build(pick(&pos, &keep), pick(&nor, &keep), [&color, &extra, &bone, &weight, &lid].map(|a| pick(a, &keep)), thin)
         };
-        let coat = if fur && crate::look::SUPPORTED {
+        let coat = if fur {
             let indices: Vec<_> = thin.chunks_exact(3).filter(|t| has_fur(t, &extra, &nor)).flatten().copied().collect();
             (!indices.is_empty() && indices.len() < thin.len()).then(|| compact(indices))
         } else {
