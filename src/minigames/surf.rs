@@ -16,6 +16,7 @@ const G: Game = Game::Surf;
 const UNIT: f32 = 0.25;
 const GRAVITY: f32 = 800. * UNIT;
 const BANK: f32 = 1.25;
+const RIDGE_EPS: f32 = 0.001;
 const STEP: f32 = 1. / 120.;
 const COUNT: usize = 15;
 /// Во сколько раз шире разрывы после второй рампы. Растёт и перепад высоты, иначе до следующей не долететь.
@@ -51,7 +52,7 @@ impl Face {
         let t = height.max(0.) / toward;
         let at = p + step * t;
         let u = self.side * (at.x - self.ridge.x);
-        (u >= -0.001 && u <= self.width && at.y >= self.ridge.y - 0.001 && at.y <= self.end + 0.001).then_some(t)
+        (u >= -RIDGE_EPS && u <= self.width && at.y >= self.ridge.y - 0.001 && at.y <= self.end + 0.001).then_some(t)
     }
 }
 
@@ -131,6 +132,24 @@ impl Rider {
         self.launch(ramps, i);
     }
 
+    fn slide(&mut self, mut face: Face, i: usize) {
+        // На гребне пересекаются допуски двух скатов. Выходим из них по ходу
+        // стрейфа, а при отвесном падении разводим игроков по разным сторонам.
+        if (self.pos.x - face.ridge.x).abs() <= RIDGE_EPS {
+            face.side = if self.vel.x != 0. {
+                self.vel.x.signum()
+            } else if i % 2 == 0 {
+                1.
+            } else {
+                -1.
+            };
+            self.pos = face.point(2. * RIDGE_EPS, self.pos.y - face.ridge.y);
+        }
+        let n = face.normal();
+        self.vel -= n * self.vel.dot(n).min(0.);
+        self.pos += n * 0.0005;
+    }
+
     fn step(&mut self, ramps: &[Ramp], i: usize, mv: Vec2, now: f32) {
         if self.finish.is_some() {
             return;
@@ -152,14 +171,13 @@ impl Rider {
                         && t <= first
                     {
                         first = t;
-                        hit = Some((k, face.normal()));
+                        hit = Some((k, *face));
                     }
                 }
             }
             self.pos += delta * first;
-            let Some((k, n)) = hit else { break };
-            self.vel -= n * self.vel.dot(n);
-            self.pos += n * 0.0005;
+            let Some((k, face)) = hit else { break };
+            self.slide(face, i);
             left *= 1. - first;
             self.checkpoint = self.checkpoint.max(k);
             self.best = self.best.max(self.pos.y);
@@ -171,7 +189,7 @@ impl Rider {
         if self.pos.y >= end.y {
             self.finish = Some(now);
             self.vel = Vec3::ZERO;
-        } else if self.pos.z < r.end.z - 365. || self.pos.y < r.start.y - 15. || self.pos.x.abs() > 365. || self.vel.y < 15. {
+        } else if self.pos.z < r.end.z - 365. || self.pos.y < r.start.y - 15. || self.pos.x.abs() > 365. {
             self.reset(ramps, i);
         }
     }
@@ -341,6 +359,43 @@ mod tests {
     }
 
     #[test]
+    fn slow_landings_do_not_reset_on_the_lip() {
+        let ramps = course(0);
+        let lip = *ramps[0].faces.last().unwrap();
+        for u in [0., 30.] {
+            let pos = lip.point(u, 4.) + Vec3::Z * 0.4;
+            let mut r = Rider { pos, vel: Vec3::new(0., 16., -100.), ..default() };
+            for _ in 0..12 {
+                r.step(&ramps, 0, Vec2::ZERO, 0.);
+                assert_eq!(r.resets, 0, "u={u}");
+            }
+            assert!(r.pos.y > pos.y && r.vel.y < 15.);
+            assert!(r.pos.x > pos.x);
+        }
+    }
+
+    #[test]
+    fn ridge_sends_rider_down_one_bank_even_on_forks() {
+        let ramps = course(0);
+        for (k, ramp) in ramps.iter().enumerate() {
+            for face in ramp.faces.iter().filter(|f| f.ridge.y == ramp.start.y && f.side < 0.) {
+                let ridge = face.point(0., 40.);
+                for (i, vx, side) in [(0, 0., 1.), (1, 0., -1.), (0, -20., -1.), (1, 20., 1.)] {
+                    // Попадаем в гребень на середине шага.
+                    let incoming = Vec3::new(vx, 165., -120.);
+                    let pos = ridge - incoming * (STEP * 0.5);
+                    let vel = incoming + Vec3::Z * (GRAVITY * STEP * 0.5);
+                    let mut r = Rider { pos, vel, checkpoint: k, ..default() };
+                    r.step(&ramps, i, Vec2::ZERO, 0.);
+                    assert_eq!(r.resets, 0);
+                    assert!((r.pos.x - ridge.x) * side > 0.1 && r.vel.x * side > 0., "k={k}, i={i}, vx={vx}");
+                    assert!(r.vel.y >= 165.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn holding_into_the_bank_keeps_momentum_through_the_lip() {
         let ramps = course(0);
         for i in 0..2 {
@@ -408,7 +463,7 @@ mod tests {
     #[test]
     fn fall_preserves_progress_and_whole_wall_wins() {
         let ramps = course(1);
-        let mut r = Rider { checkpoint: 4, best: ramps[4].end.y, ..default() };
+        let mut r = Rider { pos: ramps[4].end - Vec3::Z * 400., checkpoint: 4, best: ramps[4].end.y, ..default() };
         r.step(&ramps, 0, Vec2::ZERO, 1.);
         assert_eq!(r.resets, 1);
         assert_eq!(r.pos.y, ramps[4].start.y);
