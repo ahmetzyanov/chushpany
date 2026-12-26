@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// Чем освещён двор.
-#[derive(ShaderType, Clone, Copy)]
+#[derive(ShaderType, Clone, Copy, PartialEq)]
 pub struct Light {
     /// Фонари пачками по четыре: место на земле и единица, делённая на радиус пятна.
     x: [Vec4; 6],
@@ -796,6 +796,14 @@ impl Shape {
                 self.uv[i] = [c.dot(Vec3::new(0.21, 0.72, 0.07)), 0.];
                 self.color[i] = (c * light(self.pos[i].into(), self.normal[i].into())).extend(mark::CAST).to_array();
             }
+        }
+    }
+
+    /// Крашеное, начиная с `from`: рисунка нет, краска `color` уже в цвете вершин, а фарам и фонарику нужна она сама.
+    pub fn enamel(&mut self, from: usize, color: Vec3) {
+        for i in from..self.len() {
+            self.uv[i] = [color.dot(Vec3::new(0.21, 0.72, 0.07)), 0.];
+            self.color[i][3] = mark::CAST;
         }
     }
 

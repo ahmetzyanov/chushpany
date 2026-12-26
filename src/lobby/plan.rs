@@ -1,4 +1,4 @@
-//! Подвал и тир за стеной: где стены, мебель, оружие и мишени. По одним и тем же коробкам ходят, стреляют и рисуют.
+//! Подвал, тир и паркинг за стенами: где стены, мебель, оружие и мишени. По одним и тем же коробкам ходят, стреляют и рисуют.
 //! Меры — как в «Стрелке»: чушпан ростом 17,5, глаза на высоте 14,5. x вправо, y вглубь, z вверх.
 use std::sync::LazyLock;
 
@@ -63,7 +63,7 @@ pub const SHELL: usize = 11;
 #[rustfmt::skip]
 pub const SOLIDS: [[Vec3; 2]; 31] = [
     b((CELLAR.min.x - WALL, CELLAR.max.x + WALL), (CELLAR.max.y, CELLAR.max.y + WALL), (0., CEIL)),
-    b((CELLAR.min.x - WALL, CELLAR.min.x), (RANGE.max.y, CELLAR.max.y), (0., CEIL)),
+    b((CELLAR.min.x - WALL, CELLAR.min.x), (RANGE.max.y, DOOR.0), (0., CEIL)),
     b((CELLAR.max.x, CELLAR.max.x + WALL), (RANGE.max.y, CELLAR.max.y), (0., CEIL)),
     b((CELLAR.min.x, -GATE.x), (RANGE.max.y, CELLAR.min.y), (0., CEIL)),
     b((GATE.x, CELLAR.max.x), (RANGE.max.y, CELLAR.min.y), (0., CEIL)),
@@ -99,17 +99,75 @@ pub const SOLIDS: [[Vec3; 2]; 31] = [
     b((RANGE.min.x, RANGE.max.x), (RANGE.min.y, RANGE.min.y + 5.), (7., 13.)),
 ];
 
-/// Стены для ходьбы: всё, что стоит на полу.
+// ---------------------------------------------------------------- подземный паркинг
+
+/// Проём из подвала в паркинг, на левой стене: от и до по y, высота. Чушпан проходит, машина — нет.
+pub const DOOR: (f32, f32, f32) = (-30.5, -1.5, 29.);
+/// Паркинг: места у обеих длинных стен и двумя рядами посередине, вокруг — проезд кольцом.
+pub const PARK: Rect = Rect { min: Vec2::new(-802., -484.), max: Vec2::new(-98., 148.) };
+/// Ширина и глубина места, сколько их в ряду, ширина проезда.
+pub const BAY: Vec2 = Vec2::new(57., 96.);
+pub const BAYS: usize = 8;
+pub const LANE: f32 = 124.;
+/// Середины рядов по y.
+pub const ROWS: [f32; 4] = [PARK.max.y - BAY.y * 0.5, PARK.max.y - LANE - BAY.y * 1.5, PARK.min.y + LANE + BAY.y * 1.5, PARK.min.y + BAY.y * 0.5];
+/// Выезд на левой стене, против проёма: от и до по y, высота. За ним — подъём на улицу, но проезд закрыт шлагбаумом.
+pub const RAMP: (f32, f32, f32) = (-44., 24., 38.);
+/// Стрела шлагбаума: где стоит по x, низ и верх. Ниже чушпан не пролезет, выше не перепрыгнет.
+pub const ARM: (f32, f32, f32) = (PARK.min.x + 7., 15., 19.5);
+
+/// Середина места `k` в ряду `row`.
+pub fn bay(row: usize, k: usize) -> Vec2 {
+    Vec2::new(PARK.max.x - LANE - BAY.x * (k as f32 + 0.5), ROWS[row])
+}
+
+/// Столбы: у стен и посередине, через место.
+pub fn pillars() -> impl Iterator<Item = Vec2> {
+    let mid = (PARK.min.y + PARK.max.y) * 0.5;
+    [PARK.max.y - 5., mid, PARK.min.y + 5.].into_iter().flat_map(|y| (0..=BAYS / 2).map(move |k| Vec2::new(PARK.max.x - LANE - BAY.x * 2. * k as f32, y)))
+}
+pub const PILLAR: f32 = 5.;
+
+/// Сколько первых коробок `PARKING` — стены и потолок.
+pub const HULL: usize = 9;
+pub static PARKING: LazyLock<Vec<[Vec3; 2]>> = LazyLock::new(|| {
+    let (lo, hi, tall) = (PARK.min, PARK.max, (0., CEIL));
+    let (left, right) = ((lo.x - WALL, lo.x), (hi.x, hi.x + WALL));
+    let mut v = vec![
+        // к подвалу: по бокам проёма и над ним
+        b(right, (lo.y - WALL, RANGE.max.y), tall),
+        b(right, (DOOR.1, hi.y + WALL), tall),
+        b(right, (DOOR.0, DOOR.1), (DOOR.2, CEIL)),
+        b((lo.x - WALL, hi.x), (hi.y, hi.y + WALL), tall),
+        b((lo.x - WALL, hi.x), (lo.y - WALL, lo.y), tall),
+        // к выезду
+        b(left, (lo.y, RAMP.0), tall),
+        b(left, (RAMP.1, hi.y), tall),
+        b(left, (RAMP.0, RAMP.1), (RAMP.2, CEIL)),
+        b((lo.x, hi.x), (lo.y, hi.y), (CEIL, CEIL + WALL)),
+        // шлагбаум: тумба, стрела, упор
+        b((ARM.0 - 4., ARM.0 + 4.), (RAMP.1 + 3., RAMP.1 + 11.), (0., 22.)),
+        b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 3., RAMP.1 + 3.), (ARM.1, ARM.2)),
+        b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 6., RAMP.0 - 3.), (0., ARM.2)),
+    ];
+    v.extend(pillars().map(|p| b((p.x - PILLAR, p.x + PILLAR), (p.y - PILLAR, p.y + PILLAR), tall)));
+    v
+});
+
+/// Все коробки: о них бьются пули, взгляд и камера.
+pub static ALL: LazyLock<Vec<[Vec3; 2]>> = LazyLock::new(|| SOLIDS.iter().chain(PARKING.iter()).copied().collect());
+
+/// Стены для ходьбы: всё, что стоит на полу, и стрела шлагбаума.
 pub static GROUND: LazyLock<Ground> = LazyLock::new(|| {
-    let on_floor = |b: &&[Vec3; 2]| b[0].z < 2.;
+    let on_floor = |b: &&[Vec3; 2]| b[0].z < 2. || b[0].z == ARM.1;
     let mut walls: Vec<Wall> = vec![];
     let mut tops = vec![];
     let tyre = Rect::from_center_half_size(TYRE.0, Vec2::splat(TYRE.1 * 0.8));
-    for (rect, top) in SOLIDS.iter().filter(on_floor).map(|b| (Rect { min: b[0].truncate(), max: b[1].truncate() }, b[1].z)).chain([(tyre, TYRE.2)]) {
+    for (rect, top) in ALL.iter().filter(on_floor).map(|b| (Rect { min: b[0].truncate(), max: b[1].truncate() }, b[1].z)).chain([(tyre, TYRE.2)]) {
         walls.push(Wall { rect, sprite: rect, cell: tops.len(), vertical: false });
         tops.push(top);
     }
-    Ground::new(walls, |w| tops[w.cell], SOLIDS.to_vec(), Vec2::splat(500.))
+    Ground::new(walls, |w| tops[w.cell], ALL.clone(), Vec2::splat(900.))
 });
 
 /// Где бродят боты: сам подвал и тир до прилавка.
@@ -119,7 +177,7 @@ pub const STROLL: [Rect; 2] = [Rect { min: Vec2::new(-83., -103.), max: Vec2::ne
 pub fn clear(a: Vec2, b: Vec2) -> bool {
     let (dir, far) = ((b - a).normalize_or_zero(), a.distance(b));
     // чуть у́же чушпана: стоящий у стены лучами в неё не попадает
-    let free = |side: f32| super::strike(&SOLIDS, (a + dir.perp() * side).extend(2.), dir.extend(0.), far + 5.).is_none();
+    let free = |side: f32| super::strike(&ALL, (a + dir.perp() * side).extend(2.), dir.extend(0.), far + 5.).is_none();
     let near = a + dir * (TYRE.0 - a).dot(dir).clamp(0., far);
     let round = TYRE.1 + 5.;
     free(4.5) && free(-4.5) && (near.distance(TYRE.0) > round || a.distance(TYRE.0) < round)
@@ -153,13 +211,19 @@ pub const SPOTS: [(Spot, Vec3); 9] = [
     (Spot::Gun(Weapon::Knife), Vec3::new(RANGE.min.x + 2.5, -157., 12.5)),
 ];
 
+/// Стрела шлагбаума: на неё смотрят, чтобы отметиться, — то же самое, что дверь.
+const BAR: [Vec3; 3] = {
+    let z = (ARM.1 + ARM.2) * 0.5;
+    [Vec3::new(ARM.0, RAMP.0 + 12., z), Vec3::new(ARM.0, (RAMP.0 + RAMP.1) * 0.5, z), Vec3::new(ARM.0, RAMP.1 - 12., z)]
+};
+
 /// На что смотрит тот, чьи глаза в `eye`: из того, до чего дотянется, — ближе всего к взгляду.
 pub fn spot(eye: Vec3, dir: Vec3) -> Option<Spot> {
     let near = |at: Vec3| {
         let d = at - eye;
         (d.truncate().length() < REACH).then(|| d.normalize_or_zero().dot(dir)).filter(|&k| k > NEAR)
     };
-    SPOTS.iter().filter_map(|&(s, at)| Some((s, near(at)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+    SPOTS.into_iter().chain(BAR.map(|at| (Spot::Door, at))).filter_map(|(s, at)| Some((s, near(at)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
 }
 
 // ---------------------------------------------------------------- мишени

@@ -5,8 +5,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 
-use crate::zhiguli_car as car;
 use crate::clay::{self, Drive, Model, Pose};
+use crate::minigames::zhiguli::view::regrip;
+use crate::zhiguli_car as car;
 
 // На парковке сохраняем рост пешего чушпана. В гонке меньше и водитель, и машина.
 pub const METRE: f32 = 19.;
@@ -19,10 +20,13 @@ pub const HANDLE: Vec3 = on_door(car::HANDLE);
 pub const PULL: Vec3 = on_door(car::PULL);
 pub const SEAT: Vec3 = Vec3::new(car::SEAT * METRE, car::HELM[2] * METRE, 0.36 * METRE);
 
-pub fn rim(side: f32) -> Vec3 {
-    let (sin, cos) = (1.2 * side).sin_cos();
-    car::wheel_at().transform_point(car::at([0., car::RING * cos, car::RING * sin])) * SCALE
+/// Точка обода под углом `a` от верха влево; `lift` — насколько кулак отпустил его.
+pub fn rim(a: f32, lift: f32) -> Vec3 {
+    let ((sin, cos), r) = (a.sin_cos(), car::RING + 0.03 * lift);
+    car::wheel_at().transform_point(car::at([-0.05 * lift, r * cos, r * sin])) * SCALE
 }
+/// Где кулаки держат руль, когда он стоит прямо.
+pub const GRIP: f32 = 1.2;
 
 pub const DURATION: f32 = 3.2;
 
@@ -116,8 +120,8 @@ impl Entry {
     }
 
     /// Кулаки привязаны к подвижным ручкам и ободу. Переводим точки в оси скелета
-    /// до решения локтей, чтобы кисти не скользили при повороте корпуса.
-    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32) -> (Transform, Pose) {
+    /// до решения локтей, чтобы кисти не скользили при повороте корпуса. `helm` — насколько повёрнут руль.
+    pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32) -> (Transform, Pose) {
         let t = self.time;
         let k = self.turn();
         let face = -1.25 * (1. - ease(t, 0.62, 1.53)) - 0.5 * self.duck();
@@ -127,7 +131,10 @@ impl Entry {
         let door = self.door();
         let local = |p: Vec3| rotation.inverse() * (p - base.translation) / scale;
         let hands = [-1., 1.].map(|side: f32| {
-            let rim = local(rim(side));
+            // со стороны поворота перехватывают раньше
+            let (slip, lift) = regrip(helm.abs(), if side * helm > 0. { 0.75 } else { 1.35 });
+            let slip = slip * helm.signum();
+            let rim = local(rim(side * GRIP + slip, lift));
             let ready = Vec3::new(-side * 4.8, 3., 6.8);
             let target = if side < 0. {
                 ready.lerp(rim, ease(t, 1.68, 2.24))
@@ -136,7 +143,8 @@ impl Entry {
                 let inside = local(door.transform_point(PULL));
                 outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rim, ease(t, 2.87, 3.19))
             };
-            let fist = Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-side * 0.41);
+            let axle = rotation.inverse() * car::wheel_at().rotation * Vec3::X;
+            let fist = Quat::from_axis_angle(axle, -slip) * Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-side * 0.41);
             let grip = if side > 0. {
                 let bar = rotation.inverse() * door.rotation * Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_y(FRAC_PI_2);
                 bar.slerp(fist, ease(t, 0.72, 1.06) - ease(t, 1.62, 2.22) + ease(t, 2.87, 3.19))
@@ -149,7 +157,7 @@ impl Entry {
         let drive = Drive {
             hands,
             lean: Quat::from_rotation_y(-0.32 * pull) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
-            look: Quat::from_rotation_z(0.46 * pull) * Quat::from_rotation_x(0.35 * self.duck()),
+            look: Quat::from_rotation_z(0.46 * pull + (helm * 0.26).clamp(-0.75, 0.75)) * Quat::from_rotation_x(0.35 * self.duck()),
             wind: 1.1 * ease(t, 1.18, 1.78),
         };
         let rest = model.frame(clay::IDLE, clock);

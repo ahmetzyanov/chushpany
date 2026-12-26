@@ -138,6 +138,16 @@ fn beams(p: vec3<f32>) -> f32 {
     return max(cone(p, light.beam[0]), max(cone(p, light.beam[1]), cone(p, light.beam[2])));
 }
 
+// То же на грань, что смотрит по `n`: стену, повёрнутую к фарам, видно хорошо, пол — вскользь, а с тыла темно.
+// Свет ближний: выше капота он сходит на нет и потолок не трогает.
+// У двора нормалей нет, там хватает `beams`; это — для комнат и столбов.
+fn shone(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let flat = max(n.z, 0.0) * 0.8;
+    let a = cone(p, light.beam[0]) * max(flat, -dot(n.xy, light.beam[0].zw));
+    let b = cone(p, light.beam[1]) * max(flat, -dot(n.xy, light.beam[1].zw));
+    return max(a, max(b, cone(p, light.beam[2]) * max(flat, -dot(n.xy, light.beam[2].zw)))) * smoothstep(33.0, 21.0, p.z);
+}
+
 // Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
 fn night(t: vec4<f32>, edge: f32, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> vec3<f32> {
     var glow = smoothstep(0.95, 0.86, t.a);
@@ -178,6 +188,7 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     c += panes * smoothstep(0.05, 0.1, r.z) * smoothstep(0.62, 0.5, r.z) * smoothstep(190.0, 70.0, length(p - view.world_position)) * vec3<f32>(0.13, 0.075, 0.02) * lacquer;
     // по краю — холодный кант неба
     c += smoothstep(0.62, 0.8, 1.0 - abs(dot(n, look))) * vec3<f32>(0.02, 0.05, 0.07) * lacquer;
+    c += t.rgb * mix(vec3<f32>(1.0), tint.rgb, painted) * vec3<f32>(0.95, 0.86, 0.6) * shone(p, n) * 0.7;
     return c;
 }
 
@@ -384,7 +395,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else if mark > 0.97 && mark < 0.99 {
         // в руках: лист рисован для ночи — света ярче и сочнее, тушь остаётся чёрной
         let lit = t.rgb * 1.55;
-        c *= max(mix(vec3<f32>(dot(lit, vec3<f32>(0.3, 0.59, 0.11))), lit, 1.12), vec3<f32>(0.0));
+        // у лепного рисунка нет: какая вещь сама, без света ламп, — в uv
+        let bare = select(lit, c / max(dot(c, vec3<f32>(0.21, 0.72, 0.07)), 0.001) * min(in.uv.x, 1.0), mark < 0.974);
+        c = c * max(mix(vec3<f32>(dot(lit, vec3<f32>(0.3, 0.59, 0.11))), lit, 1.12), vec3<f32>(0.0)) + bare * vec3<f32>(0.95, 0.86, 0.6) * shone(p, normal) * 0.6;
     } else {
         c = night(t, edge, c, p, mark);
     }
@@ -1015,7 +1028,10 @@ fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>,
     let fres = 0.04 + (1.0 - rough - 0.04) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     // куда свет не попал, там и блеска нет
     let open = smoothstep(0.1, 0.8, bright(baked));
-    return base * baked * 2.3 * bump + bare * b.wide + (a.spark * open + b.spark + baked * 0.5) * fres;
+    // пол на листе зеленоват, а под фарами — серый бетон
+    let grey = select(bare, mix(vec3<f32>(bright(bare)), bare, 0.3), floor);
+    let beam = grey * vec3<f32>(1.0, 0.93, 0.78) * shone(p, flat_n) * bump * dirt * 2.2;
+    return base * baked * 2.3 * bump + bare * b.wide + beam + (a.spark * open + b.spark + baked * 0.5) * fres;
 }
 
 @if(!CLAY && !WATER && !DEPTH && REAL)

@@ -735,11 +735,7 @@ fn on_msg(world: &mut World, m: ToClient) {
             } else {
                 // по сети играют с друзьями: ботов нет, пока хозяин не добавит на доске (один сам — один бот)
                 let night = crate::lobby::Night { bots: 0, ..world.resource::<LobbySettings>().night };
-                let mut sim = LobbySim::new(night, seed as u32);
-                if world.resource::<Config>().parking {
-                    sim.open_parking();
-                }
-                begin(world, sim, tick);
+                begin(world, LobbySim::new(night, seed as u32), tick);
             }
         }
         ToClient::Refused(s) => stop(world, Phase::Failed(s)),

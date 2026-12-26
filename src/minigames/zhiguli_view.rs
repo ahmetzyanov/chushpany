@@ -134,13 +134,7 @@ enum What {
     Pine,
     Wheel(usize),
     Shadow,
-    /// Красный отсвет стоп-сигналов на асфальте.
-    Glow,
-    /// Клин света перед чужой машиной (своя светит по-настоящему, в шейдере).
-    Beam,
-    /// Фара и стоп-сигнал: слева или справа.
-    Lamp(f32),
-    Stop(f32),
+    Fire(Fire),
 }
 /// Всё, что освещают фары.
 #[derive(Component, Clone)]
@@ -571,12 +565,7 @@ pub(super) fn setup(
 
     // машины
     let [body, glass, cabin, helm, tire] = shell(None).into_iter().chain([cabin(None), helm(), wheel()]).map(|s| meshes.add(s.mesh())).collect::<Vec<_>>().try_into().unwrap();
-    // клин фар: три ступени, край ровный
-    let beam = stamp(&mut images, 256, 128, 255, |p| {
-        let along = (p.x + 2.) / 4.;
-        let w = (1. - p.y.abs() / (0.22 + along * 0.7)).min((1. - along) * 1.3);
-        [0.03, 0.3, 0.58].iter().map(|k| ((w - k) * 30.).clamp(0., 1.) * 0.33).sum()
-    });
+    let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
         let color = paint(&roster, i);
         let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
@@ -600,13 +589,9 @@ pub(super) fn setup(
             }
         }
         commands.spawn((Bit(i, What::Shadow), sprite(&dot, Vec2::new(74., 38.), Color::BLACK), hidden()));
-        commands.spawn((Bit(i, What::Glow), sprite(&dot, Vec2::new(46., 40.), Color::srgb(1., 0.13, 0.05)), hidden()));
-        if i != me {
-            commands.spawn((Bit(i, What::Beam), sprite(&beam, Vec2::new(190., 95.), Color::srgb(1., 0.86, 0.55)), hidden()));
-        }
-        for side in [-1., 1.] {
-            commands.spawn((Bit(i, What::Lamp(side)), sprite(&dot, Vec2::splat(9.), Color::srgb(1., 0.9, 0.62)), hidden()));
-            commands.spawn((Bit(i, What::Stop(side)), sprite(&dot, Vec2::splat(9.), Color::srgb(1., 0.16, 0.08)), hidden()));
+        for (fire, image) in fires.iter().filter(|f| i != me || f.0 != Fire::Beam) {
+            let (size, color) = fire.look();
+            commands.spawn((Bit(i, What::Fire(*fire)), sprite(image, size, color), hidden()));
         }
     }
     // болельщики: у ворот и на поворотах, за оградой
@@ -668,7 +653,7 @@ fn watch(
             gas: u.gas,
             free: u.hand || !racing,
             spin: car.burn.min(1.),
-            stop: !racing || u.hand || (u.gas < 0. && ahead > 1.),
+            stop: !racing || car.stop(),
             veil: match clock.elapsed {
                 _ if !car.ghost => 1.,
                 t if t > GHOST - BLINK && t < GHOST => if (t * 5.) as i32 % 2 == 1 { 1. } else { 0.25 },
@@ -805,7 +790,7 @@ impl Look {
 
 /// Перехват: пока руль повёрнут меньше `hold`, кулак едет с ободом, дальше отпускает его, возвращается на полтора часа назад и
 /// снова держит. Где кулак относительно своего места и насколько он сейчас в воздухе.
-fn regrip(turn: f32, hold: f32) -> (f32, f32) {
+pub(crate) fn regrip(turn: f32, hold: f32) -> (f32, f32) {
     let k = ((turn - hold) / 0.5).clamp(0., 1.);
     (turn - 1.15 * k * k * (3. - 2. * k), (k * PI).sin())
 }
@@ -894,6 +879,11 @@ fn seat(
 }
 
 impl Show {
+    /// Горят ли у машины фары и габариты: сел за руль — включились сами.
+    fn lit(&self, i: usize) -> bool {
+        self.now > 0.9 + 0.17 * (i * 5 % 8) as f32
+    }
+
     /// Насколько видна машина: чужие прозрачные тают, когда сидят в моей, — иначе у нас один салон на всех.
     fn veil(&self, i: usize, me: usize) -> f32 {
         let c = &self.cars[i];
@@ -984,24 +974,11 @@ fn dress(
                 *tf = Transform::from_translation(c.at.extend(0.42)).with_rotation(flat);
                 fade(0.85);
             }
-            What::Glow => {
-                // выше следов шин, иначе они проступают клочьями
-                *tf = Transform::from_translation((c.at - nose * 2.9 * U).extend(0.56)).with_rotation(flat);
-                fade(if c.stop { 0.4 } else { 0.08 });
-            }
-            What::Beam => {
-                *tf = Transform::from_translation((c.at + nose * (2. * U + 92.)).extend(0.5)).with_rotation(flat);
-                fade(0.26);
-            }
-            What::Lamp(side) | What::Stop(side) => {
-                let front = matches!(what, What::Lamp(_));
-                let p = if front { at([2.06, 0.68, side * 0.52]) } else { at([-2.1, 0.7, side * 0.58]) };
-                let p = body.transform_point(p);
-                let see = (cam.translation - p).normalize_or_zero();
-                // огонь видно, только если он повёрнут к нам
-                let open = (see.truncate().dot(nose) * if front { 1. } else { -1. } * 3.).clamp(0., 1.);
-                *tf = Transform::from_translation(p + see * 3.).with_rotation(face);
-                fade(open * if front { 0.7 } else if c.stop { 0.85 } else { 0.12 });
+            What::Fire(fire) => {
+                let (place, bright) = fire.burn(&body, cam, c.stop);
+                *tf = place;
+                // водители сели — фары загораются, одни за другими
+                fade(if show.lit(*i) { bright } else { 0. });
             }
         }
     }
@@ -1019,7 +996,7 @@ fn dress(
             && let Some(l) = show.cars.get(me)
         {
             let nose = (l.rot * Vec3::X).truncate();
-            let beam = (l.at + nose * 2. * U).extend(nose.x).extend(nose.y);
+            let beam = if show.lit(me) { (l.at + nose * 2. * U).extend(nose.x).extend(nose.y) } else { Vec4::ZERO };
             for m in &lit {
                 if let Some(mut s) = sheets.get_mut(&m.0) {
                     s.light.beam[0] = beam;

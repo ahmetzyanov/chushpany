@@ -50,7 +50,7 @@ fn glow(p: Vec3, n: Vec3) -> Vec3 {
     // углы и щели темнее: чем ближе к выступу что-то ещё, тем меньше туда попадает
     let ao = [3.5, 10.].iter().fold(1., |k, &far| {
         let q = p + n * far;
-        let gap = SOLIDS.iter().map(|[lo, hi]| q.distance(q.clamp(*lo, *hi))).fold(if n.z > 0.5 { far } else { q.z }, f32::min);
+        let gap = SOLIDS.iter().chain(&PARKING[1..3]).map(|[lo, hi]| q.distance(q.clamp(*lo, *hi))).fold(if n.z > 0.5 { far } else { q.z }, f32::min);
         k * (1. - 0.42 * (1. - gap / far).clamp(0., 1.))
     });
     let mut c = Vec3::new(0.15, 0.20, 0.25) * (0.8 + 0.2 * n.z) * ao;
@@ -114,15 +114,15 @@ pub(super) fn light(sim: &LobbySim, dark: f32, sparks: impl Iterator<Item = Vec3
 
 /// Плоскость с рисунком и запечённым светом: `o` — левый верхний угол, `u` и `v` — вправо и вниз на всю длину, `out` — наружу.
 /// Рисунок лежит плитками `tile`, через одну — зеркально: швов не видно. `holes` — дыры, в тех же мерах от `o`.
-struct Slab<'a> {
-    o: Vec3,
-    u: Vec3,
-    v: Vec3,
-    out: Vec3,
-    cut: Cut,
-    tile: Vec2,
-    tone: Vec3,
-    holes: &'a [Rect],
+pub(super) struct Slab<'a> {
+    pub o: Vec3,
+    pub u: Vec3,
+    pub v: Vec3,
+    pub out: Vec3,
+    pub cut: Cut,
+    pub tile: Vec2,
+    pub tone: Vec3,
+    pub holes: &'a [Rect],
 }
 
 /// Клетка, в углах которой считается свет.
@@ -130,11 +130,16 @@ const CELL: f32 = 5.;
 
 impl Slab<'_> {
     fn lay(self, s: &mut Shape, light: impl Fn(Vec3, Vec3) -> Vec3) {
+        self.lay_by(CELL, s, light);
+    }
+
+    /// То же, а клетка — `cell`.
+    pub fn lay_by(self, cell: f32, s: &mut Shape, light: impl Fn(Vec3, Vec3) -> Vec3) {
         let size = Vec2::new(self.u.length(), self.v.length());
         let (u, v) = (self.u / size.x, self.v / size.y);
         // где резать: по клеткам, краям плиток и дыр
         let cuts = |k: usize| {
-            let step = self.tile[k] / (self.tile[k] / CELL).ceil();
+            let step = self.tile[k] / (self.tile[k] / cell).ceil();
             let mut x: Vec<f32> = (0..=(size[k] / step) as usize).map(|i| i as f32 * step).chain([size[k]]).chain(self.holes.iter().flat_map(|h| [h.min[k], h.max[k]])).filter(|x| (0. ..=size[k]).contains(x)).collect();
             x.sort_by(f32::total_cmp);
             x.dedup_by(|a, b| *a - *b < 0.01);
@@ -203,7 +208,7 @@ fn chest(s: &mut Shape, [lo, hi]: [Vec3; 2], cuts: [Cut; 5], plank: Option<Vec2>
 }
 
 /// Доска или брус из лепного дерева между точками.
-fn beam(s: &mut Shape, lo: Vec3, hi: Vec3, color: Vec3) {
+pub(super) fn beam(s: &mut Shape, lo: Vec3, hi: Vec3, color: Vec3) {
     s.bar(&Transform::from_translation((lo + hi) * 0.5), hi - lo, color, mark::SOLID, 0.2);
 }
 
@@ -253,7 +258,14 @@ pub(super) fn fixed() -> [Shape; 2] {
     let mirror = Rect::new(MIRROR.x - PANE.x - lo.x, CEIL - PANE.y, MIRROR.x + PANE.x - lo.x, CEIL - 2.);
     let exit = Rect::new(EXIT.0 - lo.x, CEIL - EXIT.2, EXIT.1 - lo.x, CEIL + 1.);
     wall(s, Vec2::new(lo.x, hi.y), hi, leaf::WALL, paper, &[mirror, exit]);
-    wall(s, lo, Vec2::new(lo.x, hi.y), leaf::BRICKS, brick, &[]);
+    wall(s, lo, Vec2::new(lo.x, hi.y), leaf::BRICKS, brick, &[Rect::new(DOOR.0 - lo.y, CEIL - DOOR.2, DOOR.1 - lo.y, CEIL + 1.)]);
+    // проём в паркинг
+    let slot = Rect::new(PARK.max.x, DOOR.0, lo.x, DOOR.1);
+    deck(s, slot, 0., ground, slabs, 1.);
+    deck(s, slot, DOOR.2, ground, slabs, 0.7);
+    let over = [Rect::new(-1., -1., 20., CEIL - DOOR.2)];
+    wall(s, Vec2::new(PARK.max.x, DOOR.1), Vec2::new(lo.x, DOOR.1), leaf::BRICKS, brick, &over);
+    wall(s, Vec2::new(lo.x, DOOR.0), Vec2::new(PARK.max.x, DOOR.0), leaf::BRICKS, brick, &over);
     wall(s, hi, Vec2::new(hi.x, lo.y), leaf::BRICKS, brick, &[]);
     wall(s, Vec2::new(hi.x, lo.y), lo, leaf::WALL, paper, &[Rect::new(hi.x - GATE.x, CEIL - GATE.y, hi.x + GATE.x, CEIL + 1.)]);
     deck(s, CELLAR, 0., ground, slabs, 1.05);
@@ -345,7 +357,10 @@ pub(super) fn fixed() -> [Shape; 2] {
     }
     laundry(s);
     // место лестницы свободно
-    let glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
+    let mut glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
+    // паркинга в отражении нет: проём там тёмный
+    let dark = [(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x, 2. * hi.y - y, z));
+    glass.skin(dark, [WHITE; 4], Vec3::X, Vec3::splat(0.012), mark::ROOM);
     [shape, glass]
 }
 
@@ -368,6 +383,23 @@ fn frames(s: &mut Shape) {
     frame((EXIT.0, EXIT.1), (0., EXIT.2), y, 1.4, 2., COPPER * 0.6);
     frame((-GATE.x, GATE.x), (0., GATE.y), CELLAR.min.y, -1.4, 2., WOOD * 0.9);
     frame((-GATE.x, GATE.x), (0., GATE.y), RANGE.max.y, 1.4, 2., WOOD * 0.9);
+    // проём в паркинг и синий знак «P», подвешенный к трубе
+    let x = CELLAR.min.x;
+    for (y, z) in [((DOOR.0 - 2., DOOR.0), (0., DOOR.2 + 2.)), ((DOOR.1, DOOR.1 + 2.), (0., DOOR.2 + 2.)), ((DOOR.0, DOOR.1), (DOOR.2, DOOR.2 + 2.))] {
+        beam(s, Vec3::new(x, y.0, z.0), Vec3::new(x + 1.2, y.1, z.1), STEEL * 0.5);
+    }
+    let sign = Vec3::new(x + 5.4, (DOOR.0 + DOOR.1) * 0.5, 34.5);
+    let mut plate = |lo: (f32, f32), hi: (f32, f32), deep: f32, color: Vec3| beam(s, sign + Vec3::new(-0.4, lo.0, lo.1), sign + Vec3::new(deep, hi.0, hi.1), color);
+    plate((-6.4, -6.4), (6.4, 6.4), 0.3, CREAM * 0.9);
+    plate((-5.8, -5.8), (5.8, 5.8), 0.45, Vec3::new(0.02, 0.10, 0.42));
+    plate((-2.9, -4.2), (-1.3, 4.2), 0.7, CREAM);
+    plate((-1.3, 2.7), (0.7, 4.2), 0.7, CREAM);
+    plate((-1.3, -1.2), (0.7, 0.3), 0.7, CREAM);
+    let half: Vec<Vec3> = (0..=8).map(|k| Vec2::from_angle(-FRAC_PI_2 + PI * k as f32 / 8.)).map(|a| sign + Vec3::new(0.4, 0.6 + a.x * 1.95, 1.5 + a.y * 1.95)).collect();
+    for w in half.windows(2) {
+        // внахлёст: дуга без щелей
+        s.rod(w[0] + (w[0] - w[1]) * 0.35, w[1] + (w[1] - w[0]) * 0.35, (0.78, 0.78), 6, CREAM, mark::SOLID, 0.);
+    }
     // балки под потолком
     for y in [-6., -46., -92.] {
         beam(s, Vec3::new(CELLAR.min.x, y - 1.6, CEIL - 3.4), Vec3::new(CELLAR.max.x, y + 1.6, CEIL), WOOD * 0.7);
@@ -569,15 +601,22 @@ pub(super) fn moving(s: &mut Shape, sim: &LobbySim, m: &Motion, clock: f32, t: f
         s.place(from, &Transform::from_translation(foot).with_rotation(Quat::from_rotation_x(flap * 1.5)));
         beam(s, foot - Vec3::new(3., 1.2, foot.z.min(2.)), foot + Vec3::new(3., 1.2, 0.2), DARK * 2.);
     }
-    // над дверью: лампочка за каждого — горит, когда он отметился; под ней стрелка, пока я сам не отметился
+    // над дверью и над выездом: лампочка за каждого — горит, когда он отметился; под ней стрелка, пока я сам не отметился
     let n = sim.players.len() as f32;
-    let step = (22. / n.max(1.)).min(4.6);
-    for (i, p) in sim.players.iter().enumerate() {
-        let at = Vec3::new((EXIT.0 + EXIT.1) * 0.5 + (i as f32 - (n - 1.) * 0.5) * step, CELLAR.max.y - 1.8, EXIT.2 + 4.6);
-        let blink = if sim.all_ready() { 0.75 + 0.25 * (t * 12.).sin() } else { 1. };
-        let (color, m) = if p.ready { (Vec3::new(0.35, 2.2, 0.4) * blink, mark::CAST) } else { (rgb(palette::player_color(i)) * 0.35, mark::GLOSS) };
-        s.orb(at, Vec3::splat(1.35), 8, color, m, 0.3);
+    let blink = if sim.all_ready() { 0.75 + 0.25 * (t * 12.).sin() } else { 1. };
+    let green = Vec3::new(0.35, 2.2, 0.4) * blink;
+    let door = Vec3::new((EXIT.0 + EXIT.1) * 0.5, CELLAR.max.y - 1.8, EXIT.2 + 4.6);
+    let gate = Vec3::new(PARK.min.x + 2.4, (RAMP.0 + RAMP.1) * 0.5, RAMP.2 + 3.6);
+    for (mid, along, size, wide) in [(door, Vec3::X, 1.35, 22.), (gate, Vec3::Y, 2., 60.)] {
+        let step = (wide / n.max(1.)).min(size * 3.4);
+        for (i, p) in sim.players.iter().enumerate() {
+            let at = mid + along * (i as f32 - (n - 1.) * 0.5) * step;
+            let (color, m) = if p.ready { (green, mark::CAST) } else { (rgb(palette::player_color(i)) * 0.35, mark::GLOSS) };
+            s.orb(at, Vec3::splat(size), 8, color, m, 0.3);
+        }
     }
+    // огонёк на тумбе шлагбаума зеленеет, когда готовы все
+    s.orb(Vec3::new(ARM.0, RAMP.1 + 7., 23.6), Vec3::splat(1.7), 8, if sim.all_ready() { green } else { Vec3::new(1.9, 0.09, 0.04) }, mark::CAST, 0.25);
     for &(at, out, age) in &m.holes {
         let tf = Transform::from_translation(at + out * 0.18).with_rotation(Quat::from_rotation_arc(Vec3::Z, out));
         let r = 0.5 * ((20. - age) * 0.5).min(1.);
@@ -586,7 +625,8 @@ pub(super) fn moving(s: &mut Shape, sim: &LobbySim, m: &Motion, clock: f32, t: f
     }
 }
 
-/// Стрелка над дверью: туда.
+/// Стрелка над дверью и над шлагбаумом: туда.
 pub(super) fn way_out(s: &mut Shape, t: f32) {
+    pin(s, Vec3::new(ARM.0 + 9., (RAMP.0 + RAMP.1) * 0.5, 27.), 1.4, GOLD * 3., t);
     pin(s, Vec3::new((EXIT.0 + EXIT.1) * 0.5, CELLAR.max.y - 5., EXIT.2 + 7.5 - 12.), 1., GOLD, t);
 }

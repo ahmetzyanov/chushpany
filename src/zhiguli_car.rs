@@ -1,5 +1,5 @@
 //! Модель «шестёрки» для гонки и парковки. Размеры в метрах, геометрия в единицах двора.
-use crate::{art, space::{Shape, mark}};
+use crate::{art, minigames::balkon::view::stamp, space::{Shape, mark}};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -30,6 +30,70 @@ const PAINT: [u32; art::CHARACTERS.len()] = [
 pub fn enamel(who: usize) -> Color {
     let [_, r, g, b] = PAINT[who].to_be_bytes();
     Color::srgb_u8(r, g, b)
+}
+
+/// Огни машины: фара и задний фонарь (с какой стороны), красный отсвет на асфальте за кормой и клин света перед носом.
+/// Одни и те же в гонке и на паркинге.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fire {
+    Lamp(f32),
+    Tail(f32),
+    Glow,
+    /// Своя машина светит по-настоящему, в шейдере (`Light::beam`), клин — только у чужих.
+    Beam,
+}
+
+impl Fire {
+    pub const ALL: [Fire; 6] = [Fire::Lamp(-1.), Fire::Lamp(1.), Fire::Tail(-1.), Fire::Tail(1.), Fire::Glow, Fire::Beam];
+
+    /// Картинка огня: клин фар — тремя ступенями, как в шейдере, остальное — яркая середина с мягким ореолом.
+    pub fn image(self, images: &mut Assets<Image>) -> Handle<Image> {
+        if self != Fire::Beam {
+            return stamp(images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(1.8));
+        }
+        stamp(images, 256, 128, 255, |p| {
+            let along = (p.x + 2.) / 4.;
+            let w = (1. - p.y.abs() / (0.22 + along * 0.7)).min((1. - along) * 1.3);
+            [0.03, 0.3, 0.58].iter().map(|k| ((w - k) * 30.).clamp(0., 1.) * 0.33).sum()
+        })
+    }
+
+    /// Размер пятна и его цвет.
+    pub fn look(self) -> (Vec2, Color) {
+        match self {
+            Fire::Lamp(_) => (Vec2::splat(9.), Color::srgb(1., 0.9, 0.62)),
+            Fire::Tail(_) => (Vec2::splat(9.), Color::srgb(1., 0.10, 0.05)),
+            Fire::Glow => (Vec2::new(46., 40.), Color::srgb(0.62, 0.07, 0.03)),
+            Fire::Beam => (Vec2::new(190., 95.), Color::srgb(1., 0.86, 0.55)),
+        }
+    }
+
+    /// Где горит на кузове `body` и насколько ярко. Габариты горят всегда; `stop` — ярче и шире: тормозит.
+    pub fn burn(self, body: &Transform, cam: &Transform, stop: bool) -> (Transform, f32) {
+        let size = body.scale.x;
+        let nose = (body.rotation * Vec3::X).truncate().normalize_or(Vec2::X);
+        // выше следов шин, иначе они проступают клочьями
+        let flat = |along: f32, z: f32| Transform::from_translation((body.translation.truncate() + nose * along * size).extend(z)).with_rotation(Quat::from_rotation_z(nose.to_angle())).with_scale(body.scale);
+        // огонь видно, только если он повёрнут к нам
+        let dot = |p: [f32; 3], front: f32, wide: f32| {
+            let p = body.transform_point(at(p));
+            let see = (cam.translation - p).normalize_or_zero();
+            let tf = Transform::from_translation(p + see * 3. * size).with_rotation(crate::space::face(cam, 1.)).with_scale(body.scale * wide);
+            (tf, (see.truncate().dot(nose) * front).clamp(0., 1.))
+        };
+        match self {
+            Fire::Lamp(side) => {
+                let (tf, open) = dot([2.06, 0.68, side * 0.52], 1., 1.);
+                (tf, open * 0.7)
+            }
+            Fire::Tail(side) => {
+                let (tf, open) = dot([-2.1, 0.7, side * 0.58], -3., if stop { 1.5 } else { 0.8 });
+                (tf, open * if stop { 1. } else { 0.6 })
+            }
+            Fire::Glow => (flat(-2.9 * U, 0.56), if stop { 0.4 } else { 0.09 }),
+            Fire::Beam => (flat(2. * U + 92., 0.5), 0.26),
+        }
+    }
 }
 
 /// Точка машины (вперёд, вверх, влево), метры → мир.

@@ -46,7 +46,7 @@ pub(super) struct Sight {
     back: f32,
     /// Мышь заперта; смотрим со спины; V ещё держат.
     held: bool,
-    behind: bool,
+    pub behind: bool,
     v: bool,
     zoom: bool,
     ads: f32,
@@ -65,13 +65,21 @@ pub(super) struct Sight {
     since: f32,
     /// На что смотрит: этим можно воспользоваться.
     pub spot: Option<Spot>,
+    /// В машине: куда повёрнута голова от носа, давно ли её не трогали, насколько камера ушла за корму и куда там смотрит.
+    pub gaze: Vec2,
+    pub rest: f32,
+    pub chase: f32,
+    pub yaw: f32,
 }
 
 /// Комната на экране: чем нарисована и что в ней движется.
 #[derive(Resource, Default)]
 pub(super) struct Scene {
-    /// Стены, то же за зеркалом и движущееся: свет на всех один.
+    /// Стены подвала, то же за зеркалом и движущееся: свет на всех один. У паркинга — свой.
     sheets: Vec<Handle<Sheet3d>>,
+    pub garage: Vec<Handle<Sheet3d>>,
+    /// Какой свет уже роздан (подвала и паркинга) и кто из чушпанов под каким.
+    lit: Option<([Light; 2], Vec<(bool, AssetId<Clay>)>)>,
     pub motion: room::Motion,
     /// Кто в каком порядке стоит в `Troupe`.
     slots: Vec<u8>,
@@ -82,9 +90,13 @@ pub(super) struct Scene {
     rack: Vec<Handle<Clay>>,
 }
 
-/// Стены подвала: лепятся один раз за запуск.
+/// Стены подвала, то же за зеркалом и паркинг: лепятся один раз за запуск.
 #[derive(Resource)]
-pub(super) struct Walls([Handle<Mesh>; 2], Handle<Image>);
+pub(super) struct Walls([Handle<Mesh>; 3], Handle<Image>);
+
+/// Стены паркинга (`true`) или подвала: чего в проём не видно, то и не рисуем.
+#[derive(Component, Clone)]
+pub(super) struct Hall(bool);
 
 /// Под чушпаном: круг его цвета (`true`) или тень.
 #[derive(Component)]
@@ -102,9 +114,6 @@ impl Stage for LobbySim {
         DespawnOnExit(AppState::Lobby)
     }
     fn light(&self) -> Light {
-        if self.parking.is_some() {
-            return parking::light();
-        }
         room::light(self, self.dark as u8 as f32, std::iter::empty())
     }
     fn armed(&self, i: usize) -> bool {
@@ -133,7 +142,7 @@ impl Stage for LobbySim {
         self.players.get(i).filter(|p| p.dead > 0.).map(|p| p.blow)
     }
     fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
-        self.obstacles().iter().copied()
+        ALL.iter().copied()
     }
     fn tint(&self, i: usize) -> LinearRgba {
         // неуязвимый мерцает
@@ -150,21 +159,20 @@ impl Stage for LobbySim {
 
 pub(super) fn plugin(app: &mut App) {
     let on = in_state(AppState::Lobby).and_then(resource_exists::<Scene>).and_then(resource_exists::<LobbySim>);
-    let cellar = |sim: Option<Res<LobbySim>>| sim.is_some_and(|s| s.parking.is_none());
     app.add_systems(OnEnter(AppState::Lobby), setup)
         .add_systems(OnExit(AppState::Lobby), (space::leave, cleanup, |look: Option<ResMut<crate::look::Look>>| look.into_iter().for_each(|mut l| l.dim = 0.)))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
-            seat, camera, stand, rack.run_if(cellar), hold.run_if(cellar), dress::<LobbySim>, act::<LobbySim>, flash.run_if(cellar), mirror.run_if(cellar), dim.run_if(cellar),
-            sparks.run_if(cellar), smoke.run_if(cellar), fly.run_if(cellar), paint.run_if(cellar), screen.run_if(cellar), parking::animate, super::tags,
+            (seat, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place).chain(),
+            (flash, mirror, dim, sparks, smoke, fly, paint, screen, cars::hum, super::tags).chain(),
         ).chain().run_if(on));
 }
 
-/// Свет в подвале приглушён: на столько ступеней темнее, чем камера выбрала бы сама; погасили лампы — ещё темнее.
-fn dim(sim: Option<Res<LobbySim>>, look: Option<ResMut<crate::look::Look>>, time: Res<Time>) {
+/// Свет в подвале приглушён: на столько ступеней темнее, чем камера выбрала бы сама; на паркинге темнее, а погасили в подвале лампы — ещё темнее.
+fn dim(sim: Option<Res<LobbySim>>, sight: Res<Sight>, look: Option<ResMut<crate::look::Look>>, time: Res<Time>) {
     if let (Some(sim), Some(mut look)) = (sim, look) {
-        let to = if sim.dark { 1.9 } else { 0.75 };
+        let to = if sight.cam.translation.x < PARK.max.x { 1.35 } else if sim.dark { 1.9 } else { 0.75 };
         look.dim += (to - look.dim) * (time.delta_secs() * 5.).min(1.);
     }
 }
@@ -177,6 +185,7 @@ fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
     commands.remove_resource::<Sight>();
     commands.remove_resource::<Bits>();
     commands.remove_resource::<Troupe>();
+    commands.remove_resource::<cars::Fleet>();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -187,6 +196,7 @@ fn setup(
     (cast, walls): (Option<Res<Cast>>, Option<Res<Walls>>),
     (mut ld, mut images, mut meshes): (ResMut<ArtLoader>, ResMut<Assets<Image>>, ResMut<Assets<Mesh>>),
     (mut sheets, mut depths, mut clays): (ResMut<Assets<Sheet3d>>, ResMut<Assets<Depth3d>>, ResMut<Assets<Clay>>),
+    (sound, mut motors): (Option<Res<crate::audio::AudioSettings>>, Option<ResMut<Assets<crate::motor::Motors>>>),
     mut cams: Query<(Entity, &mut Projection), With<Camera2d>>,
     mut arrow: Query<&mut Visibility, With<YouArrow>>,
 ) {
@@ -195,27 +205,19 @@ fn setup(
         *v = Visibility::Hidden;
     }
     let scope = DespawnOnExit(AppState::Lobby);
-    let lot = sim.as_ref().is_some_and(|s| s.parking.is_some());
-    let default_look = if lot { parking::LOOK } else { Vec2::new(SPAWN_YAW, 0.) };
-    let look = sim.as_ref().and_then(|s| s.player(net.slot)).map_or(default_look, |p| p.look);
+    let look = sim.as_ref().and_then(|s| s.player(net.slot)).map_or(Vec2::new(SPAWN_YAW, 0.), |p| p.look);
     commands.insert_resource(Sight { look, shot: look, slow: 1., move_t: 1., ..default() });
     commands.insert_resource(Bits::default());
     commands.insert_resource(Troupe::default());
     if cast.is_none() {
         commands.insert_resource(Cast::default());
     }
-    if lot {
-        commands.insert_resource(Scene::default());
-        parking::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, &art.soft_shadow);
-        for i in 0..MAX_PLAYERS {
-            commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), Visibility::Hidden, scope.clone()));
-        }
-        return;
-    }
-    let ([room, glass], image) = match walls {
+    cars::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, (&art.soft_shadow, motors.as_deref_mut().filter(|_| sound.is_some_and(|s| s.enabled))));
+    let ([room, glass, garage], image) = match walls {
         Some(w) => (w.0.clone(), w.1.clone()),
         None => {
-            let w = Walls(room::fixed().map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
+            let [room, glass] = room::fixed();
+            let w = Walls([room, glass, garage::fixed()].map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
             let both = (w.0.clone(), w.1.clone());
             commands.insert_resource(w);
             both
@@ -223,12 +225,13 @@ fn setup(
     };
     let light = sim.as_ref().map_or_else(default, |s| s.light());
     let sheet = Sheet3d { light, ..Sheet3d::new(image) };
-    let (_, room) = space::under(&mut commands, (&mut depths, &mut sheets), room, sheet.clone(), (NoFrustumCulling, scope.clone()));
+    let (_, room) = space::under(&mut commands, (&mut depths, &mut sheets), room, sheet.clone(), (Hall(false), Visibility::Visible, NoFrustumCulling, scope.clone()));
+    let (_, garage) = space::under(&mut commands, (&mut depths, &mut sheets), garage, Sheet3d { light: garage::light(), ..sheet.clone() }, (Hall(true), Visibility::Visible, NoFrustumCulling, scope.clone()));
     // отражение — вторая комната за дырой в стене; нет зеркала в кадре — нет и её
     let pane = Aabb::from_min_max(Vec3::new(MIRROR.x - PANE.x, MIRROR.y, 0.), Vec3::new(MIRROR.x + PANE.x, MIRROR.y, PANE.y));
     let (_, glass) = space::under(&mut commands, (&mut depths, &mut sheets), glass, sheet.clone(), (pane, NoAutoAabb, scope.clone()));
     let sheet = sheets.add(sheet);
-    commands.insert_resource(Scene { sheets: vec![room, glass, sheet.clone()], ..default() });
+    commands.insert_resource(Scene { sheets: vec![room, glass, sheet.clone()], garage: vec![garage], ..default() });
     commands.spawn((Painted, Mesh2d(meshes.add(blank().mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
     let (_, pose) = clay::blank();
@@ -299,12 +302,24 @@ fn take_aim(
     if !on {
         return;
     }
-    if sim.parking.and_then(|lot| lot.entry(net.slot)).is_some() {
-        // V остаётся доступна. Движения мыши не должны накопиться к выходу.
-        (it.aim, it.mv) = (pack(sight.look, Vec2::ZERO), Vec2::ZERO);
+    if let Some((k, e)) = sim.ride(net.slot) {
+        // за рулём мышь вертит головой, а ход — это руль и педали; стрелки тоже рулят
+        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &default(), &pads, &mut Vec2::default(), time.delta_secs());
+        sight.rest = if turn.length() > 1e-4 { 0. } else { sight.rest + time.delta_secs() };
+        sight.gaze += turn;
+        sight.gaze = if sight.behind { Vec2::new(wrap(sight.gaze.x), sight.gaze.y.clamp(-0.7, 0.2)) } else { sight.gaze.clamp(Vec2::new(-2.5, -0.6), Vec2::new(2.5, 0.5)) };
+        if e.time > 0.5 {
+            // вылез — стоит лицом к двери
+            sight.look = Vec2::new(wrap(sim.cars[k].car.yaw + parking::LOOK.x), parking::LOOK.y);
+            sight.shot = sight.look;
+        }
+        it.action_held = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
+        // ponytail: ход едет по сети восемью сторонами, как у пешего; аналоговому рулю на геймпаде нужно своё поле
+        (it.aim, it.mv) = (pack(sight.look, it.mv), Vec2::ZERO);
         local.moved = Vec2::ZERO;
         return;
     }
+    sight.gaze = Vec2::ZERO;
     let arms = &sim.players[me].arms;
     if armed {
         arms.assist(it, &prefs, sim.players[me].own, roll);
@@ -324,7 +339,7 @@ fn take_aim(
     it.alt_held &= !sight.zoom;
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-0.7, 0.7));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
-    sight.shot = if sight.behind && sim.parking.is_none() { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
+    sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
     local.moved = Vec2::ZERO;
 }
@@ -354,7 +369,8 @@ fn seat(mut commands: Commands, sim: Res<LobbySim>, mut scene: ResMut<Scene>, mu
 fn camera(
     time: Res<Time>,
     (sim, net): (Res<LobbySim>, Res<Net>),
-    (view, wardrobe): (Res<Eyes>, Res<WardrobeUi>),
+    (view, wardrobe, fleet): (Res<Eyes>, Res<WardrobeUi>, Res<cars::Fleet>),
+    mut halls: Query<(&Hall, &mut Visibility)>,
     mut sight: ResMut<Sight>,
     mut troupe: ResMut<Troupe>,
     bodies: Query<(&Avatar, &Transform), Without<Camera2d>>,
@@ -374,7 +390,7 @@ fn camera(
     } else {
         Cam::Eyes
     };
-    let entry = sim.parking.and_then(|lot| lot.entry(net.slot));
+    let entry = sim.ride(net.slot);
     if how != sight.how {
         // В салоне при смене вида не летим камерой сквозь крышу.
         (sight.move_t, sight.how, sight.from, sight.since) = (if entry.is_some() { 1. } else { 0. }, how, sight.cam, 0.);
@@ -385,7 +401,7 @@ fn camera(
     sight.eye = if sight.eye.distance(eye) > 40. { eye } else { eye.truncate().extend(sight.eye.z + (eye.z - sight.eye.z) * ease(28.)) };
     let eye = sight.eye;
     let dir = look_dir(sight.look);
-    sight.spot = plan::spot(eye, look_dir(sight.shot)).filter(|_| sim.parking.is_none() && !f.lying() && !sim.go);
+    sight.spot = plan::spot(eye, look_dir(sight.shot)).filter(|_| entry.is_none() && !f.lying() && !sim.go);
     // завал: в подкате и нырке, а выглядывая — в ту сторону
     let tip = match f.m.act {
         Gait::Slide => 0.04,
@@ -396,7 +412,9 @@ fn camera(
     sight.roll += (tip - sight.roll) * ease(8.);
     // стена за спиной придвигает камеру сразу, а отъезжает та плавно
     let (back, long) = away(sight.look);
-    let far = strike(sim.obstacles(), eye + Vec3::Z * 3., back, long).map_or(long, |h| (h.0 - 1.5).max(4.));
+    let wall = strike(&ALL, eye + Vec3::Z * 3., back, long).map_or(long, |h| h.0);
+    let far = wall.min(sim.metal(eye + Vec3::Z * 3., back, long, None).unwrap_or(long));
+    let far = if far < long { (far - 1.5).max(4.) } else { long };
     sight.back = if sight.back == 0. { far } else { far.min(sight.back + (far - sight.back) * ease(6.)) };
     sight.stride.walk(if f.m.act == Gait::Walk && f.m.ground { f.go.length() } else { 0. }, dt);
     let goal = match how {
@@ -418,15 +436,24 @@ fn camera(
             let a = sight.look.x + sight.since * 0.35 + 0.5;
             let at = troupe.corpse(me).map_or(p.extend(11.), |c| c + Vec3::Z * 3.);
             let back = Vec3::new(-a.cos(), -a.sin(), 0.55).normalize();
-            let far = strike(&SOLIDS, at, back, 48.).map_or(48., |h| (h.0 - 2.5).max(6.));
+            let far = strike(&ALL, at, back, 48.).map_or(48., |h| (h.0 - 2.5).max(6.));
             Transform::from_translation(at + back * far).looking_at(at, Vec3::Z)
         }
     };
-    let goal = entry.map_or(goal, |e| e.camera(goal, sight.behind));
+    let goal = match entry {
+        Some(entry) => cars::camera(&sim, &fleet, &mut sight, entry, goal, dt),
+        None => {
+            sight.chase = 0.;
+            goal
+        }
+    };
     sight.move_t = (sight.move_t + dt * 2.8).min(1.);
     let (k, from) = (smooth(sight.move_t), sight.from);
     sight.cam = Transform::from_translation(from.translation.lerp(goal.translation, k)).with_rotation(from.rotation.slerp(goal.rotation, k));
     *tf = sight.cam;
+    for (hall, mut vis) in &mut halls {
+        vis.set_if_neq(if cars::seen(&sight.cam, hall.0) { Visibility::Visible } else { Visibility::Hidden });
+    }
     // своими глазами себя не видно, а вплотную к голове фигура закрыла бы экран
     let near = matches!(how, Cam::Eyes | Cam::Back) && sight.cam.translation.distance(eye) < 9.;
     let hide = if entry.is_some() { how == Cam::Eyes } else { near };
@@ -472,7 +499,7 @@ fn stand(
             .copied()
             .flatten()
             .filter(|_| troupe.hide != Some(*i))
-            .filter(|_| sim.parking.and_then(|lot| lot.entry(sim.players[*i].slot)).is_none_or(|e| e.time < 1.65))
+            .filter(|_| sim.ride(sim.players[*i].slot).is_none_or(|(_, e)| e.time < 1.65))
             .and_then(|p| if *ring { Some(p) } else { troupe.shade(*i, p).filter(|_| settings.shadow(&sight.cam, p)) })
             .filter(|_| !*ring || sim.players[*i].dead <= 0.);
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
@@ -536,7 +563,7 @@ fn hold(opts: Res<crate::settings::Settings>, (sim, net, view, time): (Res<Lobby
     let weapon = sim.weapon(i);
     // «Оружие в кадре» выключили — лапы без ствола видно, со стволом нет
     let gone = weapon.is_some() && !opts.on(crate::settings::Opt::Model);
-    if gone || sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || troupe.gait[i].look.is_none() || weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
+    if gone || sight.how != Cam::Eyes || sight.move_t < 0.8 || p.lying() || sim.ride(p.slot).is_some() || troupe.gait[i].look.is_none() || weapon == Some(Weapon::Rifle) && sight.ads >= crate::minigames::balkon::view::LENS {
         return;
     }
     let (run, t) = (sim.run(i), time.elapsed_secs());
@@ -623,26 +650,30 @@ fn sparks(
 fn paint(
     time: Res<Time>,
     (sim, net): (Res<LobbySim>, Res<Net>),
-    (sight, air): (Res<Sight>, Res<Bits>),
+    (sight, air, fleet): (Res<Sight>, Res<Bits>, Res<cars::Fleet>),
     mut scene: ResMut<Scene>,
     troupe: Res<Troupe>,
     ball: Query<&Transform, With<BallAt>>,
     painted: Query<&Mesh2d, With<Painted>>,
     (mut meshes, mut sheets, mut clays): (ResMut<Assets<Mesh>>, ResMut<Assets<Sheet3d>>, ResMut<Assets<Clay>>),
 ) {
-    let was = scene.motion.dark;
     scene.motion.step(&sim, ball.single().map_or(sim.ball, |t| t.translation), time.delta_secs());
     let dark = scene.motion.dark;
-    if dark > 0. || was > 0. {
-        // в темноте выстрел освещает всё вокруг
-        let sparks = sim.players.iter().filter(|p| p.up && p.shot < 0.07).map(|p| p.pos.extend(80.));
-        let light = room::light(&sim, dark, sparks);
-        relight(light, &scene.sheets, &troupe, &mut sheets, &mut clays);
-        for h in &scene.rack {
+    // в темноте выстрел освещает всё вокруг
+    let sparks = sim.players.iter().filter(|p| p.up && p.shot < 0.07).map(|p| p.pos.extend(80.));
+    let light = [room::light(&sim, dark, sparks), cars::light(&sim, &fleet, sight.cam.translation)];
+    let who: Vec<_> = troupe.gait.iter().zip(&sim.players).map(|(g, p)| (p.pos.x < PARK.max.x, g.skins[0].id())).collect();
+    // раздаём, только когда он сменился: погас, едут фары или кто-то вышел на паркинг
+    if scene.lit.as_ref().is_none_or(|l| l.0 != light || l.1 != who) {
+        relight(light[0], &scene.sheets, &troupe, &mut sheets, &mut clays);
+        let below = troupe.gait.iter().zip(&who).filter(|(_, w)| w.0).flat_map(|(g, _)| &g.skins);
+        for (h, light) in scene.rack.iter().map(|h| (h, light[0])).chain(below.map(|h| (h, light[1]))) {
             if let Some(mut c) = clays.get_mut(h) {
                 c.light = light;
             }
         }
+        cars::shine(&fleet, &scene, light[1], &mut sheets);
+        scene.lit = Some((light, who));
     }
     let mut s = blank();
     let t = time.elapsed_secs();
@@ -674,7 +705,7 @@ fn screen(
         sight.head = p.heads > sight.heads;
     }
     (sight.hits, sight.heads) = (p.hits, p.heads);
-    let playing = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && windows.is_empty();
+    let playing = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && sim.ride(p.slot).is_none() && windows.is_empty();
     let armed = sim.armed(i);
     let rim = if p.safe > 0. {
         // неуязвим: край экрана мерцает, под конец тает

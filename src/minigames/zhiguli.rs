@@ -1,12 +1,12 @@
 //! «Жигули». Гонка на заднеприводных «шестёрках» вокруг двора. Физика — в метрах, секундах и килограммах;
 //! объём — только картинка (`view`): место машины в мире — метры, умноженные на `U`.
 use super::{Game, kit::*, on_screen, playing};
-use crate::{audio::Sfx, zhiguli_car::U, common::*, flow::{HudLine, MatchState}, space::Wires};
+use crate::{audio::Sfx, zhiguli_car::U, common::*, flow::{HudLine, MatchState}, net::proto::{R, W}, space::Wires};
 use bevy::prelude::*;
 use std::{f32::consts::PI, sync::OnceLock};
 
 #[path = "zhiguli_view.rs"]
-mod view;
+pub(crate) mod view;
 
 const G: Game = Game::Zhiguli;
 /// Кругов за каждый раунд из настроек ночи: серии заездов нет, есть один подлиннее.
@@ -47,7 +47,7 @@ const LINE: [(f32,f32);64] = [
 
 
 /// Синус и косинус угла, одинаковые на всех машинах.
-fn dir(a: f32) -> Vec2 {
+pub(crate) fn dir(a: f32) -> Vec2 {
     Vec2::new(a.cos_x(), a.sin_x())
 }
 fn wrap(a: f32) -> f32 {
@@ -156,16 +156,16 @@ const HELP: f32 = 0.8;
 /// Насколько перед цепляется сильнее обычной шины: больше — круче поворачивает и охотнее пускает корму.
 const BITE: f32 = 1.12;
 /// Кузов для столкновений — прямоугольник по модели вместе с бамперами: полдлины и полширины.
-const HULL: Vec2 = Vec2::new(2.11, 0.82);
+pub(crate) const HULL: Vec2 = Vec2::new(2.11, 0.82);
 /// Насколько шершава ограда: какую долю силы удара она отбирает у движения вдоль.
 const RUB: f32 = 0.4;
 
 /// Что нажато: руль (плюс — влево), газ и тормоз, ручник.
-#[derive(Clone, Copy, Default)]
-struct Pedals {
-    wheel: f32,
-    gas: f32,
-    hand: bool,
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Pedals {
+    pub wheel: f32,
+    pub gas: f32,
+    pub hand: bool,
 }
 
 impl From<Intent> for Pedals {
@@ -177,19 +177,19 @@ impl From<Intent> for Pedals {
     }
 }
 
-#[derive(Clone, Default)]
-struct Car {
-    pos: Vec2,
-    yaw: f32,
-    vel: Vec2,
-    spin: f32,
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(crate) struct Car {
+    pub pos: Vec2,
+    pub yaw: f32,
+    pub vel: Vec2,
+    pub spin: f32,
     /// Руки на руле и сами колёса.
-    wheel: f32,
-    steer: f32,
+    pub wheel: f32,
+    pub steer: f32,
     /// Путь по трассе от черты и сдвиг от осевой.
     d: f32,
     lane: f32,
-    acc: Vec2,
+    pub acc: Vec2,
     done: Option<f32>,
     /// Проезжает сквозь других.
     ghost: bool,
@@ -198,11 +198,11 @@ struct Car {
     back: f32,
     // для картинки и звука: угол заноса, срыв задних и передних, колёса крутятся быстрее дороги, удар
     beta: f32,
-    slip: f32,
-    skid: f32,
-    burn: f32,
-    hit: f32,
-    pedals: Pedals,
+    pub slip: f32,
+    pub skid: f32,
+    pub burn: f32,
+    pub hit: f32,
+    pub pedals: Pedals,
     lean: Vec2,
 }
 
@@ -233,7 +233,7 @@ impl Car {
         self.lane.abs() > ROAD + 0.4
     }
 
-    fn step(&mut self, u: Pedals, h: f32) {
+    pub fn step(&mut self, u: Pedals, h: f32) {
         let nose = dir(self.yaw);
         // вдоль и поперёк машины
         let (f, l) = (self.vel.dot(nose), nose.perp_dot(self.vel));
@@ -311,13 +311,62 @@ impl Car {
         self.lean = self.lean.lerp(lean, (h * 8.).min(1.));
     }
 
-    fn corners(&self) -> [Vec2; 4] {
+    /// Не на трассе, а где угодно.
+    pub fn put(pos: Vec2, yaw: f32) -> Self {
+        Car { pos, yaw, ..default() }
+    }
+
+    /// Горят стоп-сигналы: тормоз или ручник. Назад — не горят.
+    pub fn stop(&self) -> bool {
+        self.pedals.hand || (self.pedals.gas < 0. && self.vel.dot(dir(self.yaw)) > 1.)
+    }
+
+    /// Крен и клевок кузова. В правила не возвращается, поэтому синусы тут обычные.
+    pub fn rot(&self) -> Quat {
+        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.lean.y) * Quat::from_rotation_x(self.lean.x)
+    }
+
+    /// Снимок без гоночного: в гараже трассы нет.
+    pub fn save(&self, w: &mut W) {
+        let u = self.pedals;
+        for v in [self.pos.x, self.pos.y, self.yaw, self.vel.x, self.vel.y, self.spin, self.wheel, self.steer, self.acc.x, self.acc.y] {
+            w.f32(v);
+        }
+        for v in [self.beta, self.slip, self.skid, self.burn, self.hit, self.lean.x, self.lean.y, u.wheel, u.gas] {
+            w.f32(v);
+        }
+        w.bool(u.hand);
+    }
+
+    pub fn load(r: &mut R) -> Option<Self> {
+        let two = |r: &mut R| Some(Vec2::new(r.f32()?, r.f32()?));
+        // порядок полей — как в `save`
+        Some(Car {
+            pos: two(r)?,
+            yaw: r.f32()?,
+            vel: two(r)?,
+            spin: r.f32()?,
+            wheel: r.f32()?,
+            steer: r.f32()?,
+            acc: two(r)?,
+            beta: r.f32()?,
+            slip: r.f32()?,
+            skid: r.f32()?,
+            burn: r.f32()?,
+            hit: r.f32()?,
+            lean: two(r)?,
+            pedals: Pedals { wheel: r.f32()?, gas: r.f32()?, hand: r.bool()? },
+            ..default()
+        })
+    }
+
+    pub fn corners(&self) -> [Vec2; 4] {
         let (x, y) = (dir(self.yaw) * HULL.x, dir(self.yaw).perp() * HULL.y);
         [x + y, x - y, -x - y, y - x].map(|c| self.pos + c)
     }
 
     /// Скорость точки кузова `at` (от центра масс).
-    fn flow(&self, at: Vec2) -> Vec2 {
+    pub fn flow(&self, at: Vec2) -> Vec2 {
         self.vel + at.perp() * self.spin
     }
 
@@ -342,7 +391,11 @@ impl Car {
         if over <= 0. {
             return 0.;
         }
-        let at = at / sum;
+        self.scrape(at / sum, n, over)
+    }
+
+    /// Задел стену точкой `at` (от центра масс): она выталкивает по `n` на `over`.
+    pub fn scrape(&mut self, at: Vec2, n: Vec2, over: f32) -> f32 {
         self.pos += n * over;
         let j = knock(-self.flow(at).dot(n), 0.25, give(at, n));
         self.push(at, n * j);
@@ -397,40 +450,41 @@ impl Car {
     }
 }
 
-/// Налезли ли кузова: где, куда выталкивать первую машину и насколько. Расцепляем там, где ближе всего.
+/// Налезли ли кузова: где, куда выталкивать первую машину и насколько.
 fn touch(a: &Car, b: &Car) -> Option<(Vec2, Vec2, f32)> {
-    let gap = a.pos - b.pos;
-    if gap.length_squared() > 4. * HULL.length_squared() {
+    if (a.pos - b.pos).length_squared() > 4. * HULL.length_squared() {
         return None;
     }
-    let (p, q) = (a.corners(), b.corners());
+    overlap(a.corners(), b.corners())
+}
+
+/// То же для любых прямоугольников с углами по кругу: в гараже машина бьётся ещё о стены и столбы. Расцепляем там, где ближе всего.
+pub(crate) fn overlap(p: [Vec2; 4], q: [Vec2; 4]) -> Option<(Vec2, Vec2, f32)> {
+    let mid = |s: &[Vec2; 4]| (s[0] + s[2]) * 0.5;
+    let sides = |s: &[Vec2; 4]| [s[0] - s[3], s[0] - s[1]].map(|v| v / v.length());
+    let gap = mid(&p) - mid(&q);
     let reach = |s: &[Vec2; 4], n: Vec2| s.iter().map(|v| v.dot(n)).fold(f32::MIN, f32::max);
     let (mut n, mut over) = (Vec2::ZERO, f32::MAX);
-    for nose in [dir(a.yaw), dir(b.yaw)] {
+    for axis in [sides(&p), sides(&q)].into_iter().flatten() {
         // точно друг в друге — в стороны
-        for axis in [nose, nose.perp()] {
-            let axis = if gap.dot(axis) < 0. { -axis } else { axis };
-            let deep = reach(&q, axis) + reach(&p, -axis);
-            if deep <= 0. {
-                return None;
-            }
-            if deep < over {
-                (n, over) = (axis, deep);
-            }
+        let axis = if gap.dot(axis) < 0. { -axis } else { axis };
+        let deep = reach(&q, axis) + reach(&p, -axis);
+        if deep <= 0. {
+            return None;
+        }
+        if deep < over {
+            (n, over) = (axis, deep);
         }
     }
-    // удар — в углы, что сидят в чужом кузове: глубже угол — больше его доля
-    let within = |c: &Car, v: Vec2| {
-        let (d, nose) = (v - c.pos, dir(c.yaw));
-        d.dot(nose).abs() < HULL.x + 0.01 && d.dot(nose.perp()).abs() < HULL.y + 0.01
-    };
+    // удар — в углы, что сидят в чужом прямоугольнике: глубже угол — больше его доля
+    let within = |s: &[Vec2; 4], v: Vec2| sides(s).into_iter().all(|a| (v - mid(s)).dot(a).abs() < reach(s, a) - mid(s).dot(a) + 0.01);
     let (far, near) = (reach(&q, n), -reach(&p, -n));
     let (mut at, mut sum) = (Vec2::ZERO, 0f32);
-    for (v, deep) in p.into_iter().filter(|&v| within(b, v)).map(|v| (v, far - v.dot(n))).chain(q.into_iter().filter(|&v| within(a, v)).map(|v| (v, v.dot(n) - near))) {
+    for (v, deep) in p.into_iter().filter(|&v| within(&q, v)).map(|v| (v, far - v.dot(n))).chain(q.into_iter().filter(|&v| within(&p, v)).map(|v| (v, v.dot(n) - near))) {
         at += v * deep.max(0.);
         sum += deep.max(0.);
     }
-    Some((if sum > 1e-5 { at / sum } else { (a.pos + b.pos) * 0.5 }, n, over))
+    Some((if sum > 1e-5 { at / sum } else { (mid(&p) + mid(&q)) * 0.5 }, n, over))
 }
 
 /// Плавно развести сидящих друг в друге: без удара, скорости не меняются.
@@ -442,7 +496,7 @@ fn part(a: &mut Car, b: &mut Car, step: f32) {
     b.pos -= n * step * 0.5;
 }
 
-fn crash(a: &mut Car, b: &mut Car) -> f32 {
+pub(crate) fn crash(a: &mut Car, b: &mut Car) -> f32 {
     let Some((at, n, over)) = touch(a, b) else { return 0. };
     let (p, q) = (at - a.pos, at - b.pos);
     a.pos += n * over * 0.5;
@@ -553,9 +607,9 @@ fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, m
     hud.0.clear();
 }
 
-/// Место и наклон машины в мире. В правила это не возвращается, поэтому синусы тут обычные.
+/// Место и наклон машины в мире.
 fn stand(c: &Car) -> Transform {
-    Transform::from_translation((c.pos * U).extend(0.)).with_rotation(Quat::from_rotation_z(c.yaw) * Quat::from_rotation_y(-c.lean.y) * Quat::from_rotation_x(c.lean.x))
+    Transform::from_translation((c.pos * U).extend(0.)).with_rotation(c.rot())
 }
 
 /// Отладка: кузова, какими они сталкиваются, — там, где они в правилах, а не на экране.
