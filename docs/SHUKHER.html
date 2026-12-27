@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Шухер! Барахолка у дома № 14</title>
+<style>
+*{box-sizing:border-box}
+body{color:var(--foreground,CanvasText);font:15px/1.4 var(--font-sans,system-ui,sans-serif);margin:0}
+main{max-width:920px;margin:auto}
+section{isolation:isolate;position:relative;overflow:hidden;border-radius:var(--radius,14px);background:#1f253d}
+svg{display:block;width:100%;touch-action:manipulation}
+svg text{font-family:Arial,sans-serif;font-weight:900;text-anchor:middle}
+.item{cursor:crosshair}
+.item:hover .rim{stroke:#ffdd89;stroke-width:2;stroke-dasharray:6 6}
+.item.found .rim{fill:#ffba3422;stroke:#ffdc6e;stroke-width:4}
+.item.miss .rim{stroke:#ff735d;stroke-width:4}
+.item .rim{fill:transparent}
+footer{display:flex;gap:10px;align-items:center;padding:12px 0 0;flex-wrap:wrap}
+#note{flex:1 1 210px;margin:0;font-size:14px;text-wrap:pretty}
+button{background:#ffd16d;color:#271c28;border:0;line-height:1.3;font-family:inherit;font-weight:800;font-size:15px;padding:11px 17px;border-radius:9px;cursor:pointer}
+button:hover{background:#ffbc4d}
+button:disabled{opacity:.65;cursor:default}
+output{font:800 18px var(--font-mono,monospace);font-variant-numeric:tabular-nums;min-width:4ch}
+@media(max-width:510px){#note{order:3;flex-basis:100%}footer{justify-content:space-between}}
+</style>
+<main>
+<section>
+<svg viewBox="0 0 900 560" xmlns="http://www.w3.org/2000/svg" aria-label="Барахолка у дома 14. Слева фрукты и мебель, посередине гараж и фургон, справа чайная и посуда.">
+<defs>
+  <linearGradient id="road" x2=".23" y2="1"><stop stop-color="#252b46"/><stop offset=".48" stop-color="#53556a"/><stop offset="1" stop-color="#333951"/></linearGradient>
+  <radialGradient id="lamp"><stop stop-color="#ffbd59" stop-opacity=".54"/><stop offset="1" stop-color="#ffa04d" stop-opacity="0"/></radialGradient>
+  <linearGradient id="glass" x2="0" y2="1"><stop stop-color="#ffae53"/><stop offset="1" stop-color="#d26232"/></linearGradient>
+  <pattern id="iron" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="12" height="12" fill="#38556a"/><path d="M1 0V12" stroke="#263d52" stroke-width="3"/></pattern>
+  <pattern id="rug" width="32" height="32" patternUnits="userSpaceOnUse"><rect width="32" height="32" fill="#93394a"/><path d="M16 1 30 16 16 31 2 16Z" fill="#60293e" stroke="#e68a56" stroke-width="3"/><path d="M16 10 22 16 16 22 10 16Z" fill="#f1ae69"/></pattern>
+  <g id="box">
+    <path d="M-21-26H21V0H-21Z" fill="#a76136" stroke="#382435" stroke-width="2"/>
+    <path d="M-19-23H19M-19-14H19M-19-5H19" stroke="#f9b052" stroke-width="5"/>
+    <path d="M-16-26V0M16-26V0" stroke="#bc6e3d" stroke-width="4"/>
+    <path d="M-21-26-14-34H24L21-26" fill="#694033" stroke="#f4a255" stroke-width="3"/>
+    <g stroke="#96342f" stroke-width="1.5" fill="#f65e36"><circle cx="-11" cy="-31" r="6"/><circle cx="7" cy="-33" r="6"/><circle cx="-2" cy="-31" r="6"/><circle cx="15" cy="-30" r="5"/></g>
+    <path d="M-6-36Q-5-43 2-39L-1-35" fill="#aed052"/>
+  </g>
+  <g id="wheel">
+    <circle cy="-20" r="20" fill="#151928" stroke="#0f1322" stroke-width="2"/>
+    <circle cy="-21" r="17" fill="none" stroke="#3f495d" stroke-width="3" stroke-dasharray="5 2"/>
+    <circle cy="-20" r="10" fill="#777c84"/><circle cy="-20" r="6" fill="#252940"/>
+    <path d="M-16-31Q-6-45 9-37" fill="none" stroke="#9793a0" stroke-width="2"/>
+  </g>
+  <g id="pot">
+    <path d="M-13-19Q-29-28-20-12L-10-7M13-19Q29-28 20-12L10-7" fill="none" stroke="#171c32" stroke-width="4"/>
+    <path d="M-17-21H17L15-4Q14 2-13 0L-16-4Z" fill="#94c7c4" stroke="#1d2a3d" stroke-width="2"/>
+    <path d="M-16-20H8L6-5H-14Z" fill="#ffefcd"/>
+    <path d="M-19-20Q-15-30 0-29T19-20Z" fill="#d2e6d0" stroke="#284151" stroke-width="2.5"/>
+    <rect x="-5" y="-33" width="10" height="5" rx="2" fill="#273247"/>
+    <path d="M-5-15-2-12 1-15 3-11-2-7-7-11Z" fill="#e36043"/>
+  </g>
+  <g id="stool">
+    <path d="M-12-24-16 0M12-24 16 0M-7-24-9-7M8-24 9-7M-14-10H14" stroke="#482a32" stroke-width="7"/>
+    <path d="M-12-24-16-1M12-24 16-1M-14-11H14" stroke="#df8248" stroke-width="4"/>
+    <path d="M-19-24-13-33H18L16-24Z" fill="#ffcb69" stroke="#5b3231" stroke-width="2"/>
+    <path d="M-19-24H17V-18H-19Z" fill="#cf6941"/>
+  </g>
+  <g id="tv">
+    <rect x="-28" y="-44" width="56" height="44" rx="5" fill="#38263a" stroke="#191529" stroke-width="3"/>
+    <rect x="-28" y="-44" width="52" height="40" rx="4" fill="#ae714b"/>
+    <rect x="-24" y="-40" width="36" height="32" rx="8" fill="#334054"/>
+    <path d="M-21-33Q-20-40 8-35L-20-21Z" fill="#648693"/>
+    <circle cx="18" cy="-33" r="4" fill="#241e32"/><circle cx="18" cy="-20" r="3" fill="#241e32"/>
+    <path d="M-16-57-5-44 12-62" stroke="#212235" stroke-width="2" fill="none"/>
+  </g>
+  <g id="cone">
+    <path d="M-17-6H17L19 0H-19Z" fill="#292434"/>
+    <path d="M-12-6-3-35H3L12-6Z" fill="#f16a38"/><path d="M-8-16-5-24H5L8-16Z" fill="#ffeacc"/>
+  </g>
+  <g id="shnyr">
+    <path d="M-33-8-49-25-31-27-36-47-14-41 0-56 12-40 34-50 30-27 49-24 32-8 41 7 13 5 0 17-14 4-40 9Z" fill="#ffd054"/>
+    <path d="M-22-18Q-34-47-12-32H11Q34-47 23-17L31-8Q0 17-31-8Z" fill="#9aa8a7" stroke="#192339" stroke-width="3"/>
+    <path d="M-27-12Q-15-27 0-17 15-27 27-12L16-4 0-9-16-4Z" fill="#202337"/>
+    <g fill="#fff3cc"><ellipse cx="-11" cy="-14" rx="6" ry="7"/><ellipse cx="11" cy="-14" rx="6" ry="7"/><ellipse cy="-4" rx="12" ry="7"/></g>
+    <g fill="#191c2b"><circle cx="-9" cy="-14" r="3"/><circle cx="9" cy="-14" r="3"/><ellipse cy="-7" rx="6" ry="4"/></g>
+    <path d="M-22-26Q-18-49 7-43 22-40 21-28L31-25Q18-19-22-26Z" fill="#755144" stroke="#241e30" stroke-width="3"/>
+    <path d="M-20-27Q4-32 21-28M-6-29Q-4-40 5-42" stroke="#382838" stroke-width="2" fill="none"/>
+  </g>
+</defs>
+<g id="yard"></g>
+<g id="loose"></g>
+<g id="van">
+  <ellipse cx="435" cy="349" rx="155" ry="17" fill="#17192d" opacity=".8"/>
+  <path d="M577 307 798 284 850 345 573 332Z" fill="#ffda80" opacity=".21"/>
+  <path d="M307 240 323 222H475L488 236V331H307Z" fill="#617788" stroke="#1b2034" stroke-width="4"/>
+  <path d="M308 240H477V321H308Z" fill="#9badad"/>
+  <path d="M308 240 322 222H474L478 240Z" fill="#d9d6bc"/>
+  <path d="M314 248H472V306H314Z" fill="#c6c4ad"/>
+  <path d="M321 253V308M465 253V308" stroke="#8d958f" stroke-width="4"/>
+  <g transform="translate(394 278) rotate(-6)">
+    <path d="M-56-17H55L50 14H-60Z" fill="#b74a36"/>
+    <text y="6" font-size="23" fill="#ffe3a4" letter-spacing="1">ПЕРЕЕЗД</text>
+  </g>
+  <path d="M485 250H535L557 292 583 300V338H485Z" fill="#eb993f" stroke="#302339" stroke-width="4"/>
+  <path d="M485 250 494 239H533L539 250Z" fill="#ffce78"/>
+  <path d="M495 259H530L548 291H495Z" fill="#26374b" stroke="#ffd06c" stroke-width="3"/>
+  <path d="M501 263H525L501 282Z" fill="#507184"/>
+  <path d="M492 295H548V329H492Z" stroke="#ae5c32" stroke-width="2" fill="none"/>
+  <path d="M498 301H509" stroke="#352838" stroke-width="4"/>
+  <path d="M301 329H590V339H301Z" fill="#25263c"/>
+  <rect x="573" y="304" width="11" height="13" rx="2" fill="#fff7af"/>
+  <rect x="305" y="307" width="6" height="15" rx="1" fill="#de442f"/>
+  <use href="#wheel" x="350" y="359"/><use href="#wheel" x="543" y="359"/>
+</g>
+<g id="front"></g>
+<use id="face" href="#shnyr" visibility="hidden"/>
+</svg>
+</section>
+<footer>
+<button id="play">Начать поиск</button><output id="clock">12 с</output>
+<p id="note" aria-live="polite">Следи за фургоном. Когда он уедет, ткни в предмет, который побежит прятаться.</p>
+</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const rect = (x,y,w,h,c,r=0) => '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'"/>';
+const path = (d,c,w=0) => '<path d="'+d+'" '+(w?'fill="none" stroke="'+c+'" stroke-width="'+w+'"':'fill="'+c+'"')+'/>';
+const oval = (x,y,a,b,c) => '<ellipse cx="'+x+'" cy="'+y+'" rx="'+a+'" ry="'+b+'" fill="'+c+'"/>';
+const label = (x,y,txt,size,c) => '<text x="'+x+'" y="'+y+'" font-size="'+size+'" fill="'+c+'">'+txt+'</text>';
+const use = (id,x,y) => '<use href="#'+id+'" x="'+x+'" y="'+y+'"/>';
+let seed=14;
+function random(){seed=(seed*16807)%2147483647;return seed/2147483647}
+let scene=rect(0,0,900,560,'url(#road)');
+for(let i=0;i<450;i++)scene+=rect(random()*900,164+random()*395,2+random()*12,random()*2+1,i%2?'#1b213832':'#d2c4aa22');
+for(let i=0;i<7;i++){
+  const x=i*140-35;
+  scene+=rect(x,0,138,142,i%2?'#252c47':'#202741');
+  for(let j=0;j<3;j++)for(let k=0;k<2;k++){
+    let a=x+13+j*42,b=7+41*k;
+    scene+=rect(a,b,29,26,'#141932')+rect(a+2,b+2,25,22,random()>.59?'#ffb968':'#394262')+rect(a+11,b,3,25,'#21233a');
+  }
+}
+scene+=rect(0,117,900,57,'url(#iron)')+rect(0,112,900,7,'#72808a');
+scene+=rect(285,17,58,39,'#192439',4)+rect(288,20,52,33,'#446480',3)+label(314,46,'14',29,'#ffeabc');
+scene+=path('M-10 5Q211 103 411 11T938 27M-10 5Q201 132 411 11Q693 123 920 14','#10172c',3);
+for(let i=0;i<16;i++){
+  const x=10+i*59, t=x<411?(x+10)/421:(x-411)/509;
+  const y=10+4*t*(1-t)*(x<411?61:55);
+  scene+=oval(x,y,27,25,'url(#lamp)')+oval(x,y,4,6,i%3?'#ffe393':'#ff8560');
+}
+for(let x of [122,453,762])scene+=oval(x,210,210,146,'url(#lamp)');
+scene+=rect(342,84,224,103,'#25263a')+rect(349,91,210,90,'url(#iron)')+rect(451,94,5,90,'#1a2b41')+
+  rect(333,77,241,11,'#17253a')+rect(333,75,241,4,'#94a0a6')+
+  rect(379,87,148,27,'#28303a',3)+label(453,107,'ШИНОМОНТАЖ',17,'#ffda79')+
+  rect(364,130,175,5,'#1e3043')+rect(364,157,175,5,'#1e3043')+
+  rect(392,145,12,6,'#ffb450')+rect(497,145,12,6,'#ffb450');
+function stall(x,y,base,trim,title){
+  let html=rect(x,y,222,108,'#202034')+rect(x+6,y+15,210,86,base)+rect(x+15,y+21,192,64,'#422838');
+  for(let i=0;i<3;i++)html+=rect(x+19+i*63,y+27,59,52,'url(#glass)');
+  html+=rect(x+5,y+79,212,10,trim)+rect(x+1,y+76,220,5,'#ffe095');
+  for(let i=0;i<10;i++){
+    let a=x+i*23,fill=i%2?trim:'#ffde9c';
+    html+=path('M'+a+' '+(y-8)+'h23l-9 29h-23Z',fill)+rect(a-9,y+20,23,12,fill,5);
+  }
+  return html+rect(x+35,y-25,154,28,'#252339',4)+label(x+112,y-4,title,21,'#ffdb82');
+}
+scene+=stall(56,96,'#ab4435','#e55c3e','ФРУКТЫ')+stall(637,96,'#19716e','#329486','ЧАЙНАЯ');
+for(let j=0;j<3;j++){
+  for(let i=0;i<9;i++)scene+=oval(82+i*19+j*4,167-j*10,10,9,['#b8bc47','#ffad35','#dc4932'][j]);
+  for(let i=0;i<5;i++)scene+=rect(669+i*34+j*4,153-j*6,11,18,['#723840','#52333c','#9d5738'][i%3],3);
+}
+scene+=rect(653,168,190,5,'#80432e')+rect(33,188,145,26,'#783a32')+label(106,207,'3 кг за сотку',17,'#fff0bc');
+for(let x of [18,299,600,879]){
+  scene+=rect(x,92,5,113,'#1a2032')+oval(x+2,96,61,64,'url(#lamp)')+rect(x-5,87,19,17,'#ffecab',5)+rect(x-8,84,25,6,'#202337');
+}
+for(let x=10;x<900;x+=82)scene+=rect(x,373,40,4,'#d1b98b61');
+scene+=path('M60 306H198M170 287L199 306 170 325','#e2cca25c',6)+path('M668 315H806M778 296L807 315 778 334','#e2cca25c',6);
+scene+=oval(700,471,220,138,'url(#lamp)')+oval(165,470,195,135,'url(#lamp)');
+scene+=rect(30,392,227,146,'#4c293b',5)+rect(34,396,219,138,'url(#rug)')+rect(40,400,207,6,'#ffcc78')+rect(40,524,207,6,'#ffcc78');
+scene+=rect(52,402,157,76,'#472435',14)+rect(56,391,149,64,'#316163',14)+rect(62,394,137,6,'#628d7c',3);
+for(let x of [70,130])scene+=rect(x,402,58,35,'#50877a',7)+rect(x,439,58,19,'#70a48c',4);
+for(let x of [49,188])scene+=rect(x,427,24,43,'#275059',8)+rect(x,424,24,23,'#599381',8);
+scene+=rect(637,404,231,126,'#20354c',4)+rect(645,410,215,114,'#407788');
+for(let i=0;i<8;i++)scene+=rect(655+i*28,410,4,114,'#91c2bd55');
+for(let i=0;i<4;i++)scene+=rect(645,422+i*28,215,4,'#91c2bd55');
+scene+=rect(377,453,149,54,'#433347',6)+rect(377,447,149,47,'#936046',5)+rect(377,447,149,6,'#ffc576');
+scene+=rect(0,548,900,12,'#182237');
+$('yard').innerHTML=scene;
+const places = [
+  ['box',[[44,257],[96,249],[148,255],[255,212],[221,252]]],
+  ['wheel',[[358,211],[405,216],[504,217],[549,207],[458,220]]],
+  ['pot',[[664,226],[719,225],[834,221],[773,228]]],
+  ['stool',[[253,456],[309,455],[279,502],[336,499],[316,411]]],
+  ['tv',[[89,512],[159,519],[219,519],[407,459],[483,457]]],
+  ['pot',[[675,451],[729,449],[785,449],[838,450],[688,505],[748,501],[821,503]]],
+  ['cone',[[308,237],[596,236],[40,354],[860,353],[569,493],[608,432]]]
+];
+const starts=[[351,310],[410,310],[465,310],[439,310]];
+const directions=['к яблокам','к гаражу','к чайной','к дивану'];
+const names=['Ящик','Колесо','Кастрюля','Табуретка'];
+const play=$('play'), note=$('note'), clock=$('clock'), van=$('van');
+let active=false, frame, target, kind, startTime, deadline, finish, lastKind=-1;
+function item(type,x,y,id=''){
+  return '<g class="item" '+(id?'id="'+id+'" ':'')+'transform="translate('+x+' '+y+')">'+
+    oval(2,0,25,6,'#12152980')+use(type,0,0)+'<circle class="rim" cy="-18" r="25"/></g>';
+}
+function arrange(){
+  do {kind=Math.floor(Math.random()*4)} while(kind===lastKind);
+  lastKind=kind;
+  let html='';
+  for(const [i,[type,points]] of places.entries()){
+    const gap=i===kind?Math.floor(Math.random()*points.length):-1;
+    points.forEach(([x,y],j)=>{
+      if(j===gap)finish=[x,y];
+      else html+=item(type,x,y);
+    });
+  }
+  $('front').innerHTML=html;
+  $('loose').innerHTML=item(places[kind][0],...starts[kind],'target');
+  target=$('target');
+  $('face').setAttribute('visibility','hidden');
+  van.setAttribute('transform','translate(0 0)');
+}
+function end(won){
+  active=false;
+  cancelAnimationFrame(frame);
+  const pos=target.transform.baseVal.consolidate().matrix;
+  $('face').setAttribute('transform','translate('+pos.e+' '+(pos.f-52)+')');
+  $('face').setAttribute('visibility','visible');
+  play.disabled=false;
+  play.textContent='Ещё заход';
+  target.classList.add('found');
+  note.textContent=(won?'Пойман! ':'Улизнул! ')+names[kind]+' — вот кто прятался за «Газелью».';
+}
+function tick(now){
+  if(!active)return;
+  const t=(now-startTime)/1000;
+  const drive=Math.max(0,t-.45);
+  van.setAttribute('transform','translate('+Math.min(650,drive*drive*205)+' 0)');
+  const progress=Math.max(0,Math.min(1,(t-1.71)/1.15));
+  const [x,y]=starts[kind], p=progress*progress*(3-2*progress);
+  const bounce=Math.abs(Math.sin(4*Math.PI*progress));
+  const jiggle=t>7&&t<7.42?Math.sin((t-7)*30)*5:0;
+  target.setAttribute('transform','translate('+(x+(finish[0]-x)*p)+' '+(y+(finish[1]-y)*p-10*bounce)+') rotate('+(Math.sin(progress*8*Math.PI)*10+jiggle)+')');
+  clock.value=Math.max(0,Math.ceil((deadline-now)/1000))+' с';
+  if(now>=deadline)end(false);
+  else frame=requestAnimationFrame(tick);
+}
+play.onclick=()=>{
+  arrange();
+  active=true;
+  play.disabled=true;
+  play.textContent='Ищи!';
+  startTime=performance.now();
+  deadline=startTime+12000;
+  note.textContent='Ткни в самозванца. За промах потеряешь 2 секунды.';
+  frame=requestAnimationFrame(tick);
+};
+$('front').parentNode.addEventListener('click',event=>{
+  const prop=event.target.closest('.item');
+  if(!active||!prop)return;
+  const now=performance.now();
+  if(now>=deadline){clock.value='0 с';end(false);return}
+  if(prop===target){end(true);return}
+  prop.classList.add('miss');
+  setTimeout(()=>prop.classList.remove('miss'),340);
+  deadline-=2000;
+  note.textContent='Мимо! Минус 2 секунды.'+(now-startTime>3100?' Кто-то юркнул '+directions[kind]+'.':'');
+  if(now>=deadline){clock.value='0 с';end(false)}
+});
+arrange();
+</script>
+</html>

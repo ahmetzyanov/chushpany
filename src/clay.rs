@@ -1882,8 +1882,9 @@ mod tests {
         use crate::car_entry::{DURATION, Entry, GRIP, HANDLE, PULL, Seat, rim};
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            for seat in Seat::BOTH {
-                let mut e = Entry { seat, ..Entry::new(seat.outside()) };
+            for (body, seat) in crate::zhiguli_car::Body::ALL.into_iter().flat_map(|b| Seat::BOTH.map(|seat| (b, seat))) {
+                let from = seat.outside() + body.cab().truncate() * crate::car_entry::METRE;
+                let mut e = Entry { seat, ..Entry::new(from, body) };
                 for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
                     e.time = t;
                     let (base, pose) = e.pose(&m, None, -1.33 * seat.side(), t, 1., 0., false, &default());
@@ -1895,7 +1896,7 @@ mod tests {
                     }
                     if e.seated() && seat == Seat::Driver {
                         for (b, side) in [(8, -1.), (24, 1.)] {
-                            let rim = rim(side * GRIP, 0.);
+                            let rim = rim(side * GRIP, 0.) + e.cab();
                             assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
                         }
                     }
@@ -1909,29 +1910,31 @@ mod tests {
     #[test]
     fn driver_sleeves_come_from_the_shoulders() {
         use crate::car_entry::{DURATION, Entry};
-        let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.)) };
-        let eye = e.camera(Transform::IDENTITY, false);
         // шире 100° настройка не пускает
         let edge = 50f32.to_radians().tan();
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            for helm in [-3., -1.6, 0., 0.9, 3.] {
-                let [(place, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own, &default()));
-                for ((arm, side), shoulder) in ARMS.into_iter().zip([1., -1.]).zip(m.shoulders(&own)) {
-                    let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
-                    let hand = base.transform_point(own.spot(arm + 2, wrist));
-                    assert!(hand.distance(place.transform_point(body.spot(arm + 2, wrist))) < 0.01, "{}: кисть съехала с руля", c.key);
-                    // рукав за локтем вылеплен вдоль предплечья, всего в нём 20 (`arms`)
-                    let elbow = own.spot(arm + 1, fore);
-                    let way = (own.spot(arm, fore + (fore - wrist).normalize()) - elbow).normalize();
-                    let off = (shoulder - elbow).reject_from_normalized(way).length();
-                    assert!(off < 2.5, "{}: рукав {arm} мимо плеча на {off} при руле {helm}", c.key);
-                    let end = base.transform_point(elbow + way * (20. - fore.distance(wrist)));
-                    for pitch in [0., -0.95] {
-                        let cam = eye * Transform::from_rotation(Quat::from_rotation_x(pitch));
-                        let seen = cam.to_matrix().inverse().transform_point3(end);
-                        assert!(seen.z > 0. || seen.y < seen.z * edge, "{}: конец рукава {arm} в кадре, {seen}", c.key);
-                        assert!(helm != 0. || seen.x * side > 1., "{}: рукава сошлись клином, {seen}", c.key);
+            for model in crate::zhiguli_car::Body::ALL {
+                let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.), model) };
+                let eye = e.camera(Transform::IDENTITY, false);
+                for helm in [-3., -1.6, 0., 0.9, 3.] {
+                    let [(place, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own, &default()));
+                    for ((arm, side), shoulder) in ARMS.into_iter().zip([1., -1.]).zip(m.shoulders(&own)) {
+                        let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
+                        let hand = base.transform_point(own.spot(arm + 2, wrist));
+                        assert!(hand.distance(place.transform_point(body.spot(arm + 2, wrist))) < 0.01, "{}: кисть съехала с руля", c.key);
+                        // рукав за локтем вылеплен вдоль предплечья, всего в нём 20 (`arms`)
+                        let elbow = own.spot(arm + 1, fore);
+                        let way = (own.spot(arm, fore + (fore - wrist).normalize()) - elbow).normalize();
+                        let off = (shoulder - elbow).reject_from_normalized(way).length();
+                        assert!(off < 2.5, "{}: рукав {arm} мимо плеча на {off} при руле {helm}", c.key);
+                        let end = base.transform_point(elbow + way * (20. - fore.distance(wrist)));
+                        for pitch in [0., -0.95] {
+                            let cam = eye * Transform::from_rotation(Quat::from_rotation_x(pitch));
+                            let seen = cam.to_matrix().inverse().transform_point3(end);
+                            assert!(seen.z > 0. || seen.y < seen.z * edge, "{}: конец рукава {arm} в кадре, {seen}", c.key);
+                            assert!(helm != 0. || seen.x * side > 1., "{}: рукава сошлись клином, {seen}", c.key);
+                        }
                     }
                 }
             }

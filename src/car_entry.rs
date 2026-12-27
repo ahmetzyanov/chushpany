@@ -89,6 +89,7 @@ pub struct Armed {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
+    pub body: car::Body,
     pub seat: Seat,
     pub front: bool,
     pub from: Vec2,
@@ -102,8 +103,12 @@ fn ease(t: f32, start: f32, end: f32) -> f32 {
 }
 
 impl Entry {
-    pub fn new(from: Vec2) -> Self {
-        Self { seat: Seat::Driver, front: false, from, time: 0., exiting: false }
+    pub fn new(from: Vec2, body: car::Body) -> Self {
+        Self { body, seat: Seat::Driver, front: false, from, time: 0., exiting: false }
+    }
+
+    pub fn cab(self) -> Vec3 {
+        self.body.cab() * METRE
     }
 
     pub fn seated(self) -> bool {
@@ -116,7 +121,7 @@ impl Entry {
             self.exiting = true;
         }
         if self.time < 0. && self.time + dt >= 0. {
-            self.from = self.seat.outside();
+            self.from = self.seat.outside() + self.cab().truncate();
             self.front = false;
         }
         self.time = if self.exiting { (self.time - dt).max(0.) } else { (self.time + dt).min(DURATION) };
@@ -127,7 +132,7 @@ impl Entry {
     pub fn muzzle(self, lean: f32, yaw: f32) -> Vec3 {
         // чем дальше вбок смотрит, тем дальше назад вдоль окна держит: иначе лапа ляжет поперёк перекрестья
         let back = Vec3::X * 0.42 * METRE * ((self.aside(yaw) - 0.4) / 0.6).clamp(0., 1.);
-        self.seat.mirror((car::at(FIST) * SCALE - back).lerp(car::at(LEAN) * SCALE, lean))
+        self.seat.mirror((car::at(FIST) * SCALE - back).lerp(car::at(LEAN) * SCALE, lean) + self.cab())
     }
 
     /// Сколько от носа машины до взгляда, если считать в сторону своего окна.
@@ -146,7 +151,7 @@ impl Entry {
 
     /// Скругляем углы пути вокруг бамперов. Та же траектория нужна для проверки прохода.
     pub fn path(self, time: f32) -> Vec2 {
-        let end = self.seat.outside();
+        let end = self.seat.outside() + self.cab().truncate();
         let x = if self.front { 53. } else { -53. };
         let a = Vec2::new(x, -end.y);
         let b = Vec2::new(x, end.y);
@@ -163,11 +168,12 @@ impl Entry {
         }
         let t = self.time;
         // Шаг к ручке, шаг назад вместе с дверью, затем через порог и вниз на подушку.
+        let cab = self.cab();
         let at = self.seat.mirror(self.from.extend(LOW))
-            .lerp(Vec3::new(-6., 24., LOW), ease(t, 0., 0.46))
-            .lerp(Vec3::new(-9., 33., LOW), ease(t, 0.48, 0.92))
-            .lerp(Vec3::new(-1., 20., 0.), ease(t, 1.02, 1.64))
-            .lerp(SEAT, ease(t, 1.55, 2.28));
+            .lerp(Vec3::new(-6. + cab.x, 24., LOW), ease(t, 0., 0.46))
+            .lerp(Vec3::new(-9. + cab.x, 33., LOW), ease(t, 0.48, 0.92))
+            .lerp(Vec3::new(-1., 20., 0.) + cab, ease(t, 1.02, 1.64))
+            .lerp(SEAT + cab, ease(t, 1.55, 2.28));
         let step = ease(t, 1.26, 1.84) * (1. - ease(t, 1.84, 2.28));
         self.seat.mirror(at) + Vec3::Z * (3.1 * step - 0.45 * ease(t, 2.18, 2.31) * (1. - ease(t, 2.31, 2.54)))
     }
@@ -179,7 +185,7 @@ impl Entry {
     }
 
     pub fn door(self) -> Transform {
-        Transform::from_translation(self.seat.mirror(HINGE)).with_rotation(Quat::from_rotation_z(self.angle()))
+        Transform::from_translation(self.seat.mirror(HINGE + self.cab())).with_rotation(Quat::from_rotation_z(self.angle()))
     }
 
     fn duck(self) -> f32 {
@@ -197,7 +203,7 @@ impl Entry {
 
     fn eye(self) -> Vec3 {
         let (duck, pull) = (self.duck(), self.reach());
-        let seated = car::at(car::EYE) * SCALE - SEAT;
+        let seated = self.body.eye() * SCALE - SEAT;
         self.position() + (Vec3::Z * 14.5).lerp(seated, ease(self.time, 1.86, 2.54)) + Vec3::new(1.8 * duck, self.seat.side() * 1.3 * pull, -3. * duck - 0.7 * pull)
     }
 
@@ -207,14 +213,14 @@ impl Entry {
         let t = self.time;
         let pos = self.position();
         let target = if behind {
-            let focus = pos.lerp(self.seat.mirror(SEAT), 0.32).with_z(11.);
+            let focus = pos.lerp(self.seat.mirror(SEAT + self.cab()), 0.32).with_z(11. + self.cab().z);
             let eye = Vec3::new(-44., 81., 35.).lerp(Vec3::new(-22., 69., 31.), ease(t, 1., 2.6));
-            Transform::from_translation(self.seat.mirror(eye)).looking_at(focus, Vec3::Z)
+            Transform::from_translation(self.seat.mirror(eye + self.cab())).looking_at(focus, Vec3::Z)
         } else {
             let (duck, pull, eye) = (self.duck(), self.reach(), self.eye());
             let handle = self.door().transform_point(self.seat.mirror(HANDLE));
             let ahead = Vec3::new(1., 0., -0.19);
-            let dash = (self.seat.mirror(car::at(car::HELM) * SCALE) - eye).normalize_or(ahead);
+            let dash = (self.seat.mirror(car::at(car::HELM) * SCALE + self.cab()) - eye).normalize_or(ahead);
             let dir = (handle - eye)
                 .normalize_or(ahead)
                 .lerp(dash, ease(t, 0.88, 1.55))
@@ -262,13 +268,13 @@ impl Entry {
             let rest = if passenger {
                 Vec3::new(-side * 3.2, 4.6, 4.8)
             } else {
-                local(rim(side * GRIP + slip, lift))
+                local(rim(side * GRIP + slip, lift) + self.cab())
             };
             let ready = Vec3::new(-side * 4.8, 3., 6.8);
             let outer = side == sign;
             let target = if !outer {
                 if passenger {
-                    let dash = local(car::at([0.44, 0.92, -0.21]) * SCALE);
+                    let dash = local(car::at([0.44, 0.92, -0.21]) * SCALE + self.cab());
                     ready.lerp(dash, ease(t, 1.65, 2.13)).lerp(rest, ease(t, 2.34, 2.89))
                 } else {
                     ready.lerp(rest, ease(t, 1.68, 2.24))
@@ -343,23 +349,24 @@ mod tests {
     #[test]
     fn parking_views_follow_the_same_entry_and_reverse() {
         for seat in Seat::BOTH {
-            check_entry(seat);
+            for body in car::Body::ALL { check_entry(seat, body); }
         }
     }
 
-    fn check_entry(seat: Seat) {
-        let from = seat.outside();
-        let mut entry = Entry { seat, ..Entry::new(from) };
+    fn check_entry(seat: Seat, body: car::Body) {
+        let cab = body.cab() * METRE;
+        let from = seat.outside() + cab.truncate();
+        let mut entry = Entry { seat, ..Entry::new(from, body) };
         let walking = Transform::from_translation(from.extend(14.5)).looking_to(seat.mirror(Vec3::NEG_Y), Vec3::Z);
         for i in 0..=192 {
             entry.time = DURATION * i as f32 / 192.;
             let eyes = entry.camera(walking, false);
             let back = entry.camera(walking, true);
             assert!(eyes.rotation.is_finite() && back.rotation.is_finite());
-            assert!(eyes.translation.z > 9. && eyes.translation.z < 23.);
+            assert!(eyes.translation.z > 9. && eyes.translation.z < 23. + cab.z);
             if entry.time >= 0.5 {
                 assert!(back.translation.distance(entry.position()) > 35.);
-                assert!(back.forward().dot((entry.position().with_z(11.) - back.translation).normalize()) > 0.95);
+                assert!(back.forward().dot((entry.position().with_z(11. + cab.z) - back.translation).normalize()) > 0.95);
             }
             // Между осью корпуса и полотном остаётся место и на замахе, и у порога.
             let door = entry.door();
@@ -367,13 +374,13 @@ mod tests {
             let closest = Vec2::new(p.x.clamp(car::POST * METRE - HINGE.x, 0.), 0.);
             assert!(p.truncate().distance(closest) > 6., "door at {}", entry.time);
             if i == 0 || i == 192 {
-                assert!(entry.door().transform_point(seat.mirror(HANDLE)).distance(seat.mirror(HINGE + HANDLE)) < 0.001);
+                assert!(entry.door().transform_point(seat.mirror(HANDLE)).distance(seat.mirror(HINGE + HANDLE + cab)) < 0.001);
             }
             entry.exiting = true;
             assert_eq!(eyes, entry.camera(walking, false));
             entry.exiting = false;
         }
-        assert!(entry.position().distance(seat.mirror(SEAT)) < 0.001);
+        assert!(entry.position().distance(seat.mirror(SEAT + cab)) < 0.001);
         assert!(entry.camera(walking, false).forward().x > 0.95);
     }
 }

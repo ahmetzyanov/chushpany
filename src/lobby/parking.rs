@@ -7,15 +7,15 @@ use super::*;
 use crate::{
     car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, LOW, METRE, SCALE, STEP, Seat},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
-    zhiguli_car::{PAINTS, deal},
+    zhiguli_car::{Body, PAINTS, deal},
 };
 
 /// Сколько машин на паркинге: от и до.
 const CARS: (usize, usize) = (9, 14);
 pub(super) const MOST: usize = CARS.1;
-/// Кузов в единицах подвала: полдлины и полширины; высота.
+/// Кузов в единицах подвала: полдлины и полширины.
 const BODY_HALF: Vec2 = Vec2::new(HULL.x * METRE, HULL.y * METRE);
-const ROOF: f32 = 1.425 * METRE - LOW;
+
 /// На сколько чушпан обходит кузов.
 const ROUND: f32 = 6.;
 /// Когда при посадке захлопнулась дверь: тут заводится мотор и загораются фары.
@@ -23,16 +23,21 @@ const SHUT: f32 = 2.93;
 /// Стоит без водителя: на ручнике.
 const PARKED: Pedals = Pedals { wheel: 0., gas: 0., hand: true };
 /// Куда выходят, в осях машины: через свою дверь, а если она прижата — где свободно.
-const OUT: [Vec2; 6] = [STEP, Vec2::new(-7., -28.), Vec2::new(-56., 0.), Vec2::new(56., 0.), Vec2::new(-56., 28.), Vec2::new(56., -28.)];
+fn exits(e: Entry) -> [Vec2; 6] {
+    let step = STEP + e.cab().truncate();
+    [step, step.with_y(-step.y), Vec2::new(-56., 0.), Vec2::new(56., 0.), Vec2::new(-56., 28.), Vec2::new(56., -28.)]
+        .map(|q| q.with_y(q.y * e.seat.side()))
+}
 
 /// Треугольники в единицах подвала. Стёкла пропускают луч, стойки и крыша — нет.
-static METAL: LazyLock<[Vec<[Vec3; 3]>; 3]> = LazyLock::new(|| {
-    let mut parts = crate::zhiguli_car::metal();
+type Metal = [Vec<[Vec3; 3]>; 3];
+static METAL: LazyLock<[Metal; 4]> = LazyLock::new(|| Body::ALL.map(|model| {
+    let mut parts = crate::zhiguli_car::metal(model);
     for face in parts.iter_mut().flatten() {
         *face = face.map(|p| p * SCALE);
     }
     parts
-});
+}));
 
 /// Луч пересекает грань с любой стороны (в том числе на выходе из салона).
 fn hit_face(from: Vec3, way: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
@@ -49,7 +54,7 @@ fn hit_face(from: Vec3, way: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
 
 /// Стены и столбы, о которые бьются машины, — в метрах.
 static WALLS: LazyLock<[Vec<Rect>; 3]> = LazyLock::new(|| plan::LEVELS.map(|z| {
-    plan::PARKING[plan::level(z)].iter().filter(|b| b[0].z < z + ROOF)
+    plan::PARKING[plan::level(z)].iter().filter(|b| b[0].z < z + Body::Zhiguli.roof() * METRE - LOW)
         .map(|b| Rect { min: b[0].truncate() / METRE, max: b[1].truncate() / METRE }).collect()
 }));
 
@@ -74,12 +79,21 @@ pub(super) struct Ride {
 }
 
 impl Ride {
+    pub fn body(&self) -> Body {
+        Body::of(self.kit)
+    }
+    fn height(&self) -> f32 {
+        self.body().roof() * METRE - LOW
+    }
+    fn step(&self) -> Vec2 {
+        STEP + self.body().cab().truncate() * METRE
+    }
     pub fn transform(&self) -> Transform {
         let slope = plan::tilt(self.at(), self.z);
         Transform::from_translation(self.at().extend(self.z)).with_rotation(Quat::from_rotation_y(-slope.atan()) * self.car.rot())
     }
     fn near(&self, z: f32) -> bool {
-        (self.z - z).abs() < ROOF
+        (self.z - z).abs() < self.height()
     }
     pub fn entry(&self, slot: u8) -> Option<Entry> {
         self.occupants().find(|d| d.0 == slot).map(|d| d.1)
@@ -130,7 +144,7 @@ impl Ride {
         if q.y.abs() <= HINGE.y || q.y.abs() >= 42. || q.x.abs() >= 34. {
             return None;
         }
-        let handle = (HINGE + HANDLE).truncate();
+        let handle = (HINGE + HANDLE + self.body().cab() * METRE).truncate();
         let to = self.world(handle.with_y(handle.y.copysign(q.y))) - p.pos;
         if to.normalize_or_zero().dot(p.ahead()) <= 0.3 {
             return None;
@@ -140,7 +154,7 @@ impl Ride {
             (_, None) => Seat::Passenger,
             _ => return None,
         };
-        let mut e = Entry { seat, ..Entry::new(q) };
+        let mut e = Entry { seat, ..Entry::new(q, self.body()) };
         if q.y * seat.side() > 0. {
             return Some(e);
         }
@@ -172,11 +186,11 @@ impl Ride {
         let (from, way) = self.local_ray(from, to);
         // Габарит с распахнутыми дверями, включая случай, когда стрелок стоит у ручки.
         let half = BODY_HALF.with_y(36.);
-        if from.truncate().abs().cmpgt(half).any() && pierce(from, way, (-half).extend(0.), half.extend(ROOF), far).is_none() {
+        if from.truncate().abs().cmpgt(half).any() && pierce(from, way, (-half).extend(0.), half.extend(self.height()), far).is_none() {
             return None;
         }
         let from = from + Vec3::Z * LOW;
-        let [body, left, right] = &*METAL;
+        let [body, left, right] = &METAL[self.body() as usize];
         // Днище, пороги и колёса.
         let mut best = pierce(from, way, (-BODY_HALF).extend(LOW), BODY_HALF.extend(0.3 * METRE), far).map_or(far, |h| h.0);
         let mut check = |faces: &[[Vec3; 3]], origin, ray| {
@@ -189,7 +203,7 @@ impl Ride {
         check(body, from, way);
         for (faces, rider) in [(left, self.driver), (right, self.passenger)] {
             if let Some((_, e)) = rider.filter(|(_, e)| e.angle() != 0.) {
-                let pivot = e.seat.mirror(HINGE);
+                let pivot = e.seat.mirror(HINGE + e.cab());
                 let turn = dir(-e.angle());
                 let rotate = |v: Vec3| turn.rotate(v.truncate()).extend(v.z);
                 check(faces, pivot + rotate(from - pivot), rotate(way));
@@ -205,7 +219,8 @@ impl Ride {
 pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
     let mut free: Vec<(usize, usize)> = (0..plan::ROWS.len()).flat_map(|r| (0..plan::BAYS).map(move |k| (r, k))).collect();
     let n = CARS.0 + (dice(luck) * (CARS.1 - CARS.0 + 1) as f32) as usize;
-    let kits: Vec<u16> = (0..n).map(|_| (dice(luck) * 65536.) as u16).collect();
+    let mut kits: Vec<u16> = (0..n).map(|_| (dice(luck) * 65536.) as u16).collect();
+    Body::distribute(&mut kits);
     let paints = deal(&kits, || dice(luck));
     std::iter::zip(kits, paints).enumerate()
         .map(|(i, (kit, paint))| {
@@ -290,7 +305,7 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     // на ходу не выходят
     take &= e.seated() && cars[k].car.vel.length() < 2.;
     if take {
-        let exits = OUT.map(|q| q.with_y(q.y * e.seat.side()));
+        let exits = exits(e);
         match exits.iter().position(|&q| free(cars, cars[k].z, cars[k].world(q))) {
             Some(0) => e.from = exits[0],
             // дверь прижата: вылезает, где свободно
@@ -352,7 +367,7 @@ impl LobbySim {
         };
         // прижался боком к стене — сквозь неё лапу не высунуть
         let to = out(e.muzzle(lean, wrap(p.look.x - c.car.yaw)));
-        clear(out(e.seat.mirror(crate::car_entry::SEAT)).with_z(to.z), to)
+        clear(out(e.seat.mirror(crate::car_entry::SEAT + e.cab())).with_z(to.z), to)
     }
 
     /// Достаёт ли он туда, куда смотрит: из левого окна вправо не стреляют.
@@ -369,7 +384,7 @@ impl LobbySim {
     pub(super) fn camera_hit(&self, from: Vec3, to: Vec3, far: f32, skip: Option<usize>) -> Option<f32> {
         self.cars.iter().enumerate().filter(|(k, _)| Some(*k) != skip).filter_map(|(_, c)| {
             let (p, way) = c.local_ray(from, to);
-            pierce(p, way, (-BODY_HALF).extend(0.), BODY_HALF.extend(ROOF), far).map(|h| h.0)
+            pierce(p, way, (-BODY_HALF).extend(0.), BODY_HALF.extend(c.height()), far).map(|h| h.0)
         }).min_by(f32::total_cmp)
     }
 
@@ -492,6 +507,7 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
     let mut occupied = [false; 256];
     for _ in 0..n {
         let (paint, kit, seats) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.u8()?);
+        let paint = if Body::of(kit).palette().contains(&paint) { paint } else { 0 };
         if seats >= 32 || seats & 16 != 0 && seats & 1 == 0 {
             return None;
         }
@@ -508,7 +524,7 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
                 return None;
             }
             occupied[slot as usize] = true;
-            *c.place(seat) = Some((slot, Entry { seat, from, time, exiting: flags == 1, front: flags == 2 }));
+            *c.place(seat) = Some((slot, Entry { body: Body::of(kit), seat, from, time, exiting: flags == 1, front: flags == 2 }));
         }
         cars.push(c);
     }
@@ -517,8 +533,8 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
 
 /// Поставить игрока к водительской двери свободной машины: `--parking` и проверки.
 pub(super) fn valet(sim: &mut LobbySim, k: usize) {
-    let c = sim.cars.iter().find(|c| free(&sim.cars, c.z, c.world(OUT[0]))).unwrap_or(&sim.cars[0]);
-    let (at, yaw) = (c.world(OUT[0]), c.car.yaw);
+    let c = sim.cars.iter().find(|c| free(&sim.cars, c.z, c.world(c.step()))).unwrap_or(&sim.cars[0]);
+    let (at, yaw) = (c.world(c.step()), c.car.yaw);
     sim.players[k].m.z = plan::road(at, c.z);
     (sim.players[k].pos, sim.players[k].look) = (at, Vec2::new(wrap(yaw + LOOK.x), LOOK.y));
 }
@@ -668,7 +684,7 @@ mod tests {
             for (i, a) in cars.iter().enumerate() {
                 assert!(WALLS[plan::level(a.z)].iter().all(|r| overlap(a.car.corners(), corners(r)).is_none()), "машина в стене: {}", a.at());
                 assert!(cars[..i].iter().all(|b| overlap(a.car.corners(), b.car.corners()).is_none()));
-                assert!(free(cars, a.z, a.world(OUT[0])), "к двери не подойти: {}", a.at());
+                assert!(free(cars, a.z, a.world(a.step())), "к двери не подойти: {}", a.at());
             }
         }
         assert!(lots.iter().any(|l| l.len() != lots[0].len()) && lots[0] != lots[1]);
@@ -692,7 +708,7 @@ mod tests {
             assert_eq!(sim.encode(), guest.encode());
         }
         assert!(sim.cars[k].lit() && sim.ride(3).unwrap().1.seated());
-        assert!(sim.players[0].pos.distance(sim.cars[k].at()) < 12.);
+        assert!(sim.players[0].pos.distance(sim.cars[k].world(sim.cars[k].body().cab().truncate() * METRE)) < 12.);
         assert_eq!(LobbySim::decode(&sim.encode()), Some(sim.clone()));
         // стоп-сигнал — пока тормозит, задним ходом гаснет
         sim.cars[k].car = Car::put(Vec2::new(-300., -10.) / METRE, std::f32::consts::PI);
@@ -715,12 +731,18 @@ mod tests {
     }
 
     fn two_doors(side: f32) -> LobbySim {
+        board_both(side, Body::Zhiguli)
+    }
+
+    fn board_both(side: f32, model: Body) -> LobbySim {
         let mut sim = garage(9);
         sim.cars.truncate(1);
         let c = &mut sim.cars[0];
         c.car = Car::put(Vec2::new(-380., -10.) / METRE, 0.);
+        c.kit = model.with_seed(c.kit);
+        c.paint = model.palette()[1];
         for (p, x) in sim.players.iter_mut().zip([-7., 5.]) {
-            p.pos = c.world(Vec2::new(x, STEP.y * side));
+            p.pos = c.world(Vec2::new(x + model.cab().x * METRE, STEP.y * side));
             p.look = LOOK.with_x(LOOK.x * side);
         }
         let aim = pack(sim.players[0].look, Vec2::ZERO);
@@ -730,8 +752,8 @@ mod tests {
 
     #[test]
     fn parking_both_sides_reserve_driver_first_and_sync_the_other_door() {
-        for side in [1., -1.] {
-            let mut sim = two_doors(side);
+        for (model, side) in Body::ALL.into_iter().flat_map(|m| [(m, 1.), (m, -1.)]) {
+            let mut sim = board_both(side, model);
             let c = &sim.cars[0];
             assert_eq!(c.entry(3).unwrap().seat, Seat::Driver);
             assert_eq!(c.entry(7).unwrap().seat, Seat::Passenger);
@@ -751,7 +773,7 @@ mod tests {
             let c = &sim.cars[0];
             for (p, seat) in sim.players.iter().zip(Seat::BOTH) {
                 assert!(c.entry(p.slot).unwrap().seated());
-                assert!(c.local(p.pos).distance(seat.mirror(crate::car_entry::SEAT).truncate()) < 0.01);
+                assert!(c.local(p.pos).distance(seat.mirror(crate::car_entry::SEAT + model.cab() * METRE).truncate()) < 0.01);
             }
             // Пассажир не может поехать или поставить машину на ручник.
             let gas = pack(LOOK, Vec2::Y);
@@ -778,6 +800,42 @@ mod tests {
         run(&mut sim, 2., Vec2::ZERO);
         assert!(sim.ride(7).is_none() && sim.ride(3).unwrap().1.seated());
         assert!(sim.cars[0].local(sim.players[1].pos).y < -HINGE.y);
+    }
+
+    #[test]
+    fn parking_driver_sees_each_dial_past_the_wheel_and_dashboard() {
+        use crate::zhiguli_car::{DIALS, U, at, cabin, helm, wheel_at};
+        for body in Body::ALL {
+            let offset = body.cab() * U;
+            let mut interior = cabin(None, body);
+            let mut wheel = helm(body);
+            interior.turn(0, -offset, 0.);
+            wheel.place(0, &wheel_at());
+            assert!(wheel.faces().flatten().all(Vec3::is_finite));
+            for d in 0..DIALS.len() {
+                let (eye, center) = (body.eye(), at(body.dial(d)));
+                let blocked = interior.faces().chain(wheel.faces()).any(|f| hit_face(eye, center - eye, f).is_some_and(|t| t < 1.));
+                assert!(!blocked, "{body:?}, прибор {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn parking_each_body_has_its_own_door_glass_and_roof() {
+        for model in Body::ALL {
+            let mut c = Ride { kit: model.with_seed(0), ..default() };
+            c.car = Car::put(Vec2::ZERO, 0.);
+            let seat = (model.cab().x - 0.1) * METRE;
+            let from = Vec3::new(seat, 45., (1.15 + model.cab().z) * METRE - LOW);
+            let side = |c: &Ride, h| c.bullet_hit(from.with_z(h), Vec3::NEG_Y, 45.);
+            assert!(side(&c, from.z).is_none(), "{model:?} glass");
+            let handle = (0.806 + model.cab().z) * METRE - LOW;
+            assert!(side(&c, handle).is_some(), "{model:?} door");
+            c.driver = Some((3, Entry { time: 1.4, ..Entry::new(c.step(), model) }));
+            assert!(side(&c, handle).is_none(), "{model:?} opening");
+            let roof = c.bullet_hit(Vec3::Z * 60., Vec3::NEG_Z, 60.).unwrap();
+            assert!((60. - roof - c.height()).abs() < 0.002, "{model:?} roof");
+        }
     }
 
     #[test]

@@ -323,7 +323,7 @@ fn take_aim(
         sight.gaze.x += wrap(to - sight.gaze.x) * sight.ads;
         if e.time < 0. {
             // При обходе держим машину в кадре, к концу смотрим на нужную ручку.
-            let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE).truncate();
+            let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE + e.cab()).truncate();
             let to = target.with_y(target.y * e.seat.side()) - e.position().truncate();
             let yaw = sim.cars[k].car.yaw + to.to_angle();
             sight.look.x = wrap(sight.look.x + wrap(yaw - sight.look.x) * (1. - (-10. * time.delta_secs()).exp()));
@@ -823,7 +823,7 @@ fn car_keys_shoot_aim_and_brake_apart() {
         let mut sim = LobbySim::new(Night { bots: 0, ..default() }, 9);
         sim.join(&Joined { slot: 0, name: "я".into(), character: 0, hat: 0 });
         parking::valet(&mut sim, 0);
-        sim.cars[0].driver = Some((0, Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 28.)) }));
+        sim.cars[0].driver = Some((0, Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 28.), sim.cars[0].body()) }));
         (sim.players[0].own, sim.players[0].up) = (7, true);
         let (mut keys, mut mouse) = (ButtonInput::default(), ButtonInput::default());
         key.into_iter().for_each(|k| keys.press(k));

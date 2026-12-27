@@ -42,6 +42,8 @@ pub(super) trait Scene: Stage {
     const CRAMPED: bool = false;
     /// На трассе мышь рулит и за спиной, а камера следует за высотой ног.
     const FREE_LOOK: bool = false;
+    fn waiting(&self) -> bool { false }
+    fn eye_height(&self) -> f32 { EYE }
     fn chase(&self, _at: Vec3, _look: Vec2) -> Option<(Vec3, Vec3, f32)> {
         None
     }
@@ -178,7 +180,10 @@ impl Yard<'_, '_> {
     /// Лепное без рисунков: `fixed` стоит, остальное игра рисует каждый кадр в `Painted`.
     pub fn paint(&mut self, game: Game, fixed: Shape, light: Light) -> Handle<Sheet3d> {
         let white = self.images.add(Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD));
-        let (_, sheet) = self.build(game, fixed, &white, light, Lay::Cut);
+        // На рынке все лепные вещи сплошные. Без discard и alpha-to-coverage
+        // видеокарта может отбросить закрытые полки и товар до расчёта света.
+        let lay = if game == Game::Shukher { Lay::Solid } else { Lay::Cut };
+        let (_, sheet) = self.build(game, fixed, &white, light, lay);
         let mesh = self.meshes.add(canvas().mesh());
         self.commands.spawn((Painted, Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, DespawnOnExit(game)));
         sheet
@@ -316,6 +321,9 @@ fn take_aim<A: Scene>(
             *filter = Vec2::ZERO;
         }
     }
+    if live && A::GAME == Game::Shukher {
+        local.it.alt |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
+    }
     if live && !A::FREE_LOOK && !flying {
         local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
         local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
@@ -370,7 +378,7 @@ fn camera<A: Scene>(
     if (!fixed.unwrap_or(inside.0) && !A::FREE_LOOK) || sight.cam.is_none() || (A::FREE_LOOK && travel > 80.) {
         sight.look = Vec2::new(arena.gaze(me, p).to_angle(), if A::FREE_LOOK { -0.39 } else { -0.12 });
     }
-    let peek = fixed.unwrap_or(inside.0 && !arena.over() && !arena.out(me));
+    let peek = !arena.waiting() && fixed.unwrap_or(inside.0 && !arena.over() && !arena.out(me));
     sight.eyes = peek.then_some(me);
     troupe.hide = sight.eyes;
     let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.truncate().extend(0.) + arena.lift(w)));
@@ -393,7 +401,7 @@ fn camera<A: Scene>(
         sight.dip += (low - sight.dip) * ease(if low > sight.dip { 26. } else { 9. });
         // в подкате глаза у земли: насколько, едет в растяжке (`Moves::sink`)
         let slide = arena.moves(me).and_then(|_| critters.iter().find(|c| c.0.player == me)).map_or(0., |c| (c.1.scale.z - 1.) * 100.);
-        let eye = (p - flat * BACK).extend(EYE + bob - sight.dip - slide) + arena.lift(me);
+        let eye = (p - flat * BACK).extend(arena.eye_height() + bob - sight.dip - slide) + arena.lift(me);
         let dir = flat.extend(sight.look.y.tan() + sight.dip * 0.028);
         ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians().max(1.15)), 1.)
     } else if let Some(w) = winner {

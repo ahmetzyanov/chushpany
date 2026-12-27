@@ -279,6 +279,7 @@ pub(crate) fn read_input(
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
             it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
+            it.reload |= game == Game::Shukher && pad.just_pressed(GamepadButton::LeftTrigger);
             it.reload |= matches!(game, Game::Surf | Game::Glide) && pad.just_pressed(GamepadButton::West);
         }
         if pad.just_pressed(GamepadButton::East) {
@@ -417,8 +418,8 @@ pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInpu
             _ => k(Bind::Alt),
         },
         duck,
-        // «Сёрф» и «На крыльях»: вернуться на трассу
-        reload: matches!(game, Game::Surf | Game::Glide) && kj(Bind::Reload),
+        // Вернуться на трассу или применить способность в «Шухере»
+        reload: matches!(game, Game::Surf | Game::Glide | Game::Shukher) && kj(Bind::Reload),
         ..default()
     }
 }
@@ -608,7 +609,7 @@ fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" | "surf" | "glide" => "roof",
-        "paintball" | "dvoyniki" | "balkon" => "zelenka",
+        "paintball" | "dvoyniki" | "balkon" | "shukher" => "zelenka",
         k => k,
     }
 }
@@ -2032,7 +2033,7 @@ fn intro_update(
     }
     let loading = loader.is_some_and(|ld| !ld.idle());
     // При быстром старте двор и модели могут ещё грузиться. В сети отсчёт у всех общий.
-    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych)
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher)
         && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
     {
         t.0 = t.0.max(1.);
@@ -3672,7 +3673,7 @@ mod tests {
         for (code, back) in [(KeyCode::KeyR, true), (KeyCode::Space, false)] {
             let mut keys = ButtonInput::default();
             keys.press(code);
-            assert_eq!([Game::Surf, Game::Glide].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 2], "{code:?}");
+            assert_eq!([Game::Surf, Game::Glide, Game::Shukher].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 3], "{code:?}");
         }
     }
 
