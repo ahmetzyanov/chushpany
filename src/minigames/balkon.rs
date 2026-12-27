@@ -198,7 +198,10 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (logic, view::display).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
-const YAW: f32 = 0.68;
+/// Глаз выступает за фасад: до углов у дома нужно повернуться чуть дальше прямого угла.
+const YAW: f32 = 96_f32.to_radians();
+/// Чувствительность по горизонтали в центре двора, в радианах на единицу ввода.
+const FINE_YAW: f32 = 0.68;
 const PITCH: (f32, f32) = (-0.46, 0.49);
 
 /// Прицел → направление. Вправо на экране стрелка — это −x: он смотрит навстречу.
@@ -396,7 +399,9 @@ fn snipe(arena: &mut Arena, at: &[(usize, Vec2)], now: f32, dt: f32, skill: f32,
     let want = aim_at(point);
     let aim = arena.aim.lerp(want, 1. - (-5. * dt).exp_x());
     arena.bot.miss *= 1. - dt * 0.9;
-    let action = target.is_some() && arena.load <= 0. && arena.bot.react < 0. && (aim - want).abs().element_sum() < 0.03;
+    // Расширение сектора не должно увеличивать угловую ошибку, при которой бот уже стреляет.
+    let error = (aim - want).abs().dot(Vec2::new(YAW / FINE_YAW, 1.));
+    let action = target.is_some() && arena.load <= 0. && arena.bot.react < 0. && error < 0.03;
     if action {
         arena.bot.react = rng.range(0.25, 0.8) * (1.6 - skill) * ease * ease;
         arena.bot.miss = Vec2::new(rng.range(-15., 15.), rng.range(-7., 7.)) * (1.5 - skill) * ease;
@@ -577,6 +582,21 @@ mod tests {
         assert!(COVERS.iter().all(|(_, at)| push_out(*at) != *at));
         // подъезд свободен
         assert_eq!(push_out(Vec2::new(0., DEEP - 7.)), Vec2::new(0., DEEP - 7.));
+    }
+
+    #[test]
+    fn sniper_can_track_both_fences_to_the_house() {
+        for side in [-1., 1.] {
+            for y in [DEEP - 60., EYE.y, DEEP - 7.] {
+                let p = Vec2::new(side * HALF, y);
+                let chest = p.extend(9.);
+                let aim = aim_at(chest);
+                let dir = aim_dir(aim);
+                assert!(aim.x * side < 0. && aim.x.abs() < 1., "упёрся в край у {p}");
+                assert!(dir.distance((chest - EYE).normalize()) < 1e-5, "прицел в стороне от {p}");
+                assert!(touch(EYE, dir, p, BODY.y).is_some_and(|t| t < ray(EYE, dir, 1500.).0), "мимо {p}");
+            }
+        }
     }
 
     /// За любым укрытием, у самой стенки, присевшего не видно (под самым балконом низкое не спасёт); а в чистом поле

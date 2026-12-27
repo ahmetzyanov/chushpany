@@ -44,7 +44,7 @@ const LAMPS: [Vec2; 4] = [Vec2::new(-139., 110.), Vec2::new(139., 210.), Vec2::n
 /// Взгляд этого экрана: на игру не влияет.
 #[derive(Resource, Clone, Default)]
 struct Sight {
-    aim: Vec2,
+    input: Vec2,
     /// Прицел у глаза; насколько винтовка уже вскинута (`lift`).
     zoom: bool,
     near: f32,
@@ -58,6 +58,30 @@ struct Sight {
     held: bool,
     stride: Stride,
 }
+
+impl Sight {
+    fn move_cursor(&mut self, p: Vec2, prefs: &crate::settings::Settings, filter: &mut Vec2, dt: f32) {
+        use crate::settings::Opt;
+        let prev = self.cursor.replace(p).unwrap_or(Vec2::splat(0.5));
+        let speed = prefs.zoom_speed(self.near, true);
+        // Мышь не заперта. При сниженной чувствительности добираем недостающий ход к краям окна.
+        let gain = prefs.factor(Opt::Sense) * prefs.factor(Opt::Horizontal) * speed;
+        let edge = 1. / gain.min(1.);
+        let horizontal = |p: Vec2| {
+            let x = 2. * p.x - 1.;
+            x * 1f32.lerp(edge, smooth(x.abs()))
+        };
+        let delta = Vec2::new(horizontal(p) - horizontal(prev), 2. * (prev.y - p.y));
+        self.input += prefs.motion(delta * speed, filter, dt);
+    }
+
+    /// В центре оставляем мелкий шаг для дальних целей, к краям плавно ускоряем поворот.
+    fn aim(&self) -> Vec2 {
+        let x = self.input.x;
+        Vec2::new(x * (FINE_YAW / YAW).lerp(1., smooth(x * x)), self.input.y)
+    }
+}
+
 /// Лицом к балкону.
 const AHEAD: Vec2 = Vec2::new(FRAC_PI_2, 0.08);
 
@@ -1341,10 +1365,10 @@ fn take_aim(
 ) {
     let Some(arena) = arena else { return };
     let me = eyes(&roster);
-    let mine = Some(me).filter(|&i| i == arena.shooter);
+    let mine = me == arena.shooter;
     let live = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !arena.end.over();
-    let on = live && mine.is_some();
-    let runner = live && mine.is_none() && !arena.players[me].done();
+    let on = live && mine;
+    let runner = live && !mine && !arena.players[me].done();
     let run = runner && inside.0;
     if runner {
         // толчок и мышью; правая — под гипнозом, когда действия поменялись местами
@@ -1376,22 +1400,13 @@ fn take_aim(
         sight.look = AHEAD;
     }
     if !on {
-        // бот вместо меня (автоигра): смотрим его глазами
-        if mine.is_some_and(|i| roster.players[i].is_bot) {
-            sight.aim = arena.aim;
-        }
         return;
     }
-    if let Some(p) = cursor
-        && sight.cursor != cursor
-    {
-        let delta = (p - sight.cursor.unwrap_or(Vec2::splat(0.5))) * Vec2::new(2., -2.);
-        let speed = prefs.zoom_speed(sight.near, true);
-        sight.aim += prefs.motion(delta, &mut filter, time.delta_secs()) * speed;
-        sight.cursor = cursor;
+    if let Some(p) = cursor {
+        sight.move_cursor(p, &prefs, &mut filter, time.delta_secs());
     }
     let rate = if sight.zoom { 0.35 } else { 1.1 };
-    sight.aim = (sight.aim + local.it.mv * rate * time.delta_secs()).clamp(Vec2::NEG_ONE, Vec2::ONE);
+    sight.input = (sight.input + local.it.mv * rate * time.delta_secs()).clamp(Vec2::NEG_ONE, Vec2::ONE);
     if local.it.alt || prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true) {
         sight.zoom = !sight.zoom;
     }
@@ -1399,7 +1414,7 @@ fn take_aim(
         sight.zoom = roll > 0.;
     }
     let it = &mut local.it;
-    (it.mv, it.alt, it.aim) = (Vec2::ZERO, false, sight.aim);
+    (it.mv, it.alt, it.aim) = (Vec2::ZERO, false, sight.aim());
     it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
     it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
 }
@@ -1435,8 +1450,8 @@ fn camera(
     let (goal, k) = if me == arena.shooter {
         let zoom = sight.zoom;
         lift(&mut sight.near, zoom, Weapon::Rifle, dt);
-        // ведро путает стороны, оглушённый не шевелится
-        let aim = if effects.has(me, Effect::Stun) { arena.aim } else if effects.has(me, Effect::Flip) { -sight.aim } else { sight.aim };
+        // У бота и оглушённого берём готовое направление, у игрока ведро путает стороны.
+        let aim = if roster.players[me].is_bot || effects.has(me, Effect::Stun) { arena.aim } else if effects.has(me, Effect::Flip) { -sight.aim() } else { sight.aim() };
         // с балкона обзор на четыре градуса уже, чем во дворе
         let wide = (view.fov - 4.).to_radians();
         ((EYE, EYE + aim_dir(aim) * 100., narrow(wide, Weapon::Rifle, sight.near, recoil(arena.reload - arena.load))), 1.)
@@ -2271,6 +2286,38 @@ pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
     let id = w.register_system(take_aim);
     w.run_system(id).unwrap();
     w.resource::<LocalInput>().it
+}
+
+/// По одному пикселю от центра окна до обоих краёв. В оптике шаг мельче, углы всё ещё доступны.
+#[cfg(test)]
+#[test]
+fn sniper_mouse_reaches_both_corners_even_in_scope() {
+    use crate::settings::{Opt, Settings};
+    let mut prefs = Settings::default();
+    prefs.change(Opt::Scope, 25);
+    for near in [0., 1.] {
+        for side in [-1., 1.] {
+            let mut sight = Sight { near, ..default() };
+            let mut filter = Vec2::ZERO;
+            let p = Vec2::new(-side * HALF, DEEP - 7.);
+            let want = aim_at(p.extend(9.));
+            let speed = prefs.zoom_speed(near, true);
+            let mut last = 0.;
+            let mut hit = false;
+            for i in 1..640 {
+                let cursor = Vec2::new(0.5 + side * i as f32 / 1280., 0.5 - want.y / (2. * speed));
+                sight.move_cursor(cursor, &prefs, &mut filter, 1. / 60.);
+                let aim = sight.aim();
+                assert!(aim.x * side > last && aim.x.abs() <= 1.);
+                last = aim.x * side;
+                if i == 1 {
+                    assert!((last * YAW * 640. - FINE_YAW * speed).abs() < 0.001);
+                }
+                hit |= touch(EYE, aim_dir(aim), p, BODY.y).is_some();
+            }
+            assert!(hit && last > want.x.abs(), "угол {p}, оптика {near}");
+        }
+    }
 }
 
 /// Медленно — лапы не скользят, быстро — не мельтешат, но быстрее бежит — чаще перебирает.
