@@ -35,7 +35,7 @@ struct Seen {
     motor: Gearbox,
     /// Оружие в левом и правом окне.
     arms: [Armed; 2],
-    track: [Option<Vec3>; 2],
+    track: [Option<Vec3>; 4],
 }
 
 #[derive(Resource, Default)]
@@ -109,8 +109,8 @@ pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: 
 
 /// Машины расставили заново или в подвал зашёл гость: собрать кузова под их наборы.
 pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: ResMut<Assets<Mesh>>) {
-    for (c, (seed, kit, own)) in sim.cars.iter().zip(&mut fleet.kits).filter(|(c, k)| k.0 != Some(c.kit)) {
-        (*seed, *kit) = (Some(c.kit), Kit::roll(c.kit));
+    for (c, (seed, kit, own)) in sim.cars.iter().zip(&mut fleet.kits).filter(|(c, k)| k.0 != Some(c.car.kit)) {
+        (*seed, *kit) = (Some(c.car.kit), Kit::roll(c.car.kit));
         let mut doors = car::Door::pair();
         let [shell, glass] = car::shell(Some(&mut doors), kit);
         let cabin = car::cabin(Some(&mut doors), kit.body);
@@ -142,15 +142,19 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, troupe: Res<Troupe>, mu
         let (u, along) = (c.car.pedals, c.car.vel.dot(dir(c.car.yaw)));
         let turn = along * dt / car::RIM;
         let burnout = c.both && c.car.burn >= 1.;
-        let rear = if burnout { dt * 53. } else if u.hand { 0. } else { turn * (1. + c.car.slip) };
-        s.roll += Vec2::new(turn, rear);
+        s.roll += if burnout {
+            Vec2::new(if c.car.drives_front() { 1. } else { 0. }, 1.) * (dt * 53.)
+        } else {
+            c.car.wheel_rates() * turn
+        };
         // Следы сохраняются при отпускании тормоза. Не соединяем телепорты и разные этажи.
         for (i, last) in s.track.iter_mut().enumerate() {
-            if far || !(burnout || c.car.slip > 0.38 && c.car.vel.length() > 2.) {
+            let slip = if i < 2 { c.car.skid } else { c.car.slip };
+            if far || slip <= 0.38 || !burnout && c.car.vel.length() <= 2. {
                 *last = None;
                 continue;
             }
-            let (wheel, _) = kits[*k].1.wheel(i + 2);
+            let (wheel, _) = kits[*k].1.wheel(i);
             let p = tf.transform_point((wheel * METRE).extend(0.));
             let prev = last.unwrap_or(p - tf.rotation * Vec3::X * 5.);
             if p.distance(prev) < 3. { continue; }
@@ -476,7 +480,7 @@ pub(super) fn shine(fleet: &Fleet, scene: &Scene, garage: Light, sheets: &mut As
 #[derive(Component)]
 pub(super) struct Rubber(f32, f32);
 
-/// По клубку дыма от каждого заднего колеса. Клубок остаётся над дорогой, когда машина уходит.
+/// По клубку дыма от каждого буксующего колеса. Клубок остаётся над дорогой, когда машина уходит.
 pub(super) fn rubber(
     mut commands: Commands, time: Res<Time>, art: Res<Art>, sight: Res<Sight>,
     sim: Res<LobbySim>, fleet: Res<Fleet>, mut elapsed: Local<f32>,
@@ -495,9 +499,11 @@ pub(super) fn rubber(
     *elapsed = 0.;
     for ((c, seen), (_, kit, _)) in sim.cars.iter().zip(&fleet.cars).zip(&fleet.kits) {
         let burnout = c.both && c.car.burn >= 1.;
-        if !c.lit() || !(burnout || c.car.vel.length() > 4. && c.car.slip > 0.5) { continue; }
+        if !c.lit() || !burnout && c.car.vel.length() <= 4. { continue; }
         let life = if burnout { 1.15 } else { 0.62 };
-        for wheel in [2, 3] {
+        for wheel in 0..4 {
+            let slip = if wheel < 2 { c.car.skid } else { c.car.slip };
+            if slip <= 0.5 { continue; }
             let (at, _) = kit.wheel(wheel);
             let p = seen.tf.transform_point((at * METRE).extend(LOW));
             let drift = Vec2::from_angle(sim.clock * 31. + wheel as f32 * 2.7) * 12.;
