@@ -270,7 +270,7 @@ fn blank() -> Shape {
 /// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет, толкает и пинает, правая — прицел, V меняет вид.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
-    (sim, net): (Res<LobbySim>, Res<Net>),
+    (sim, net, troupe): (Res<LobbySim>, Res<Net>, Res<Troupe>),
     modals: Query<(), With<Modal>>,
     wardrobe: Res<WardrobeUi>,
     time: Res<Time<Real>>,
@@ -375,7 +375,7 @@ fn take_aim(
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
-    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-0.7, 0.7));
+    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(troupe.floor(), 0.7));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     it.aim = pack(sight.shot);
@@ -505,7 +505,7 @@ fn camera(
     for (hall, mut vis) in &mut halls {
         vis.set_if_neq(if cars::seen(&sight.cam, hall.0) { Visibility::Visible } else { Visibility::Hidden });
     }
-    // своими глазами себя не видно, а вплотную к голове фигура закрыла бы экран
+    // Вблизи глаз прячем голову, чтобы она не перекрывала обзор.
     let near = matches!(how, Cam::Eyes | Cam::Back) && sight.cam.translation.distance(eye) < 9.;
     let hide = if entry.is_some() { how == Cam::Eyes } else { near };
     troupe.hide = hide.then_some(me);
@@ -854,6 +854,7 @@ fn car_keys_shoot_aim_and_brake_apart() {
         w.insert_resource(mouse);
         w.insert_resource(sight);
         w.init_resource::<Net>();
+        w.init_resource::<Troupe>();
         w.init_resource::<WardrobeUi>();
         w.insert_resource(Time::<Real>::default());
         w.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();

@@ -10,7 +10,7 @@ use crate::{
         glide::view::Flight,
         moves::{Act, Moves, cadence, stance},
         on_screen,
-        paintball::view::Stride,
+        paintball::{DOWN, PITCH, view::Stride},
         tricks::Flair,
     },
     net::LocalInput,
@@ -278,6 +278,10 @@ impl Troupe {
     pub fn nose(&self, i: usize) -> Option<Vec3> {
         self.gait.get(i)?.nose
     }
+    /// Насколько низко можно опустить глаза: своими — до самых ног, если они там есть; со стороны и без них — как вверх.
+    pub fn floor(&self) -> f32 {
+        if self.hide.is_some() { -DOWN } else { -PITCH }
+    }
     /// Каким его видно со стороны, даже если смотрим его глазами: отражение в зеркале.
     pub fn seen(&self, i: usize) -> Option<&(Pose, Transform)> {
         self.gait.get(i)?.last.as_ref()
@@ -362,7 +366,12 @@ pub(crate) struct Cast {
     pub models: HashMap<&'static str, Arc<Model>>,
     meshes: HashMap<Look, [Handle<Mesh>; 3]>,
     pub paws: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
-    pub trunks: HashMap<usize, Handle<Mesh>>,
+    /// Туловище без лап, когда их рисует `paws`. Одно для всех видов оружия.
+    trunks: HashMap<usize, Handle<Mesh>>,
+    /// Тело с лапами по швам или на руле, в машине может быть с оружием.
+    pub bodies: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
+    /// Его же лапы отдельно: на бегу поднимаются к глазам.
+    limbs: HashMap<usize, Handle<Mesh>>,
     wings: HashMap<usize, Handle<Mesh>>,
 }
 impl Cast {
@@ -993,6 +1002,13 @@ pub(crate) fn tube(commands: &mut Commands, images: &mut Assets<Image>, scope: i
 /// та же картинка, зато в стену не уходит. `step` — покачивание, `drag` — отстал от рывка мыши; на бегу ствол ниже,
 /// а вскинут (`Hands::ads`) — прицел точно посередине экрана.
 pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hands, step: Vec2, drag: Vec2) -> Grip {
+    // Смотрит под ноги — лапы ближе к глазу и мельче. При вскидке винтовки
+    // возвращаем обычное расстояние, иначе ближняя плоскость срежет окуляр.
+    let scope = hands.weapon == Some(Weapon::Rifle);
+    let raise = smooth(if scope { hands.ads / LENS } else { hands.ads });
+    let down = smooth((-cam.forward().z - 0.65) * 5.);
+    let near = 1f32.lerp(0.62, if scope { down * (1. - raise) } else { down });
+    let size = size * near;
     let (breath, Hands { pull: kick, run, swing, trick, .. }) = ((t * 1.7).sin(), hands);
     let long = matches!(hands.weapon, Some(Weapon::Ak | Weapon::Rifle));
     // короткий пистолет виден почти точно сзади: любой доворот на нём — уже перекос
@@ -1006,12 +1022,7 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     // Нож наготове, остриём к середине и вперёд.
     let knife = hands.weapon == Some(Weapon::Knife);
     let (aim, up) = if knife {
-        let blade = Vec3::new(-0.76, 0.34, -0.55).normalize();
-        let cheek = Vec3::new(-0.08, 0.25, 0.96).reject_from(blade).normalize();
-        let edge = blade.cross(cheek);
-        // клинок в осях оружия наклонён так же, как рукоять (`tools/guns.mjs`)
-        let (s, c) = 1.165f32.sin_cos();
-        let held = Quat::from_mat3(&Mat3::from_cols(cheek, edge * s + blade * c, blade * s - edge * c)) * Quat::from_rotation_x(FRAC_PI_2);
+        let held = clay::held() * Quat::from_rotation_x(FRAC_PI_2);
         let sway = Quat::from_euler(EulerRot::YXZ, -drag.x * 0.4, drag.y * 0.3 + breath * 0.012, drag.x * 0.3 - step.x * 0.08);
         (sway * held, sway * Quat::from_euler(EulerRot::YXZ, -0.18 + swing * 0.15, -0.08, 0.15 + swing * 0.23) * held)
     } else {
@@ -1020,15 +1031,15 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     let mut at = if long {
         Vec3::new(5.15, -5.35 + breath * 0.05, -10.7 + kick * 0.85).lerp(Vec3::new(5.3, -6.1, -10.4 + swing * 0.35), run)
     } else if knife {
-        Vec3::new(5.7 + breath * 0.06, -4.35 + breath * 0.09, -11.6)
+        (crate::minigames::tricks::KNIFE + Vec3::new(0.06, 0.09, 0.) * breath)
             .lerp(Vec3::new(5.45 - swing * 0.65, -4.9 - swing * 0.7, -11. + swing * 1.8), run)
     } else {
         Vec3::new(4.9, -4.6 + breath * 0.05, -10.5 + kick * 1.3).lerp(Vec3::new(5.2, -5.4, -10. + swing * 0.6), run)
     } + (step + drag * Vec2::new(3.2, -2.3)).extend(0.);
-    let (mut turn, mut shift) = (aim.slerp(up, run), view.hands * Vec3::new(1., 1., -1.));
+    let (mut turn, mut shift) = (aim.slerp(up, run), view.hands * Vec3::new(1., 1., -1.) * near);
     if let Some(gun) = hands.weapon.filter(|_| !knife && hands.ads > 0.) {
         let r = to_eye(gun);
-        let k = smooth(if gun == Weapon::Rifle { hands.ads / LENS } else { hands.ads });
+        let k = raise;
         // отдача крутит ствол вокруг глаза: стекло подпрыгнуло и вернулось в середину
         let own = Quat::from_euler(EulerRot::YXZ, -drag.x * 0.12, kick * r.jump + drag.y * 0.1, drag.x * 0.1);
         let sight = own * -Vec3::new(0., r.eye.y, -r.eye.x) + (step * 0.06).extend(kick * r.back);
@@ -1478,9 +1489,15 @@ pub(crate) fn dress<A: Stage>(
         && let Some(m) = cast.models.get(CHARACTERS[who].key)
         && (armed.is_none() || cast.models.contains_key("guns"))
     {
-        let (paws, trunk) = (meshes.add(m.paws(armed.map(|g| (g, &*cast.models["guns"])))), (!cast.trunks.contains_key(&who)).then(|| meshes.add(m.trunk())));
+        let gun = armed.map(|g| (g, &*cast.models["guns"]));
+        let paws = meshes.add(m.paws(gun));
+        let body = meshes.add(m.body(true, gun));
+        let trunk = (!cast.trunks.contains_key(&who)).then(|| meshes.add(m.body(false, None)));
+        let limbs = armed.is_none().then(|| meshes.add(m.limbs()));
         cast.paws.insert((who, armed), paws);
+        cast.bodies.insert((who, armed), body);
         cast.trunks.extend(trunk.map(|t| (who, t)));
+        cast.limbs.extend(limbs.map(|l| (who, l)));
         return;
     }
     if let (true, Some(who)) = (trunk.is_empty(), troupe.hide.map(|i| look(i).0))
@@ -1565,7 +1582,7 @@ pub(crate) fn act<A: Stage>(
     #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
     let _timer = super::super::dvoyniki::bench::Timer::new("animation");
     let (cam, dt) = (*view, time.delta_secs());
-    let (mut hit, mut own) = (None, None);
+    let (mut hit, mut own, mut lifted) = (None, None, false);
     let mut places = vec![None; troupe.gait.len()];
     let (hide, grip, down) = (troupe.hide, troupe.grip, troupe.daze.k);
     for (e, c, tf) in &critters {
@@ -1753,6 +1770,7 @@ pub(crate) fn act<A: Stage>(
         let run = arena.run(i);
         // с балкона целится стоя, во дворе — на бегу: ноги бегут, лапы держат ствол
         let rail = arena.rail().filter(|_| armed);
+        let plain = mix.clone();
         if rail.is_some() || armed && gun != Weapon::Knife && go < 0.05 && low < 0.05 {
             mix = vec![(clay::AIM, rest(clay::AIM), 1.)];
         }
@@ -1786,7 +1804,7 @@ pub(crate) fn act<A: Stage>(
         }
         g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), g.go * (1. - g.low), dt);
         // стрелок наклоняется вслед за стволом, бегун — вперёд
-        let lean = aim.filter(|_| armed).map_or(0., |a| (a.z * 0.35).lerp(-0.12, run) + g.kick * 0.09) - 0.2 * fast;
+        let lean = aim.filter(|_| armed).map_or(0., |a| (a.z.max(-0.65) * 0.35).lerp(-0.12, run) + g.kick * 0.09) - 0.2 * fast;
         let mut base = Transform::from_translation(tf.translation + arena.lift(i)).with_rotation(Quat::from_rotation_z(yaw)) * stand * Transform::from_rotation(Quat::from_rotation_x(lean));
         if combat && rail.is_none() {
             crate::minigames::moves::compress(&mut base, tf.translation + arena.lift(i), low, g.form);
@@ -1810,27 +1828,36 @@ pub(crate) fn act<A: Stage>(
             // с балкона смотрит вниз, в подкате и нырке глаза у самого живота: тело закрыло бы двор.
             // Встаёт после удара — тело уже стоит, а глаза ещё у земли: ждём, пока поднимутся
             if mine && hit.is_none() && down < 0.05 && rail.is_none() && g.form[..3].iter().sum::<f32>() < 0.05 {
-                // Камера уже наклонена. Если вслед за ней подать вперёд ещё и грудь,
-                // на шаге она перекроет предплечье. Оставляем покачивание самой походки.
-                let head = m.head(&pose);
-                let back = Vec2::from_angle(yaw + FRAC_PI_2) * 1.4;
-                let off = (base.rotation * head).truncate() - Vec2::from_angle(yaw).rotate(head.truncate());
-                // В прыжке тело взлетает раньше глаз. Ворот не выше, чем стоя.
-                let up = (base.transform_point(head).z - cam.translation.z + 3.4).max(0.);
-                let base = Transform { translation: (cam.translation.truncate() - back - off).extend(base.translation.z - up), ..base };
-                own = Some((look.0, pose.clone(), base, g.skins.clone(), arena.tint(i)));
+                // Корпус не поворачиваем за оружием и не наклоняем вслед за взглядом.
+                let body = m.posed(None, |_| Quat::IDENTITY, &plain, None, (legs, 1. + (WIDE - 1.) * go, g.hip * go), default());
+                // На бегу грудь подаётся вперёд. Срез шеи должен остаться за глазом.
+                let back = Vec2::from_angle(yaw + FRAC_PI_2) * (m.behind() + m.head(&body).y);
+                let base = Transform { translation: (cam.translation.truncate() - back).extend(base.translation.z), rotation: Quat::from_rotation_z(yaw) * stand.rotation, ..base };
+                own = Some(((look.0, look.2), body, base, g.skins.clone(), arena.tint(i)));
             }
             // пустые лапы опускаются на время толчка и пока в них оружие
             let up = push <= 0. && grip.is_some_and(|g| g.hands.bare);
-            g.bare = if up { g.bare + (1. - g.bare) * ease(9.) } else { 0. };
-            let bare = g.bare;
+            // настоящие висят по швам, как их видят другие, а к глазам поднимаются только на бегу
+            let high = if moves.is_some() { run > 0.3 } else { g.go > 0.3 };
+            g.bare = if up { g.bare + (high as u8 as f32 - g.bare) * ease(9.) } else { 0. };
+            let (bare, step) = (g.bare, g.step);
+            let up = up && (high || bare > 0.05);
             grip.filter(|g| up || !g.hands.bare).map(|mut g| {
                 if up {
-                    g.hands.trick.at.y -= (1. - bare) * 5.;
+                    if own.is_none() {
+                        g.hands.trick.at.y -= (1. - bare) * 5.;
+                    }
+                    // В такт ногам: левая впереди в начале круга (`clay::RUN`).
+                    g.hands.swing = (TAU * (step - 0.06)).cos();
                 }
                 let tf = g.weapon_transform();
                 let eye = tf.to_matrix().inverse() * cam.to_matrix() * Mat4::from_scale(tf.scale);
                 pose = m.grip(rest(clay::AIM), eye, g.hands);
+                // настоящие лапы не прячем: они сами поднимаются с боков
+                if let Some((_, body, base, ..)) = own.as_ref().filter(|_| up) {
+                    lifted = true;
+                    m.lift(&mut pose, body, eye * cam.to_matrix().inverse() * base.to_matrix(), smooth(bare));
+                }
                 pose.view_scale = g.view_scale(lens.fov);
                 tf
             })
@@ -1885,7 +1912,7 @@ pub(crate) fn act<A: Stage>(
         } else if arena.flight(*i).is_some() {
             g.look.and_then(|l| cast.wings.get(&l.0))
         } else {
-            g.look.and_then(|l| cast.paws.get(&(l.0, l.2)))
+            g.look.and_then(|l| cast.limbs.get(&l.0).filter(|_| lifted).or_else(|| cast.paws.get(&(l.0, l.2))))
         };
         let shown = places[*i].zip(shape);
         vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
@@ -1895,7 +1922,12 @@ pub(crate) fn act<A: Stage>(
         }
     }
     for (mut mesh, mut tf, mut vis, skin) in &mut trunk {
-        let shown = own.as_ref().and_then(|o| Some((cast.trunks.get(&o.0)?, o)));
+        // лапы у глаз (`paws`) опущены — видно настоящие, по швам
+        let hang = hide.is_some_and(|i| places[i].is_none());
+        let shown = own.as_ref().and_then(|o| {
+            let shape = if hang { cast.bodies.get(&o.0) } else { cast.trunks.get(&o.0.0) };
+            shape.map(|mesh| (mesh, o))
+        });
         vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((shape, (_, pose, base, skins, tint))) = shown else { continue };
         mesh.set_if_neq(Mesh2d(shape.clone()));
@@ -2233,10 +2265,13 @@ fn sights_meet_the_crosshair() {
         (Weapon::Rifle, Vec3::new(0., -1.75, 2.98), Vec3::new(0., 5.6, 2.98)),
     ] {
         let hands = Hands { weapon: Some(gun), ads: 1., ..default() };
-        let grip = aimed(&Transform::IDENTITY, &Eyes::default(), 0.41, 0.3, hands, Vec2::ZERO, Vec2::ZERO);
-        for p in [rear, front] {
-            let p = grip.at.transform_point(p - HELD_CENTER);
-            assert!(p.z < -1. && (p.truncate() / p.z).length() < 0.002, "{gun:?}: прицел в стороне, {p}");
+        for down in [0., 0.85, DOWN, FRAC_PI_2] {
+            let cam = Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2 - down));
+            let grip = aimed(&cam, &Eyes::default(), 0.41, 0.3, hands, Vec2::ZERO, Vec2::ZERO);
+            for p in [rear, front] {
+                let p = cam.rotation.inverse() * grip.at.transform_point(p - HELD_CENTER);
+                assert!(p.z < -1. && (p.truncate() / p.z).length() < 0.002, "{gun:?} {down}: прицел в стороне, {p}");
+            }
         }
         // и с бедра, и на бегу ствол смотрит вперёд, а не вбок, и не завален
         for run in [0., 0.5, 1.] {

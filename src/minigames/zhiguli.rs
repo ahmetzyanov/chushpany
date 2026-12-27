@@ -1,12 +1,14 @@
-//! «Жигули» и «Ралли». Во дворе у всех физика «шестёрки», за городом — выбранной на заезд машины.
+//! «Жигули» и «Ралли». Шасси и привод зависят от кузова, в ралли колёса по отдельности вязнут в грязи.
 //! Физика в метрах, секундах и килограммах. Для отрисовки (`view`) умножаем метры на `U`.
 use super::{Game, kit::*, on_screen, playing};
-use crate::{audio::Sfx, zhiguli_car::U, common::*, flow::{HudLine, MatchState}, net::proto::{R, W}, space::Wires};
+use crate::{audio::Sfx, zhiguli_car::{Body as CarBody, U}, common::*, flow::{HudLine, MatchState}, net::proto::{R, W}, space::Wires};
 use bevy::prelude::*;
 use std::{f32::consts::PI, sync::OnceLock};
 
 #[path = "rally.rs"]
 mod rally;
+#[path = "zhiguli_physics.rs"]
+mod physics;
 #[path = "zhiguli_view.rs"]
 pub(crate) mod view;
 
@@ -151,21 +153,6 @@ impl Track {
     }
 }
 
-/// «Шестёрка»: масса, момент инерции, от центра масс до осей, высота центра масс.
-const MASS: f32 = 1050.;
-const INERTIA: f32 = 1500.;
-const FRONT: f32 = 1.18;
-const REAR: f32 = 1.24;
-const HIGH: f32 = 0.52;
-const WEIGHT: f32 = MASS * 9.81;
-const BASE: f32 = FRONT + REAR;
-/// Мощность, сцепление ручника, насколько охотно едет боком (0 — как по рельсам), помощь рулю на клавишах.
-const POWER: f32 = 80_000.;
-const HAND: f32 = 0.62;
-const SLIDE: f32 = 0.3;
-const HELP: f32 = 0.8;
-/// Насколько перед цепляется сильнее обычной шины: больше — круче поворачивает и охотнее пускает корму.
-const BITE: f32 = 1.12;
 /// Кузов для столкновений — прямоугольник по модели вместе с бамперами: полдлины и полширины.
 pub(crate) const HULL: Vec2 = Vec2::new(2.15, 0.86);
 /// Насколько шершава ограда: какую долю силы удара она отбирает у движения вдоль.
@@ -188,6 +175,8 @@ impl From<Intent> for Pedals {
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct Car {
+    /// Старшие биты задают шасси и кузов, остальные отвечают за внешний вид.
+    pub kit: u16,
     pub pos: Vec2,
     pub yaw: f32,
     pub vel: Vec2,
@@ -218,123 +207,32 @@ pub(crate) struct Car {
     tread: [f32; 4],
 }
 
-/// Боковая сила шины: пик на ~12°, дальше срыв.
-fn tyre(x: f32) -> f32 {
-    (1.45 * (8.5 * x).atan2_x(1.)).sin_x()
-}
-/// Насколько точка кузова `at` податлива вдоль `n`: удар в край не только толкает, но и крутит.
-fn give(at: Vec2, n: Vec2) -> f32 {
-    let arm = at.perp_dot(n);
-    1. / MASS + arm * arm / INERTIA
-}
 /// Сила удара, если сближались со скоростью `into`. Отскакивают только от сильного, мелкие гаснут.
 fn knock(into: f32, bounce: f32, give: f32) -> f32 {
     (into + (into - 1.).max(0.) * bounce).max(0.) / give
 }
-fn max_steer(v: f32) -> f32 {
-    (0.15 + 30. / (v * v).max(1.)).min(0.62)
-}
 
 impl Car {
-    fn new(road: &Track, d: f32, lane: f32) -> Car {
+    fn new(road: &Track, kit: u16, d: f32, lane: f32) -> Car {
         let (pos, way) = road.pose(d, lane);
-        Car { pos, yaw: way.y.atan2_x(way.x), d, lane, ..default() }
+        Car { kit, pos, yaw: way.y.atan2_x(way.x), d, lane, ..default() }
     }
 
     fn off(&self) -> bool {
         self.lane.abs() > ROAD + 0.4
     }
 
-    fn steer(&mut self, u: Pedals, h: f32) -> (Vec2, f32, f32, f32) {
-        let nose = dir(self.yaw);
-        // вдоль и поперёк машины
-        let (f, l) = (self.vel.dot(nose), nose.perp_dot(self.vel));
-        let v = self.vel.length();
-        self.beta = if v > 2. && f > 0. { l.atan2_x(f) } else { 0. };
-        // руки крутят руль не мгновенно, обратно — быстрее; «помощь» доворачивает колёса туда, куда летит машина
-        let hands = if u.wheel * self.wheel <= 0. { 7.5 } else { 4.2 } * h;
-        self.wheel += (u.wheel - self.wheel).clamp(-hands, hands);
-        let want = (self.wheel * max_steer(v) + HELP * self.beta).clamp(-0.8, 0.8);
-        self.steer += (want - self.steer).clamp(-4.5 * h, 4.5 * h);
-        (nose, f, l, v)
-    }
-
-    pub fn step(&mut self, u: Pedals, h: f32) {
-        let (nose, f, l, v) = self.steer(u, h);
-        let mu = if self.off() { 1.1 * 0.62 } else { 1.1 };
-        // вес перетекает: газ прижимает зад, тормоз — перёд
-        let shift = (MASS * self.acc.x * HIGH / BASE).clamp(-WEIGHT * 0.22, WEIGHT * 0.22);
-        let (nf, nr) = (WEIGHT * REAR / BASE - shift, WEIGHT * FRONT / BASE + shift);
-        // перед только рулит и тормозит
-        let turn = dir(self.steer);
-        let side = l + FRONT * self.spin;
-        let (ff, fs) = (f * turn.x + side * turn.y, -f * turn.y + side * turn.x);
-        let against = (u.gas < 0. && f > 0.4) || (u.gas > 0. && f < -0.4);
-        let (brake, gas) = if against { (u.gas.abs().min(1.), 0.) } else { (0., u.gas) };
-        let fx = -sign(ff) * (brake * WEIGHT * 0.62).min(mu * nf * 0.95).min(ff.abs() * MASS * 0.5 / h);
-        let used = fx / (mu * nf);
-        let room = (1. - used * used).max(0.05).sqrt();
-        let fy = -tyre(fs.atan2_x(ff.abs().max(1.2))) * mu * BITE * nf * room;
-        let fy = sign(fy) * fy.abs().min(fs.abs() * MASS * 0.4 / h);
-        // зад: тяга и бок делят одно сцепление. Много газа — бока не остаётся, и зад едет наружу
-        let rl = l - REAR * self.spin;
-        let cap = mu * mix(1.22, 0.96, SLIDE) * nr;
-        self.burn = 0.;
-        let (rx, ry);
-        if u.hand {
-            let s = f.hypot_x(rl).max(1e-6);
-            let k = (mu * nr * HAND).min(s * MASS * 0.4 / h);
-            (rx, ry) = (-f / s * k, -rl / s * k);
-        } else {
-            let push = if gas > 0. {
-                gas * (POWER / f.abs().max(1.)).min(7600.)
-            } else if gas < 0. {
-                gas * 3600.
-            } else {
-                -sign(f) * (f.abs() * MASS * 0.4 / h).min(500.)
-            };
-            let need = push - sign(f) * (brake * WEIGHT * 0.3).min(f.abs() * MASS * 0.4 / h);
-            self.burn = (need.abs() / cap - 1.).max(0.);
-            rx = need.clamp(-cap, cap);
-            let used = rx / cap;
-            let room = (mix(0.9, 0.36, SLIDE) - 0.1 * self.burn.min(1.)).max((1. - used * used).max(0.).sqrt());
-            let y = -tyre(rl.atan2_x(f.abs().max(1.2))) * cap * room;
-            ry = sign(y) * y.abs().min(rl.abs() * MASS * 0.4 / h);
-        }
-        // трава вязкая: срезать по ней не выгодно
-        let (soft, stiff) = if self.off() { (48., 260.) } else { (1.9, 110.) };
-        let drag = if v > 0.01 { (soft * v + stiff * v.min(1.) + 1.7 * v * v) / v } else { 0. };
-        let force = Vec2::new(fx * turn.x - fy * turn.y + rx - drag * f, fx * turn.y + fy * turn.x + ry - drag * l);
-        let moment = FRONT * (fx * turn.y + fy * turn.x) - REAR * ry;
-        self.advance(nose, force / MASS, moment, u, h);
-        let loose = if rl.abs() > 1.6 { ((rl.abs() - 1.6) / 3.).min(1.) } else { 0. };
-        self.slip = loose.max(if u.hand && v > 2. { 0.8 } else { 0. }).max(if v < 14. { (self.burn * 1.1).min(1.) } else { 0. });
-        self.skid = ((fs.abs() - 2.4).max(0.) / 3.).min(1.);
-    }
-
-    fn advance(&mut self, nose: Vec2, a: Vec2, moment: f32, u: Pedals, h: f32) {
-        let v = self.vel.length();
-        // за пределом заноса помощь придерживает корму, чтобы на клавишах машину не разворачивало
-        let wild = sign(self.beta) * (self.beta.abs() - mix(0.05, 0.5, SLIDE)).max(0.);
-        let calm = if self.beta.abs() > mix(0.03, 0.35, SLIDE) && self.spin * self.beta < 0. { self.spin * 1.6 } else { 0. };
-        let hold = HELP * INERTIA * (wild * 9. - calm);
-        self.acc = self.acc.lerp(a, (h * 9.).min(1.));
-        self.vel += (nose * a.x + nose.perp() * a.y) * h;
-        self.spin += (moment + hold) / INERTIA * h;
-        self.spin *= 1. - (if v < 1. { 6. } else { 0.35 } * h).min(1.);
-        if v < 0.25 && u.gas == 0. {
-            self.vel *= 0.8;
-            self.spin *= 0.8;
-        }
-        self.pos += self.vel * h;
-        self.yaw = wrap(self.yaw + self.spin * h);
-        let lean = Vec2::new((-self.acc.y * 0.011).clamp(-0.12, 0.12), (self.acc.x * 0.009).clamp(-0.09, 0.09));
-        self.lean = self.lean.lerp(lean, (h * 8.).min(1.));
+    pub fn body(&self) -> CarBody {
+        CarBody::of(self.kit)
     }
 
     /// Не на трассе, а где угодно.
-    pub fn put(pos: Vec2, yaw: f32) -> Self {
-        Car { pos, yaw, ..default() }
+    pub fn put(kit: u16, pos: Vec2, yaw: f32) -> Self {
+        Car { kit, pos, yaw, ..default() }
+    }
+
+    pub fn reposition(&mut self, pos: Vec2, yaw: f32) {
+        *self = Self::put(self.kit, pos, yaw);
     }
 
     /// Горят стоп-сигналы: тормоз или ручник. Назад — не горят.
@@ -361,10 +259,11 @@ impl Car {
         w.bool(u.hand);
     }
 
-    pub fn load(r: &mut R) -> Option<Self> {
+    pub fn load(r: &mut R, kit: u16) -> Option<Self> {
         let two = |r: &mut R| Some(Vec2::new(r.f32()?, r.f32()?));
         // порядок полей — как в `save`
         Some(Car {
+            kit,
             pos: two(r)?,
             yaw: r.f32()?,
             vel: two(r)?,
@@ -395,8 +294,17 @@ impl Car {
 
     /// Толчок `j` в точку `at`: скорость и раскрутка сразу.
     fn push(&mut self, at: Vec2, j: Vec2) {
-        self.vel += j / MASS;
-        self.spin += at.perp_dot(j) / INERTIA;
+        let spec = self.handling();
+        self.vel += j / spec.mass;
+        self.spin += at.perp_dot(j) / spec.inertia;
+    }
+
+    // Встряску определяет изменение скорости, а не абсолютный импульс тяжёлого кузова.
+    fn impact(&mut self, j: f32, threshold: f32) {
+        let change = j / self.handling().mass;
+        if change > threshold {
+            self.hit = self.hit.max((change / 8.6).min(1.));
+        }
     }
 
     fn walls(&mut self, road: &Track) -> f32 {
@@ -420,15 +328,13 @@ impl Car {
     /// Задел стену точкой `at` (от центра масс): она выталкивает по `n` на `over`.
     pub fn scrape(&mut self, at: Vec2, n: Vec2, over: f32) -> f32 {
         self.pos += n * over;
-        let j = knock(-self.flow(at).dot(n), 0.25, give(at, n));
+        let j = knock(-self.flow(at).dot(n), 0.25, self.handling().give(at, n));
         self.push(at, n * j);
         // трение не сильнее, чем прижало: вскользь ограда почти не держит
         let along = n.perp();
-        let rub = (-self.flow(at).dot(along) / give(at, along)).clamp(-RUB * j, RUB * j);
+        let rub = (-self.flow(at).dot(along) / self.handling().give(at, along)).clamp(-RUB * j, RUB * j);
         self.push(at, along * rub);
-        if j > 2200. {
-            self.hit = self.hit.max((j / 9000.).min(1.));
-        }
+        self.impact(j, 2.1);
         j
     }
 
@@ -443,7 +349,9 @@ impl Car {
             let (_, way) = road.pose(self.d + 6., 0.);
             return Pedals { wheel: -sign(wrap(way.y.atan2_x(way.x) - self.yaw)), gas: -1., hand: false };
         }
-        let look = 6. + v * 0.55;
+        // На медленном руле начинать поворот раньше, на слабых тормозах оставлять больше пути.
+        let spec = self.handling();
+        let look = 6. + v * (0.55 + 0.23 * (1. / spec.response - 1.));
         let k = road.curve(self.d + look + 5.);
         let mut lane = (k * 85.).clamp(-3.8, 3.8) * (0.4 + 0.6 * skill) + (i as f32 * 2.4 + self.d * 0.013).sin_x() * (1.6 - skill);
         // со старта, где все в одной точке, — веером по полосам
@@ -469,7 +377,7 @@ impl Car {
                 let grip = rally::surface(road, self.d + s, lane).grip();
                 ((5.7 + skill * 3.4) * grip, 3.5)
             } else {
-                (6.6 + 4.6 * skill, 5.2)
+                ((6.6 + 4.6 * skill) * (spec.grip / 1.1), 5.2 * spec.brake)
             };
             top.min((corner / q.max(0.003) + 2. * brake * (s - 5.).max(0.)).sqrt())
         });
@@ -478,7 +386,7 @@ impl Car {
         if slide > 0.42 {
             gas = f32::min(gas, 0.35);
         }
-        Pedals { wheel: (err * 1.7 / max_steer(v)).clamp(-1., 1.), gas, hand: skill > 0.6 && v > 11. && v < 20. && err.abs() > 0.5 && slide < 0.12 }
+        Pedals { wheel: (err * 1.7 / spec.max_steer(v)).clamp(-1., 1.), gas, hand: skill > 0.6 && v > 11. && v < 20. && err.abs() > 0.5 && slide < 0.12 }
     }
 }
 
@@ -531,16 +439,15 @@ fn part(a: &mut Car, b: &mut Car, step: f32) {
 pub(crate) fn crash(a: &mut Car, b: &mut Car) -> f32 {
     let Some((at, n, over)) = touch(a, b) else { return 0. };
     let (p, q) = (at - a.pos, at - b.pos);
-    a.pos += n * over * 0.5;
-    b.pos -= n * over * 0.5;
-    let j = knock((b.flow(q) - a.flow(p)).dot(n), 0.2, give(p, n) + give(q, n));
+    let (first, second) = (a.handling(), b.handling());
+    let total = first.mass + second.mass;
+    a.pos += n * over * (second.mass / total);
+    b.pos -= n * over * (first.mass / total);
+    let j = knock((b.flow(q) - a.flow(p)).dot(n), 0.2, first.give(p, n) + second.give(q, n));
     a.push(p, n * j);
     b.push(q, n * -j);
-    if j > 1500. {
-        for c in [a, b] {
-            c.hit = c.hit.max((j / 9000.).min(1.));
-        }
-    }
+    a.impact(j, 1.43);
+    b.impact(j, 1.43);
     j
 }
 
@@ -550,8 +457,6 @@ struct Race {
     rally: Option<rally::Spec>,
     laps: i32,
     cars: Vec<Car>,
-    /// Кузов в старших битах. В ралли у всех один кузов, во дворе ещё и случайный тюнинг.
-    kits: Vec<u16>,
     paints: Vec<u8>,
     /// Кто в ком сидел, когда кончилась прозрачность: не бьются, а расходятся.
     inside: Vec<u16>,
@@ -561,24 +466,24 @@ struct Race {
 }
 
 impl Race {
-    fn new(n: usize, laps: i32, rally: Option<rally::Spec>) -> Race {
+    fn new(kits: impl IntoIterator<Item = u16>, laps: i32, rally: Option<rally::Spec>) -> Race {
         let road = if rally.is_some() { rally::course() } else { track() };
-        Race {
-            road, rally, laps,
-            cars: vec![Car { ghost: true, ..Car::new(road, -6., 0.) }; n],
-            kits: rally.map_or_else(Vec::new, |spec| vec![spec.body.with_seed(0); n]),
-            inside: vec![0; n], paints: vec![], over: None, end: default(),
-        }
+        let cars: Vec<_> = kits.into_iter().map(|kit| Car { ghost: true, ..Car::new(road, kit, -6., 0.) }).collect();
+        Race { road, rally, laps, inside: vec![0; cars.len()], cars, paints: vec![], over: None, end: default() }
+    }
+
+    fn rally(n: usize, laps: i32, spec: rally::Spec) -> Race {
+        Race::new(std::iter::repeat_n(spec.body.with_seed(0), n), laps, Some(spec))
     }
 
     fn grid(game: Game, n: usize, rounds: i32, rng: &mut GameRng) -> Race {
         if game == Game::Rally {
             return rally::grid(n, rounds, rng);
         }
-        let mut race = Race::new(n, rounds * LAPS, None);
-        race.kits = (0..n).map(|_| rng.int(0, 1 << 16) as u16).collect();
-        crate::zhiguli_car::Body::distribute(&mut race.kits);
-        race.paints = crate::zhiguli_car::deal(&race.kits, || rng.range(0., 1.));
+        let mut kits: Vec<_> = (0..n).map(|_| rng.int(0, 1 << 16) as u16).collect();
+        CarBody::distribute(&mut kits);
+        let mut race = Race::new(kits.iter().copied(), rounds * LAPS, None);
+        race.paints = crate::zhiguli_car::deal(&kits, || rng.range(0., 1.));
         race
     }
 
@@ -681,8 +586,8 @@ fn stand(c: &Car) -> Transform {
 
 /// Отладка: кузова, какими они сталкиваются, — там, где они в правилах, а не на экране.
 fn hitboxes(mut wires: Wires, race: Res<Race>) {
-    let edges = race.cars.iter().zip(&race.kits).flat_map(|(c, &seed)| {
-        let roof = crate::zhiguli_car::Body::of(seed).roof();
+    let edges = race.cars.iter().flat_map(|c| {
+        let roof = c.body().roof();
         let q = c.corners().map(|v| v * U);
         (0..4).flat_map(move |i| {
             let [low, top] = [0.5, (roof - crate::zhiguli_tune::DROP) * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
@@ -761,8 +666,8 @@ mod tests {
     use super::*;
     const H: f32 = 1. / 60.;
 
-    fn race(n: usize, rounds: i32, skill: impl Fn(usize) -> f32) -> (Race, f32) {
-        let (mut r, mut worst) = (Race::new(n, rounds * LAPS, None), 0f32);
+    fn race(kits: &[u16], rounds: i32, skill: impl Fn(usize) -> f32) -> (Race, f32) {
+        let (mut r, mut worst) = (Race::new(kits.iter().copied(), rounds * LAPS, None), 0f32);
         let limit = G.info().limit * rounds as f32;
         for k in 1..=limit as i32 * 60 {
             let big = r.tick(k as f32 * H, H, limit, |i, r| r.cars[i].pilot(r.road, i, skill(i), &r.cars));
@@ -791,7 +696,7 @@ mod tests {
     #[test]
     fn bots_finish_in_time() {
         for (n, rounds) in [(2, 2), (5, 2), (10, 2), (10, 1), (10, 5)] {
-            let (r, _) = race(n, rounds, |i| 0.1 + 0.9 * i as f32 / (n - 1) as f32);
+            let (r, _) = race(&vec![0; n], rounds, |i| 0.1 + 0.9 * i as f32 / (n - 1) as f32);
             let t: Vec<f32> = r.cars.iter().map(|c| c.done.unwrap_or(999.)).collect();
             println!("{n}: {t:?}");
             assert!(t.iter().all(|&t| (35. ..72.).contains(&(t / rounds as f32))), "{n}: {t:?}");
@@ -799,10 +704,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mixed_grid_finishes_with_every_chassis() {
+        for seed in [0u16, 25, 137, 709] {
+            let mut kits: Vec<_> = (0..10).map(|i| (seed + i).wrapping_mul(40503)).collect();
+            CarBody::distribute(&mut kits);
+            let (r, _) = race(&kits, 1, |i| 0.1 + 0.1 * i as f32);
+            for (car, kit) in r.cars.iter().zip(kits) {
+                assert_eq!(car.body(), CarBody::of(kit));
+                assert!(car.done.is_some(), "{seed}: {:?} проехала {:.1} м", car.body(), car.d);
+            }
+        }
+    }
+
     /// Прозрачные не толкаются, а когда прозрачность кончается, сидящих друг в друге не раскидывает.
     #[test]
     fn ghosts_pass_through_and_leave_softly() {
-        let mut r = Race::new(2, 4, None);
+        let mut r = Race::new([0, 0], 4, None);
         for k in 1..30 * 60 {
             let v: Vec<f32> = r.cars.iter().map(|c| c.vel.length()).collect();
             // едут одинаково, значит, сами из друг друга не выедут
@@ -820,7 +738,7 @@ mod tests {
     #[test]
     fn pack_parts_before_going_solid() {
         for (n, spread) in [(5, 1.), (10, 1.), (10, 0.), (8, 0.2)] {
-            let mut r = Race::new(n, 4, None);
+            let mut r = Race::new(std::iter::repeat_n(0, n), 4, None);
             let (mut last, mut jolt) = (0., 0f32);
             for k in 1..=40 * 60 {
                 let t = k as f32 * H;
@@ -846,7 +764,7 @@ mod tests {
             }
         };
         let gas = Pedals { gas: 1., ..default() };
-        let mut c = Car::new(track(), 0., 0.);
+        let mut c = Car::new(track(), 0, 0., 0.);
         let yaw = c.yaw;
         drive(3., &mut c, gas);
         let v = c.vel.length();
@@ -856,7 +774,7 @@ mod tests {
         drive(1., &mut turn, Pedals { wheel: 1., ..gas });
         assert!(turn.yaw > yaw + 0.2 && turn.beta.abs() < 0.2, "занос {}", turn.beta);
         // руль до упора на ходу: круто, но без разворота
-        let mut bend = Car::new(track(), 0., 0.);
+        let mut bend = Car::new(track(), 0, 0., 0.);
         bend.vel = dir(bend.yaw) * 18.;
         drive(2., &mut bend, Pedals { wheel: 1., gas: 0.35, hand: false });
         assert!((1.2..1.7).contains(&wrap(bend.yaw - yaw)) && bend.beta.abs() < 0.3, "поворот {} занос {}", bend.yaw - yaw, bend.beta);
@@ -868,18 +786,25 @@ mod tests {
     /// Удар честный: импульс цел, энергии не прибавилось, номера машин ничего не решают, кузова разошлись.
     #[test]
     fn crash_is_fair() {
-        let energy = |a: &Car, b: &Car| [a, b].map(|c| MASS * c.vel.length_squared() + INERTIA * c.spin * c.spin).iter().sum::<f32>();
+        let momentum = |a: &Car, b: &Car| a.vel * a.handling().mass + b.vel * b.handling().mass;
+        let energy = |a: &Car, b: &Car| [a, b].iter().map(|c| {
+            let spec = c.handling();
+            spec.mass * c.vel.length_squared() + spec.inertia * c.spin * c.spin
+        }).sum::<f32>();
         let mut hits = 0;
         for i in 0..4000 {
             let r = |k: i32| ((i * 7 + k) as f32 * 12.98).sin_x() * 43758.5 % 1.;
-            let car = |k: i32, pos: Vec2| Car { pos, yaw: r(k) * PI, vel: Vec2::new(r(k + 1), r(k + 2)) * 12., spin: r(k + 3) * 3., ..default() };
+            let car = |k: i32, pos: Vec2| Car {
+                kit: CarBody::ALL[(i >> (2 * k)) as usize % 4].with_seed(0),
+                pos, yaw: r(k) * PI, vel: Vec2::new(r(k + 1), r(k + 2)) * 12., spin: r(k + 3) * 3., ..default()
+            };
             let (a, b) = (car(0, Vec2::ZERO), car(1, Vec2::new(r(5), r(6)) * 4.));
             let Some((_, n, over)) = touch(&a, &b) else { continue };
             let ((mut c, mut d), (mut e, mut f)) = ((a.clone(), b.clone()), (a.clone(), b.clone()));
             let j = crash(&mut c, &mut d);
             crash(&mut f, &mut e);
             hits += (j > 0.) as i32;
-            assert!((c.vel + d.vel).distance(a.vel + b.vel) < 1e-3, "{i}: импульс");
+            assert!(momentum(&c, &d).distance(momentum(&a, &b)) < 0.02, "{i}: импульс");
             assert!(energy(&c, &d) <= energy(&a, &b) * 1.0001, "{i}: энергия {} -> {}", energy(&a, &b), energy(&c, &d));
             assert!(c.vel.distance(e.vel) < 0.01 && (d.spin - f.spin).abs() < 0.01, "{i}: {} {}", c.vel, e.vel);
             assert!(touch(&c, &d).is_none_or(|t| t.2 < 0.001), "{i}: сидят, было {over} вдоль {n}");

@@ -11,11 +11,11 @@ use super::{parking::clear, plan::*, view::{Scene, Sight}, *};
 use crate::{
     art::ArtLoader,
     audio::AudioSettings,
-    car_entry::{Armed, Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, SILL, Seat},
+    car_entry::{Armed, CLOSE, Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, SILL, Seat},
     clay::Clay,
     flow::Paused,
     minigames::{
-        balkon::view::{Cast, LENS, Skin, Stage, Troupe, Trunk, smooth, sprite},
+        balkon::view::{Cast, LENS, Skin, Stage, Troupe, smooth, sprite},
         weapons::SWAP,
         zhiguli::dir,
     },
@@ -35,7 +35,7 @@ struct Seen {
     motor: Gearbox,
     /// Оружие в левом и правом окне.
     arms: [Armed; 2],
-    track: [Option<Vec3>; 2],
+    track: [Option<Vec3>; 4],
 }
 
 #[derive(Resource, Default)]
@@ -109,8 +109,8 @@ pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: 
 
 /// Машины расставили заново или в подвал зашёл гость: собрать кузова под их наборы.
 pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: ResMut<Assets<Mesh>>) {
-    for (c, (seed, kit, own)) in sim.cars.iter().zip(&mut fleet.kits).filter(|(c, k)| k.0 != Some(c.kit)) {
-        (*seed, *kit) = (Some(c.kit), Kit::roll(c.kit));
+    for (c, (seed, kit, own)) in sim.cars.iter().zip(&mut fleet.kits).filter(|(c, k)| k.0 != Some(c.car.kit)) {
+        (*seed, *kit) = (Some(c.car.kit), Kit::roll(c.car.kit));
         let mut doors = car::Door::pair();
         let [shell, glass] = car::shell(Some(&mut doors), kit);
         let cabin = car::cabin(Some(&mut doors), kit.body);
@@ -142,15 +142,19 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
         let (u, along) = (c.car.pedals, c.car.vel.dot(dir(c.car.yaw)));
         let turn = along * dt / car::RIM;
         let burnout = c.both && c.car.burn >= 1.;
-        let rear = if burnout { dt * 53. } else if u.hand { 0. } else { turn * (1. + c.car.slip) };
-        s.roll += Vec2::new(turn, rear);
+        s.roll += if burnout {
+            Vec2::new(if c.car.drives_front() { 1. } else { 0. }, 1.) * (dt * 53.)
+        } else {
+            c.car.wheel_rates() * turn
+        };
         // Следы сохраняются при отпускании тормоза. Не соединяем телепорты и разные этажи.
         for (i, last) in s.track.iter_mut().enumerate() {
-            if far || !(burnout || c.car.slip > 0.38 && c.car.vel.length() > 2.) {
+            let slip = if i < 2 { c.car.skid } else { c.car.slip };
+            if far || slip <= 0.38 || !burnout && c.car.vel.length() <= 2. {
                 *last = None;
                 continue;
             }
-            let (wheel, _) = kits[*k].1.wheel(i + 2);
+            let (wheel, _) = kits[*k].1.wheel(i);
             let p = tf.transform_point((wheel * METRE).extend(0.));
             let prev = last.unwrap_or(p - tf.rotation * Vec3::X * 5.);
             if p.distance(prev) < 3. { continue; }
@@ -163,6 +167,7 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
         }
         s.helm += (c.car.steer * 3.4 - s.helm) * (1. - (-16. * dt).exp());
         s.motor.step(dt, along, u.gas, u.hand || burnout, c.car.burn.min(1.));
+        let still = c.car.vel.length() < 2. && u.gas == 0. && u.wheel == 0.;
         for (a, rider) in s.arms.iter_mut().zip([c.driver, c.passenger]) {
             let Some((i, e)) = rider.and_then(|(slot, e)| Some((sim.players.iter().position(|p| p.slot == slot)?, e))) else {
                 *a = default();
@@ -180,6 +185,10 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
             let load = p.arms.loading().map_or(0., |(_, k)| smooth((0.5 - (k - 0.5).abs()) * 8.));
             go(&mut a.tip, load.max(!e.covers(to.x) as u8 as f32), 0.18);
             a.gun = gun;
+            let calm = still && gun.is_none() && e.seated() && e.seat == Seat::Driver;
+            a.still = if calm { a.still + dt } else { 0. };
+            // ложится вразвалку, а к рулю возвращается вдвое быстрее
+            go(&mut a.rest, (a.still > 0.8) as u8 as f32, if calm { 0.9 } else { 0.45 });
         }
     }
 }
@@ -236,6 +245,7 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let walking = Transform::from_translation(back * (walking.translation - car.translation)).with_rotation(back * walking.rotation);
     let mut own = e.camera(walking, sight.behind);
     if !sight.behind {
+        own.translation.x += CLOSE * e.sat();
         let k = smooth((e.time - 2.6) / 0.6);
         // целится — глаз за окном; у самой стены — насколько пускает
         let out = clear(car.transform_point(own.translation), car.transform_point(e.muzzle(1., 0.)));
@@ -253,7 +263,7 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let base = car.translation.z + LOW;
     let limit = base + CLEAR - 13.;
     let mut side = car.mul_transform(own);
-    let focus = e.position().lerp(e.seat.mirror(CUSHION + e.cab()), 0.32);
+    let focus = e.focus();
     let goal = side.translation.with_z(side.translation.z.min(limit));
     let safe = pull(car.transform_point(focus.with_z(29. + e.cab().z)), goal);
     side.translation = side.translation.lerp(safe, e.turn());
@@ -322,10 +332,9 @@ pub(super) fn place(
             What::Shell | What::Glass | What::Cabin => body,
             What::Helm => cab * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)),
             What::Door(seat) | What::Pane(seat) => {
-                let rider = if seat == Seat::Driver { c.driver } else { c.passenger };
-                let door = rider.map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), |(_, e)| e.door());
-                // достал оружие — стекло уходит вниз, под обшивку
-                let up = if matches!(what, What::Pane(_)) { 1. - 0.98 * smooth(s.arms[seat as usize].out) } else { 1. };
+                let door = c.at_door(seat).map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), Entry::door);
+                // достал оружие или кладёт лапу на окно — стекло уходит вниз, под обшивку
+                let up = if matches!(what, What::Pane(_)) { 1. - 0.98 * smooth(s.arms[seat as usize].out.max(s.arms[seat as usize].rest * 2.).min(1.)) } else { 1. };
                 s.tf * door * Transform { translation: seat.mirror(SILL) * (1. - up), rotation: Quat::IDENTITY, scale: Vec3::new(1., up, up) * SCALE }
             }
             What::Wheel(w) => {
@@ -361,14 +370,13 @@ pub(super) fn place(
     }
 }
 
-/// Водитель и пассажир: у общей труппы уже есть шапка, контур и сетка одних лап для вида из глаз — меняем только позу и место.
+/// Водитель и пассажир берут у общей труппы готовые сетки, в том числе тело с лапами для вида из глаз.
 pub(super) fn seat(
     (sim, cast, sight): (Res<LobbySim>, Res<Cast>, Res<Sight>),
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut fleet: ResMut<Fleet>,
     mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility)>,
-    mut trunk: Query<(&mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>), (With<Trunk>, Without<Skin>)>,
 ) {
     let (fleet, hide) = (&mut *fleet, troupe.hide);
     for (c, s, (slot, e)) in sim.cars.iter().zip(&fleet.cars).flat_map(|(c, s)| c.occupants().map(move |r| (c, s, r))) {
@@ -377,9 +385,9 @@ pub(super) fn seat(
         let Some((who, cap, gun)) = g.look else { continue };
         let own = hide == Some(i);
         let mesh = if own {
-            // лапы с этим стволом ещё не собраны — пока без него
-            let Some(paws) = cast.paws.get(&(who, gun)).or_else(|| cast.paws.get(&(who, None))) else { continue };
-            paws
+            // тело с этим стволом ещё не собрано — пока без него
+            let Some(body) = cast.bodies.get(&(who, gun)).or_else(|| cast.bodies.get(&(who, None))) else { continue };
+            body
         } else {
             &g.meshes[g.far as usize]
         };
@@ -407,18 +415,6 @@ pub(super) fn seat(
             }
         }
         let on = through(sight.cam.translation, c.at(), 40.) && !lens;
-        for (mut shape, mut tf, mut vis, skin) in trunk.iter_mut().filter(|_| own) {
-            let Some(body) = cast.trunks.get(&who).filter(|_| on) else { continue };
-            shape.set_if_neq(Mesh2d(body.clone()));
-            (*tf, *vis) = (s.tf * base, Visibility::Visible);
-            let same = clays.get(&g.skins[0]).map(|c| (c.tint, c.light));
-            if let Some(mut m) = clays.get_mut(&skin.0) {
-                let (tint, light) = same.unwrap_or((m.tint, m.light));
-                Clay::relight(&mut m, &light);
-                let open = m.open;
-                Clay::animate(m, &pose, tint, open);
-            }
-        }
         for (_, mut shape, mut tf, mut vis) in skins.iter_mut().filter(|x| x.0.0 == i) {
             shape.set_if_neq(Mesh2d(mesh.clone()));
             *tf = s.tf * base;
@@ -469,7 +465,7 @@ pub(super) fn shine(fleet: &Fleet, scene: &Scene, garage: Light, sheets: &mut As
 #[derive(Component)]
 pub(super) struct Rubber(f32, f32);
 
-/// По клубку дыма от каждого заднего колеса. Клубок остаётся над дорогой, когда машина уходит.
+/// По клубку дыма от каждого буксующего колеса. Клубок остаётся над дорогой, когда машина уходит.
 pub(super) fn rubber(
     mut commands: Commands, time: Res<Time>, art: Res<Art>, sight: Res<Sight>,
     sim: Res<LobbySim>, fleet: Res<Fleet>, mut elapsed: Local<f32>,
@@ -488,9 +484,11 @@ pub(super) fn rubber(
     *elapsed = 0.;
     for ((c, seen), (_, kit, _)) in sim.cars.iter().zip(&fleet.cars).zip(&fleet.kits) {
         let burnout = c.both && c.car.burn >= 1.;
-        if !c.lit() || !(burnout || c.car.vel.length() > 4. && c.car.slip > 0.5) { continue; }
+        if !c.lit() || !burnout && c.car.vel.length() <= 4. { continue; }
         let life = if burnout { 1.15 } else { 0.62 };
-        for wheel in [2, 3] {
+        for wheel in 0..4 {
+            let slip = if wheel < 2 { c.car.skid } else { c.car.slip };
+            if slip <= 0.5 { continue; }
             let (at, _) = kit.wheel(wheel);
             let p = seen.tf.transform_point((at * METRE).extend(LOW));
             let drift = Vec2::from_angle(sim.clock * 31. + wheel as f32 * 2.7) * 12.;

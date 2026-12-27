@@ -40,6 +40,8 @@ pub const JUMP: usize = 5;
 pub const AIM: usize = 6;
 /// Плечо правой и левой лапы, следом локоть и кисть: порядок костей — из `skeleton` в `tools/cast/kit.mjs`.
 const ARMS: [usize; 2] = [6, 22];
+/// Хвост — у кого он есть.
+const TAIL: usize = ARMS[1] + 15;
 /// Шея: на ней голова с ушами.
 pub const NECK: usize = 3;
 /// Хват перед глазами, правая и левая: правая на рукояти, как в `AIM`, левая обнимает ствол снизу. Предплечье продолжает кисть и
@@ -49,6 +51,11 @@ const HOLD: [Hold; 2] = [
     Hold { turn: [-0.35, 0.5, 0.5], shift: Vec3::new(-0.44, -1.56, -1.26), twist: -0.6, shoulder: [Vec3::new(-6., -11., 1.), Vec3::new(-5., -12., 2.)] },
 ];
 const BEND: f32 = 0.35;
+/// Как гнётся кисть с ножом: вдоль клинка от и до, поперёк — в обе стороны.
+const WRIST: [f32; 2] = [-0.3, 0.85];
+const FLEX: f32 = 0.35;
+/// Куда смотрит клинок в осях оружия: наклонён так же, как рукоять (`tools/guns.mjs`).
+const POINT: Vec3 = Vec3::new(0., 0.394_9, 0.918_7);
 /// Из чего рукав у лап перед глазами (`Model::arms`): полоска предплечья между манжетой и локтем, доли его длины; сколько раз
 /// отражена вдоль лапы, во сколько раз при этом растянута и насколько самое меньшее открыта свету.
 const SLEEVE: [f32; 2] = [0.46, 0.68];
@@ -78,12 +85,17 @@ const SWING: [[Vec3; 3]; 2] = [
     [Vec3::new(-5.2, -5.6, -7.), Vec3::new(0.15, 0., -0.97), Vec3::new(0.1, 1., 0.1)],
     [Vec3::new(-3.6, -3.6, -9.), Vec3::new(0.3, 0.6, -0.7), Vec3::new(0.3, 0.7, 0.6)],
 ];
+/// Бежит без оружия: кулаки по очереди выносятся в кадр снизу, большим вверх. Так же, как в `SWING`: сзади и впереди.
+const PUMP: [[Vec3; 3]; 2] = [
+    [Vec3::new(-7.4, -12.5, -3.), Vec3::new(0.1, -0.45, -0.9), Vec3::new(0.15, 0.85, -0.5)],
+    [Vec3::new(-3.4, -4.6, -8.8), Vec3::new(0.42, 0.62, -0.66), Vec3::new(0.2, 0.7, 0.68)],
+];
 /// Левая, пока в правой нож: так же, как в `SWING`. Раскрыта перед собой, как в CS; `OPEN` — сколько от кулака осталось.
 const GUARD: [Vec3; 3] = [Vec3::new(-5.8, -5.6, -12.), Vec3::new(0.6, 0.45, -0.65), Vec3::new(0.7, 0.1, 0.7)];
 const OPEN: f32 = 0.2;
-/// Со стороны: нож в осях чушпана, пока не бьёт, — остриём вперёд-вверх; куда от плеча локоть в стойке и на полном выпаде.
-const KNIFE: [f32; 3] = [0.12, -0.42, 0.];
-const ELBOW: [Vec3; 2] = [Vec3::new(0.8, -0.1, -0.6), Vec3::new(0.25, 1., 0.05)];
+/// Стойка с ножом со стороны: запястья правой и левой от плеч, в осях глаза, доли длины лапы. И сколько от неё единица удара (`Trick::at`).
+const FISTS: [Vec3; 2] = [Vec3::new(0.05, -0.3, -0.72), Vec3::new(-0.05, -0.35, -0.78)];
+const SWEEP: f32 = 0.14;
 /// Трюк со стволом (`minigames::tricks`): чем лапы и ствол отличаются от обычной стойки.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Trick {
@@ -126,7 +138,7 @@ pub struct Hands {
     pub swing: f32,
     pub ads: f32,
     pub trick: Trick,
-    /// Лапы пустые: обе раскрыты и машут, `trick.at` сдвигает их вместе.
+    /// Лапы пустые: кулаки машут в такт бегу, `trick.at` сдвигает их вместе.
     pub bare: bool,
     /// Центры хвата правой и левой лапы в осях глаза, когда тянут предмет двумя руками.
     pub grasp: Option<[Vec3; 2]>,
@@ -137,14 +149,22 @@ pub struct Hands {
 pub const HANDLE: Vec3 = Vec3::new(0., -0.17, -0.61);
 /// Чушпан за рулём, всё в его осях (вперёд — y, вверх — z): правая и левая кисть — где обод и как повёрнут кулак (z — вдоль обода,
 /// y — от водителя), наклон туловища, поворот головы, насколько ветер прижал уши (0..1).
+#[derive(Default)]
 pub struct Drive {
     pub hands: [(Vec3, Quat); 2],
+    /// Обод, который кисть обхватывает по-настоящему (`HUG`): где, как повёрнут (z — вдоль него, y — от водителя) и насколько уже взялась, 0..1.
+    pub rim: [(Vec3, Quat, f32); 2],
     pub lean: Quat,
     pub look: Quat,
     pub wind: f32,
+    /// Куда ставит ступни и насколько уже поставил, 0..1.
+    pub feet: Option<([Vec3; 2], f32)>,
     /// В какой из `hands` оружие, любое — как пистолет: место и поворот там — его рукояти.
     pub gun: Option<usize>,
 }
+/// Хват обода: где под ладонью трубка — от запястья к костяшкам и к ладони,
+/// насколько разжаты пальцы, чтобы её обогнуть, и доворот кисти вокруг обода наружу.
+const HUG: [f32; 4] = [1.65, 1., 0.8, -0.4];
 struct Hold {
     /// Доворот кисти и сдвиг запястья от `AIM`, в осях пистолета; скрутка предплечья.
     turn: [f32; 3],
@@ -608,63 +628,59 @@ impl Model {
         (0..4).filter(|&k| roots.iter().any(|&a| self.under(self.bone[v][k] as usize, a))).map(|k| self.weight[v][k] as u32).sum()
     }
 
-    /// Своё тело, если опустить глаза: всё, кроме головы и лап, — лапы рисует `paws`. И ничего выше шеи: пух на плечах
-    /// торчал бы в кадр.
-    pub fn trunk(&self) -> Mesh {
-        let mut body = Model { index: default(), ..self.clone() };
-        // Если просто выкинуть пересечённые треугольники, сверху сквозь ворот видно пол.
-        // Замыкаем рёбра среза на одной точке у основания шеи. Она движется вместе с грудью.
-        let chest = self.bones[NECK].up;
-        let neck = self.bones[NECK].rest - Vec3::Z * 0.8;
-        let [x, y, z] = (neck * self.grain).round().to_array().map(|v| v as i16);
-        let cap = self.pos.len() as u32;
-        // Отсекаем все ветки груди, включая крылья моли. При взмахе они утаскивали ворот за собой.
-        let branches: Vec<_> = (0..self.bones.len()).filter(|&b| self.bones[b].up == chest).collect();
-        let low = |v: u32| self.pos[v as usize][2] <= z && self.on(v, &branches) < 128;
-        // У прилегающих прядей остаётся небольшой вес крыла или плеча. Передаём его груди.
-        for b in body.bone.iter_mut().flatten() {
-            if self.under(*b as usize, chest) {
-                *b = chest as u8;
+    /// Своё тело целиком, как его видят другие: грудь, живот, ноги и, если их не рисует `paws`, лапы (`arms`). Голова осталась бы
+    /// в самой камере, а хвост за рулём закрыл бы заднее стекло: кожа за срезом сходится к суставу, дыр нет, а цвет у неё свой.
+    pub fn body(&self, arms: bool, weapon: Option<(Weapon, &Model)>) -> Mesh {
+        let mut m = Model { index: default(), ..self.clone() };
+        let mut ends = vec![];
+        // Сразу за ногами идёт хвост от таза, у бесхвостых на его месте могут быть крылья от груди.
+        if self.bones[TAIL].up == 0 {
+            ends.push(TAIL);
+        }
+        if !arms {
+            ends.extend(ARMS);
+        }
+        let cut: Vec<_> = (0..self.pos.len()).map(|v| {
+            let head = self.on(v as u32, &[self.head]);
+            if head >= 128 {
+                return Some(self.head);
             }
-        }
-        let mut rim = BTreeSet::new();
-        for t in self.index[0].chunks_exact(3) {
-            let mut tri = [t[0], t[1], t[2]].map(|v| if low(v) { v } else { cap });
-            if let Some(i) = tri.iter().position(|&v| v == cap) {
-                tri.rotate_left(i);
-                if tri[1..].contains(&cap) { continue; }
-                rim.extend([tri[1], tri[2]]);
-                // На складках и перьях край петляет. Изнанка в реалистичном свете почти чёрная.
-                let side = |v: u32| Vec2::from_slice(&self.pos[v as usize].map(f32::from)) - Vec2::new(x as f32, y as f32);
-                if side(tri[1]).perp_dot(side(tri[2])) < 0. {
-                    tri.swap(1, 2);
-                }
+            // У короткой шеи (особенно у жабы) край захватывает грудь. Сводим его
+            // к суставу плавно, по тому же весу головы, которым гнётся кожа.
+            if head > 0 {
+                let p = Vec3::from_slice(&self.pos[v].map(f32::from));
+                let at = p.lerp(self.bones[self.head].rest * self.grain, ss(0., 128., head as f32));
+                let [x, y, z] = at.round().to_array().map(|x| x as i16);
+                m.pos[v] = [x, y, z, self.pos[v][3]];
             }
-            body.index[0].extend(tri);
+            ends.iter().copied().find(|&b| self.on(v as u32, &[b]) >= 128)
+        }).collect();
+        m.index[0] = self.index[0].chunks_exact(3).filter(|t| t.iter().any(|&v| cut[v as usize].is_none())).flatten().copied().collect();
+        for (v, b) in cut.into_iter().enumerate().filter_map(|(v, b)| Some((v, b?))) {
+            let [x, y, z] = (self.bones[b].rest * self.grain).round().to_array().map(|x| x as i16);
+            m.pos[v] = [x, y, z, self.pos[v][3]];
+            (m.bone[v], m.weight[v]) = ([self.bones[b].up as u8, 0, 0, 0], [255, 0, 0, 0]);
         }
-        // Не растягиваем отдельные полоски шерсти и тёмные впадины до середины груди.
-        let color = std::array::from_fn(|i| (rim.iter().map(|&v| self.color[v as usize][i] as usize).sum::<usize>() / rim.len().max(1)) as u8);
-        body.pos.push([x, y, z, OPEN_AIR]);
-        body.nor.push([0; 4]);
-        body.color.push(color);
-        body.lid.push(color);
-        body.extra.push([0; 4]);
-        body.bone.push([0; 4]);
-        body.weight.push([0; 4]);
-        body.far.push(cap);
-        // Срез целиком в одной плоскости на одной кости. Иначе при шаге узкие треугольники
-        // выворачиваются изнанкой к глазу и по меху бегут тёмные полосы.
-        for v in rim.into_iter().chain([cap]).map(|v| v as usize) {
-            body.pos[v][2] = z;
-            body.bone[v] = [chest as u8, 0, 0, 0];
-            body.weight[v] = [255, 0, 0, 0];
-            body.color[v] = color;
-            body.lid[v] = color;
-            body.nor[v] = [0, 0, 127, 0];
-            body.pos[v][3] = OPEN_AIR;
-            body.extra[v] = [0, 0, 0, 255];
+        // лапа росла вдоль тела, в тени подмышки: отвёл её — тень осталась бы пятном
+        for v in (0..self.pos.len()).filter(|&v| self.on(v as u32, &ARMS) >= 128) {
+            m.pos[v][3] = m.pos[v][3].max(OPEN_AIR);
         }
-        let [mesh, _] = body.mesh(None, None);
+        let [mesh, _] = m.mesh(None, weapon.filter(|_| arms));
+        mesh
+    }
+
+    /// Настоящие лапы без тела: на бегу поднимаются к глазам (`lift`). Плечо целиком едет с лапой, за грудью не тянется.
+    pub fn limbs(&self) -> Mesh {
+        let mut m = Model { index: default(), ..self.clone() };
+        m.index[0] = self.index[0].chunks_exact(3).filter(|t| t.iter().any(|&v| self.on(v, &ARMS) >= 128)).flatten().copied().collect();
+        for v in 0..self.pos.len() {
+            let arm = ARMS[(self.pos[v][0] as f32 * self.bones[ARMS[0]].rest.x < 0.) as usize];
+            for b in m.bone[v].iter_mut().filter(|b| !self.under(**b as usize, arm)) {
+                *b = arm as u8;
+            }
+            m.pos[v][3] = m.pos[v][3].max(OPEN_AIR);
+        }
+        let [mesh, _] = m.mesh(None, None);
         mesh
     }
 
@@ -862,6 +878,11 @@ impl Model {
     pub fn head(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.head, self.bones[self.head].rest)
     }
+    /// Отступ от глаза до головы. У енота при высоте 11.7 он равен 5.9.
+    /// Длинную шею подаём ближе, чтобы видеть ступни, короткую отводим за край кадра.
+    pub fn behind(&self) -> f32 {
+        5.9 + (11.7 - self.bones[self.head].rest.z).clamp(-1., 0.8) * 1.2
+    }
     /// Середина головы на уровне глаз и куда голова повёрнута.
     pub fn face(&self, pose: &Pose) -> (Vec3, Quat) {
         let mid = self.bones[self.head].rest.with_z((self.eyes.x + self.eyes.y) * 0.5);
@@ -981,9 +1002,10 @@ impl Model {
             let (mut q, mut up, _) = self.blend(&[(clip, at, 1.)]);
             let knife = weapon == Some(Weapon::Knife);
             // длинный и на бегу в обеих; нож всегда в одной правой, остальное тело живёт своим движением
+            let pace = run;
             let run = if knife { 1. } else if weapon == Some(Weapon::Pistol) || weapon.is_none() { run } else { 0. };
             if let Some(gun) = weapon {
-                // нож ложится в кулак, а водит им `tote`
+                // нож ложится в кулак, а водит им `guard`
                 let mut trick = if knife { default() } else { trick };
                 // магазин в лапе: дотянулась не до конца — и он вместе с ней
                 let (by, reach) = (trick.mag.truncate(), trick.palm.clamp_length_max(REACH));
@@ -1023,10 +1045,7 @@ impl Model {
                     let out = up[fore] - up[arm];
                     self.carry(&mut q, &mut up, hand, usize::MAX, was, wrist, own * turn * axis.inverse());
                     self.limb(&mut q, &mut up, arm, wrist, out);
-                    // предплечье доворачивается за кистью наполовину, иначе запястье скручено фантиком
-                    let (pin, way, r) = (up[fore], (up[hand] - up[fore]).normalize(), q[hand] * q[fore].inverse());
-                    let half = (r.xyz().dot(way) * r.w.signum()).atan2(r.w.abs());
-                    self.carry(&mut q, &mut up, fore, hand, pin, pin, Quat::from_axis_angle(way, half));
+                    self.follow(&mut q, &mut up, arm);
                 }
                 let (r, by) = toss(gun, trick.spin, trick.air);
                 (q[self.gun], up[self.gun]) = (own * r, at + own * by);
@@ -1041,8 +1060,10 @@ impl Model {
             }
             // ствол в лапах скачет вслед за тазом вполсилы: иначе на бегу его трясёт
             let lift = (p[1] - up[1]) * Vec3::new(1., 1., 0.6);
-            if !throwing && run > 0. {
-                self.tote(&mut raw, &mut p, &q, &up, knife.then_some(trick));
+            if knife {
+                self.guard(&mut raw, &mut p, &q, &up, trick, pace);
+            } else if !throwing && run > 0. {
+                self.tote(&mut raw, &mut p, &q, &up);
             }
             for b in (0..raw.len()).filter(|&b| self.above(b)) {
                 (raw[b], p[b]) = (q[b].slerp(raw[b], run), (up[b] + lift).lerp(p[b], run));
@@ -1051,26 +1072,10 @@ impl Model {
         Pose { slide: trick.bolt, free: if matches!(arms, Some((.., Some(Weapon::Knife)))) { 1. } else { trick.free }, mag, ..self.wear(raw, p, s, hat, swing) }
     }
 
-    /// Оружие в одной правой, остальное тело движется, как двигалось: на бегу пистолет стволом вверх, а нож — остриём вперёд,
-    /// и им ещё машут (`knife`). `aim`, `spot` — поза `AIM`: из неё кулак.
-    fn tote(&self, q: &mut [Quat], p: &mut [Vec3], aim: &[Quat], spot: &[Vec3], knife: Option<Trick>) {
-        let eye = Quat::from_rotation_x(PI * 0.5);
-        // куда смотрит оружие и куда от плеча локоть
-        let (hold, out) = match knife {
-            None => (Quat::from_euler(EulerRot::ZXY, -0.9, 1.05, -0.3), Vec3::new(0.9, 0.4, -0.35)),
-            Some(k) => {
-                // влево-вправо ведёт плечо, и корпус доворачивается следом, а голова смотрит, куда смотрела; вперёд — распрямляет
-                let (side, far) = (k.at.x * -0.13, (k.at.z / -5.).clamp(0., 1.));
-                for (b, turn) in [(1, side * 0.45), (NECK, side * -0.45)] {
-                    let pin = p[b];
-                    self.carry(q, p, b, usize::MAX, pin, pin, Quat::from_rotation_z(turn));
-                }
-                let own = eye * Quat::from_euler(EulerRot::YXZ, k.turn.x * 0.55, k.turn.y, k.turn.z) * eye.inverse();
-                let out = Quat::from_rotation_z(side) * ELBOW[0].lerp(ELBOW[1], far) + Vec3::Z * k.at.y * 0.12;
-                // выпад — остриём прямо
-                (Quat::from_rotation_z(side * 0.6) * own * Quat::from_rotation_x(far * -0.5) * Quat::from_euler(EulerRot::ZXY, KNIFE[0], KNIFE[1], KNIFE[2]), out)
-            }
-        };
+    /// На бегу пистолет в одной правой, стволом вверх. Из позы `AIM` берём только кулак с пистолетом.
+    fn tote(&self, q: &mut [Quat], p: &mut [Vec3], aim: &[Quat], spot: &[Vec3]) {
+        let hold = Quat::from_euler(EulerRot::ZXY, -0.9, 1.05, -0.3);
+        let out = Vec3::new(0.9, 0.4, -0.35);
         let (arm, fore, hand) = (ARMS[0], ARMS[0] + 1, ARMS[0] + 2);
         let [a, b, c] = [arm, fore, hand].map(|b| self.bones[b].rest);
         // ствол вверх и чуть наружу, мимо головы; качается вместе с грудью, но втрое слабее
@@ -1086,10 +1091,91 @@ impl Model {
         self.carry(q, p, arm, fore, pin, pin, Quat::from_rotation_arc((was * (b - a)).normalize(), (elbow - pin).normalize()));
         let (pin, was) = (p[fore], q[fore]);
         self.carry(q, p, fore, hand, pin, elbow, palm * was.inverse());
-        if let Some(k) = knife {
-            let g = q[self.gun];
-            let (r, by) = toss(Weapon::Knife, k.spin, g.inverse() * eye * k.air);
-            (q[self.gun], p[self.gun]) = (g * r, p[self.gun] + g * by);
+    }
+
+    /// Нож со стороны — та же стойка и тот же удар, что из глаз (`grip`): клинок и левая ладонь повёрнуты одинаково (`held`, `GUARD`),
+    /// только кулаки на высоте груди (`FISTS`): из глаз они у самого лица. `aim`, `spot` — поза `AIM`: из неё кулак; `run` — бежит.
+    fn guard(&self, q: &mut [Quat], p: &mut [Vec3], aim: &[Quat], spot: &[Vec3], k: Trick, run: f32) {
+        let eye = Quat::from_rotation_x(PI * 0.5);
+        // удар ведёт плечо: корпус доворачивается следом, а голова смотрит, куда смотрела
+        for (b, turn) in [(1, k.at.x * -0.045), (NECK, k.at.x * 0.045)] {
+            let pin = p[b];
+            self.carry(q, p, b, usize::MAX, pin, pin, Quat::from_rotation_z(turn));
+        }
+        // качается вместе с грудью, но втрое слабее
+        let front = Quat::IDENTITY.slerp(q[2], 0.3) * eye;
+        // из глаз остриё сходится к перекрестью само, перспективой, а со стороны его доворачиваем к цели
+        let own = front * Quat::from_rotation_y(-0.5) * Quat::from_euler(EulerRot::YXZ, k.turn.x, k.turn.y, k.turn.z) * held();
+        for (arm, fist) in ARMS.into_iter().zip(FISTS) {
+            let (fore, hand, right) = (arm + 1, arm + 2, arm == ARMS[0]);
+            let running = (!right && run > 0.).then(|| (q.to_vec(), p.to_vec()));
+            let long = self.bones[arm].rest.distance(self.bones[fore].rest) + self.bones[fore].rest.distance(self.bones[hand].rest);
+            // правая ходит вокруг плеча и распрямляется, а не едет по прямой: лапа короткая, до груди ей не достать
+            let to = if right { Quat::from_euler(EulerRot::YXZ, k.at.x * -0.07, k.at.y * 0.07, 0.) * fist * (1. - k.at.z * 0.04) } else { fist + k.palm * SWEEP };
+            let wrist = p[arm] + front * to.clamp_length_max(0.97) * long;
+            if right {
+                // кулак с ножом — как в `AIM`
+                let turn = own * aim[self.gun].inverse();
+                for b in (0..q.len()).filter(|&b| b == self.gun || self.under(b, hand)) {
+                    (q[b], p[b]) = (turn * aim[b], wrist + turn * (spot[b] - spot[hand]));
+                }
+            } else {
+                let (pin, turn) = (p[hand], front * self.palm(hand, GUARD[1], GUARD[2]) * q[hand].inverse());
+                self.carry(q, p, hand, usize::MAX, pin, wrist, turn);
+                self.unfold(q, p, hand, OPEN);
+            }
+            // локоть отходит наружу и вниз
+            self.limb(q, p, arm, wrist, Vec3::new(self.bones[arm].rest.x.signum() * 0.8, -0.3, -0.6));
+            let bone = self.bones[fore].rest - self.bones[hand].rest;
+            // нож ведёт лапа, а не наоборот: гнётся кисть, а не локоть
+            let r = if right {
+                spare(q[self.gun], q[self.gun].inverse() * q[hand] * bone, p[fore] - p[hand])
+            } else {
+                let turn = Quat::from_rotation_arc((q[hand] * bone).normalize(), (p[fore] - p[hand]).normalize());
+                Quat::IDENTITY.slerp(turn, 1. - 0.7 / turn.angle_between(Quat::IDENTITY).max(0.7))
+            };
+            for b in (0..q.len()).filter(|&b| right && b == self.gun || self.under(b, hand)) {
+                (q[b], p[b]) = (r * q[b], wrist + r * (p[b] - wrist));
+            }
+            self.follow(q, p, arm);
+            if right {
+                let g = q[self.gun];
+                let (r, by) = toss(Weapon::Knife, k.spin, g.inverse() * front * k.air);
+                (q[self.gun], p[self.gun]) = (g * r, p[self.gun] + g * by);
+            } else if let Some((was_q, was_p)) = running {
+                // на бегу левая наполовину машет
+                for b in (0..q.len()).filter(|&b| self.under(b, arm)) {
+                    (q[b], p[b]) = (q[b].slerp(was_q[b], run * 0.48), p[b].lerp(was_p[b], run * 0.48));
+                }
+            }
+        }
+    }
+
+    /// Предплечье доворачивается за кистью наполовину, иначе запястье скручено фантиком.
+    fn follow(&self, q: &mut [Quat], p: &mut [Vec3], arm: usize) {
+        let (fore, hand) = (arm + 1, arm + 2);
+        let (pin, way, r) = (p[fore], (p[hand] - p[fore]).normalize(), q[hand] * q[fore].inverse());
+        let half = (r.xyz().dot(way) * r.w.signum()).atan2(r.w.abs());
+        self.carry(q, p, fore, hand, pin, pin, Quat::from_axis_angle(way, half));
+    }
+
+    /// Кисть в осях глаза по двум направлениям: куда пальцы и куда большой (от мизинца к указательному).
+    fn palm(&self, hand: usize, tips: Vec3, thumb: Vec3) -> Quat {
+        let rest = |b: usize| self.bones[b].rest;
+        let axes = |tips: Vec3, thumb: Vec3| {
+            let (y, z) = (tips.normalize(), tips.cross(thumb).normalize());
+            Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z))
+        };
+        axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse()
+    }
+
+    /// Разжать кулак: каждая фаланга ближе к раскрытой ладони; `curl` — сколько от кулака осталось.
+    fn unfold(&self, q: &mut [Quat], p: &mut [Vec3], hand: usize, curl: f32) {
+        let was = q.to_vec();
+        for b in hand + 1..hand + 9 {
+            let up = self.bones[b].up;
+            q[b] = q[up] * Quat::IDENTITY.slerp(was[up].inverse() * was[b], curl);
+            p[b] = p[up] + q[up] * (self.bones[b].rest - self.bones[up].rest);
         }
     }
 
@@ -1189,6 +1275,40 @@ impl Model {
         self.carry(q, p, fore, hand, pin, wrist - (wrist - elbow).normalize() * low, lower * was.inverse());
     }
 
+    /// Поднимает лапы к глазам: при `k` 0 они там, где висят у своего тела `body`, при 1 — как в `pose`. `place` — из осей
+    /// тела в оси позы. Гнутся суставы, лапы не тянутся.
+    pub fn lift(&self, pose: &mut Pose, body: &Pose, place: Mat4, k: f32) {
+        let rest = |b: usize| self.bones[b].rest;
+        let spin = Quat::from_mat4(&place);
+        let ends = |b: usize| [spin * Quat::from_vec4(body.bones[b * 2]), Quat::from_vec4(pose.bones[b * 2])];
+        let mut now = [None; BONES];
+        for arm in ARMS {
+            let (fore, hand) = (arm + 1, arm + 2);
+            let [a, z] = ends(hand);
+            let wrist = place.transform_point3(body.spot(hand, rest(hand))).lerp(pose.spot(hand, rest(hand)), k);
+            now[hand] = Some((a.slerp(z, k), wrist));
+            // Ведём локоть от кисти, а плечо от локтя. Даже у короткой лапы при разгибании
+            // нет кадра, в котором локоть перескакивает на другую сторону прямой плечо — кисть.
+            let mut end = wrist;
+            for b in [fore, arm] {
+                let [a, z] = ends(b);
+                let q = a.slerp(z, k);
+                end += q * (rest(b) - rest(b + 1));
+                now[b] = Some((q, end));
+            }
+            // Пальцы идут за кистью, а у птиц веера перьев растут ещё и от плеча и локтя.
+            for b in (hand + 1..self.bones.len()).filter(|&b| self.under(b, arm)) {
+                let up = self.bones[b].up;
+                let ((q, p), [a, z], [ua, uz]) = (now[up].unwrap(), ends(b), ends(up));
+                now[b] = Some((q * (ua.inverse() * a).slerp(uz.inverse() * z, k), p + q * (rest(b) - rest(up))));
+            }
+        }
+        for (b, joint) in now.into_iter().enumerate() {
+            let Some((q, p)) = joint else { continue };
+            pose.set(b, q, p - q * rest(b));
+        }
+    }
+
     /// Рукава перед глазами водителя: кисти остаются на руле, а лапы идут от них через локоть к плечам `to` — под глаз, за край
     /// кадра при любом угле обзора. За локтем рукав (`arms`) продолжает предплечье, поэтому поза туловища (`limb`) уводит его вбок.
     pub fn sleeves(&self, pose: &mut Pose, to: [Vec3; 2]) {
@@ -1248,7 +1368,7 @@ impl Model {
         self.carry(&mut q, &mut p, NECK, usize::MAX, neck, neck, Quat::from_rotation_x(0.82));
         // Встречный воздух вытягивает пушистый хвост за ногами, вдали от головы.
         if matches!(who, "lisa" | "enot" | "blokha" | "opossum" | "krysa") {
-            let mut tail = ARMS[1] + 15;
+            let mut tail = TAIL;
             while tail + 1 < p.len() && self.bones[tail + 1].up == tail {
                 let pin = p[tail];
                 let d = (p[tail + 1] - pin).normalize_or(-Vec3::Z);
@@ -1290,6 +1410,16 @@ impl Model {
             bend(q, p, leg, Quat::from_rotation_x(1.35 * k));
             bend(q, p, leg + 1, Quat::from_rotation_x(-1.1 * k));
         }
+        if let Some((feet, k)) = d.feet {
+            for (leg, to) in ARMS.map(|a| a + 11).into_iter().zip(feet) {
+                // колени врозь, носок вверх: ступня на педали
+                let (foot, was) = (leg + 2, p[leg + 2]);
+                let to = was.lerp(to, k);
+                let turn = Quat::IDENTITY.slerp(Quat::from_rotation_x(0.75) * q[foot].inverse(), k);
+                self.carry(q, p, foot, usize::MAX, was, to, turn);
+                self.limb(q, p, leg, to, Vec3::new(self.bones[leg].rest.x.signum() * 2.5, 0.5, 1.));
+            }
+        }
         // крылья и усики — назад: салон узкий, двери рядом
         for b in (39..q.len()).filter(|&b| self.bones[b].up < 39) {
             bend(q, p, b, Quat::from_rotation_z(-self.bones[b].rest.x.signum()));
@@ -1320,6 +1450,19 @@ impl Model {
             for j in 0..9 {
                 (q[hand + j], p[hand + j]) = held(fist + j);
             }
+            let (at, frame, k) = d.rim[k];
+            if k > 0. {
+                let ([along, under, curl, round], side) = (HUG, if left { -1. } else { 1. });
+                let rest = |b: usize| self.bones[b].rest;
+                let y = (rest(hand + 3) - rest(hand)).normalize();
+                let z = y.cross(rest(hand + 1) - rest(hand + 5)).normalize() * side;
+                let turn = self.palm(hand, frame * Vec3::new(side * round.sin(), round.cos(), 0.), frame * Vec3::Z);
+                let (pin, put) = (p[hand], p[hand].lerp(at - turn * (y * along - z * under), k));
+                let r = q[hand].slerp(turn, k) * q[hand].inverse();
+                self.carry(q, p, hand, usize::MAX, pin, put, r);
+                self.unfold(q, p, hand, 1f32.lerp(curl, k));
+            }
+            let wrist = p[hand];
             self.limb(q, p, arm, wrist, Vec3::new(if left { -0.8 } else { 0.8 }, -0.3, -0.7));
         }
         let mut free = 0.;
@@ -1330,11 +1473,6 @@ impl Model {
             free = if k == 0 { 1. } else { -1. };
         }
         Pose { gun: d.gun.map_or(0, |_| -self.gun_index()), free, ..self.wear(turn, place, Vec3::new(1., 1., 0.), hat, swing) }
-    }
-
-    /// Плечи, правое и левое, там, где они на туловище: лапа к ним и приходит, как бы далеко ни тянулась.
-    pub fn shoulders(&self, pose: &Pose) -> [Vec3; 2] {
-        ARMS.map(|a| pose.spot(self.bones[a].up, self.bones[a].rest))
     }
 
     /// Поза для `paws` в осях пистолета: пальцы сжаты, как в `AIM` (кадр `at`), кисти лежат по `HOLD`, а на бегу левая машет по `SWING`.
@@ -1348,6 +1486,8 @@ impl Model {
         }
         let (q, p) = (&mut q[..], &mut p[..]);
         let rest = |b: usize| self.bones[b].rest;
+        // на сколько и вокруг чего кисть довернула нож
+        let mut bent = (Quat::IDENTITY, Vec3::ZERO);
         for (arm, hold) in ARMS.into_iter().zip(&HOLD) {
             let (fore, hand, right) = (arm + 1, arm + 2, arm == ARMS[0]);
             let was = (q[hand], p[hand]);
@@ -1360,18 +1500,14 @@ impl Model {
             if h.bare || !right && !matches!(h.weapon, Some(Weapon::Ak | Weapon::Rifle)) {
                 let knife = h.weapon == Some(Weapon::Knife);
                 let [place, tips, thumb] = [0, 1, 2].map(|k| {
-                    let swing = SWING[0][k].lerp(SWING[1][k], sway * 0.5 + 0.5);
+                    let swing = if h.bare { &PUMP } else { &SWING };
+                    let swing = swing[0][k].lerp(swing[1][k], sway * 0.5 + 0.5);
                     if h.bare { return flip * swing + if k == 0 { h.trick.at } else { Vec3::ZERO } }
                     if !knife { return swing }
                     let guard = GUARD[k].lerp(swing, 0.48 * h.run);
                     if k == 0 { guard + h.trick.palm + Vec3::new(0.1, 0.25, -0.55) * sway } else { guard }
                 });
-                // кисть по двум направлениям: куда пальцы и куда большой (от мизинца к указательному)
-                let axes = |tips: Vec3, thumb: Vec3| {
-                    let (y, z) = (tips.normalize(), tips.cross(thumb).normalize());
-                    Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z))
-                };
-                let free = Quat::from_mat4(&eye) * axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse();
+                let free = Quat::from_mat4(&eye) * self.palm(hand, tips, thumb);
                 let k = if knife || h.bare { 1. } else { h.run };
                 (palm, wrist) = (palm.slerp(free, k), wrist.lerp(eye.transform_point3(place), k));
             }
@@ -1390,16 +1526,9 @@ impl Model {
                 wrist = center - palm * (self.knuckles(hand) - rest(hand));
             }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
-            let curl = if h.bare { 0.45 } else if right { 1. - h.open * 0.86 } else if h.weapon == Some(Weapon::Knife) { OPEN } else { 1. };
+            let curl = if h.bare { 1. } else if right { 1. - h.open * 0.86 } else if h.weapon == Some(Weapon::Knife) { OPEN } else { 1. };
             if curl < 1. {
-                // разжать: каждая фаланга ближе к раскрытой ладони
-                let (was, spot) = (q.to_vec(), p[hand]);
-                for b in (hand + 1..q.len()).filter(|&b| self.under(b, hand)) {
-                    let up = self.bones[b].up;
-                    q[b] = q[up] * Quat::IDENTITY.slerp(was[up].inverse() * was[b], curl);
-                    p[b] = p[up] + q[up] * (rest(b) - rest(up));
-                }
-                p[hand] = spot;
+                self.unfold(q, p, hand, curl);
             }
             if right {
                 // указательный растёт из кисти первым
@@ -1407,9 +1536,17 @@ impl Model {
                 self.carry(q, p, hand + 1, usize::MAX, knuckle, knuckle, Quat::from_rotation_z(h.pull * 0.4));
             }
             let to = eye.transform_point3(if h.bare { flip } else { Vec3::ONE } * shoulder.lerp(hold.shoulder[1], h.run));
-            let (calm, want) = (palm * (rest(fore) - rest(hand)).normalize(), (to - wrist).normalize());
+            let want = (to - wrist).normalize();
+            let blade = right && h.weapon == Some(Weapon::Knife);
+            if blade {
+                // лапа всегда идёт от плеча: дальше, чем гнётся запястье, доворачивается кисть вместе с ножом
+                bent = (spare(Quat::IDENTITY, palm * (rest(fore) - rest(hand)), want), wrist);
+                self.carry(q, p, hand, usize::MAX, wrist, wrist, bent.0);
+                palm = bent.0 * palm;
+            }
+            let calm = palm * (rest(fore) - rest(hand)).normalize();
             // С ножом кисть доворачивается на взмахе, а вытянутое предплечье идёт от плеча.
-            let limit = if right && h.weapon == Some(Weapon::Knife) { 1.15 } else { BEND };
+            let limit = if blade { 1.15 } else { BEND };
             let bend = Quat::IDENTITY.slerp(Quat::from_rotation_arc(calm, want), limit / calm.angle_between(want).max(limit));
             let way = bend * calm;
             let lower = Quat::from_axis_angle(way, if h.bare { 0. } else { hold.twist * (1. - h.run) }) * bend * palm;
@@ -1424,11 +1561,42 @@ impl Model {
         if let Some(gun) = h.weapon {
             // нож лежит поперёк, вверх подлетает в осях глаза
             let air = if gun == Weapon::Knife { Quat::from_mat4(&eye) * h.trick.air } else { h.trick.air };
-            (q[self.gun], p[self.gun]) = toss(gun, h.trick.spin, air);
+            let (own, at) = toss(gun, h.trick.spin, air);
+            (q[self.gun], p[self.gun]) = (bent.0 * own, bent.1 + bent.0 * (at - bent.1));
         }
         let pose = pack(q, p, self.bones.iter().map(|b| b.rest), Vec4::new(1., 1., 1., 0.));
         Pose { slide: h.trick.bolt, free: if h.weapon == Some(Weapon::Knife) { 1. } else { h.trick.free }, mag: h.trick.mag, ..pose }
     }
+}
+
+/// Поворот ножа в осях глаза при прямом запястье.
+pub(crate) fn held() -> Quat {
+    lay(Vec3::new(-0.78, 0.52, -0.35), Vec3::new(0.15, 0.62, 0.77))
+}
+/// Нож, у которого клинок смотрит в `blade`, а щека — примерно в `cheek`.
+pub(crate) fn lay(blade: Vec3, cheek: Vec3) -> Quat {
+    let blade = blade.normalize();
+    let cheek = cheek.reject_from(blade).normalize();
+    let edge = blade.cross(cheek);
+    let Vec3 { y: c, z: s, .. } = POINT;
+    Quat::from_mat3(&Mat3::from_cols(cheek, edge * s + blade * c, blade * s - edge * c))
+}
+
+/// На сколько довернуть нож вместе с кистью, чтобы запястье не ломалось: `own` — как он повёрнут, `calm` — где в его осях локоть
+/// у прямой кисти, `want` — где локоть на самом деле. Настоящая кисть гнётся вдоль клинка (`WRIST`), а поперёк — едва (`FLEX`).
+/// Вокруг предплечья лапа крутится свободно: этим клинок возвращается туда, куда бил.
+fn spare(own: Quat, calm: Vec3, want: Vec3) -> Quat {
+    let (calm, want) = (calm.normalize(), want.normalize());
+    // поперёк клинка и вдоль него
+    let bend = |v: Vec3| Vec2::new(v.x.clamp(-1., 1.).asin(), (-v.z).atan2(-v.y));
+    let rest = bend(calm);
+    let k = (bend(own.inverse() * want) - rest).clamp(Vec2::new(-FLEX, WRIST[0]), Vec2::new(FLEX, WRIST[1])) + rest;
+    let to = Vec3::new(k.x.sin(), -k.x.cos() * k.y.cos(), -k.x.cos() * k.y.sin());
+    let turn = Quat::from_rotation_arc((own * to).normalize(), want);
+    let (from, way) = ((turn * own * POINT).reject_from(want), (own * POINT).reject_from(want));
+    // Вдоль лапы проекция клинка исчезает. Не даём знаку скалярного произведения
+    // перевернуть кисть на пол-оборота, пока клинок проходит эту точку.
+    Quat::from_axis_angle(want, from.cross(way).dot(want).atan2((from.dot(way) + 0.15).max(0.12))) * turn
 }
 
 /// Оружие само по себе, без лап: поворот и сдвиг в его же осях. Пистолет крутится на пальце у спуска, длинный — у середины.
@@ -1819,48 +1987,132 @@ mod tests {
         assert!(Ink::new(true, false, LinearRgba::WHITE, Vec2::ONE) == Ink::new(true, false, LinearRgba::WHITE.with_alpha(0.75), Vec2::ONE));
     }
 
-    /// Бежит и смотрит прямо — своё тело в кадр не лезет: у края разве что лапы.
+    fn cast() -> impl Iterator<Item = (&'static str, Model)> {
+        CHARACTERS.iter().map(|c| (c.key, Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)))))
+    }
+
+    /// Нож: в обоих видах запястье не ломается ни в стойке, ни в ударе, лапа со стороны не тянется, а стойка и ладонь левой — одни и те же.
     #[test]
-    fn own_body_stays_out_of_sight() {
-        for c in CHARACTERS {
-            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            let mesh = m.trunk();
+    fn knife_is_one_stance() {
+        use crate::minigames::{balkon::view::aimed, tricks};
+        for (who, m) in cast() {
+            let bend = |p: &Pose, arm: usize| {
+                let [fore, hand] = [arm + 1, arm + 2].map(|b| (Quat::from_vec4(p.bones[b * 2]), m.bones[b].rest, p.spot(b, m.bones[b].rest)));
+                (hand.0 * (fore.1 - hand.1)).angle_between(fore.2 - hand.2)
+            };
+            let turn = |p: &Pose, b: usize| Quat::from_vec4(p.bones[b * 2]);
+            for (kind, i) in (0..3).flat_map(|k| (0..=20).map(move |i| (k, i))) {
+                let trick = tricks::cut(kind, tricks::cut_len(kind) * i as f32 / 20.);
+                let hands = Hands { weapon: Some(Weapon::Knife), trick, ..default() };
+                let gun = aimed(&Transform::default(), &default(), 0.41, 0., hands, Vec2::ZERO, Vec2::ZERO).weapon_transform();
+                let eye = gun.to_matrix().inverse() * Mat4::from_scale(gun.scale);
+                let own = m.grip(0., eye, hands);
+                let seen = m.posed(None, |_| Quat::IDENTITY, &[(IDLE, 0., 1.)], Some(((AIM, 0.), 0., Some(Weapon::Knife))), ([Vec2::ZERO; 2], 1., 0.), trick);
+                for (view, p) in [("из глаз", &own), ("со стороны", &seen)] {
+                    for arm in ARMS {
+                        let a = bend(p, arm);
+                        assert!(a < if arm == ARMS[0] { WRIST[1].hypot(FLEX) + 0.05 } else { 0.75 }, "{who}: {view}, удар {kind}, кадр {i}: запястье {arm} согнуто на {:.0}°", a.to_degrees());
+                    }
+                }
+                for arm in ARMS {
+                    for b in [arm, arm + 1] {
+                        let long = |f: &dyn Fn(usize) -> Vec3| f(b).distance(f(b + 1));
+                        let k = long(&|b| seen.spot(b, m.bones[b].rest)) / long(&|b| m.bones[b].rest);
+                        assert!((0.95..1.06).contains(&k), "{who}: удар {kind}, кадр {i}: кость {b} растянута в {k:.2}");
+                    }
+                }
+                if i == 0 {
+                    assert!(bend(&own, ARMS[0]) < 0.45, "{who}: в стойке кисть с ножом почти прямая");
+                    // из осей ножа — в оси глаза, оттуда — в оси чушпана
+                    let front = Quat::from_rotation_x(PI * 0.5) * gun.rotation;
+                    for (b, way) in [(m.gun, POINT), (ARMS[1] + 2, m.bones[ARMS[1] + 5].rest - m.bones[ARMS[1] + 2].rest)] {
+                        let (a, z) = (turn(&seen, b) * way.normalize(), front * turn(&own, b) * way.normalize());
+                        assert!(a.angle_between(z) < 0.5, "{who}: кость {b}: виды расходятся на {:.0}°", a.angle_between(z).to_degrees());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Кисть с ножом нигде не дёргается: ни в ударах, ни когда вертит его в лапах.
+    #[test]
+    fn knife_moves_smoothly() {
+        use crate::minigames::{balkon::view::aimed, tricks};
+        for (who, m) in cast() {
+            let dt = 1. / 240.;
+            let cuts = (0..3).map(|k| (format!("удар {k}"), (0..=(tricks::cut_len(k) / dt) as usize).map(|i| tricks::cut(k, i as f32 * dt)).collect::<Vec<_>>()));
+            let shows = (0..4).map(|dice| {
+                let mut f = tricks::Flair::default();
+                (0..960).for_each(|_| { f.step(dt, Weapon::Knife, 0., false, false, dice); });
+                (format!("трюк {dice}"), (0..720).map(|i| f.step(dt, Weapon::Knife, 0., false, i == 0, dice).0).collect())
+            });
+            for (name, tricks) in cuts.chain(shows) {
+                let mut was: Option<[Quat; 2]> = None;
+                for (i, trick) in tricks.into_iter().enumerate() {
+                    let hands = Hands { weapon: Some(Weapon::Knife), trick, ..default() };
+                    let gun = aimed(&Transform::default(), &default(), 0.41, 0., hands, Vec2::ZERO, Vec2::ZERO).weapon_transform();
+                    let own = m.grip(0., gun.to_matrix().inverse() * Mat4::from_scale(gun.scale), hands);
+                    let seen = m.posed(None, |_| Quat::IDENTITY, &[(IDLE, 0., 1.)], Some(((AIM, 0.), 0., Some(Weapon::Knife))), ([Vec2::ZERO; 2], 1., 0.), trick);
+                    let turn = |p: &Pose| Quat::from_vec4(p.bones[(ARMS[0] + 2) * 2]);
+                    let now = [gun.rotation * turn(&own), turn(&seen)];
+                    for (view, (a, b)) in ["из глаз", "со стороны"].into_iter().zip(was.unwrap_or(now).into_iter().zip(now)) {
+                        let step = 2. * a.dot(b).abs().min(1.).acos();
+                        assert!(step < 0.3, "{who}: {view}, {name}: за {:.3} с кисть дёрнулась на {:.0}°", i as f32 * dt, step.to_degrees());
+                    }
+                    was = Some(now);
+                }
+            }
+        }
+    }
+
+    /// Своё тело: прямо перед собой его не видно, а под ногами видно всё, кроме среза шеи, — и стоя, и на бегу.
+    #[test]
+    fn own_body_ends_out_of_frame() {
+        for (who, m) in cast() {
+            let mesh = m.body(false, None);
+            assert!(mesh.indices().unwrap().len() > 3000, "{who}: от тела ничего не осталось");
             let Some(VertexAttributeValues::Snorm16x4(pos)) = mesh.attribute(POS) else { panic!() };
             let Some(VertexAttributeValues::Uint8x4(bone)) = mesh.attribute(BONE) else { panic!() };
-            assert!(mesh.indices().unwrap().len() > 3000, "{}: от тела ничего не осталось", c.key);
-            // Сверху ворот закрыт во всех направлениях от шеи.
-            let cap = m.pos.len();
-            let side = |i: usize| Vec2::from_slice(&pos[i].map(f32::from)) - Vec2::from_slice(&pos[cap].map(f32::from));
-            let index: Vec<_> = mesh.indices().unwrap().iter().collect();
-            let Some(VertexAttributeValues::Unorm8x4(weight)) = mesh.attribute(WEIGHT) else { panic!() };
-            let chest = m.bones[NECK].up;
-            for i in mesh.indices().unwrap().iter() {
-                for b in bone[i].map(usize::from) {
-                    assert!(b == chest || !m.under(b, chest), "{}: корпус движется вместе с костью {b}", c.key);
+            let index: Vec<_> = mesh.indices().unwrap().iter().map(|v| v as u32).collect();
+            let rim: Vec<_> = index.chunks_exact(3).filter(|t| t.iter().any(|&v| m.on(v, &[m.head]) >= 128)).flatten().copied().collect();
+            let toes: Vec<_> = index.iter().copied().filter(|&v| m.pos[v as usize][2] < (m.grain * 1.5) as i16).collect();
+            for (clip, k) in [IDLE, RUN].into_iter().flat_map(|c| (0..24).map(move |k| (c, k))) {
+                let pose = m.posed(None, |_| Quat::IDENTITY, &[(clip, m.len(clip) * k as f32 / 24., 1.)], None, ([Vec2::ZERO; 2], 1.4, 0.), default());
+                // глаз — как в `act`
+                let eye = Vec3::new(0., m.head(&pose).y + m.behind(), crate::minigames::moves::EYE);
+                let see = |v: u32, down: f32| {
+                    let p = Vec3::from_slice(&pos[v as usize].map(f32::from)) / GRAIN;
+                    let p = Quat::from_rotation_x(down) * (pose.spot(bone[v as usize][0] as usize, p) - eye);
+                    p.y > 0. && p.z.abs() < p.y && p.x.abs() < p.y * 16. / 9.
+                };
+                let toes = toes.iter().filter(|&&v| see(v, crate::minigames::paintball::DOWN)).count();
+                assert!(toes > 50, "{who}: движение {clip}, кадр {k}: ступней не видно, {toes}");
+                assert!(!index.iter().any(|&v| see(v, 0.)), "{who}: движение {clip}, кадр {k}: тело торчит в кадр");
+                assert!(!rim.iter().any(|&v| see(v, crate::minigames::paintball::DOWN)), "{who}: движение {clip}, кадр {k}: виден срез шеи");
+            }
+        }
+    }
+
+    /// В виде из глаз крылья за спиной остаются у тела, а перья на лапах поднимаются вместе с ними.
+    #[test]
+    fn first_person_wings_stay_attached() {
+        for (who, m) in cast().filter(|(who, _)| winged(who)) {
+            let roots = m.wing_roots(who);
+            if roots != ARMS {
+                let mesh = m.body(false, None);
+                let Some(VertexAttributeValues::Uint8x4(bone)) = mesh.attribute(BONE) else { panic!() };
+                for root in roots {
+                    assert!(mesh.indices().unwrap().iter().any(|v| m.under(bone[v][0] as usize, root)), "{who}: нет крыла {root}");
                 }
+                continue;
             }
-            // Все точки среза остаются в плоскости груди даже при взмахе крыльев.
-            for &i in index.chunks_exact(3).filter(|t| t[0] == cap).flatten() {
-                assert_eq!(pos[i][2], pos[cap][2], "{}: неровный срез", c.key);
-                assert_eq!((bone[i][0] as usize, weight[i][0]), (chest, 255), "{}: ворот тянется за лапой или крылом", c.key);
-            }
-            for i in 0..32 {
-                let ray = Vec2::from_angle(i as f32 * PI / 16.);
-                let covered = index.chunks_exact(3).filter(|t| t[0] == cap).any(|t| {
-                    let (a, b) = (side(t[1]), side(t[2]));
-                    a.perp_dot(b) > 0. && a.perp_dot(ray) >= 0. && ray.perp_dot(b) >= 0.
-                });
-                assert!(covered, "{}: открыт ворот со стороны {ray}", c.key);
-            }
-            for k in 0..12 {
-                let pose = m.posed(None, |_| Quat::IDENTITY, &[(RUN, m.len(RUN) * k as f32 / 12., 1.)], None, ([Vec2::ZERO; 2], 1.4, 0.), default());
-                // глаз — как в `act`: над тазом, на 3,4 выше шеи; камера широкая и чуть опущена
-                let eye = Vec3::Z * (m.head(&pose).z + 3.4);
-                for i in mesh.indices().unwrap().iter() {
-                    let p = Vec3::new(pos[i][0] as f32, pos[i][1] as f32, pos[i][2] as f32) / GRAIN;
-                    let p = Quat::from_rotation_x(0.12) * (pose.spot(bone[i][0] as usize, p) - eye);
-                    assert!(p.y < 1. || p.x.abs() > p.y * 1.16 || p.z < p.y * -0.58, "{}: торчит в кадр, {p}", c.key);
-                }
+            let body = m.pose(None, |_| Quat::IDENTITY, &[(RUN, 0., 1.)], None);
+            let mut seen = m.grip(0., Mat4::IDENTITY, Hands { bare: true, ..default() });
+            m.lift(&mut seen, &body, Mat4::IDENTITY, 0.5);
+            for b in (TAIL..m.bones.len()).filter(|&b| ARMS.iter().any(|&a| m.under(b, a))) {
+                let p = m.bones[b].rest;
+                let gap = seen.spot(b, p).distance(seen.spot(m.bones[b].up, p));
+                assert!(gap < 0.01, "{who}: перо {b} отошло на {gap}");
             }
         }
     }
@@ -1952,38 +2204,161 @@ mod tests {
         }
     }
 
-    /// Своими глазами из машины: кисти остаются на руле, рукава проходят через плечи туловища, а не растут из сиденья,
-    /// и обрываются за кадром, даже если смотреть себе под ноги при самом широком угле обзора.
+    /// На обоих местах ступни упираются в пол перед сиденьем. Проверяем положение в салоне, с учётом роста чушпана.
     #[test]
-    fn driver_sleeves_come_from_the_shoulders() {
-        use crate::car_entry::{DURATION, Entry};
-        // шире 100° настройка не пускает
-        let edge = 50f32.to_radians().tan();
-        for c in CHARACTERS {
-            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            for model in crate::zhiguli_car::Body::ALL {
-                let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.), model) };
-                let eye = e.camera(Transform::IDENTITY, false);
-                for helm in [-3., -1.6, 0., 0.9, 3.] {
-                    let [(place, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own, &default()));
-                    for ((arm, side), shoulder) in ARMS.into_iter().zip([1., -1.]).zip(m.shoulders(&own)) {
-                        let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
-                        let hand = base.transform_point(own.spot(arm + 2, wrist));
-                        assert!(hand.distance(place.transform_point(body.spot(arm + 2, wrist))) < 0.01, "{}: кисть съехала с руля", c.key);
-                        // рукав за локтем вылеплен вдоль предплечья, всего в нём 20 (`arms`)
-                        let elbow = own.spot(arm + 1, fore);
-                        let way = (own.spot(arm, fore + (fore - wrist).normalize()) - elbow).normalize();
-                        let off = (shoulder - elbow).reject_from_normalized(way).length();
-                        assert!(off < 2.5, "{}: рукав {arm} мимо плеча на {off} при руле {helm}", c.key);
-                        let end = base.transform_point(elbow + way * (20. - fore.distance(wrist)));
-                        for pitch in [0., -0.95] {
-                            let cam = eye * Transform::from_rotation(Quat::from_rotation_x(pitch));
-                            let seen = cam.to_matrix().inverse().transform_point3(end);
-                            assert!(seen.z > 0. || seen.y < seen.z * edge, "{}: конец рукава {arm} в кадре, {seen}", c.key);
-                            assert!(helm != 0. || seen.x * side > 1., "{}: рукава сошлись клином, {seen}", c.key);
+    fn feet_reach_the_floor_in_the_cabin() {
+        use crate::car_entry::{DURATION, Entry, METRE, Seat};
+        for (who, m) in cast() {
+            for (body, seat) in crate::zhiguli_car::Body::ALL.into_iter().flat_map(|b| Seat::BOTH.map(|s| (b, s))) {
+                let e = Entry { time: DURATION, seat, ..Entry::new(seat.outside() + body.cab().truncate() * METRE, body) };
+                let scale = ((1.385 * METRE - crate::car_entry::SEAT.z) / m.crown(None)).min(1.);
+                let (base, pose) = e.pose(&m, None, 0., 0., scale, 0., true, &default());
+                for leg in ARMS.map(|a| a + 11) {
+                    let foot = base.transform_point(pose.spot(leg + 2, m.bones[leg + 2].rest)) - e.cab();
+                    assert!(foot.y * seat.side() > 2. && (4.5..6.).contains(&foot.z) && (5.5..7.).contains(&foot.x), "{who} {body:?} {seat:?}: {foot}");
+                }
+            }
+        }
+    }
+
+    /// Даже длинная морда не задевает обод, пока чушпан тянется через салон и садится за руль.
+    #[test]
+    fn head_clears_the_wheel_during_transfer() {
+        use crate::car_entry::{DURATION, Entry, METRE, SCALE, SEAT, Seat, TRANSFER};
+        use crate::zhiguli_car::{Body, RING, wheel_at};
+
+        let wheel = wheel_at();
+        for (who, m) in cast() {
+            let scale = ((1.385 * METRE - SEAT.z) / m.crown(None)).min(1.);
+            let head: Vec<_> = m.pos.iter().enumerate()
+                .filter(|(v, _)| m.bone[*v][0] as usize == m.head && m.weight[*v][0] == 255)
+                .map(|(_, p)| Vec3::from_slice(&p.map(f32::from)) / m.grain)
+                .collect();
+            assert!(!head.is_empty(), "{who}");
+            let mut e = Entry { time: DURATION, ..Entry::new(Seat::Passenger.outside(), Body::Zhiguli) };
+            for frame in 0..=(TRANSFER * 30.) as usize + 1 {
+                let (base, pose) = e.pose(&m, None, 0., e.time, scale, 0., false, &default());
+                for &v in &head {
+                    let p = base.transform_point(pose.spot(m.head, v));
+                    let local = wheel.rotation.inverse() * (p - wheel.translation * SCALE);
+                    let gap = Vec2::new(local.x, local.yz().length() - RING * METRE).length();
+                    assert!(gap > 0.0165 * METRE, "{who}, кадр {frame}, голова в руле: {p}");
+                }
+                e.advance(false, 1. / 30.);
+            }
+        }
+    }
+
+    /// Переход между сиденьями начинается в позе пассажира и заканчивается хватом руля.
+    #[test]
+    fn hands_and_feet_cross_the_cabin_without_a_jump() {
+        use crate::car_entry::{DURATION, Entry, METRE, Seat, TRANSFER};
+        for (who, m) in cast() {
+            for own in [false, true] {
+                let car = crate::zhiguli_car::Body::Zhiguli;
+                let mut e = Entry { time: DURATION, ..Entry::new(Seat::Passenger.outside(), car) };
+                let scale = ((1.385 * METRE - crate::car_entry::SEAT.z) / m.crown(None)).min(1.);
+                let joints = |e: Entry| {
+                    let (base, pose) = e.pose(&m, None, 0., 0., scale, 0., own, &default());
+                    [8, 24, 19, 35].map(|b| base.transform_point(pose.spot(b, m.bones[b].rest)))
+                };
+                let mut prev = joints(Entry { seat: Seat::Passenger, ..e });
+                for frame in 0..=(TRANSFER * 60.) as usize + 1 {
+                    let now = joints(e);
+                    for (a, b) in prev.into_iter().zip(now) {
+                        assert!(a.distance(b) < 1., "{who} {own} {frame}: {a} → {b}");
+                    }
+                    prev = now;
+                    e.advance(false, 1. / 60.);
+                }
+                assert!(e.seated() && !e.via_passenger());
+            }
+        }
+    }
+
+    /// Машина стоит: одна лапа на окне, другая держит руль, и со стороны видно то же, что своими глазами.
+    #[test]
+    fn parked_driver_rests_an_arm_on_the_window() {
+        use crate::car_entry::{Armed, DURATION, Entry, GRIP, LEDGE, rim};
+        for (who, m) in cast() {
+            for (car, own) in crate::zhiguli_car::Body::ALL.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+                let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.), car) };
+                let mut last: Option<[Vec3; 2]> = None;
+                for i in 0..=60 {
+                    let (base, pose) = e.pose(&m, None, 0., 0., 0.908, 0., own, &Armed { rest: i as f32 / 60., ..default() });
+                    let at = ARMS.map(|a| base.transform_point(pose.spot(a + 2, m.bones[a + 2].rest)));
+                    // кадр за кадром без рывков
+                    assert!(last.is_none_or(|l| l[0].distance(at[0]) < 0.6 && l[1].distance(at[1]) < 0.6), "{who}: {i}: {last:?} → {at:?}");
+                    last = Some(at);
+                }
+                let [right, left] = last.unwrap();
+                assert!(left.distance(LEDGE + e.cab()) < 3. && right.distance(rim(-GRIP + 0.35, 0.) + e.cab()) < 3., "{who}: {car:?} {own}: {left} {right}");
+            }
+        }
+    }
+
+    /// За рулём кисть обхватывает обод: кожа вокруг него почти со всех сторон, и пальцы, и ладонь. Берётся и отпускает без рывка.
+    #[test]
+    fn driver_paws_close_around_the_rim() {
+        use crate::car_entry::{Armed, DURATION, Entry, GRIP, rim};
+        let sit = |car: crate::zhiguli_car::Body, time| Entry { time, ..Entry::new(Vec2::new(-7., 29.) + car.cab().truncate() * crate::car_entry::METRE, car) };
+        for (who, m) in cast() {
+            let cars = crate::zhiguli_car::Body::ALL;
+            for (car, (own, helm)) in cars.into_iter().flat_map(|c| [(true, 0.), (true, 0.5), (false, 0.), (false, -0.5)].map(|k| (c, k))) {
+                let e = sit(car, DURATION);
+                let (base, pose) = e.pose(&m, None, 0., 0., 0.908, helm, own, &Armed::default());
+                for (arm, side) in ARMS.into_iter().zip([-1f32, 1.]) {
+                    let a = side * GRIP + helm;
+                    let (on, hub) = (rim(a, 0.), (rim(0., 0.) + rim(PI, 0.)) * 0.5);
+                    let along = (rim(a + 0.05, 0.) - rim(a - 0.05, 0.)).normalize();
+                    let out = (on - hub).normalize();
+                    let mut round = [false; 12];
+                    for v in (0..m.pos.len()).filter(|&v| m.on(v as u32, &[arm + 2]) > 200) {
+                        let [x, y, z, _] = m.pos[v].map(|x| x as f32 / m.grain);
+                        let skin: Vec3 = (0..4).map(|k| pose.spot(m.bone[v][k] as usize, Vec3::new(x, y, z)) * m.weight[v][k] as f32 / 255.).sum();
+                        let off = base.transform_point(skin) - e.cab() - on;
+                        let flat = Vec2::new(off.dot(out), off.dot(out.cross(along)));
+                        if off.dot(along).abs() < 1.2 && flat.length() < 1.3 {
+                            round[((flat.to_angle() / PI + 1.) * 6.) as usize % 12] = true;
                         }
                     }
+                    let held = round.iter().filter(|&&r| r).count();
+                    assert!(held >= 10, "{who}: {car:?} {own} {helm} {side}: обод закрыт с {held} сторон из 12");
                 }
+            }
+            for car in cars {
+                let mut last: Option<[Vec3; 2]> = None;
+                // с того, как дверь открыта и он садится
+                for i in 96..=(DURATION * 60.) as usize {
+                    let (base, pose) = sit(car, i as f32 / 60.).pose(&m, None, 0., 0., 0.908, 0., true, &Armed::default());
+                    let at = ARMS.map(|a| base.transform_point(pose.spot(a + 2, m.bones[a + 2].rest)));
+                    assert!(last.is_none_or(|l| l[0].distance(at[0]) < 1.7 && l[1].distance(at[1]) < 1.7), "{who}: {car:?} {i}: {last:?} → {at:?}");
+                    last = Some(at);
+                }
+            }
+        }
+    }
+
+    /// С шага на бег лапы не прыгают: поднимаются к глазам ровно оттуда, где висели.
+    #[test]
+    fn paws_rise_from_the_hips() {
+        for (who, m) in cast() {
+            let body = m.posed(None, |_| Quat::IDENTITY, &[(RUN, 0.2, 1.)], None, ([Vec2::ZERO; 2], 1., 0.), default());
+            // глаз над телом и смотрит вперёд: x вправо, y вверх, −z вперёд
+            let place = Mat4::from_rotation_x(-FRAC_PI_2) * Mat4::from_translation(-Vec3::new(0., m.behind(), 19.));
+            let top = m.grip(0., Mat4::IDENTITY, Hands { bare: true, ..default() });
+            let joints = |k: f32| {
+                let mut pose = top.clone();
+                m.lift(&mut pose, &body, place, k);
+                ARMS.map(|a| [a, a + 1, a + 2, a + 4].map(|b| pose.spot(b, m.bones[b].rest)))
+            };
+            let far = |a: [[Vec3; 4]; 2], b: [[Vec3; 4]; 2]| a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| a.distance(*b)).fold(0f32, f32::max);
+            let real = ARMS.map(|a| [a, a + 1, a + 2, a + 4].map(|b| place.transform_point3(body.spot(b, m.bones[b].rest))));
+            let seen = ARMS.map(|a| [a, a + 1, a + 2, a + 4].map(|b| top.spot(b, m.bones[b].rest)));
+            assert!(far(joints(0.), real) < 0.1 && far(joints(1.), seen) < 0.1, "{who}: {} {}", far(joints(0.), real), far(joints(1.), seen));
+            for i in 0..50 {
+                let (was, now) = (joints(i as f32 / 50.), joints((i + 1) as f32 / 50.));
+                assert!(far(was, now) < 0.8, "{who}: {i}: рывок {}", far(was, now));
             }
         }
     }
@@ -2102,7 +2477,7 @@ mod tests {
                 // за рулём: кулаки на ободе, уши, крылья и усики не торчат сквозь двери: от водителя до них полметра
                 let size = (3.42 / (m.crown(Some((h + 1, hat))) - m.crown(None) + 4.5)).min(0.62) / 12.;
                 let rim = [Vec3::new(3., 7., 7.), Vec3::new(-3., 7., 7.)];
-                let drive = m.drive(Some((h + 1, hat)), |_| Quat::IDENTITY, 0., &Drive { hands: rim.map(|r| (r, Quat::IDENTITY)), lean: Quat::IDENTITY, look: Quat::IDENTITY, wind: 1.15, gun: None });
+                let drive = m.drive(Some((h + 1, hat)), |_| Quat::IDENTITY, 0., &Drive { hands: rim.map(|r| (r, Quat::IDENTITY)), lean: Quat::IDENTITY, look: Quat::IDENTITY, wind: 1.15, ..default() });
                 span(&worn, &drive);
                 for (hand, rim) in ARMS.map(|a| a + 2).into_iter().zip(rim) {
                     assert!(at(&drive, hand).distance(rim) < 3., "{}: кулак не на руле", c.key);

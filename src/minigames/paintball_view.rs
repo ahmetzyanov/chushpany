@@ -468,7 +468,7 @@ fn take_aim(
     (mut wheel, mut zoom): (MessageReader<bevy::input::mouse::MouseWheel>, Local<(bool, bool)>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
-    (inside, effects): (Res<Inside>, Res<Effects>),
+    (inside, effects, troupe): (Res<Inside>, Res<Effects>, Res<Troupe>),
     bodies: Query<(&Body, &Transform)>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut local: ResMut<LocalInput>,
@@ -525,7 +525,7 @@ fn take_aim(
         it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
         it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
     }
-    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
+    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(troupe.floor(), PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if inside.0 {
         sight.look
@@ -1222,6 +1222,7 @@ fn right_button_aims() {
         w.insert_resource(State::new(AppState::MiniGame));
         w.insert_resource(Time::<Real>::default());
         w.insert_resource(Inside(true));
+        w.init_resource::<Troupe>();
         let mut effects = Effects::new(1);
         effects.add(0, Effect::Swap, swap);
         w.insert_resource(effects);

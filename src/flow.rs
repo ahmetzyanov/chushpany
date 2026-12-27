@@ -1040,8 +1040,14 @@ fn menu_update(
             }
         }
     }
+    // случайный Esc игру не закрывает: сперва встаёт на «Выход», а закрывает уже оттуда
     if input.back && !WEB {
-        exit.write(AppExit::Success);
+        if sel.0 == n - 1 {
+            exit.write(AppExit::Success);
+        } else {
+            sel.0 = n - 1;
+            sfx.write(Sfx::Click);
+        }
     }
 }
 
@@ -3947,6 +3953,26 @@ mod tests {
         w.insert_resource(GameRng(StdRng::seed_from_u64(1)));
         w.init_resource::<Time<Real>>();
         w
+    }
+
+    #[test]
+    fn stray_esc_does_not_close_the_game() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = World::new();
+        w.insert_resource(MenuInput { back: true, ..default() });
+        w.insert_resource(Sel(0));
+        w.init_resource::<Settings>();
+        w.init_resource::<SettingsUi>();
+        w.init_resource::<LobbySettings>();
+        w.init_resource::<NextState<AppState>>();
+        w.init_resource::<Messages<AppExit>>();
+        w.init_resource::<Messages<Sfx>>();
+        w.insert_resource(crate::art::ArtLoader::new(&Assets::default()));
+        // первый Esc только встаёт на «Выход», второй закрывает
+        for closed in [false, true] {
+            w.run_system_once(menu_update).unwrap();
+            assert_eq!((w.resource::<Sel>().0, !w.resource::<Messages<AppExit>>().is_empty()), (MENU_ITEMS.len() - 1, closed));
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ const POOL: [Spec; 3] = [
 ];
 
 pub(super) fn grid(n: usize, laps: i32, rng: &mut GameRng) -> Race {
-    let mut race = Race::new(n, laps, rng.pick(&POOL));
+    let mut race = Race::rally(n, laps, rng.pick(&POOL).unwrap());
     // Один кузов и один комплект на весь заезд. У фургонов заводских красок меньше,
     // чем гонщиков, так что для ралли берём общую палитру без повторов.
     let mut colors = [18, 7, 9, 0, 11, 5, 4, 12, 3, 10];
@@ -122,10 +122,9 @@ pub(super) fn line(road: &Track, d: f32, lane: f32, skill: f32) -> f32 {
     lane
 }
 
-/// Силы в системе кузова на единицу массы. У всех машин общий габарит и момент
-/// инерции на килограмм, в том числе при ударах о соседа и ограду.
+/// Силы в системе кузова на единицу массы. Инерция, рулевое и подвеска зависят от шасси.
 pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
-    let (nose, f, l, v) = c.steer(u, h);
+    let (nose, f, l, v, assist) = c.steer(u.wheel, h);
     let turn = dir(c.steer);
     let braking = u.gas * sign(f) < 0. && f.abs() > 0.4;
     let thrust = if braking {
@@ -135,7 +134,7 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
     } else {
         u.gas * (spec.power / f.abs().max(1.)).min(6.7)
     };
-    let pitch = (c.acc.x * spec.height / BASE).clamp(-2., 2.);
+    let pitch = (c.acc.x * spec.height / physics::BASE).clamp(-2., 2.);
     let roll = (c.acc.y * spec.height / 1.4).clamp(-3.5, 3.5);
     let mut force = -Vec2::new(f, l) * (0.00135 * v);
     let mut moment = 0.;
@@ -178,7 +177,7 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
                 };
                 let push = thrust * driven * 0.5 - sign(along) * brake.min(along.abs() * 0.2 / h);
                 let angle = across.atan2_x(along.abs().max(1.5));
-                let corner = -tyre(angle) * cap;
+                let corner = -physics::tyre(angle) * cap;
                 let corner = sign(corner) * corner.abs().min(across.abs() * 0.18 / h);
                 // Боковая и продольная силы делят круг сцепления. Сорванная
                 // шина скользит, лишний момент мотора уходит в пробуксовку.
@@ -200,7 +199,7 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
         }
     }
     c.slip = c.slip.max(c.burn.min(1.));
-    c.advance(nose, force, moment * MASS, u, h);
+    c.advance(nose, force, moment * c.handling().mass, assist, u.gas == 0., h);
 }
 
 #[cfg(test)]
@@ -217,12 +216,12 @@ mod tests {
             let a = Race::grid(Game::Rally, n, 2, &mut host);
             let b = Race::grid(Game::Rally, n, 2, &mut client);
             assert_eq!(a.laps, 2);
-            assert_eq!(a.kits, b.kits);
+            assert_eq!(a.cars, b.cars);
             assert_eq!(a.paints, b.paints);
-            assert_eq!(a.kits.len(), n);
-            assert!(a.kits.iter().all(|&seed| seed == a.kits[0]));
+            assert_eq!(a.cars.len(), n);
+            assert!(a.cars.iter().all(|car| car.kit == a.cars[0].kit));
             assert!((0..n).all(|i| !a.paints[..i].contains(&a.paints[i])));
-            let model = Body::of(a.kits[0]);
+            let model = a.cars[0].body();
             assert_eq!(a.rally.unwrap().body, model);
             seen[[Body::Niva, Body::Gazelle, Body::Bukhanka].iter().position(|&b| b == model).unwrap()] = true;
         }
@@ -234,7 +233,7 @@ mod tests {
         let road = course();
         let spec = POOL[0];
         let trial = |at: f32, lane: f32, v: f32, gas: f32| {
-            let mut c = Car::new(road, at * road.lap, lane);
+            let mut c = Car::new(road, spec.body.with_seed(0), at * road.lap, lane);
             c.vel = dir(c.yaw) * v;
             for _ in 0..36 {
                 drive(&mut c, road, &spec, Pedals { gas, ..default() }, 1. / 120.);
@@ -290,7 +289,7 @@ mod tests {
         assert_eq!(joins, 3);
         // На стыке передние уже катятся по асфальту, задние ещё в грязи.
         let spec = POOL[2];
-        let mut c = Car::new(road, 0.212 * road.lap, -2.1);
+        let mut c = Car::new(road, spec.body.with_seed(0), 0.212 * road.lap, -2.1);
         c.vel = dir(c.yaw) * 10.;
         c.tread = [0.9; 4];
         drive(&mut c, road, &spec, Pedals::default(), 1. / 120.);
@@ -306,11 +305,11 @@ mod tests {
 
     #[test]
     fn rally_finish_uses_the_last_lap_and_interpolates_close_times() {
-        let mut race = Race::new(3, 2, Some(POOL[1]));
+        let mut race = Race::rally(3, 2, POOL[1]);
         let t = race.road;
         for (i, (lap, speed)) in [(2., 9.), (1., 12.), (2., 15.)].into_iter().enumerate() {
             let car = &mut race.cars[i];
-            *car = Car::new(t, t.lap * lap - 0.09, (i as f32 - 1.) * 3.);
+            *car = Car::new(t, car.kit, t.lap * lap - 0.09, (i as f32 - 1.) * 3.);
             car.vel = dir(car.yaw) * speed;
         }
         race.tick(59., 1. / 60., 130., |_, _| Pedals::default());
@@ -327,7 +326,7 @@ mod tests {
         for spec in POOL {
             let model = spec.body;
             for n in [2, 3, 5, 8, 10] {
-                let mut r = Race::new(n, 1, Some(spec));
+                let mut r = Race::rally(n, 1, spec);
                 for k in 1..=(limit / h) as usize {
                     r.tick(k as f32 * h, h, limit, |i, r| r.cars[i].pilot(road, i, 0.1 + 0.9 * i as f32 / (n - 1) as f32, &r.cars));
                     assert!(r.cars.iter().all(|c| c.pos.is_finite() && c.lane.abs() < WALL + 0.3));

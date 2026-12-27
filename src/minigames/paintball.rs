@@ -34,7 +34,9 @@ const ARC: f32 = 0.3;
 /// Дальше боты никого не замечают.
 const SIGHT: f32 = 230.;
 /// Насколько можно задрать или опустить голову.
-const PITCH: f32 = 0.7;
+pub(crate) const PITCH: f32 = 0.7;
+/// Вниз, до своих ног. Не отвесно: иначе не понять, куда повёрнут.
+pub(crate) const DOWN: f32 = 1.4;
 /// Забор: три четверти двора «Зелёнки» по каждой стороне.
 const EDGE: Vec2 = Vec2::new(441., 222.);
 const FENCE: f32 = 26.;
@@ -209,12 +211,14 @@ pub(crate) fn wrap(a: f32) -> f32 {
 
 /// Одинаковое округление в одиночной игре и на проводе. Ноль зарезервирован для отсутствующего ввода.
 pub(crate) fn pack(look: Vec2) -> Vec2 {
-    let a = (Vec2::new(wrap(look.x) / PI, (look.y / PITCH).clamp(-1., 1.)) * 32767.).round();
+    // Вниз можно посмотреть до ног. Обе половины диапазона используют все 15 бит точности.
+    let limit = if look.y < 0. { DOWN } else { PITCH };
+    let a = (Vec2::new(wrap(look.x) / PI, (look.y / limit).clamp(-1., 1.)) * 32767.).round();
     if a == Vec2::ZERO { Vec2::X / 32767. } else { a / 32767. }
 }
 
 pub(crate) fn unpack(aim: Vec2) -> Option<Vec2> {
-    (aim != Vec2::ZERO).then_some(aim * Vec2::new(PI, PITCH))
+    (aim != Vec2::ZERO).then_some(aim * Vec2::new(PI, if aim.y < 0. { DOWN } else { PITCH }))
 }
 
 fn bounds(t: f32) -> Vec2 {
@@ -888,9 +892,11 @@ mod tests {
         assert!(unpack(Vec2::ZERO).is_none());
         for a in -20..=20 {
             for b in -7..=7 {
-                let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * PITCH);
-                let l = unpack(pack(look)).unwrap();
-                assert!(wrap(l.x - look.x).abs() < 0.0001 && (l.y - look.y).abs() < 0.000012);
+                let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * if b < 0 { DOWN } else { PITCH });
+                let aim = pack(look);
+                assert!(aim != Vec2::ZERO && aim.abs().max_element() <= 1.);
+                let l = unpack(aim).unwrap();
+                assert!(wrap(l.x - look.x).abs() < 0.0001 && (l.y - look.y).abs() <= DOWN / 65534. + f32::EPSILON);
             }
         }
     }

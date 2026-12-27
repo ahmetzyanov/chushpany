@@ -126,13 +126,16 @@ const trunk = (x, y, z) => {
 };
 const PIT = armpit({ trunk, arm: sleeve, shoulder: SHOULDER, elbow: ELBOW, wide: 0.75 });
 /// Складки: гребни поперёк рукава у локтя и манжеты.
+const CROOK = bend(SHOULDER, ELBOW, WRIST);
 const fold = (t, at, wide, n, a, k) => exp(-(((t - at) / wide) ** 2)) * sin((t - at) * n + k * cos(a));
 const jacket = (x, y, z) => {
   const a = abs(x);
   let t = trunk(x, y, z), s = sleeve(a, y, z);
   if (s < 1) {
     const [, u, c] = along([a, y, z], ARM), turn = atan2(y - c[1], (a - c[0]) * 0.7 + (z - c[2]) * 0.7);
-    s -= 0.11 * fold(u, 2, 0.3, 15, turn + 0.6, 1.4) + 0.12 * fold(u, 2.72, 0.17, 30, turn * 2 + 1, 0.9) + 0.06 * fold(u, 1.35, 0.25, 12, turn - 1, 1.6);
+    // у локтя ближняя точка перескакивает с плеча на предплечье — складку меряем сквозной осью, иначе она рвётся
+    const e = 2 + dot(sub([a, y, z], ELBOW), CROOK) / 3;
+    s -= 0.11 * fold(e, 2, 0.3, 15, turn + 0.6, 1.4) + 0.12 * fold(u, 2.72, 0.17, 30, turn * 2 + 1, 0.9) + 0.06 * fold(u, 1.35, 0.25, 12, turn - 1, 1.6);
   }
   if (t < 1) {
     const turn = atan2(x, y);
@@ -205,11 +208,11 @@ const jacketW = (p) => {
   const q = [abs(p[0]), p[1], p[2]], s = side(p), k = PIT.share(q);
   // подол идёт за бедром, иначе поднятая нога протыкает его
   const up = 0.5 * step(5.9, 4.8, p[2]) * step(0.2, 1.6, q[0]);
-  return spineW(p, (1 - k) * (1 - up)).concat([['thigh' + s, (1 - k) * up]], chain(q, ['arm' + s, 'fore' + s], [ELBOW], [bend(SHOULDER, ELBOW, WRIST)], [0.75]).map(([n, w]) => [n, w * k]));
+  return spineW(p, (1 - k) * (1 - up)).concat([['thigh' + s, (1 - k) * up]], chain(q, ['arm' + s, 'fore' + s], [ELBOW], [bend(SHOULDER, ELBOW, WRIST)], [1.4]).map(([n, w]) => [n, w * k]));
 };
 const pantsW = (p) => {
   const q = [abs(p[0]), p[1], p[2]], right = step(-0.7, 0.7, p[0]), k = step(6.0, 4.1, p[2] - 0.12 * q[0]);
-  const c = chain(q, ['thigh', 'shin'], [KNEE], [bend(HIP, KNEE, ANKLE)], [0.85]);
+  const c = chain(q, ['thigh', 'shin'], [KNEE], [bend(HIP, KNEE, ANKLE)], [1.2]);
   return [['hips', 1 - k], ...c.flatMap(([n, w]) => [[n + 'R', w * k * right], [n + 'L', w * k * (1 - right)]])];
 };
 const headW = (p) => {
@@ -247,8 +250,8 @@ const PARTS = [
   { name: 'глаза', mat: MAT.EYE, head: true, sdf: eyes, lo: [-3.9, 1.2, 11.9], hi: [3.9, 4.9, 15.6], cell: 0.26, bones: only('head') },
   { name: 'зубы', mat: MAT.TEETH, head: true, sdf: teeth, lo: [-0.2, 2, 10], hi: [3.6, 7.8, 13.2], cell: 0.11, bones: only('head') },
   { name: 'усы', mat: MAT.WHISKER, head: true, thin: true, tiny: true, mesh: () => hairs(WHISKERS), bones: only('head') },
-  { name: 'куртка', mat: M.JACKET, sdf: jacket, lo: [-8.2, -3.6, 4.4], hi: [8.2, 3.6, 11.2], cell: 0.19, bones: jacketW, aux: (p) => piping(p, ARM, [0.7, 0, 0.7]) },
-  { name: 'штаны', mat: M.PANTS, sdf: pants, lo: [-4, -3, 0.4], hi: [4, 3, 7.2], cell: 0.19, bones: pantsW, aux: (p) => piping(p, [[2.0, 0, 7], HIP, KNEE, ANKLE], [1, 0, 0]) },
+  { name: 'куртка', mat: M.JACKET, sdf: jacket, lo: [-8.2, -3.6, 4.4], hi: [8.2, 3.6, 11.2], cell: 0.19, game: 0.5, bones: jacketW, aux: (p) => piping(p, ARM, [0.7, 0, 0.7]) },
+  { name: 'штаны', mat: M.PANTS, sdf: pants, lo: [-4, -3, 0.4], hi: [4, 3, 7.2], cell: 0.19, game: 0.5, bones: pantsW, aux: (p) => piping(p, [[2.0, 0, 7], HIP, KNEE, ANKLE], [1, 0, 0]) },
   { name: 'косынка', mat: M.SCARF, head: true, sdf: scarf, lo: [-3.6, -3.2, 6.2], hi: [3.6, 4, 11.4], cell: 0.12, bones: scarfW },
   { name: 'концы косынки', mat: M.SCARF, sdf: ends, lo: [-5.9, -4.9, 7.4], hi: [-1.5, -0.7, 11.5], cell: 0.12, bones: endsW },
   { name: 'молния', mat: MAT.GOLD, sdf: puller, lo: [-0.4, zipY - 0.35, 5.5], hi: [0.4, zipY + 0.4, 7], cell: 0.06, bones: only('spine') },
