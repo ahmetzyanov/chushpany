@@ -137,6 +137,9 @@ fn storey(s: &mut Shape, k: usize) {
                 number(s, a.midpoint(b).with_z(z + 32.) + Vec3::Y * side * (PILLAR + 0.9), -Vec3::X * side, k);
             }
         } else {
+            // За этой стеной подвал: кирпич, откосы и притолоку проёма рисует он. Во всю толщину легли бы
+            // в те же плоскости и мерцали, поэтому здесь только сторона паркинга.
+            let b = if k == 0 && a.x == hi.x { b.with_x(a.x + 0.1) } else { b };
             // На длинных стенках свет меняется по длине.
             let n = ((b - a).truncate().max_element() / 52.).ceil() as usize;
             let axis = (b.y - a.y > b.x - a.x) as usize;
