@@ -133,6 +133,9 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 }
 
 pub(super) fn plugin(app: &mut App) {
+    // Тест первого шага собирает сцену без RenderApp.
+    #[cfg(test)]
+    app.init_resource::<Assets<Water>>();
     // в мире-тени (net::shadow) рисовать нечем
     if app.get_sub_app(bevy::render::RenderApp).is_some() {
         app.add_plugins(Material2dPlugin::<Water>::default());

@@ -292,6 +292,8 @@ fn build(main: &World) -> Shadow {
     app.add_plugins((bevy::app::TaskPoolPlugin::default(), bevy::state::app::StatesPlugin))
         .insert_resource(main.resource::<crate::flow::Config>().clone())
         .add_message::<crate::audio::Sfx>()
+        // Без очереди пространственных звуков Bevy пропускает lobby::visuals вместе с переносом игрока.
+        .add_message::<crate::audio::SfxAt>()
         .add_plugins((crate::common::CommonPlugin, crate::flow::FlowPlugin, crate::lobby::LobbyPlugin, crate::minigames::MiniGamesPlugin, super::NetPlugin));
     app.finish();
     app.cleanup();
@@ -671,6 +673,112 @@ fn swap<T: Component<Mutability = Mutable> + Clone>(main: &mut World, e: Entity,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn client(state: AppState) -> App {
+        use crate::art;
+        let mut seed = World::new();
+        seed.init_resource::<crate::flow::Config>();
+        let mut app = build(&seed).app;
+        let main = app.world_mut();
+        // В основной игре эту очередь создаёт SfxPlugin.
+        main.init_resource::<Messages<crate::audio::SfxAt>>();
+        main.insert_resource(State::new(state));
+        main.resource_mut::<Net>().online = true;
+        let mut images = Assets::default();
+        let mut loader = art::ArtLoader::new(&images);
+        main.insert_resource(art::build_art(&mut images, &mut default(), &mut loader));
+        main.insert_resource(images);
+        main.insert_resource(loader);
+        app
+    }
+
+    /// Первый шаг в подвале виден до ответа сервера. Подтверждённая позиция при этом не меняется.
+    #[test]
+    fn lobby_predicts_first_step() {
+        use crate::{lobby::LobbySim, net::proto::Joined};
+
+        let mut app = client(AppState::Lobby);
+        let main = app.world_mut();
+        let mut sim = LobbySim::new(default(), 1);
+        sim.join(&Joined { slot: 0, name: "Я".into(), character: 0, hat: 0 });
+        sim.players.truncate(1);
+        let idle = Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO), ..default() };
+        main.insert_resource(sim);
+        step(main, &[(0, default())], 0, 1, idle);
+        let (me, start, _) = super::super::predict::mine(main).unwrap();
+
+        let mut shadow = build(main);
+        for key in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            let mut keys = ButtonInput::default();
+            keys.press(key);
+            let walk = Intent { aim: idle.aim, ..crate::flow::keyboard_intent(Game::Paintball, &default(), &keys, &default()) };
+            let mut expected = main.resource::<LobbySim>().clone();
+            expected.step(|_| walk, Duration::from_nanos(DT_NS).as_secs_f32());
+            let end = expected.players[0].pos;
+            assert_ne!(end, start, "{key:?}");
+            // Между отправками уже видна половина шага, сразу после отправки — весь.
+            for (sent, t, target) in [(idle, 0.5, start.midpoint(end)), (walk, 0., end)] {
+                run(main, &mut shadow, &[(sent, None)], Some(walk));
+                show(main, &shadow.view, &default(), t, 1000.);
+                let shown = main.get::<Transform>(me).unwrap().translation.truncate();
+                assert!(shown.distance(target) < 0.001, "{key:?}: {start:?} -> {shown:?}, ожидали {target:?}");
+                assert_eq!(main.resource::<LobbySim>().players[0].pos, start);
+                restore(main);
+                assert_eq!(main.get::<Transform>(me).unwrap().translation.truncate(), start);
+            }
+        }
+    }
+
+    /// До прихода нового такта одно нажатие уже меняет место своего игрока на экране.
+    #[test]
+    fn minigames_predict_first_step() {
+        use crate::common::{Effects, GameRng, PlayerInfo, RoundClock};
+        use crate::space::{Depth3d, Ghost3d, Sheet3d};
+        use Game::*;
+
+        for g in [
+            Kroty, Kucha, Fortochka, Shelkovitsa, Pochta, Shashlyk, Raid, Stometrovka, Palych, Vyshibaly, Futbol,
+            Musorovoz, Taburetki, Paintball, Petarda, Balkon, Zelenka, Dvoyniki, Shukher, Luzha, Nozhichki,
+        ] {
+            let mut app = client(AppState::MiniGame);
+            let main = app.world_mut();
+            main.init_resource::<Assets<Mesh>>();
+            main.init_resource::<Assets<Sheet3d>>();
+            main.init_resource::<Assets<Depth3d>>();
+            main.init_resource::<Assets<Ghost3d>>();
+            main.insert_resource(GameRng(rand::SeedableRng::seed_from_u64(42)));
+            main.insert_resource(State::new(g));
+            main.insert_resource(RoundClock { limit: g.info().limit, ..default() });
+            // Первый игрок на балконе стреляет, а на рынке ждёт. Ходим вторым.
+            main.resource_mut::<Net>().slot = 1;
+            main.resource_mut::<Roster>().players = (0..2).map(|i| PlayerInfo {
+                name: i.to_string(), character: i, hat: 0, is_bot: false, caps: 0, mess: 0,
+                color: Color::WHITE, slot: Some(i as u8), you: i == 1,
+            }).collect();
+            main.insert_resource(Effects::new(2));
+            main.run_schedule(OnEnter(g));
+            let idle = Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO), ..default() };
+            step(main, &[(0, idle), (1, idle)], 1, 1, idle);
+            let (me, _, _) = super::super::predict::mine(main).unwrap_or_else(|| panic!("{g:?}: нет игрока"));
+            let mut shadow = build(main);
+            let mut first = |it: Intent| {
+                run(main, &mut shadow, &[(it, Option::None)], Some(it));
+                show(main, &shadow.view, &default(), 0., 1000.);
+                let pos = main.get::<Transform>(me).unwrap().translation.truncate();
+                restore(main);
+                pos
+            };
+            let rest = first(idle);
+            // На старте можно упираться в стену, а на крышах ходят только по горизонтали.
+            let moved = [KeyCode::KeyD, KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS].into_iter().any(|key| {
+                let mut keys = ButtonInput::default();
+                keys.press(key);
+                let it = crate::flow::keyboard_intent(g, &default(), &keys, &default());
+                it.mv != Vec2::ZERO && first(Intent { aim: idle.aim, ..it }).distance(rest) > 0.01
+            });
+            assert!(moved, "{g:?}: стоит на месте");
+        }
+    }
 
     #[derive(Component, Clone, PartialEq, Debug)]
     struct Hp(i32);

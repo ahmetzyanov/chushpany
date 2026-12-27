@@ -75,6 +75,9 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 }
 
 pub(super) fn plugin(app: &mut App) {
+    // Тест первого шага собирает сцену без RenderApp.
+    #[cfg(test)]
+    app.init_resource::<Assets<Land>>();
     // в мире-тени (net::shadow) рисовать нечем
     if app.get_sub_app(RenderApp).is_some() {
         embedded_asset!(app, "nozhichki.wesl");
