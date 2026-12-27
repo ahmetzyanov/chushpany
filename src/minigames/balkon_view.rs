@@ -26,7 +26,10 @@ use bevy::{
 use std::{
     collections::HashMap,
     f32::consts::{FRAC_PI_2, PI, TAU},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
 };
 
 /// Вырезки листа `balkon.webp`.
@@ -496,6 +499,33 @@ pub(in crate::minigames) fn chance(a: usize, b: usize, seed: f32) -> f32 {
     ((a as f32 * 12.98 + b as f32 * 78.23 + seed * 3.7).sin() * 43758.5).rem_euclid(1.)
 }
 
+/// Зерно надписей на стенах: каждый раунд своё, у всех за одной игрой общее.
+static PAINT: AtomicU32 = AtomicU32::new(0);
+/// Перед раундом: стены перекрашены. Ход случайностей не трогает — он общий по сети.
+pub(crate) fn repaint(rng: &GameRng) {
+    PAINT.store(rng.clone().int(0, 1000) as u32, Relaxed);
+}
+/// Жребий для надписи: `k` — номер вопроса, место — сколько уже построено.
+fn lot(s: &Shape, k: usize) -> f32 {
+    chance(s.len() % 997, k, PAINT.load(Relaxed) as f32)
+}
+/// Надпись на стене `v` (углы — как у `Shape::quad`, рисунок — `wall`): две грани в той же сетке, волосок перед стеной.
+fn scrawl(s: &mut Shape, v: [Vec3; 4], wall: Cut, (cut, at): (Cut, Cut), shade: f32) {
+    let (x, y) = ((v[1] - v[0]) / (wall[2] - wall[0]), (v[3] - v[0]) / (wall[3] - wall[1]));
+    let from = v[0] + y.cross(x).normalize_or_zero() * 0.12;
+    let p = |i: usize, j: usize| from + x * at[i] + y * at[j];
+    s.quad([p(0, 1), p(2, 1), p(2, 3), p(0, 3)], cut, Vec3::splat(shade));
+}
+/// Коробка с контуром, у которой перед и зад исписаны — каждый своим или ничем.
+pub(in crate::minigames) fn scrawled(s: &mut Shape, at: Vec3, size: Vec3, yaw: f32, faces: [Cut; 4], top: Cut, words: &[(Cut, Cut)]) {
+    s.solid(at, size, yaw, faces, Some(top), 1.);
+    for (k, side) in [1., -1.].into_iter().enumerate() {
+        let Some(&word) = words.get((lot(s, k) * (words.len() + 1) as f32) as usize) else { continue };
+        let v = |x: f32, z: f32| at + Vec2::from_angle(yaw).rotate(Vec2::new(x * size.x, -size.y) * 0.5 * side).extend(z * size.z);
+        scrawl(s, [v(-1., 1.), v(1., 1.), v(1., 0.), v(-1., 0.)], faces[k], word, 1. - 0.06 * k as f32);
+    }
+}
+
 /// Высота первого этажа, остальных и карниза.
 const STOREY: (f32, f32, f32) = (48.75, 33.05, 15.5);
 /// Шаг панели, из которых сложен дом: подъезд с балконами над ним — средняя из каждых трёх.
@@ -511,13 +541,22 @@ pub(crate) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f
     // стены: перед, зад, бока; (угол, откуда считать панели, ширина, сколько, яркость)
     let v = |x: f32, y: f32, z: f32| (at + turn.rotate(Vec2::new(x, y))).extend(z);
     let (hx, hy) = (long * 0.5, thick * 0.5);
+    // соседние надписи на одном доме не повторяются
+    let mut word = (lot(s, 0) * leaf::SAYINGS.len() as f32) as usize;
     let walls = [(Vec2::new(-hx, -hy), Vec2::X, long, wide, 1.), (Vec2::new(hx, hy), -Vec2::X, long, wide, 0.9), (Vec2::new(hx, -hy), Vec2::Y, thick, deep, 0.72), (Vec2::new(-hx, hy), -Vec2::Y, thick, deep, 0.62)];
     for (w, (corner, along, len, n, light)) in walls.into_iter().enumerate() {
         for i in 0..n {
             let (a, b) = (corner + along * len * i as f32 / n as f32, corner + along * len * (i + 1) as f32 / n as f32);
-            let mut put = |z0: f32, h: f32, cut: Cut| s.quad([v(a.x, a.y, z0 + h), v(b.x, b.y, z0 + h), v(b.x, b.y, z0), v(a.x, a.y, z0)], cut, Vec3::splat(shade * light));
+            let face = |z0: f32, h: f32| [v(a.x, a.y, z0 + h), v(b.x, b.y, z0 + h), v(b.x, b.y, z0), v(a.x, a.y, z0)];
             let porch = w == 0 && i % 3 == 1;
-            put(0., STOREY.0, if porch { leaf::ENTRY } else if (i + w) % 3 == 0 { leaf::GROUND_NET } else { leaf::GROUND_LIT });
+            // исписана примерно каждая третья панель, кроме задней стены: её со двора не видно
+            let tagged = !porch && w != 1 && lot(s, 1) < 0.36;
+            if tagged {
+                scrawl(s, face(0., STOREY.0), leaf::GROUND_NET, leaf::SAYINGS[word % leaf::SAYINGS.len()], shade * light);
+                word += 1;
+            }
+            let mut put = |z0: f32, h: f32, cut: Cut| s.quad(face(z0, h), cut, Vec3::splat(shade * light));
+            put(0., STOREY.0, if porch { leaf::ENTRY } else if tagged || (i + w) % 3 == 0 { leaf::GROUND_NET } else { leaf::GROUND_LIT });
             for f in 0..floors - 1 {
                 let r = chance(i + w * 31, f, seed);
                 let cut = match r {
@@ -564,7 +603,7 @@ pub(in crate::minigames) fn cover(s: &mut Shape, p: Prop, at: Vec2) {
     let from = s.len();
     let v = |x: f32, y: f32, z: f32| (at + Vec2::new(x, y)).extend(z);
     match p {
-        Prop::Container => s.solid(v(0., 0., 0.), size, 0., around(leaf::BOX_SIDE, leaf::BOX_END), Some(leaf::BOX_TOP), 1.),
+        Prop::Container => scrawled(s, v(0., 0., 0.), size, 0., around(leaf::BOX_SIDE, leaf::BOX_END), leaf::BOX_TOP, &leaf::BOX_SAYINGS),
         Prop::Blocks => s.solid(v(0., 0., 0.), size, 0., around(leaf::BLOCK_SIDE, leaf::BLOCK_END), Some(leaf::BLOCK_TOP), 1.),
         Prop::Cabinet => s.solid(v(0., 0., 0.), size, 0., around(leaf::CABINET, leaf::CABINET_SIDE), Some(leaf::CABINET_TOP), 1.),
         // каждый ящик отдельно; высокие — это два, один на другом
@@ -805,7 +844,7 @@ fn yard() -> Shape {
         hedge(s, Vec3::new(side * 98., DEEP - 12., 0.), Vec3::new(42., 6., 17.), 0.);
         s.board(Vec3::new(side * 40., DEEP - 9., 0.), Vec3::new(20., 4., 11.), 0., leaf::BENCH, 1.05);
     }
-    s.solid(Vec3::new(-206., 190., 0.), Vec3::new(60., 36., 34.), FRAC_PI_2, around(leaf::BOOTH, part(leaf::BOOTH, (0.4, 1.), (0., 1.))), Some(leaf::ROOF), 1.);
+    scrawled(s, Vec3::new(-206., 190., 0.), Vec3::new(60., 36., 34.), FRAC_PI_2, around(leaf::BOOTH, part(leaf::BOOTH, (0.4, 1.), (0., 1.))), leaf::ROOF, &leaf::BOOTH_SAYINGS);
     s.solid(Vec3::new(212., 66., 0.), Vec3::new(62., 36., 32.), -FRAC_PI_2, around(leaf::BOILER, part(leaf::BOILER, (0., 0.38), (0., 0.55))), Some(leaf::ROOF), 1.);
     s.solid(Vec3::new(220., 48., 32.), Vec3::new(9., 9., 30.), 0., [leaf::CHIMNEY; 4], None, 1.);
     for at in LAMPS {
@@ -2263,4 +2302,29 @@ fn sights_meet_the_crosshair() {
         }
         assert!(was < 0.9);
     }
+}
+
+/// Стены от раунда к раунду исписаны по-разному, а то и чистые, и сетке двора это ничего не стоит.
+#[cfg(test)]
+#[test]
+fn walls_are_repainted_for_free() {
+    let mut rng = GameRng(rand::SeedableRng::seed_from_u64(3));
+    let (mut tags, mut clean) = (std::collections::HashSet::new(), 0);
+    for _ in 0..60 {
+        rng.f();
+        repaint(&rng);
+        let mut s = Shape::new(leaf::LEAF);
+        house(&mut s, Vec2::ZERO, (9, 80.), 0., 5, 1.);
+        // 22 панели по пять этажей с карнизом и крыша, остальное — надписи
+        let n = s.len() / 4 - (22 * 6 + 1);
+        assert!(n <= 10, "{n}");
+        let spots: Vec<_> = s.triangles().iter().filter(|t| leaf::SAYINGS.iter().any(|(c, _)| t.1[0] * leaf::LEAF == Vec2::new(c[0], c[1]))).map(|t| (t.0[0].x as i32, t.1[0].to_array().map(f32::to_bits))).collect();
+        clean += (n < 3) as usize;
+        tags.insert(spots);
+    }
+    assert!(tags.len() > 50 && clean > 5, "{} {clean}", tags.len());
+    let (all, tall) = (yard().len() / 4, leaf::LEAF.y);
+    let said = yard().triangles().iter().filter(|t| leaf::SAYINGS.iter().chain(&leaf::BOX_SAYINGS).chain(&leaf::BOOTH_SAYINGS).any(|(c, _)| t.1.iter().any(|uv| (*uv * leaf::LEAF).distance(Vec2::new(c[0], c[1])) < 0.1))).count() / 2;
+    println!("граней во дворе {all}, надписей {said}");
+    assert!(said * 50 < all && tall <= 2688., "{said} из {all}");
 }

@@ -8,7 +8,7 @@ use crate::{
     minigames::{
         tricks,
         weapons::SWAP,
-        balkon::view::{Cast, Gait, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, lift, narrow, part, recoil, shades, smooth, sprite, stamp, tree, tube, LENS, Scope},
+        balkon::view::{Cast, Gait, Leaves, Stage, Troupe, act, aimed, around, chance, cover, dress, eyes, flash, flashes, flat_off, fly, hedge, house, lay, leaf, lift, narrow, part, recoil, scrawled, shades, smooth, sprite, stamp, tree, tube, LENS, Scope},
         on_screen,
     },
     net::LocalInput,
@@ -224,7 +224,7 @@ pub(in crate::minigames) fn raise(s: &mut Shape, t: &Thing) {
     let (from, size) = (s.len(), t.kind.size());
     match t.kind {
         Kind::Prop(p) => cover(s, p, Vec2::ZERO),
-        Kind::Booth => s.solid(Vec3::ZERO, size, 0., around(leaf::BOOTH, part(leaf::BOOTH, (0.4, 1.), (0., 1.))), Some(leaf::ROOF), 1.),
+        Kind::Booth => scrawled(s, Vec3::ZERO, size, 0., around(leaf::BOOTH, part(leaf::BOOTH, (0.4, 1.), (0., 1.))), leaf::ROOF, &leaf::BOOTH_SAYINGS),
         Kind::Boiler => {
             s.solid(Vec3::ZERO, size, 0., around(leaf::BOILER, part(leaf::BOILER, (0., 0.38), (0., 0.55))), Some(leaf::ROOF), 1.);
             s.solid(Vec3::new(18., 4., size.z), Vec3::new(9., 9., 26.), 0., [leaf::CHIMNEY; 4], None, 1.);
