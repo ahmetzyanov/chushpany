@@ -124,7 +124,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 30] = [
+    pub const ALL: [Game; 31] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -155,6 +155,7 @@ impl Game {
         Game::Balkon,
         Game::Surf,
         Game::Glide,
+        Game::Shukher,
     ];
 
     /// Игра в объёме: на афише билет «3D».
@@ -195,11 +196,7 @@ impl Game {
     }
 
     pub fn from_key(k: &str) -> Option<Game> {
-        Self::selectable().find(|g| g.info().key == k)
-    }
-
-    pub fn selectable() -> impl Iterator<Item = Game> {
-        Game::ALL.into_iter().chain([Game::Shukher])
+        Game::ALL.into_iter().find(|g| g.info().key == k)
     }
 
     pub fn info(self) -> GameInfo {
@@ -419,9 +416,9 @@ impl Game {
                 key: "shukher",
                 title: "Шухер!",
                 mode: Mode::Ffa,
-                rules: "Исследуй барахолку и примерь вещи рядом",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "прыгать"), (Ctl::Alt, "сменить облик"), (Ctl::View, "вид")],
-                limit: 90.,
+                rules: "Прячься среди вещей! Кого поймали, тоже ищет",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "прыгать"), (Ctl::Alt, "облик / удар"), (Ctl::Reload, "копия / фонарь"), (Ctl::View, "вид")],
+                limit: 72.,
             },
             Game::Surf => GameInfo {
                 key: "surf",

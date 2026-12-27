@@ -1,4 +1,4 @@
-//! «Ночной привоз» — прогулка по карте «Шухера». Вверх Z. Одна раскладка для
+//! «Ночной привоз» — прятки на вещевом рынке. Вверх Z. Одна раскладка для
 //! декораций, прыжков, камеры, теней и предметов, облик которых можно принять.
 use std::sync::Arc;
 
@@ -11,11 +11,14 @@ use super::{
     yard::{self, Painted, Scene, Yard},
 };
 use crate::{
+    audio::Sfx,
     common::*,
-    flow::HudLine,
-    space::{Lay, Light, Shape, mark},
+    flow::{HudLine, MatchState},
+    space::{Lay, Light, Shape, Sheet3d, mark},
 };
 
+#[path = "shukher_hunt.rs"]
+mod hunt;
 #[path = "shukher_market.rs"]
 mod market;
 #[path = "shukher_models.rs"]
@@ -43,10 +46,14 @@ impl Block {
 
     // Отрезок от затылка до камеры, с запасом у стен на ближнюю плоскость.
     fn shorten(self, from: Vec3, delta: Vec3, end: f32) -> f32 {
+        self.intersect(from, delta, end, 1.5)
+    }
+
+    fn intersect(self, from: Vec3, delta: Vec3, end: f32, margin: f32) -> f32 {
         let (mut start, mut exit) = (0_f32, end);
         for k in 0..3 {
-            let a = self.lo[k] - from[k] - 1.5;
-            let b = self.hi[k] - from[k] + 1.5;
+            let a = self.lo[k] - from[k] - margin;
+            let b = self.hi[k] - from[k] + margin;
             if delta[k].abs() < 0.0001 {
                 if a > 0. || b < 0. {
                     return end;
@@ -64,8 +71,10 @@ impl Block {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Market {
+    parked: (usize, usize, usize),
+    open: Vec<bool>,
     blocks: Vec<Block>,
     goods: Vec<(Vec3, Prop)>,
     lamps: Vec<Vec3>,
@@ -94,12 +103,24 @@ struct Visitor {
     up: f32,
     grounded: bool,
     mask: Option<Prop>,
+    role: hunt::Role,
+    waypoint: Vec2,
+    think: f32,
 }
 
 impl Visitor {
     fn new(i: usize) -> Self {
         let x = [0., -18., 18., -36., 36.][i % 5];
-        Self { at: Vec3::new(x, -144. - 19. * (i / 5) as f32, 0.), face: Vec2::Y, up: 0., grounded: true, mask: None }
+        Self {
+            at: Vec3::new(x, -144. - 19. * (i / 5) as f32, 0.),
+            face: Vec2::Y,
+            up: 0.,
+            grounded: true,
+            mask: None,
+            role: default(),
+            waypoint: Vec2::ZERO,
+            think: 0.,
+        }
     }
 
     fn size(&self) -> Vec3 {
@@ -157,6 +178,9 @@ impl Visitor {
     }
 }
 
+#[derive(Component, Clone)]
+struct Van;
+
 #[derive(Resource, Clone)]
 struct Walk {
     map: Arc<Market>,
@@ -165,6 +189,13 @@ struct Walk {
     flush: f32,
     remainder: f32,
     tour: bool,
+    watching: bool,
+    practice: bool,
+    hide: f32,
+    departure: f32,
+    sheets: [Handle<Sheet3d>; 3],
+    first: usize,
+    pulse: Option<(f32, Vec<Vec3>)>,
     local: usize,
     done: bool,
 }
@@ -178,13 +209,18 @@ pub fn plugin(app: &mut App) {
 
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Walk>();
+    r.comp::<Van>();
 }
 
-fn setup(mut y: Yard) {
+fn setup(mut y: Yard, clock: Res<RoundClock>, series: Res<MatchState>) {
     let leaves = y.enter();
-    let (map, goods, mut city) = market::build();
+    let (mut map, goods, mut city, van) = market::build();
+    map.streets();
     let local = super::balkon::view::eyes(&y.roster);
-    let walk = Walk {
+    let practice = !clock.limit.is_finite() || y.roster.len() < 2;
+    let first = (series.round + series.sub) % y.roster.len();
+    let hide = (clock.limit / 6.).min(12.);
+    let mut walk = Walk {
         map: Arc::new(map),
         visitors: y.roster.ids().map(Visitor::new).collect(),
         time: 0.,
@@ -192,33 +228,54 @@ fn setup(mut y: Yard) {
         remainder: 0.,
         done: false,
         local,
-        tour: y.roster.players[local].is_bot,
+        tour: practice && y.roster.players[local].is_bot,
+        watching: y.roster.players[local].is_bot,
+        practice,
+        hide,
+        first,
+        pulse: None,
+        departure: if practice { f32::INFINITY } else { (clock.limit + hide) * 0.5 },
+        sheets: default(),
     };
+    if !practice {
+        walk.visitors[first].role.hunter = true;
+    }
     let light = walk.light();
     yard::quarter(&mut city, -EDGE, EDGE);
     yard::lawn(&mut city, -EDGE, EDGE, -0.15);
     let [x, ymax] = EDGE.to_array();
     let corners = [Vec2::new(-x, -ymax), Vec2::new(x, -ymax), EDGE, Vec2::new(-x, ymax)];
     for i in 0..4 {
-        yard::fence(&mut city, corners[i], corners[(i + 1) % 4]);
+        if i == 1 {
+            yard::fence(&mut city, corners[i], Vec2::new(x, -24.));
+            yard::fence(&mut city, Vec2::new(x, 24.), corners[i + 1]);
+        } else {
+            yard::fence(&mut city, corners[i], corners[(i + 1) % 4]);
+        }
     }
-    y.build(G, city, &leaves.0, light, Lay::Whole);
+    let (_, city) = y.build(G, city, &leaves.0, light, Lay::Whole);
     let mut road = Shape::new(Vec2::ONE);
     lay(&mut road, (-x, x), (-ymax, ymax), 0., [0., 0., 1., 1.], Vec2::new(240., 180.), 1.);
     road.sky();
-    y.build(G, road, &leaves.1, light, Lay::Solid);
-    let shadows = walk.map.blocks.iter().filter(|b| b.lo.z < 1.).map(|b| ((b.lo + b.hi).truncate() * 0.5, b.hi - b.lo));
+    let (_, road) = y.build(G, road, &leaves.1, light, Lay::Solid);
+    let shadows = walk.map.blocks[..walk.map.parked.0].iter().filter(|b| b.lo.z < 1.).map(|b| ((b.lo + b.hi).truncate() * 0.5, b.hi - b.lo));
     y.shade(G, [-EDGE, EDGE], shadows, &[]);
-    y.paint(G, goods, light);
+    let sheet = y.paint(G, goods, light);
+    y.commands.spawn((Van, Mesh2d(y.meshes.add(van.mesh())), MeshMaterial2d(sheet.clone()), bevy::camera::visibility::NoFrustumCulling, DespawnOnExit(G)));
+    walk.sheets = [city, road, sheet];
     for (i, v) in walk.visitors.iter().enumerate() {
         let p = &y.roster.players[i];
-        y.figure(G, i, i, (p.character, p.hat), v.at.truncate(), (), None);
+        y.figure(G, i, i, (p.character, p.hat), v.at.truncate(), Disguised, None);
     }
     y.commands.insert_resource(walk);
 }
 
-fn bots(walk: Res<Walk>, roster: Res<Roster>, mut input: ResMut<Intents>) {
+fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, mut input: ResMut<Intents>) {
     for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
+        if !walk.practice {
+            input.set(i, walk.bot(i));
+            continue;
+        }
         let v = &walk.visitors[i];
         let t = walk.time + (i * 3) as f32;
         let goal = market::ROUTE[((t / 3.) as usize + i) % market::ROUTE.len()];
@@ -230,6 +287,7 @@ fn bots(walk: Res<Walk>, roster: Res<Roster>, mut input: ResMut<Intents>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
@@ -238,20 +296,39 @@ fn logic(
     mut actors: Query<(&mut Critter, &mut Transform)>,
     mut hud: ResMut<HudLine>,
     mut out: MessageWriter<RoundOver>,
+    mut sound: MessageWriter<Sfx>,
 ) {
     let walk = &mut *walk;
     if walk.done {
         return;
     }
+    let last = walk.time;
     walk.time = clock.elapsed;
+    if !walk.practice {
+        walk.events(last, &mut sound);
+    }
     for (i, v) in walk.visitors.iter_mut().enumerate() {
-        v.input(&walk.map, input.get(i));
+        let mut it = input.get(i);
+        if v.role.hunter {
+            it.alt = false;
+            it.action &= walk.time >= walk.hide && walk.time >= v.role.stun;
+        }
+        v.input(&walk.map, it);
     }
     walk.remainder += time.delta_secs();
     while walk.remainder >= STEP {
         walk.remainder -= STEP;
         for (i, v) in walk.visitors.iter_mut().enumerate() {
-            v.step(&walk.map, input.get(i).mv);
+            let held = v.role.hunter && (walk.time < walk.hide || walk.time < v.role.stun);
+            v.step(&walk.map, if held { Vec2::ZERO } else { input.get(i).mv });
+        }
+    }
+    if !walk.practice {
+        walk.clear_lane();
+        for i in 0..walk.visitors.len() {
+            if let Some(s) = walk.play(i, input.get(i)) {
+                sound.write(s);
+            }
         }
     }
     walk.flush = (walk.flush - time.delta_secs()).max(0.);
@@ -263,27 +340,18 @@ fn logic(
         tf.translation = v.at;
         c.anim = if v.mask.is_some() {
             Anim::Hidden
-        } else if input.get(c.player).mv != Vec2::ZERO {
+        } else if v.role.stun > walk.time {
+            Anim::Fail
+        } else if input.get(c.player).mv != Vec2::ZERO && (!v.role.hunter || walk.time >= walk.hide) {
             Anim::Run
         } else {
             Anim::Idle
         };
     }
-    if !walk.tour {
-        let v = &walk.visitors[walk.local];
-        let label = match v.mask {
-            Some(_) if !walk.map.free(v.at, BODY) => "Мало места",
-            Some(_) => "Снять маскировку",
-            None => {
-                let prop = walk.map.nearest(v.at);
-                if walk.map.free(v.at, prop.size()) { prop.name() } else { "Мало места" }
-            }
-        };
-        hud.0 = format!("{}  ·  {label}", market::area(v.at));
-    }
-    if clock.time_up() {
+    hud.0 = walk.status();
+    if clock.time_up() || (!walk.practice && walk.remaining() == 0) {
         walk.done = true;
-        out.write(RoundOver::from_scores(&vec![0.; walk.visitors.len()]));
+        out.write(walk.result());
     }
 }
 
@@ -293,7 +361,7 @@ mod tests {
 
     #[test]
     fn layout_and_spawns() {
-        let (map, models, city) = market::build();
+        let (map, models, city, van) = market::build();
         assert!(map.lamps.len() <= 24);
         assert!(map.goods.len() >= 250);
         let mut clashes = vec![];
@@ -315,8 +383,8 @@ mod tests {
             }
         }
         assert_eq!(kinds.len(), 32);
-        assert!(models.faces().chain(city.faces()).flatten().all(|v| v.is_finite()));
-        println!("{} props, {} solids, {} lights, {} vertices", map.goods.len(), map.blocks.len(), map.lamps.len(), models.len() + city.len());
+        assert!(models.faces().chain(city.faces()).chain(van.faces()).flatten().all(|v| v.is_finite()));
+        println!("{} props, {} solids, {} lights, {} vertices", map.goods.len(), map.blocks.len(), map.lamps.len(), models.len() + city.len() + van.len());
     }
 
     #[test]

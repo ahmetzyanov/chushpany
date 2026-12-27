@@ -370,12 +370,15 @@ impl Lot {
         self.sign([0., -18.2, 20.], "ПРИВОЗ", 1.12, RED);
         self.row(-12., 9., 13., 16., &[Case, Parcel]);
         self.prop(12., -6., 13., Sack);
+        self.lamp(-14., 0., 37., 76.);
+    }
+
+    fn loading(&mut self) {
         self.crates(-67., 12., 1);
         self.crates(-86., 12., 2);
         self.crates(-66., -9., 3);
         self.row(34., -31., 0., 18., &[Cone, Cone, Cone]);
-        self.prop(72., 14., 0., Cone);
-        self.lamp(-14., 0., 37., 76.);
+        self.prop(72., 29., 0., Cone);
     }
 
     fn flea(&mut self) {
@@ -601,7 +604,7 @@ impl Lot {
     }
 
     fn street(&mut self) {
-        for (x, y) in [(-264., -15.), (-87., -47.), (88., -47.), (262., -15.), (-90., 97.), (91., 97.)] {
+        for (x, y) in [(-264., -15.), (-87., -47.), (88., -47.), (262., -32.), (-90., 97.), (91., 97.)] {
             self.block([x, y, 0.], [2.4, 2.4, 75.], IRON);
             self.block([x, y, 0.], [5., 5., 7.], INK);
             let mut m = self.model(x, y, 0.);
@@ -612,7 +615,7 @@ impl Lot {
         for (a, b) in [
             ([-264., -15., 75.], [-87., -47., 75.]),
             ([-87., -47., 75.], [88., -47., 75.]),
-            ([88., -47., 75.], [262., -15., 75.]),
+            ([88., -47., 75.], [262., -32., 75.]),
             ([-90., 97., 75.], [91., 97., 75.]),
             ([-87., -47., 75.], [-90., 97., 75.]),
             ([88., -47., 75.], [91., 97., 75.]),
@@ -653,7 +656,7 @@ impl Lot {
     }
 }
 
-pub(super) fn build() -> (Market, Shape, Shape) {
+pub(super) fn build() -> (Market, Shape, Shape, Shape) {
     let mut lot = Lot { map: Market::default(), clay: Shape::new(Vec2::ONE), city: Shape::new(leaf::LEAF) };
     for (x, y, tile) in [(-180., 107., leaf::SLABS), (180., 107., leaf::SLABS), (191., -119., leaf::GRASS)] {
         lay(&mut lot.city, (x - 83., x + 83.), (y - 78., y + 78.), 0.08, tile, Vec2::splat(63.), 1.);
@@ -678,11 +681,15 @@ pub(super) fn build() -> (Market, Shape, Shape) {
     lot.produce();
     lot.tea();
     lot.garage();
-    lot.van();
+    lot.loading();
     lot.flea();
     lot.loft();
     lot.street();
     lot.backyards();
     lot.records();
-    (lot.map, lot.clay, lot.city)
+    // Весь груз и свет фургона идут в конце списков до отъезда.
+    lot.map.parked = (lot.map.blocks.len(), lot.map.goods.len(), lot.map.lamps.len());
+    let stalls = std::mem::replace(&mut lot.clay, Shape::new(Vec2::ONE));
+    lot.van();
+    (lot.map, stalls, lot.city, lot.clay)
 }

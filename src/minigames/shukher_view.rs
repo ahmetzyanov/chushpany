@@ -1,4 +1,4 @@
-//! Вид рынка в игре и проезды камеры в автоигре.
+//! Ночной рынок, свет фонарей, сигналы и проезды камеры.
 use super::{
     models::{BLUE, GOLD, INK, IRON, Model, TEAL, WHITE},
     *,
@@ -7,7 +7,13 @@ use super::{
 impl Stage for Walk {
     const GAME: Game = G;
     fn light(&self) -> Light {
-        Light::new(self.map.lamps.iter().copied(), Vec2::new(280., 970.))
+        let mut light = Light::new(self.map.lamps.iter().copied(), Vec2::new(280., 970.));
+        let beams = self.visitors.iter().filter(|v| v.role.beam > self.time);
+        for (i, v) in beams.take(light.beam.len()).enumerate() {
+            light.beam[i] = Vec4::new(v.at.x, v.at.y, v.face.x, v.face.y);
+            light.decks[i] = v.at.z;
+        }
+        light
     }
     fn armed(&self, _: usize) -> bool {
         false
@@ -31,6 +37,9 @@ impl Stage for Walk {
 
 impl Scene for Walk {
     const FREE_LOOK: bool = true;
+    fn waiting(&self) -> bool {
+        self.visitors[self.local].role.hunter && self.time < self.hide
+    }
     fn over(&self) -> bool {
         self.done
     }
@@ -38,13 +47,21 @@ impl Scene for Walk {
         (Vec3::new(50., -320., 280.), Vec3::ZERO)
     }
     fn chase(&self, at: Vec3, look: Vec2) -> Option<(Vec3, Vec3, f32)> {
+        if self.waiting() {
+            // Считаем, отвернувшись от рынка, даже если нажать V.
+            let eye = Vec3::new(0., -188., 21.);
+            return Some((eye, eye + Vec3::new(18., -90., 33.), 1.08));
+        }
         if self.tour {
             return Some(tour(self.time));
         }
         let focus = at + Vec3::Z * self.eye_height().min(12.);
-        let flat = Vec2::from_angle(look.x);
+        let flat = if self.watching { self.visitors[self.local].face } else { Vec2::from_angle(look.x) };
         let back = -flat.extend((look.y - 0.17).tan()).normalize() * 64.;
         let mut t = self.map.blocks.iter().fold(1_f32, |end, b| b.shorten(focus, back, end));
+        if let Some(truck) = self.truck() {
+            t = truck.shorten(focus, back, t);
+        }
         if back.z < 0. {
             t = t.min((focus.z - 2.) / -back.z);
         }
@@ -56,25 +73,101 @@ impl Scene for Walk {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
     walk: Res<Walk>,
     troupe: Res<Troupe>,
     cams: Query<&Transform, With<Camera2d>>,
     mut meshes: ResMut<Assets<Mesh>>,
     painted: Query<&Mesh2d, With<Painted>>,
+    mut truck: Query<(&mut Transform, &mut Visibility), (With<Van>, Without<Camera2d>)>,
+    mut sheets: ResMut<Assets<Sheet3d>>,
+    mut clays: ResMut<Assets<crate::clay::Clay>>,
+    mut sound: MessageWriter<crate::audio::SfxAt>,
+    mut heard: Local<Option<f32>>,
 ) {
     let Ok(cam) = cams.single() else { return };
+    yard::relight(walk.light(), &walk.sheets, &troupe, &mut sheets, &mut clays);
     let mut s = yard::canvas();
+    let me = &walk.visitors[walk.local];
+
+    if let Ok((mut tf, mut visible)) = truck.single_mut() {
+        if let Some(bounds) = walk.truck() {
+            tf.translation.x = bounds.lo.x + 52.;
+        } else if walk.time >= walk.departure {
+            *visible = Visibility::Hidden;
+        }
+    }
+    if let Some((time, spots)) = &walk.pulse {
+        if *heard != Some(*time) {
+            *heard = Some(*time);
+            if let Some(p) = walk.last_signal(me.at, 1.) {
+                let delta = p - me.at;
+                let pan = cam.right().dot(delta.normalize_or_zero());
+                sound.write(crate::audio::SfxAt { s: crate::audio::Sfx::Bell, pan, gain: 0.9 });
+            }
+        }
+        if walk.time - time < 1.4 && me.role.hunter {
+            for &p in spots {
+                signal(&mut s, p + Vec3::Z * (16. + 12. * (walk.time - time)), GOLD);
+            }
+        }
+    } else {
+        *heard = None;
+    }
     for (i, v) in walk.visitors.iter().enumerate() {
+        if v.role.hunter && !walk.waiting() {
+            let near = i == walk.local && cam.translation.distance(v.at) < 20.;
+            swatter(&mut s, v, cam, near || troupe.hide == Some(i), walk.time);
+        }
+        if let Some((at, prop)) = v.role.copy {
+            prop.draw(&mut s, at);
+        }
+        if v.role.revealed > walk.time && me.role.hunter {
+            signal(&mut s, v.at + Vec3::Z * (v.size().z + 3.), models::RED * 3.);
+        }
         if let Some(prop) = v.mask
             && troupe.hide != Some(i)
-            && cam.translation.distance(v.at) > v.size().z
+            && (walk.local != i || cam.translation.distance(v.at) > v.size().z)
         {
             prop.draw(&mut s, v.at);
         }
     }
     animate(&mut s, &walk);
     yard::show(s, &mut meshes, &painted);
+}
+
+fn signal(s: &mut Shape, at: Vec3, c: Vec3) {
+    let mut m = Model(s, at);
+    m.round([0., 0., 0.], [1.3; 3], c);
+    m.line([0., 0., 3.], [0., 0., 9.], 1.15, c);
+}
+
+// Клетчатая мухобойка. Из глаз замах идёт от правой руки к центру экрана.
+fn swatter(s: &mut Shape, v: &Visitor, cam: &Transform, own: bool, time: f32) {
+    let k = ((v.role.swing - time).clamp(0., 0.4) * std::f32::consts::PI / 0.4).sin();
+    let start = s.len();
+    let mut m = Model(s, Vec3::ZERO);
+    m.line([0., 0., 0.], [0., 0., 12.], 0.5, GOLD);
+    for i in -2..=2 {
+        let x = i as f32 * 1.25;
+        m.line([x, 0., 12.], [x, 0., 18.], 0.2, models::RED);
+        m.line([-2.5, 0., 15. + x * 1.2], [2.5, 0., 15. + x * 1.2], 0.2, models::RED);
+    }
+    let tilt = Quat::from_rotation_x(-0.34 - k * 1.3);
+    if own {
+        let root = Vec3::new(5. - 4. * k, -6. + k * 4., -8.);
+        let rot = cam.rotation * Quat::from_rotation_x(-k * 0.4);
+        s.warp(start, |p| cam.translation + rot * (root + Vec3::new(p.x, p.z, -p.y) * 0.31));
+    } else {
+        let right = -v.face.perp().extend(0.);
+        let forward = v.face.extend(0.);
+        let at = v.at + Vec3::Z * 10. + right * 6. + forward * 5.;
+        s.warp(start, |p| {
+            let p = tilt * p;
+            at + right * p.x + forward * p.y + Vec3::Z * p.z
+        });
+    }
 }
 
 // В режиме автоигры — облёт и короткие проезды вдоль рядов.
