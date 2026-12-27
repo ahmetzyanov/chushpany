@@ -1,5 +1,5 @@
 //! Обновление игры на компьютере. Сайт и сервер выкладываются вместе, рядом с ними лежит `version.txt`:
-//! коммит и суммы файлов релиза (кладёт CI). Коммит не наш — качаем с GitHub релиз ровно этого коммита,
+//! коммит, имя релиза и суммы его файлов (кладёт CI). Коммит не наш — качаем с GitHub этот релиз,
 //! встаём на своё же место и перезапускаемся. Проверяем на заставке и перед каждым входом в подвал.
 //! Своя сборка (без `CHUSHPANY_WS`) и чужой сервер (`--server`) не обновляются, в браузере всегда `Fresh`.
 use std::path::PathBuf;
@@ -106,7 +106,7 @@ mod native {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    /// Адрес репозитория вшит: с сайта берём только номер коммита. `CHUSHPANY_RELEASES` — для проверок.
+    /// Адрес репозитория вшит: с сайта берём только коммит и имя релиза. `CHUSHPANY_RELEASES` — для проверок.
     const RELEASES: &str = match option_env!("CHUSHPANY_RELEASES") {
         Some(url) => url,
         None => "https://github.com/ahmetzyanov/chushpany/releases/download",
@@ -127,13 +127,16 @@ mod native {
         format!("{}/version.txt", ws.replacen("ws", "http", 1).trim_end_matches("/ws"))
     }
 
-    /// Коммит из `version.txt` и сумма файла `file` (строки — как у `sha256sum`).
-    fn parse<'a>(text: &'a str, file: &str) -> Option<(&'a str, Option<&'a str>)> {
-        let build = text.lines().next()?.trim();
-        // он попадёт в адрес закачки
-        let ok = build.len() == 7 && build.bytes().all(|b| b.is_ascii_hexdigit());
+    /// Коммит и имя релиза из `version.txt` и сумма файла `file` (строки — как у `sha256sum`).
+    fn parse<'a>(text: &'a str, file: &str) -> Option<(&'a str, &'a str, Option<&'a str>)> {
+        let mut head = text.lines().map(str::trim);
+        let (build, tag) = (head.next()?, head.next()?);
+        // имя релиза попадёт в адрес закачки
+        let ok = build.len() == 7
+            && build.bytes().all(|b| b.is_ascii_hexdigit())
+            && tag.strip_prefix('v').is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
         let sum = text.lines().filter_map(|l| l.split_once("  ")).find(|l| l.1.trim() == file).map(|l| l.0);
-        ok.then_some((build, sum))
+        ok.then_some((build, tag, sum))
     }
 
     /// `None` — версия та же (или сайт не ответил). Иначе новая уже на месте: что запускать и её коммит.
@@ -159,7 +162,7 @@ mod native {
             // Windows не даёт удалить прежнюю версию, пока она закрывается, — убираем при следующем запуске
             let _ = fs::remove_dir_all(dir);
         }
-        let Some((build, sum)) = parse(&text, FILE) else { return Ok(None) };
+        let Some((build, tag, sum)) = parse(&text, FILE) else { return Ok(None) };
         if build == mine {
             return Ok(None);
         }
@@ -174,7 +177,7 @@ mod native {
         let (Some(place), Some(dir), Some(sum)) = (place, dir, sum) else { return Err(again("для этой системы её нет".into())) };
         let done = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
             let file = dir.join(FILE);
-            download(&agent, &format!("{RELEASES}/build-{build}/{FILE}"), &file, sum)?;
+            download(&agent, &format!("{RELEASES}/{tag}/{FILE}"), &file, sum)?;
             swap(place, &unpack(&file)?, &dir.join("old")).map_err(|e| e.to_string())
         });
         let _ = fs::remove_dir_all(&dir);
@@ -238,12 +241,13 @@ mod native {
 
         #[test]
         fn version_file() {
-            let text = "abc1234\nAA  chushpany-macos-arm64.zip\nBB  chushpany-windows-x86_64.exe\n";
-            assert_eq!(parse(text, "chushpany-windows-x86_64.exe"), Some(("abc1234", Some("BB"))));
-            assert_eq!(parse(text, "chushpany-linux-x86_64"), Some(("abc1234", None)));
-            // страница вместо файла и чужой путь вместо коммита
+            let text = "abc1234\nv0.1.99\nAA  chushpany-macos-arm64.zip\nBB  chushpany-windows-x86_64.exe\n";
+            assert_eq!(parse(text, "chushpany-windows-x86_64.exe"), Some(("abc1234", "v0.1.99", Some("BB"))));
+            assert_eq!(parse(text, "chushpany-linux-x86_64"), Some(("abc1234", "v0.1.99", None)));
+            // страница вместо файла, чужой путь вместо коммита и вместо релиза
             assert_eq!(parse("<!DOCTYPE html>", FILE), None);
-            assert_eq!(parse("../../x\n", FILE), None);
+            assert_eq!(parse("../../x\nv0.1.99\n", FILE), None);
+            assert_eq!(parse("abc1234\nv1/../../x\n", FILE), None);
             assert_eq!(site("wss://a.ru/ws"), "https://a.ru/version.txt");
             assert_eq!(site("ws://127.0.0.1:80/ws"), "http://127.0.0.1:80/version.txt");
         }
