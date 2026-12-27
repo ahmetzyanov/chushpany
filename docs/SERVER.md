@@ -89,6 +89,73 @@ Job `deploy` передаёт командой `publish-v2 <sha256>` один ta
 новый процесс перед переключением сайта. Базу SQLite храните отдельно от релизов. При смене
 бинарника текущие игровые сессии завершаются.
 
+## Падения
+
+Веб-версия сама пишет на `/crash`, чем кончился каждый запуск; nginx складывает тела в `/var/log/chushpany/crash.log`,
+строка — отчёт. Прочитать по-человечески, с именами функций в стеке (нужен вошедший `gh`):
+
+```sh
+scp <сервер>:/var/log/chushpany/crash.log . && node tools/trace.mjs crash.log
+```
+
+| `why` | что случилось |
+|---|---|
+| `crash` | ☠: паника игры (`panic`, `stack`), потеря видеокарты (`видеокарта: …`) или не скачался файл |
+| `wasm`, `old`, `gpu` | игра не запустилась: браузер не собрал wasm, не умеет WebGPU или не видит видеокарту |
+| `closed` | вкладку закрыли, обновили или ушли со страницы; `ctrl: true` — в этот миг был зажат Ctrl или Cmd: скорее всего, Ctrl+W |
+| `vanished` | вкладка пропала, не попрощавшись: убит процесс, браузер или весь компьютер. Приходит при следующем запуске, внутри — последняя метка (раз в 5 с): сцена, память `wasmMB`, `shown: false` — была в фоне |
+| `[{"type":"crash"…}]` | отчёт самого Chrome об убитой вкладке, сразу: `reason` — `oom` (память), `unresponsive` (зависла) или пусто |
+
+Имена функций берутся из артефакта CI, названного как wasm-файл отчёта (хранится 90 дней). Для своей сборки они
+в `target/names.txt`: `node tools/trace.mjs crash.log target/names.txt`.
+
+Сервер подвалов при уходе пишет код закрытия и «ночью» или «из подвала»: 1005 — вышел сам в игре, 1001 — страницы не стало
+(закрыл, обновил или упала — отличит `/crash`), «связь оборвалась» и «молчал больше 10 с» — сеть. На компьютере паника дописывается
+в `crash.txt` рядом с `settings.txt` (`%APPDATA%\chushpany` или `~/.config/chushpany`); на Windows в стеке без имён функций,
+но место паники в файле и строке есть всегда.
+
+Настройка nginx (тело — недоверенные данные: пишем как строку JSON, не выполняем; IP и код подвала не храним):
+
+```nginx
+# в http { … }
+limit_req_zone $binary_remote_addr zone=crash_ip:1m rate=6r/m;
+limit_req_zone $server_name zone=crash_all:1m rate=10r/m;      # потолок на диск: завалят мусором — не больше ~0,9 ГБ в сутки
+log_format crash escape=json '{"got":"$time_iso8601","body":"$request_body"}';
+server { listen 127.0.0.1:7715; access_log off; return 204; }   # тело читается, только если его кому-то передать
+
+# в server { … } сайта
+location = /crash {
+    limit_except POST { deny all; }
+    limit_req zone=crash_ip burst=10 nodelay;
+    limit_req zone=crash_all burst=30 nodelay;
+    client_max_body_size 64k;
+    client_body_buffer_size 64k;                                # больше буфера — ушло бы в файл мимо $request_body
+    access_log /var/log/chushpany/crash.log crash if=$request_body;   # отбитое — без тела, его не пишем
+    error_log /dev/null;                                        # отказы по лимиту иначе пишутся с IP
+    proxy_pass http://127.0.0.1:7715;
+}
+
+# туда же, где отдаётся index.html (add_header в location отменяет заголовки, заданные выше)
+add_header Reporting-Endpoints 'crash-reporting="/crash"' always;
+add_header Document-Policy 'include-js-call-stacks-in-crash-reports' always;
+```
+
+```
+# /etc/logrotate.d/chushpany; каталог: install -d -o www-data -g adm -m 750 /var/log/chushpany
+/var/log/chushpany/crash.log {
+    daily
+    maxsize 20M
+    rotate 14
+    compress
+    missingok
+    notifempty
+    create 640 www-data adm
+    postrotate
+        invoke-rc.d nginx rotate >/dev/null 2>&1 || true
+    endscript
+}
+```
+
 ## Версия для компьютера
 
 Job `release` выпускает релиз `v0.1.<номер запуска CI>` с файлами для macOS и Windows и `version.txt`: в первой строке

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Чушпаны</title>
-  <!-- trunk: собрать крейт в WASM профилем web (Cargo.toml) и сжать wasm-opt -Oz -->
+  <!-- trunk: собрать крейт в WASM профилем web (Cargo.toml) и сжать wasm-opt -Oz; имена функций для tools/trace.mjs — в target/names.txt -->
   <link data-trunk rel="icon" href="assets/icon.png" />
   <link data-trunk rel="copy-file" href="assets/fonts/GolosText.woff2" />
   <link data-trunk rel="copy-file" href="assets/fonts/RussoOne.woff2" />
   <!-- Обложку, логотип и мазок публикует тот же хук Trunk, что и графику игры. -->
-  <link data-trunk rel="rust" data-bin="chushpany" data-cargo-profile="web" data-wasm-opt="z" />
+  <link data-trunk rel="rust" data-bin="chushpany" data-cargo-profile="web" data-wasm-opt="z" data-wasm-opt-params="--symbolmap=target/names.txt" />
   <style>
     @font-face { font-family: Golos; src: url("GolosText.woff2"); font-weight: 100 900; font-display: swap; }
     @font-face { font-family: Russo; src: url("RussoOne.woff2"); font-display: swap; }
@@ -51,6 +51,72 @@
     @media (max-width: 540px) { button { font-size: 1.25em; } }
     @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
   </style>
+  <script id="crash-box">
+    // Чёрный ящик: падение и закрытие вкладки уходят записью на /crash (docs/SERVER.md, «Падения»). Первым на странице,
+    // чтобы слышать всю консоль. Проверка — tools/crash-box.test.mjs.
+    (() => {
+      Error.stackTraceLimit = 50;
+      const KEY = "chushpany.box.", key = KEY + Math.random().toString(36).slice(2);
+      const lines = [];
+      let ctrl = false, over = false;
+      const text = (a) => {
+        try { return typeof a === "object" && !(a instanceof Error) ? JSON.stringify(a) : String(a); } catch { return "?"; }
+      };
+      for (const level of ["log", "info", "warn", "error"]) {
+        const real = console[level];
+        console[level] = (...a) => {
+          real.apply(console, a);
+          const [msg, stack] = a.map(text).join(" ").split("\n\nStack:"); // паника Rust: сообщение и стек
+          const s = (performance.now() / 1000).toFixed(1) + " " + msg;
+          lines.push(s.slice(0, s.includes("panicked at") ? 2000 : 200));
+          if (lines.length > 50) lines.shift();
+          if (stack) box.onpanic?.(stack);
+        };
+      }
+      const report = (why, more) => JSON.stringify({
+        why, at: new Date().toISOString(), sec: Math.round(performance.now() / 1000), scene: window.chushpanyScene, shown: !document.hidden,
+        ...more, panic: lines.filter((s) => s.includes("panicked at")).pop(),
+        wasm: box.wasm, gpu: box.gpu, wasmMB: box.memory && Math.round(box.memory.buffer.byteLength / 2 ** 20),
+        cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory, screen: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
+        ua: navigator.userAgent, log: lines,
+      }).replace(/(#|подвал\S* (?:с кодом )?)\d{4}/gi, "$1…"); // код подвала — приглашение: из ссылки и из ответов сервера
+      const box = window.chushpanyBox = {
+        wasm: null, gpu: null, memory: null, // заполняет загрузка ниже; сцену — игра (chushpanyScene)
+        send(why, more) {
+          if (over) return; // первая беда главная
+          over = true;
+          if (navigator.sendBeacon?.("/crash", report(why, more))) try { localStorage.removeItem(key); } catch {}
+        },
+      };
+      // Ctrl+W страница не видит, но видит зажатый Ctrl
+      for (const ev of ["keydown", "keyup", "mousemove"]) addEventListener(ev, (e) => { ctrl = e.ctrlKey || e.metaKey; }, true);
+      addEventListener("pagehide", () => box.send("closed", { ctrl }));
+      // Начало метки Chrome приложит к своему отчёту об убитой вкладке
+      let chromium;
+      window.crashReport?.initialize(4096).then(() => { chromium = window.crashReport; }, () => {});
+      // Вкладку убили — попрощаться некому: раз в 5 с кладём готовый отчёт в localStorage, его отправит следующий запуск.
+      // Замок держит живая вкладка, поэтому ящик соседней за пропавший не примем.
+      navigator.locks?.request(key, () => {
+        const mark = () => {
+          if (over) return;
+          const last = report("vanished");
+          try { localStorage.setItem(key, last); } catch {}
+          chromium?.set("box", last.slice(0, 600));
+        };
+        mark();
+        setInterval(mark, 5000);
+        return new Promise(() => {});
+      });
+      try {
+        for (const k of Object.keys(localStorage)) {
+          if (k.startsWith(KEY)) navigator.locks?.request(k, { ifAvailable: true }, (lock) => {
+            const last = lock && localStorage.getItem(k);
+            if (last && navigator.sendBeacon("/crash", last)) localStorage.removeItem(k);
+          });
+        }
+      } catch {}
+    })();
+  </script>
   <script>
     // Браузер не даёт играть звук до первого нажатия: запоминаем все AudioContext
     // и будим их по клику или клавише.
@@ -90,6 +156,7 @@
         const url = String(args[0] && args[0].url || args[0]);
         const ready = early.get(url);
         early.delete(url);
+        if (url.endsWith(".wasm")) chushpanyBox.wasm = url.split("/").pop();
         const res = await ready || await orig(...args);
         if (!url.endsWith(".wasm") || !res.body) return res;
         const KEY = "chushpany.wasm";
@@ -260,6 +327,7 @@
         if (!start.isConnected) document.body.append(start);
         if (why === "crash") { play.textContent = "↻ Заново"; play.focus(); }
         log("error", `☠ ${why}`, ...(err ? [err] : []));
+        chushpanyBox.send(why, { msg: err && String(err), stack: err?.stack?.slice(0, 8000) });
       };
       window.loadProgress = (p) => {
         if (state !== "load") return;
@@ -295,6 +363,10 @@
       };
       addEventListener("error", onError);
       addEventListener("unhandledrejection", onError);
+      // Панику в своих таймерах (postTask) winit глотает, и ошибки на странице нет: ловим её и по консоли.
+      // Таймаут — чтобы первой успела ошибка wasm, если она есть
+      chushpanyBox.onpanic = (stack) => setTimeout(() => fail("crash", Object.assign(new Error("panic"), { stack })));
+      addEventListener("TrunkApplicationStarted", (e) => { chushpanyBox.memory = e.detail.wasm.memory; });
       // Ctrl+W (присел на Ctrl и пошёл вперёд) странице не отменить, но посреди игры браузер переспросит.
       // `chushpanyPlaying` ставит игра (guard_tab в src/flow.rs); упавшую перезагружаем без вопросов.
       addEventListener("beforeunload", (e) => {
@@ -309,12 +381,12 @@
         let adapter, err;
         try { adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }); } catch (e) { err = e; }
         const info = adapter?.info;
-        gpu = info && [info.vendor, info.architecture, info.description].filter(Boolean).join(" ");
+        chushpanyBox.gpu = gpu = info && [info.vendor, info.architecture, info.description].filter(Boolean).join(" ");
         if (!adapter || info?.isFallbackAdapter) return fail("gpu", err);
         try {
           const [bindings, response] = await Promise.all([import(js), fetch(wasm)]);
           if (!response.ok) throw new Error(wasm + ": HTTP " + response.status);
-          await bindings.default({ module_or_path: response });
+          chushpanyBox.memory = (await bindings.default({ module_or_path: response })).memory;
         } catch (e) { fail("crash", e); }
       };
       // ссылка-приглашение: chushpany…/#0386 — игра сама откроет вход в этот подвал

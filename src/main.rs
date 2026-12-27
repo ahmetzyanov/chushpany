@@ -199,6 +199,8 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
 fn main() {
     #[cfg(target_arch = "wasm32")]
     weblog::init();
+    #[cfg(not(target_arch = "wasm32"))]
+    settings::log_panics();
     let (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun) = parse_args();
     let autoplay = cfg.autoplay;
     if !autoplay && !headless {
@@ -236,6 +238,18 @@ fn main() {
         app.add_plugins(plugins);
     }
     skip_unused_shaders(&mut app);
+    // Видеокарта пропала или отвергла кадр: сам Bevy молча закрывает игру (на сайте картинка просто застывает), а паника
+    // показывает ☠ и оставляет отчёт
+    app.insert_resource(bevy::render::error_handler::RenderErrorHandler(|e, _, _| panic!("видеокарта: {:?} {}", e.ty, e.description)));
+    // сцена для отчёта о падении (chushpanyBox в index.html)
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(
+        Update,
+        (|s: Res<State<AppState>>, g: Res<State<Game>>| {
+            let _ = js_sys::Reflect::set(&js_sys::global(), &"chushpanyScene".into(), &format!("{:?} {:?}", s.get(), g.get()).into());
+        })
+        .run_if(state_changed::<AppState>.or_eager(state_changed::<Game>)),
+    );
     app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
     .insert_resource(cfg.clone())
     .insert_resource(space::Eyes { hitboxes, gun, range: if range { common::Range::Moving } else { default() }, ..default() })

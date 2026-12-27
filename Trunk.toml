@@ -2,6 +2,12 @@
 [build]
 pattern_script = """<script type="module">await window.startGame("{base}{js}", "{base}{wasm}");</script>"""
 
+# сюда wasm-opt пишет имена функций (index.html); с общим target-dir в настройках cargo папки может не быть
+[[hooks]]
+stage = "pre_build"
+command = "mkdir"
+command_arguments = ["-p", "target"]
+
 # Картинки игры в браузере качаются отдельными файлами, а не внутри .wasm (см. build.rs):
 # кладём assets/art плоско в корень сайта — cast/shnyr.webp → art-cast-shnyr.webp.
 # Обложку и логотип заставка и игра берут по одному адресу, иначе качались бы дважды: ?v=dev в index.html
