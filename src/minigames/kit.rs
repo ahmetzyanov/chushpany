@@ -53,8 +53,6 @@ pub(super) struct Body {
     pub dash: f32,
     pub dash_dir: Vec2,
     pub cd: f32,
-    /// Оглушён толчком: не ходит, не толкается.
-    pub stun: f32,
     pub push_cd: f32,
     /// Где стоял в последних тактах и насколько в прошлом видит чужих сам: толчки честны при пинге.
     pub trail: Trail,
@@ -76,7 +74,7 @@ impl Body {
         self.dash_on(it.alt, it.mv)
     }
     fn dash_on(&mut self, pressed: bool, mv: Vec2) -> bool {
-        if !pressed || self.cd > 0.0 || self.dash > 0.0 || self.out || self.stun > 0.0 {
+        if !pressed || self.cd > 0.0 || self.dash > 0.0 || self.out {
             return false;
         }
         self.dash = DASH_T;
@@ -109,7 +107,8 @@ pub(super) fn pos(t: &Transform) -> Vec2 {
 
 /// Ходьба: намерение × скорость (`speed_of(игрок, место)` — множитель, например склон) + отлёт и рывок,
 /// толкотня кругами, границы поля, анимация бега. Выбывшие не трогаются.
-pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, min: Vec2, max: Vec2, speed_of: impl Fn(usize, Vec2) -> f32) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn walk(list: &mut Bodies, effects: &Effects, intents: &Intents, dt: f32, speed: f32, min: Vec2, max: Vec2, speed_of: impl Fn(usize, Vec2) -> f32) {
     for (b, tf, c) in list.iter_mut() {
         b.cd = (b.cd - dt).max(0.0);
         b.push_cd = (b.push_cd - dt).max(0.0);
@@ -117,9 +116,9 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         if b.out {
             continue;
         }
-        let dazed = b.stun > 0.0;
+        // толкнули в этом же такте — его намерения ещё не погашены (`effects::apply`)
+        let dazed = effects.has(b.i, Effect::Stun);
         let it = if dazed { Intent::default() } else { intents.get(b.i) };
-        b.stun = (b.stun - dt).max(0.0);
         if it.mv.length() > 0.2 {
             b.face = it.mv.normalize();
         }
@@ -137,11 +136,7 @@ pub(super) fn walk(list: &mut Bodies, intents: &Intents, dt: f32, speed: f32, mi
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
         // оглушённый лежит, даже пока скользит от толчка: иначе кажется, что он бежит дальше
-        if b.stun > 0.0 {
-            c.anim = Anim::Fail;
-        } else if dazed || c.anim != Anim::Fail {
-            c.anim = if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
-        }
+        c.anim = if dazed { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
         if v.x.abs() > 4.0 && !dazed {
             c.facing_left = v.x < 0.0;
         }
@@ -186,13 +181,14 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
     hits
 }
 
-/// Толчок без разбега (Пробел): ближайший перед мордой отлетает и на `STUN` замирает.
-/// Промах тоже тратит перезарядку. Возвращает пары (кто, кого).
-pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)> {
+/// Толчок без разбега (Пробел): ближайший перед мордой отлетает и на `STUN` замирает, свой (`team`, если есть
+/// команды) — вдвое короче. Кто в домике, того с места не сдвинуть. Промах тоже тратит перезарядку.
+/// Возвращает пары (кто, кого).
+pub(super) fn pushes(list: &mut Bodies, effects: &mut Effects, intents: &Intents, team: &[u8]) -> Vec<(usize, usize)> {
     let mut hits = vec![];
     for a in 0..list.len() {
         let b = &list[a].0;
-        if b.out || b.stun > 0.0 || b.push_cd > 0.0 || !intents.get(b.i).action {
+        if b.out || effects.has(b.i, Effect::Stun) || b.push_cd > 0.0 || !intents.get(b.i).action {
             continue;
         }
         let (pa, face, lag) = (pos(&list[a].1), b.face, intents.get(b.i).lag);
@@ -204,46 +200,18 @@ pub(super) fn pushes(list: &mut Bodies, intents: &Intents) -> Vec<(usize, usize)
         let who = b.i;
         list[a].0.push_cd = PUSH_CD;
         list[a].2.shove(face);
-        if let Some((v, d)) = target {
+        if let Some((v, d)) = target
+            && !effects.guard(list[v].0.i)
+        {
             let victim = &mut list[v].0;
             victim.knock = d.normalize_or(face) * KNOCK;
             victim.dash = 0.0;
-            victim.stun = STUN;
+            let mate = team.get(who).is_some_and(|t| *t == team[victim.i]);
+            effects.add(victim.i, Effect::Stun, if mate { STUN * 0.5 } else { STUN });
             hits.push((who, victim.i));
         }
     }
     hits
-}
-
-/// Командные игры, сразу после `pushes`: свой от толчка своего замирает вдвое короче.
-pub(super) fn spare_mates(list: &mut Bodies, hits: &[(usize, usize)], team: &[u8]) {
-    for &(a, v) in hits {
-        if team[a] == team[v] {
-            list[v].0.stun = STUN * 0.5;
-        }
-    }
-}
-
-/// Звёздочки над головой, пока чушпан оглушён толчком.
-#[derive(Component, Clone)]
-pub(super) struct StunStars;
-
-/// Повесить звёздочки на чушпана (скрыты, пока не оглушат). Вызывать в `setup` игр с `pushes`.
-pub(super) fn add_stun_stars(commands: &mut Commands, art: &crate::art::Art, critter: Entity) {
-    commands.entity(critter).with_child((StunStars, art.prop(crate::art::Sheet::Fx, 9, 14.0), Transform::from_xyz(0.0, 22.0, 0.5), Visibility::Hidden));
-}
-
-/// Звёздочки видны и кружатся, пока идёт стан.
-pub(super) fn stun_stars(time: Res<Time>, bodies: Query<(&Body, &Children)>, mut stars: Query<(&mut Transform, &mut Visibility), With<StunStars>>) {
-    for (b, kids) in &bodies {
-        for &k in kids {
-            if let Ok((mut tf, mut vis)) = stars.get_mut(k) {
-                let on = b.stun > 0.0 && !b.out;
-                *vis = if on { Visibility::Inherited } else { Visibility::Hidden };
-                tf.rotation = Quat::from_rotation_z(time.elapsed_secs() * 8.0);
-            }
-        }
-    }
 }
 
 /// Места по «прожил до»: `out_at[i]` — когда выбыл, None — дожил до конца (делят первое место).
@@ -300,7 +268,7 @@ mod tests {
                 let mut q = s.get_mut(&mut w).unwrap();
                 let mut list = sorted(&mut q);
                 if t == 11 {
-                    hits = pushes(&mut list, &intents);
+                    hits = pushes(&mut list, &mut Effects::new(2), &intents, &[]);
                 }
                 list[1].1.translation.x += 1.1;
             }
@@ -323,42 +291,49 @@ mod tests {
             let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
             let mut q = s.get_mut(&mut w).unwrap();
             let mut list = sorted(&mut q);
-            walk(&mut list, &intents, 1.0 / 60.0, 50.0, Vec2::splat(-500.0), Vec2::splat(500.0), |_, _| 1.0);
-            pushes(&mut list, &intents)
+            let mut fx = Effects::new(3);
+            walk(&mut list, &fx, &intents, 1.0 / 60.0, 50.0, Vec2::splat(-500.0), Vec2::splat(500.0), |_, _| 1.0);
+            pushes(&mut list, &mut fx, &intents, &[])
         };
         assert_eq!(run(Intent::look(0.0)), [(0, 1)]);
         assert_eq!(run(0), [(0, 2)]);
     }
 
-    /// Толкнутый секунду не управляется и видно, что оглушён; потом бежит сам.
+    /// Толкнутый секунду не управляется и видно, что оглушён; потом бежит сам. Своего — вдвое короче, с семечками — тоже,
+    /// а в домике с места не сдвинуть.
     #[test]
     fn pushed_is_stunned() {
-        let mut w = World::new();
-        for i in 0..2 {
-            w.spawn((Body::new(i), Transform::from_xyz(i as f32 * 12.0, 0.0, 0.0), Critter::test(i)));
-        }
-        let mut intents = Intents::default();
-        intents.set(0, Intent { action: true, ..default() });
-        // жмёт вбок всё время: толкают его вправо, значит, любой сдвиг по y — его собственный
-        intents.set(1, Intent { mv: Vec2::Y, ..default() });
-        let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
-        let (dt, far) = (1.0 / 60.0, Vec2::splat(500.0));
-        for t in 0..90 {
-            let mut q = s.get_mut(&mut w).unwrap();
-            let mut list = sorted(&mut q);
-            if t == 0 {
-                assert_eq!(pushes(&mut list, &intents), [(0, 1)]);
-                intents.set(0, Intent::default());
+        // когда толкнутый снова пошёл сам и насколько отлетел
+        let run = |team: &[u8], gear: fn(&mut Effects)| {
+            let mut w = World::new();
+            for i in 0..2 {
+                w.spawn((Body::new(i), Transform::from_xyz(i as f32 * 12.0, 0.0, 0.0), Critter::test(i)));
             }
-            walk(&mut list, &intents, dt, 50.0, -far, far, |_, _| 1.0);
-            let (p, anim, now) = (pos(&list[1].1), list[1].2.anim, (t + 1) as f32 * dt);
-            if now < STUN - 0.02 {
-                assert!(p.y == 0.0, "{now}: идёт сам, {p}");
-                assert!(anim == Anim::Fail, "{now}: {anim:?}");
-            } else if now > STUN + 0.05 {
-                assert!(p.y > 0.0 && anim == Anim::Run, "{now}: {p} {anim:?}");
+            let mut fx = Effects::new(2);
+            gear(&mut fx);
+            let mut s = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut w);
+            let (dt, far, mut woke) = (1.0 / 60.0, Vec2::splat(500.0), None);
+            for t in 0..90 {
+                // жмёт вбок всё время: толкают его вправо, значит, любой сдвиг по y — его собственный
+                let mut intents = Intents(vec![Intent { action: t == 0, ..default() }, Intent { mv: Vec2::Y, ..default() }]);
+                fx.step(&mut intents, 0.0, dt);
+                let mut q = s.get_mut(&mut w).unwrap();
+                let mut list = sorted(&mut q);
+                pushes(&mut list, &mut fx, &intents, team);
+                walk(&mut list, &fx, &intents, dt, 50.0, -far, far, |_, _| 1.0);
+                let moves = pos(&list[1].1).y > 0.0;
+                assert_eq!(list[1].2.anim == Anim::Fail, fx.has(1, Effect::Stun), "{t}");
+                if moves {
+                    woke.get_or_insert(t as f32 * dt);
+                }
             }
-        }
+            (woke.unwrap(), pos(&w.query::<(&Body, &Transform)>().iter(&w).find(|b| b.0.i == 1).unwrap().1).x - 12.0)
+        };
+        let (free, flew) = run(&[], |_| {});
+        assert!((free - STUN).abs() < 0.03 && flew > 5.0, "{free} {flew}");
+        assert!((run(&[1, 1], |_| {}).0 - STUN * 0.5).abs() < 0.03);
+        assert!((run(&[], |fx| fx.of_mut(1).unwrap().tough = true).0 - STUN * 0.5).abs() < 0.03);
+        assert_eq!(run(&[], |fx| _ = fx.add(1, Effect::Safe, 5.0)), (0.0, 0.0));
     }
 
     #[test]
@@ -383,5 +358,4 @@ mod tests {
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Body>();
-    r.comp::<StunStars>();
 }

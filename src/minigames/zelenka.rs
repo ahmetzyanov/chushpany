@@ -13,6 +13,8 @@ const TAG_DISTANCE: f32 = 12.;
 pub(super) const HALF_BODY: f32 = 8.;
 const SIGHT: f32 = 96.;
 const SCATTER: f32 = 5.;
+/// Сколько первый зелёный ещё стоит столбом.
+const HEADSTART: f32 = 1.;
 const SIGNALS: [f32; 4] = [12., 24., 36., 42.];
 // RoundClock накапливает время в f32. Погрешность меньше десятой доли такта.
 const EPS: f32 = 0.001;
@@ -202,7 +204,6 @@ struct Runner {
     zombie: bool,
     /// Сколько он уже зелёный: краска растекается не сразу.
     sick: f32,
-    frozen_until: f32,
     tags: u32,
     hint: Vec2,
     hint_until: f32,
@@ -212,9 +213,8 @@ struct Runner {
 }
 
 impl Runner {
-    fn infect(&mut self, until: f32) {
+    fn infect(&mut self) {
         self.zombie = true;
-        self.frozen_until = until;
         self.moving = false;
         self.memory = None;
         self.think_at = 0.;
@@ -280,10 +280,11 @@ impl Arena {
         }
     }
 
-    fn advance(&mut self, now: f32, dt: f32, intents: &Intents, rng: &mut GameRng) {
+    fn advance(&mut self, now: f32, dt: f32, effects: &mut Effects, intents: &Intents, rng: &mut GameRng) {
         if now + EPS >= SCATTER && self.players.iter().all(|p| !p.zombie) {
             let first = rng.int(0, self.players.len() as i32) as usize;
-            self.players[first].infect(SCATTER + 1.);
+            self.players[first].infect();
+            effects.add(first, Effect::Stun, HEADSTART);
         }
         if SIGNALS.get(self.next_signal).is_some_and(|&at| now + EPS >= at) {
             self.signal(now);
@@ -291,7 +292,7 @@ impl Arena {
         for (i, p) in self.players.iter_mut().enumerate() {
             p.trail.record(p.pos);
             p.sick += if p.zombie { dt } else { 0. };
-            if now + EPS < p.frozen_until {
+            if effects.has(i, Effect::Stun) {
                 continue;
             }
             let speed = SPEED * if p.zombie { 1.15 } else { 1. };
@@ -310,13 +311,15 @@ impl Arena {
                 .players
                 .iter()
                 .enumerate()
-                .filter(|(_, q)| q.zombie && q.frozen_until <= now + EPS)
+                // фора не зависит от того, взял ли первого стан: он мог быть в домике
+                .filter(|&(j, q)| q.zombie && !effects.has(j, Effect::Stun) && now + EPS >= SCATTER + HEADSTART)
                 .map(|(j, q)| (j, q.pos.distance_squared(p.trail.seen(intents.get(j).lag, p.pos))))
                 .filter(|&(j, d)| d <= TAG_DISTANCE * TAG_DISTANCE && sees(&self.walls, self.players[j].pos, p.pos))
                 .min_by_key(|&(_, d)| d.to_bits());
             if let Some((j, _)) = hunter {
                 self.players[j].tags += 1;
-                self.players[i].infect(now + 0.6);
+                self.players[i].infect();
+                effects.add(i, Effect::Stun, 0.6);
             }
         }
     }
@@ -386,7 +389,7 @@ fn bots(
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     mut arena: ResMut<Arena>,
     mut rng: ResMut<GameRng>,
     roster: Res<Roster>,
@@ -404,7 +407,7 @@ fn logic(
     let first = arena.clean() == arena.players.len();
     let signal = arena.next_signal;
     if clock.elapsed + EPS < clock.limit {
-        arena.advance(clock.elapsed, time.delta_secs().min(0.1), &intents, &mut rng);
+        arena.advance(clock.elapsed, time.delta_secs().min(0.1), &mut effects, &intents, &mut rng);
     }
     let clean = arena.clean();
     let p = &arena.players[me];
@@ -421,7 +424,7 @@ fn logic(
 }
 
 /// Чушпаны встают на свои места; кого я не вижу, того не видно. После звонка свет горит везде.
-fn stand(roster: Res<Roster>, clock: Res<RoundClock>, arena: Res<Arena>, mut critters: Query<(&mut Critter, &mut Transform)>) {
+fn stand(roster: Res<Roster>, effects: Res<Effects>, arena: Res<Arena>, mut critters: Query<(&mut Critter, &mut Transform)>) {
     let mine = arena.players[roster.me().unwrap_or(0)].pos;
     let over = arena.end.over();
     for (mut c, mut t) in &mut critters {
@@ -434,7 +437,7 @@ fn stand(roster: Res<Roster>, clock: Res<RoundClock>, arena: Res<Arena>, mut cri
             Anim::Hidden
         } else if over {
             if arena.wins(c.player) { Anim::Win } else { Anim::Idle }
-        } else if p.zombie && clock.elapsed + EPS < p.frozen_until {
+        } else if effects.has(c.player, Effect::Stun) {
             Anim::Fail
         } else if p.moving {
             Anim::Run
@@ -511,13 +514,14 @@ mod tests {
     fn first_turns_at_tick_300_then_waits_one_second() {
         let mut rng = rng(1);
         let mut a = Arena::new(8, &mut rng);
-        let mut now = 0.;
+        let (mut now, mut fx) = (0., Effects::new(8));
         for tick in 1..=360 {
             now += 1. / 60.;
             for p in &mut a.players {
                 p.pos = Vec2::ZERO
             }
-            a.advance(now, 1. / 60., &Intents::default(), &mut rng);
+            fx.step(&mut Intents::default(), now, 1. / 60.);
+            a.advance(now, 1. / 60., &mut fx, &Intents::default(), &mut rng);
             assert_eq!(
                 a.clean(),
                 match tick {
@@ -539,15 +543,19 @@ mod tests {
             p.pos.y = 0.;
         }
         a.players[3].pos.y = 11.;
-        a.players[0].infect(0.);
-        a.players[1].infect(0.);
-        let mut step = |a: &mut Arena, t| a.advance(t, 0., &Intents::default(), &mut rng);
-        step(&mut a, 8.);
+        a.players[0].infect();
+        a.players[1].infect();
+        let mut fx = Effects::new(4);
+        let mut step = |a: &mut Arena, t, dt| {
+            fx.step(&mut Intents::default(), t, dt);
+            a.advance(t, 0., &mut fx, &Intents::default(), &mut rng);
+        };
+        step(&mut a, 8., 0.);
         assert_eq!(a.players[0].tags, 1);
         assert_eq!(a.result().places, [1, 2, 2, 0]);
-        step(&mut a, 8.59);
+        step(&mut a, 8.59, 0.59);
         assert_eq!(a.clean(), 1);
-        step(&mut a, 8.6);
+        step(&mut a, 8.6, 0.01);
         assert_eq!(a.clean(), 0);
         assert_eq!(a.result().places, [0, 2, 0, 2]);
     }
@@ -556,13 +564,13 @@ mod tests {
     fn four_short_hints_only_for_zombies() {
         let mut rng = rng(2);
         let mut a = Arena::new(2, &mut rng);
-        a.players[0].infect(0.);
+        a.players[0].infect();
         let mut times = vec![];
         let mut now = 0.;
         for tick in 1..2700 {
             now += 1. / 60.;
             let prev = a.players[0].hint_until;
-            a.advance(now, 1. / 60., &Intents::default(), &mut rng);
+            a.advance(now, 1. / 60., &mut Effects::new(2), &Intents::default(), &mut rng);
             if a.players[0].hint_until != prev {
                 assert_eq!(a.players[0].hint, Vec2::NEG_X);
                 assert_eq!(a.players[0].hint_until, now + 0.8);

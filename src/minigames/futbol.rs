@@ -76,8 +76,7 @@ struct Brains(Vec<f32>);
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
     view::plugin(app);
 }
 
@@ -144,7 +143,7 @@ fn fresh(team: &[u8], i: usize) -> Body {
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -185,6 +184,9 @@ fn logic(
                 let at = spot(&st.team, b.i);
                 (tf.translation.x, tf.translation.y) = (at.x, at.y);
                 *b.as_mut() = fresh(&st.team, b.i);
+                if let Some(h) = effects.of_mut(b.i) {
+                    h.clear(Effect::Stun);
+                }
                 st.face[b.i] = b.face;
                 c.anim = Anim::Idle;
             }
@@ -199,7 +201,7 @@ fn logic(
     for (b, tf, _) in list.iter_mut() {
         let St { moves, on, felled, .. } = &mut *st;
         let (m, it, from) = (&mut moves[b.i], intents.get(b.i), pos(tf));
-        if b.stun > 0.0 {
+        if effects.has(b.i, Effect::Stun) {
             *m = Moves { duck: it.duck, ..afoot() };
         } else {
             let runs = it.alt_held && it.mv.length() > 0.3 && m.act == Act::Walk;
@@ -224,7 +226,7 @@ fn logic(
     // Пробел у мяча — удар, иначе толчок. Жмут двое — бьёт ближний, второй толкается. Подкат бьёт сам, если мяч не за спиной
     let slides = |st: &St, j: usize| (st.moves[j].act == Act::Slide).then_some(st.moves[j].dir);
     let kicker = (0..n)
-        .filter(|&j| list[j].0.stun <= 0.0)
+        .filter(|&j| !effects.has(j, Effect::Stun))
         .filter(|&j| match slides(&st, j) {
             Some(dir) => !(ball.lock > 0.0 && ball.last == Some(j)) && (p - pos(&list[j].1)).dot(dir) > -BODY_BACK,
             None => intents.get(j).action && list[j].0.push_cd <= 0.0,
@@ -252,16 +254,15 @@ fn logic(
             b.dust(p, 5);
         }
     }
-    let pushed = pushes(&mut list, &push_in);
-    spare_mates(&mut list, &pushed, &st.team);
-    let felled = tackles(&mut list, &mut st, &intents);
+    let pushed = pushes(&mut list, &mut effects, &push_in, &st.team);
+    let felled = tackles(&mut list, &mut effects, &mut st, &intents);
     for &(_, v) in pushed.iter().chain(&felled) {
         if let Some(b) = &mut bits {
             b.stars(pos(&list[v].1));
         }
         sfx.write(Sfx::Hit);
     }
-    walk(&mut list, &feet, dt, SPEED, -HALF, HALF, |_, _| 1.0);
+    walk(&mut list, &effects, &feet, dt, SPEED, -HALF, HALF, |_, _| 1.0);
     for (b, tf, _) in list.iter_mut() {
         // в сетку не влезть
         tf.translation.x = tf.translation.x.clamp(5.0 - HALF.x, HALF.x - 5.0);
@@ -315,11 +316,11 @@ fn logic(
 }
 
 /// Подкаты валят всех на пути, каждого по разу; свой лежит ещё вдвое меньше. Возвращает пары (кто, кого).
-fn tackles(list: &mut Bodies, st: &mut St, intents: &Intents) -> Vec<(usize, usize)> {
+fn tackles(list: &mut Bodies, effects: &mut Effects, st: &mut St, intents: &Intents) -> Vec<(usize, usize)> {
     let mut hits = vec![];
     for a in 0..list.len() {
         let (m, at, lag) = (&st.moves[a], pos(&list[a].1), intents.get(a).lag);
-        if m.act != Act::Slide || list[a].0.stun > 0.0 {
+        if m.act != Act::Slide || effects.has(a, Effect::Stun) {
             continue;
         }
         let dir = m.dir;
@@ -329,9 +330,12 @@ fn tackles(list: &mut Bodies, st: &mut St, intents: &Intents) -> Vec<(usize, usi
                 continue;
             }
             st.felled[a] |= 1 << v;
+            if effects.guard(v) {
+                continue;
+            }
             let b = &mut list[v].0;
             b.knock = (dir * 0.6 + d.normalize_or(dir) * 0.4).normalize_or(dir) * TACKLE_V;
-            b.stun = b.stun.max(if st.team[a] == st.team[v] { TACKLE_STUN * 0.5 } else { TACKLE_STUN });
+            effects.add(v, Effect::Stun, if st.team[a] == st.team[v] { TACKLE_STUN * 0.5 } else { TACKLE_STUN });
             hits.push((a, v));
         }
     }
@@ -452,6 +456,7 @@ fn slide_kicks_the_ball_and_fells_for_half_as_long() {
     w.init_resource::<Time>();
     w.init_resource::<Messages<Sfx>>();
     w.insert_resource(GameRng::default());
+    w.insert_resource(Effects::new(3));
     w.insert_resource(RoundClock { limit: 35.0, ..default() });
     w.insert_resource(St::new(vec![0, 1, 0]));
     // бегун, соперник за мячом и тот, кто идёт рядом шагом
@@ -462,9 +467,11 @@ fn slide_kicks_the_ball_and_fells_for_half_as_long() {
     let go = Intent { mv: Vec2::X, ..default() };
     let step = |w: &mut World, duck: bool| {
         w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
-        w.insert_resource(Intents(vec![Intent { alt_held: true, duck, ..go }, default(), go]));
+        let mut intents = Intents(vec![Intent { alt_held: true, duck, ..go }, default(), go]);
+        w.resource_mut::<Effects>().step(&mut intents, 0.0, 1.0 / 60.0);
+        w.insert_resource(intents);
         w.run_system_once(logic).unwrap();
-        let mut at: Vec<(usize, f32, f32)> = w.query::<(&Body, &Transform)>().iter(w).map(|(b, t)| (b.i, t.translation.x, b.stun)).collect();
+        let mut at: Vec<(usize, f32, f32)> = w.query::<(&Body, &Transform)>().iter(w).map(|(b, t)| (b.i, t.translation.x, w.resource::<Effects>().of(b.i).secs(Effect::Stun))).collect();
         at.sort_by_key(|x| x.0);
         at
     };

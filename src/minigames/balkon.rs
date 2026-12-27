@@ -177,7 +177,7 @@ pub fn plugin(app: &mut App) {
     view::plugin(app);
     app.add_systems(OnEnter(G), setup.before(view::setup))
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, view::display, stun_stars).chain().in_set(GameSet::Logic).run_if(playing(G)));
+        .add_systems(Update, (logic, view::display).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
 const YAW: f32 = 0.68;
@@ -424,7 +424,7 @@ fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
-    effects: Res<Effects>,
+    mut effects: ResMut<Effects>,
     intents: Res<Intents>,
     art: Res<crate::art::Art>,
     mut arena: ResMut<Arena>,
@@ -443,9 +443,9 @@ fn logic(
     }
     let before: Vec<Vec2> = list.iter().map(|b| pos(&b.1)).collect();
     for (b, ..) in &list {
-        arena.players[b.i].low = !b.out && !effects.stunned(b.i) && b.stun <= 0. && intents.get(b.i).alt_held;
+        arena.players[b.i].low = !b.out && intents.get(b.i).alt_held;
     }
-    walk(&mut list, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| if arena.players[i].low { SNEAK } else { 1. });
+    walk(&mut list, &effects, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| if arena.players[i].low { SNEAK } else { 1. });
     for ((b, t, c), from) in list.iter_mut().zip(before) {
         let r = &mut arena.players[b.i];
         if b.out {
@@ -466,14 +466,14 @@ fn logic(
             sfx.write(Sfx::Cap);
         }
     }
-    if !pushes(&mut list, &intents).is_empty() {
+    if !pushes(&mut list, &mut effects, &intents, &[]).is_empty() {
         sfx.write(Sfx::Hit);
     }
 
     let s = arena.shooter;
     let it = intents.get(s);
     // оглушён подлянкой — ствол замер, где был
-    if !effects.stunned(s) {
+    if !effects.has(s, Effect::Stun) {
         arena.aim = it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE);
     }
     arena.load -= dt;

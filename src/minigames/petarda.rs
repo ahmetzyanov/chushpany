@@ -83,7 +83,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup.run_if(flat))
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)).run_if(flat))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)).run_if(flat))
-        .add_systems(Update, (visuals, stun_stars).in_set(GameSet::Visual).run_if(on_screen(G)).run_if(flat))
+        .add_systems(Update, visuals.in_set(GameSet::Visual).run_if(on_screen(G)).run_if(flat))
         .add_systems(EachFrame, sparks.run_if(on_screen(G)).run_if(flat));
 }
 
@@ -117,7 +117,6 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
         let p = C + Vec2::new(a.cos_x() * 100.0, a.sin_x() * 40.0);
         let e = spawn_critter(&mut commands, &art, &roster, i, p.round());
         commands.entity(e).insert((Body::new(i), scope.clone()));
-        add_stun_stars(&mut commands, &art, e);
     }
     let ring = |color: Color| Sprite { image: art.ring_hd.clone(), color, custom_size: Some(Vec2::new(20.0, 7.0)), ..default() };
     commands
@@ -139,7 +138,7 @@ fn logic(
     mut commands: Commands,
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -155,12 +154,12 @@ fn logic(
             sfx.write(Sfx::Whoosh);
         }
     }
-    for (_, v) in pushes(&mut list, &intents) {
+    for (_, v) in pushes(&mut list, &mut effects, &intents, &[]) {
         burst(&mut commands, &mut rng, pos(&list[v].1) + Vec2::new(0.0, 14.0), palette::CREAM, 5, 40.0, 30.0);
         sfx.write(Sfx::Hit);
     }
     let holder = st.holder;
-    walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if Some(i) == holder { HOLDER_BOOST } else { 1.0 });
+    walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |i, _| if Some(i) == holder { HOLDER_BOOST } else { 1.0 });
     for (b, tf, _) in list.iter_mut() {
         if !b.out {
             let p = inside(pos(tf));

@@ -2,7 +2,7 @@
 //! за укрытием — уезжает в кузове. Укрытия разваливаются от ударов. Картинка — `view`.
 use bevy::prelude::*;
 
-use super::kit::{pos, pushes, sorted, stun_stars, walk, Body, End};
+use super::kit::{pos, pushes, sorted, walk, Body, End};
 use super::moves::SPEED;
 use super::yard::Bits;
 use super::{on_screen, playing, Game};
@@ -254,8 +254,7 @@ struct Bots(Vec<BotMind>);
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (move_players, waves, trucks, riders, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (move_players, waves, trucks, riders, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
     view::plugin(app);
 }
 
@@ -343,7 +342,7 @@ fn clamp_yard(p: Vec2) -> Vec2 {
 
 /// Ходьба, рывок и толчок — как в остальных играх; укрытия выталкивают.
 #[allow(clippy::too_many_arguments)]
-fn move_players(time: Res<Time>, intents: Res<Intents>, mut st: ResMut<St>, mut bits: Option<ResMut<Bits>>, mut sfx: MessageWriter<Sfx>, mut q: Query<(&mut Body, &mut Transform, &mut Critter)>) {
+fn move_players(time: Res<Time>, (mut effects, intents): (ResMut<Effects>, Res<Intents>), mut st: ResMut<St>, mut bits: Option<ResMut<Bits>>, mut sfx: MessageWriter<Sfx>, mut q: Query<(&mut Body, &mut Transform, &mut Critter)>) {
     if st.end.over() {
         return;
     }
@@ -356,13 +355,13 @@ fn move_players(time: Res<Time>, intents: Res<Intents>, mut st: ResMut<St>, mut 
             sfx.write(Sfx::Whoosh);
         }
     }
-    for (_, v) in pushes(&mut list, &intents) {
+    for (_, v) in pushes(&mut list, &mut effects, &intents, &[]) {
         if let Some(b) = &mut bits {
             b.stars(pos(&list[v].1));
         }
         sfx.write(Sfx::Hit);
     }
-    walk(&mut list, &intents, dt, SPEED, Vec2::new(YX0, YY0), Vec2::new(YX1, YY1), |_, _| 1.0);
+    walk(&mut list, &effects, &intents, dt, SPEED, Vec2::new(YX0, YY0), Vec2::new(YX1, YY1), |_, _| 1.0);
     for (b, tf, _) in list.iter_mut() {
         if !b.out {
             let p = clamp_yard(push_out(pos(tf), &solid));
@@ -576,11 +575,10 @@ fn danger(st: &St) -> Vec<(Lane, f32)> {
 
 #[allow(clippy::too_many_arguments)]
 fn bots(
-    clock: Res<RoundClock>,
-    time: Res<Time>,
+    (clock, time): (Res<RoundClock>, Res<Time>),
     roster: Res<Roster>,
     skill: Res<BotSkill>,
-    st: Res<St>,
+    (st, effects): (Res<St>, Res<Effects>),
     mut minds: ResMut<Bots>,
     mut intents: ResMut<Intents>,
     mut rng: ResMut<GameRng>,
@@ -595,7 +593,7 @@ fn bots(
     let mut list: Vec<&Body> = bodies.iter().collect();
     list.sort_by_key(|b| b.i);
     // кто где и лежит ли уже
-    let foes: Vec<(usize, Vec2, bool)> = list.iter().filter(|b| st.players[b.i].out.is_none()).map(|b| (b.i, st.players[b.i].at, b.stun > 0.0)).collect();
+    let foes: Vec<(usize, Vec2, bool)> = list.iter().filter(|b| st.players[b.i].out.is_none()).map(|b| (b.i, st.players[b.i].at, effects.has(b.i, Effect::Stun))).collect();
     // проедут ли здесь вот-вот
     let hot = |q: Vec2, margin: f32| dl.iter().any(|(l, lead)| l.contains(q, margin) && *lead < l.s(q) + R);
     // первые секунды и машины ни в кого не целятся (`waves`)
@@ -700,7 +698,7 @@ fn bots(
             Some(_) if !aware && m.rest <= 0.0 => 0.06 + 0.12 * sk,
             _ => 0.0,
         };
-        let action = body.push_cd <= 0.0 && body.stun <= 0.0 && eager > 0.0 && rng.chance(eager);
+        let action = body.push_cd <= 0.0 && !effects.has(i, Effect::Stun) && eager > 0.0 && rng.chance(eager);
         if action {
             m.rest = rng.range(0.6, 1.6);
         }
@@ -808,6 +806,7 @@ mod tests {
     fn bots_push_each_other() {
         let (mut hits, mut doomed, mut lived, mut left, mut length) = (0, 0, 0.0f32, 0.0f32, 0.0f32);
         const ROUNDS: u64 = 24;
+        let step = |mut fx: ResMut<Effects>, mut it: ResMut<Intents>, t: Res<Time>| _ = fx.step(&mut it, 0.0, t.delta_secs());
         for seed in 0..ROUNDS {
             let n = [3, 5, 8, 10][seed as usize % 4];
             let mut app = App::new();
@@ -818,9 +817,10 @@ mod tests {
                 .insert_resource(GameRng(rand::SeedableRng::seed_from_u64(seed)))
                 .insert_resource(RoundClock { limit: G.info().limit, ..default() })
                 .init_resource::<Intents>()
+                .insert_resource(Effects::new(n))
                 .init_resource::<Time>()
                 .add_systems(Startup, setup)
-                .add_systems(Update, (bots, move_players, waves, trucks, riders, finish).chain());
+                .add_systems(Update, (bots, step, move_players, waves, trucks, riders, finish).chain());
             app.update();
             for i in 0..n {
                 let at = app.world().resource::<St>().players[i].at;
@@ -832,9 +832,9 @@ mod tests {
                 app.world_mut().resource_mut::<RoundClock>().elapsed += 1.0 / 60.0;
                 app.update();
                 let now = app.world().resource::<RoundClock>().elapsed;
-                let down: Vec<(usize, f32)> = app.world_mut().query::<&Body>().iter(app.world()).map(|b| (b.i, b.stun)).collect();
+                let down: Vec<f32> = (0..n).map(|i| app.world().resource::<Effects>().of(i).secs(Effect::Stun)).collect();
                 let st = app.world().resource::<St>();
-                for (i, stun) in down {
+                for (i, stun) in down.into_iter().enumerate() {
                     if stun > STUN - 1.5 / 60.0 {
                         (felt[i], hits) = (now, hits + 1);
                     }

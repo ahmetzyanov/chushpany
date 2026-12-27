@@ -639,7 +639,7 @@ fn logic(
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     art: Res<crate::art::Art>,
-    intents: Res<Intents>,
+    (intents, effects): (Res<Intents>, Res<Effects>),
     mut rng: ResMut<GameRng>,
     mut arena: ResMut<Arena>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter)>,
@@ -661,7 +661,7 @@ fn logic(
     for (b, _, _) in &list {
         arena.players[b.i].hurry(intents.get(b.i), dt);
     }
-    walk(&mut list, &intents, dt, SPEED, -EDGE, EDGE, |i, _| {
+    walk(&mut list, &effects, &intents, dt, SPEED, -EDGE, EDGE, |i, _| {
         let m = &arena.players[i].m;
         (1. + (SPRINT - 1.) * m.run / RAISE) * m.pace()
     });

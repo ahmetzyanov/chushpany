@@ -550,8 +550,10 @@ struct Shown {
     // цвет и прядь шерсти; открытость, блеск, без света, шерсть
     @if(!INK || REAL) @location(2) color: vec4<f32>,
     @if(!INK || REAL) @location(3) extra: vec4<f32>,
+    // цвет века и высота внутри глаза
+    @if(!INK) @location(4) lid: vec4<f32>,
     // место на неподвижном чушпане: шерсть не плывёт, когда он бежит
-    @if(REAL) @location(4) rest: vec3<f32>,
+    @if(REAL) @location(5) rest: vec3<f32>,
 }
 
 @if(CLAY)
@@ -654,7 +656,10 @@ fn vertex(in: Skin) -> Shown {
     // Обычный контур рисуется одним цветом. Мех в режиме REAL использует все поля.
     @if(!INK || REAL) {
         out.normal = normal;
-        out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
+        out.color = vec4<f32>(linear(in.color.rgb), in.color.a);
+        @if(!INK) {
+            out.lid = vec4<f32>(linear(in.lid.rgb), in.lid.a);
+        }
         out.extra = vec4<f32>(in.place.w, in.extra.yzw);
         // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
         if armed >= 0 {
@@ -670,6 +675,18 @@ fn vertex(in: Skin) -> Shown {
         }
     }
     return out;
+}
+
+// Веко опускается сверху, нижнее чуть поднимается навстречу; край у них тёмный. `pose.lid`: 0 — глаз открыт, 1 — закрыт.
+@if(CLAY && !INK)
+fn eyelid(open: vec3<f32>, lid: vec4<f32>) -> vec3<f32> {
+    let top = 1.06 - pose.lid * 1.12;
+    let low = pose.lid * 0.2 - 0.03;
+    let shut = max(smoothstep(top - 0.025, top + 0.025, lid.a), 1.0 - smoothstep(low - 0.02, low + 0.02, lid.a));
+    let a = (lid.a - top + 0.03) / 0.045;
+    let b = (lid.a - low) / 0.03;
+    let edge = max(exp(-a * a), 0.7 * exp(-b * b)) * step(0.02, pose.lid) * smoothstep(0.02, 0.12, distance(open, lid.rgb));
+    return mix(open, lid.rgb, shut) * (1.0 - 0.75 * edge);
 }
 
 // Череп трафаретом: `at` — место на картинке, 0..1.
@@ -793,7 +810,8 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let warm = pools(vec3<f32>(in.world.xy, 0.0));
         let dark = mix(vec3<f32>(0.36, 0.32, 0.42), vec3<f32>(0.36, 0.45, 0.62), smoothstep(-0.7, 0.7, n.z));
         let day = mix(vec3<f32>(0.92, 0.88, 0.84), vec3<f32>(1.16, 1.02, 0.84), warm) * mix(0.9, 1.04, smoothstep(-0.1, 0.9, d));
-        var c = in.color.rgb;
+        let own = eyelid(in.color.rgb, in.lid);
+        var c = own;
         c *= mix(dark, day, lit);
         c *= mix(vec3<f32>(0.34, 0.29, 0.40), vec3<f32>(1.0), smoothstep(0.05, 0.66, ao + jag * 0.3));
         c *= 1.0 + 0.18 * smoothstep(0.72, 0.8, d + jag * 0.5) * lit;
@@ -804,10 +822,10 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let side = 1.0 - max(dot(n, v), 0.0);
         let rim = smoothstep(0.5, 0.62, side * side * (0.72 + 0.4 * n.z) + jag * 0.08) * smoothstep(-0.35, 0.15, n.z);
         c += rim * mix(vec3<f32>(0.10, 0.16, 0.19), vec3<f32>(0.6, 0.3, 0.08), warm) * smoothstep(0.1, 0.5, ao) * (0.25 + 0.9 * dot(c, vec3<f32>(0.4)));
-        c += in.color.rgb * vec3<f32>(0.95, 0.86, 0.6) * beams(in.world) * 0.7 * smoothstep(0.05, 0.5, ao);
+        c += own * vec3<f32>(0.95, 0.86, 0.6) * beams(in.world) * 0.7 * smoothstep(0.05, 0.5, ao);
         let shine = max(dot(n, normalize(vec3<f32>(-0.5, 0.05, 0.865) + v)), 0.0);
         c += in.extra.y * smoothstep(0.3, 0.6, ao) * smoothstep(0.965, 0.975, shine) * vec3<f32>(0.95, 0.9, 0.8);
-        c = mix(c, in.color.rgb, in.extra.z);
+        c = mix(c, own, in.extra.z);
         // краска ярче единицы (зелёнка) ложится ровно на любую шерсть, хоть на рыжую
         c = mix(c, vec3<f32>(dot(c, vec3<f32>(0.4, 0.5, 0.1))), clamp((tint.g - 1.0) * 1.6, 0.0, 0.8)) * tint.rgb;
         return vec4<f32>(misty(c, away), tint.a);
@@ -1153,6 +1171,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else if mark > 0.97 && mark < 0.99 {
         rough = 0.45;
         glow = base * 0.12;
+        // знак эффекта светит сам: днём и ночью он одного цвета
+        if mark > 0.983 {
+            glow = base * (0.65 + 0.35 * n.z);
+            base *= 0.08;
+        }
     } else if mark >= 0.9 {
         // шов листа тоже полупрозрачен, но прозрачность там меняется за одну точку; горящее окно — ровное
         let shine = select(smoothstep(0.95, 0.86, t.a) * smoothstep(0.09, 0.03, edge), 0.0, plain);
@@ -1258,14 +1281,15 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
             return vec4<f32>(air(in.color.rgb * tint.rgb * 0.04, away), tint.a);
         }
         n = fur_normal;
-        let base = in.color.rgb * mix(1.0, 0.45 + 1.0 * strand, fur * 0.85);
+        let own = eyelid(in.color.rgb, in.lid);
+        let base = own * mix(1.0, 0.45 + 1.0 * strand, fur * 0.85);
         let ao = mix(0.2, 1.0, smoothstep(0.05, 0.7, in.extra.x)) * mix(1.0, smoothstep(0.1, 0.6, strand), fur * 0.4);
         let gloss = clamp(in.extra.y * 1.6, 0.0, 1.0);
         var c = surface(base, n, in.world, away, mix(mix(0.6, 0.82, fur), 0.10, gloss), 0.04, ao);
         // ворс по краю ловит свет
         let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * fur * ao;
         c += rim * (base * heaven(vec3<f32>(n.xy, abs(n.z))) + c * 0.8);
-        c = mix(c, in.color.rgb, in.extra.z);
+        c = mix(c, own, in.extra.z);
         c = mix(c, vec3<f32>(dot(c, vec3<f32>(0.4, 0.5, 0.1))), clamp((tint.g - 1.0) * 1.6, 0.0, 0.8)) * tint.rgb;
         return vec4<f32>(air(c, away), tint.a);
     }

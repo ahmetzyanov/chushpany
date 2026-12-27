@@ -454,14 +454,15 @@ impl LobbySim {
         }
         for c in self.cars.iter().filter(|c| !c.asleep()) {
             for p in &mut self.players {
-                if !c.near(p.m.z) || p.dead > 0. || p.stun > 0. || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() {
+                if !c.near(p.m.z) || p.lying() || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() {
                     continue;
                 }
                 // стоит на пути, а не позади
                 let flow = c.car.flow(p.pos / METRE - c.car.pos);
                 if flow.length() > 2.2 && flow.dot(p.pos - c.at()) > 0. {
+                    // домик от машины не отодвинет, но с ног не собьют
                     p.vel = (flow * METRE * 1.2).clamp_length_max(260.);
-                    p.stun = 1.4;
+                    p.held.add(Effect::Stun, 1.4);
                     p.m.run = 0.;
                     fx.push(Fx::Crash(p.pos, 0.5));
                 }
@@ -994,7 +995,7 @@ mod tests {
             let c = sim.cars[0].clone();
             let p = &mut sim.players[0];
             p.pos = c.world(Vec2::new(0., side * 60.));
-            p.boost = 2.;
+            p.held.add(Effect::Fast, 2.);
             let aim = pack(Vec2::new(c.car.yaw - side * std::f32::consts::FRAC_PI_2, 0.), Vec2::Y);
             for frame in 0..80 {
                 let start = frame == 13;
@@ -1032,7 +1033,7 @@ mod tests {
         let mut down = false;
         for _ in 0..120 {
             only(&mut sim, false, Vec2::Y);
-            down |= sim.players[1].stun > 0.;
+            down |= sim.players[1].held.has(Effect::Stun);
         }
         assert!(down, "проехал сквозь чушпана");
         sim.leave(3);

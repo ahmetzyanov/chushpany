@@ -631,7 +631,7 @@ fn bots(
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    (roster, intents): (Res<Roster>, Res<Intents>),
+    (roster, intents, mut effects): (Res<Roster>, Res<Intents>, ResMut<Effects>),
     mut a: ResMut<Arena>,
     mut q: Query<(&mut Body, &mut Transform, &mut Critter), Without<Spot>>,
     mut spot: Query<&mut Transform, With<Spot>>,
@@ -662,10 +662,10 @@ fn logic(
         } else if f.stam > STAMINA * 0.4 {
             f.tired = false;
         }
-        f.run = it.alt_held && !b.out && !f.tired && !face && b.stun <= 0. && it.mv.dot(b.face) > 0.3;
+        f.run = it.alt_held && !b.out && !f.tired && !face && it.mv.dot(b.face) > 0.3;
         f.stam = (f.stam + if f.run { -dt } else { dt * REST }).clamp(0., STAMINA);
     }
-    for (_, v) in pushes(&mut list, &paws) {
+    for (_, v) in pushes(&mut list, &mut effects, &paws, &[]) {
         sfx.write(Sfx::Hit);
         // толкнули — выронил
         if a.s == S::Hand && a.who == Some(v) {
@@ -673,7 +673,7 @@ fn logic(
         }
     }
     let (who, face) = (a.who, a.s == S::Face);
-    walk(&mut list, &intents, dt, SPEED, -YARD, YARD, |i, _| match who {
+    walk(&mut list, &effects, &intents, dt, SPEED, -YARD, YARD, |i, _| match who {
         // с бомбой на лице идёшь медленнее, а пока отдираешь — еле-еле
         Some(w) if w == i && face => if intents.get(i).action_held { 0.45 } else { 0.75 },
         _ if a.players[i].run => SPRINT,
@@ -685,7 +685,7 @@ fn logic(
         a.players[b.i].vel = (p - from) / dt.max(0.001);
     }
     let alive: Vec<Alive> = list.iter().filter(|(b, _, _)| !b.out).map(|(b, t, _)| (b.i, pos(t))).collect();
-    let hold = who.filter(|&w| list.iter().all(|(b, _, _)| b.i != w || b.stun <= 0.)).map_or_else(Intent::default, |w| intents.get(w));
+    let hold = who.filter(|&w| !effects.has(w, Effect::Stun)).map_or_else(Intent::default, |w| intents.get(w));
     let was = a.s;
     let hit = a.tick(&alive, hold.action_held, dt);
     if was == S::Throw && a.s == S::Fly {
@@ -943,12 +943,14 @@ mod tests {
                 .insert_resource(GameRng(rand::SeedableRng::seed_from_u64(seed)))
                 .insert_resource(RoundClock { limit: G.info().limit, ..default() })
                 .insert_resource(Arena::new(n))
+                .insert_resource(Effects::new(n))
                 .init_resource::<Intents>()
                 .init_resource::<Time>();
             for i in 0..n {
                 app.world_mut().spawn((Body::new(i), Transform::from_translation(camp(i, n).extend(0.)), Critter::test(i)));
             }
-            app.add_systems(Update, (bots, logic).chain());
+            let daze = |mut fx: ResMut<Effects>, mut intents: ResMut<Intents>, clock: Res<RoundClock>| _ = fx.step(&mut intents, clock.elapsed, DT);
+            app.add_systems(Update, (bots, daze, logic).chain());
             let mut who = None;
             let (mut faces, mut boom, mut throws, mut hits) = (0, 0, 0, 0);
             let mut spent = [0f32; S::Gone as usize + 1];

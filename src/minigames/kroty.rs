@@ -133,13 +133,8 @@ fn logic(
     if st.end.over() {
         return;
     }
-    walk(&mut list, &intents, dt, SPEED, MIN, MAX, |_, _| 1.0);
+    walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |_, _| 1.0);
     for (b, tf, c) in list.iter_mut() {
-        if effects.stunned(b.i) {
-            c.anim = Anim::Fail;
-        } else if c.anim == Anim::Fail {
-            c.anim = Anim::Idle;
-        }
         if !intents.get(b.i).action || b.cd > 0.0 {
             continue;
         }
@@ -153,7 +148,7 @@ fn logic(
                 st.score[b.i] += POINTS[kind as usize];
                 st.holes[h] = Hole::default();
                 if kind == 3 {
-                    effects.stun(b.i, STUN);
+                    effects.add(b.i, Effect::Stun, STUN);
                     sfx.write(Sfx::Hit);
                 } else {
                     sfx.write(if kind == 2 { Sfx::Coin } else { Sfx::Thud });

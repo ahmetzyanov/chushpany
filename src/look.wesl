@@ -286,6 +286,11 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
         }
         c /= all;
     }
+    // в глазах двоится: второе изображение плавает рядом
+    if film.knob.w > 0.0 {
+        let off = uv + vec2<f32>(0.021 * sin(film.eye.w * 1.7 + 1.0), 0.013) * film.knob.w;
+        c = mix(c, exposed(off), 0.42 * min(film.knob.w * 3.0, 1.0));
+    }
     // Только бодикам перерезчивает картинку. В обычном виде все пять чтений умножались на ноль.
     if cam != 0.0 {
         let px = 1.3 / size;

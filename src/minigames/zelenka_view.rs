@@ -390,7 +390,7 @@ fn paint(
             }
         }
         // первого облило прямо из пузырька
-        if p.zombie && p.sick < 0.35 && now < SCATTER + 1. {
+        if p.zombie && p.sick < 0.35 && now < SCATTER + HEADSTART {
             let k = p.sick / 0.35;
             let at = Vec3::Z * 16. + (tf.translation + Vec3::Z * 12. - Vec3::Z * 16.) * k + Vec3::Z * 34. * (k * PI).sin();
             s.orb(at, Vec3::splat(5.), 7, GOO * 1.7, mark::GLOSS, 0.4);

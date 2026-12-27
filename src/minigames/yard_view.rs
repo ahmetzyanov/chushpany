@@ -15,7 +15,6 @@ use bevy::{
 use super::{
     Game,
     balkon::view::{Cast, Leaves, SUN, Stage, Troupe, act, around, dress, eyes, flat_off, house, lay, leaf, part, shades, sprite, bare, tree},
-    kit::add_stun_stars,
     on_screen,
 };
 use crate::{
@@ -205,7 +204,6 @@ impl Yard<'_, '_> {
         let e = spawn_critter_look(&mut self.commands, &self.art, character, hat, 0, Some((id, Color::WHITE)), at);
         self.commands.entity(e).queue(flat_off);
         self.commands.entity(e).remove::<YSort>().insert((body, Transform::from_translation(at.extend(0.)), scope.clone()));
-        add_stun_stars(&mut self.commands, &self.art, e);
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         if let Some((color, mine)) = ring {
             let ring = sprite(&self.art.ring_hd, Vec2::splat(if mine { 19.5 } else { 15. }), color.with_alpha(if mine { 1. } else { 0.8 }));

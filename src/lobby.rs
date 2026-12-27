@@ -10,12 +10,15 @@
 //!
 //! Всё состояние подвала — ресурс `LobbySim`, шаг `LobbySim::step` — чистая функция от нажатий:
 //! у всех игроков по сети подвал считается одинаково, новичку его отдают снимком (`encode`).
+use std::f32::consts::PI;
+
 use bevy::prelude::*;
 
 use crate::art::{Art, Sheet, CHARACTERS, HAT_ROOM, HATS};
 use crate::audio::{Sfx, SfxAt};
 use crate::clay::doll::Blow;
 use crate::common::*;
+use crate::effects::{Effect, Held};
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
 use crate::minigames::{
     balkon::{BODY, pierce, touch, view::{bullet, flat_off}},
@@ -118,8 +121,8 @@ pub struct LPlayer {
     /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
     look: Vec2,
     m: Moves,
-    pub stun: f32,
-    pub boost: f32,
+    /// Лежит от толчка, бежит от банки из холодильника, неуязвим после подъёма.
+    pub held: Held,
     /// Перезарядка действия.
     pub cd: f32,
     /// Последнее движение (для анимации у всех одинаково).
@@ -137,9 +140,8 @@ pub struct LPlayer {
     hp: u8,
     /// Сколько ещё заживает.
     sore: f32,
-    /// Убит: сколько ещё лежит; потом — сколько ещё неуязвим.
+    /// Убит: сколько ещё лежит.
     dead: f32,
-    safe: f32,
     /// Чем свалило: от этого падает тело.
     blow: Blow,
     /// Сколько раз попал и сколько из них в голову: по счётчикам вспыхивает метка у прицела.
@@ -191,7 +193,7 @@ impl LPlayer {
         ((self.pos + self.m.shift(self.look.x) * 4.5).extend(self.m.z), self.m.tall(BODY.y))
     }
     fn lying(&self) -> bool {
-        self.dead > 0.0 || self.stun > 0.0
+        self.dead > 0.0 || self.held.has(Effect::Stun)
     }
     /// Во сколько раз хуже летит на ходу и в прыжке; сидя — кучнее.
     fn shaky(&self) -> f32 {
@@ -428,7 +430,8 @@ impl LobbySim {
         let mut its = vec![];
         let mut want = vec![];
         for p in &mut self.players {
-            for t in [&mut p.stun, &mut p.boost, &mut p.cd, &mut p.sore, &mut p.safe] {
+            p.held.tick(dt);
+            for t in [&mut p.cd, &mut p.sore] {
                 *t = (*t - dt).max(0.0);
             }
             p.shot = (p.shot + dt).min(9.0);
@@ -438,7 +441,8 @@ impl LobbySim {
             if p.dead > 0.0 {
                 p.dead -= dt;
                 if p.dead <= 0.0 {
-                    (p.dead, p.safe, p.hp, p.sore) = (0.0, SAFE, HP, 0.0);
+                    (p.dead, p.hp, p.sore) = (0.0, HP, 0.0);
+                    p.held.add(Effect::Safe, SAFE);
                     p.arms.take(p.arms.gun());
                     fx.push(Fx::Rise(p.pos));
                 }
@@ -471,7 +475,7 @@ impl LobbySim {
                     _ if p.cd > 0.0 => {}
                     Spot::Door => p.mark(&mut fx),
                     Spot::Fridge => {
-                        p.boost = 6.0;
+                        p.held.add(Effect::Fast, 6.0);
                         p.cd = 0.5;
                         fx.push(Fx::Can(p.pos));
                     }
@@ -508,7 +512,7 @@ impl LobbySim {
             let calm = !(armed && (it.action_held || p.cue) || it.duck) && p.m.act == Gait::Walk;
             let on = it.alt_held && it.mv.dot(ahead) > 0.3 && calm;
             p.m.run = (p.m.run + if on { dt } else { -dt }).clamp(0.0, RAISE);
-            let fast = SPEED * if p.boost > 0.0 { 1.4 } else { 1.0 };
+            let fast = SPEED * p.held.pace();
             want.push((p.pos + (it.mv * fast * (1.0 + (SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() + p.vel) * dt, if p.dead > 0.0 { 0.0 } else { 5.0 }));
             p.vel *= (1.0 - 7.0 * dt).max(0.0);
             its.push((it, fast));
@@ -644,14 +648,15 @@ impl LobbySim {
                     if o.dead > 0.0 {
                         continue;
                     }
-                    if o.safe > 0.0 {
+                    if o.held.guard() {
                         fx.push(Fx::Hurt { slot: o.slot, at, dead: None });
                         continue;
                     }
                     o.hp = o.hp.saturating_sub(hurt + head as u8);
                     (o.sore, o.blow) = (HEAL, Blow { push: dir * shove(gun), head });
                     if o.hp == 0 {
-                        (o.dead, o.stun, o.vel, o.go, o.moving) = (LIE, 0.0, Vec2::ZERO, Vec2::ZERO, false);
+                        (o.dead, o.vel, o.go, o.moving) = (LIE, Vec2::ZERO, Vec2::ZERO, false);
+                        o.held.clear(Effect::Stun);
                         o.m = Moves { ground: true, ..default() };
                     }
                     fx.push(Fx::Hurt { slot: o.slot, at, dead: Some(o.hp == 0) });
@@ -680,10 +685,13 @@ impl LobbySim {
             if j == i || o.dead > 0.0 || self.cars.iter().any(|c| c.entry(o.slot).is_some()) || (o.m.z - z).abs() > 9.0 || d.length() > 20.0 || d.length() > 8.0 && d.normalize().dot(ahead) < 0.35 {
                 continue;
             }
-            o.vel += d.normalize_or(ahead) * 150.0;
-            o.stun = o.stun.max(1.0);
-            o.m.run = 0.0;
             hit = true;
+            if o.held.guard() {
+                continue;
+            }
+            o.vel += d.normalize_or(ahead) * 150.0;
+            o.held.add(Effect::Stun, 1.0);
+            o.m.run = 0.0;
         }
         fx.push(Fx::Push { slot, dir: ahead, hit });
     }
@@ -752,7 +760,7 @@ impl LobbySim {
             for v in [p.pos, p.vel, p.go, p.look] {
                 w.f32(v.x).f32(v.y);
             }
-            for v in [p.stun, p.boost, p.cd, p.shot, p.sore, p.dead, p.safe, p.blow.push.x, p.blow.push.y, p.blow.push.z] {
+            for v in p.held.pack().into_iter().chain([p.cd, p.shot, p.sore, p.dead, p.blow.push.x, p.blow.push.y, p.blow.push.z]) {
                 w.f32(v);
             }
             w.bool(p.moving).bool(p.ready).bool(p.up).bool(p.cue).bool(p.blow.head).u8(p.own).u8(p.hp).u32(p.hits).u32(p.heads);
@@ -791,13 +799,17 @@ impl LobbySim {
                 vel: two(r)?,
                 go: two(r)?,
                 look: two(r)?,
-                stun: r.f32()?,
-                boost: r.f32()?,
+                held: {
+                    let mut v = [0.0; 16];
+                    for v in &mut v {
+                        *v = r.f32()?;
+                    }
+                    Held::unpack(v)
+                },
                 cd: r.f32()?,
                 shot: r.f32()?,
                 sore: r.f32()?,
                 dead: r.f32()?,
-                safe: r.f32()?,
                 blow: Blow { push: three(r)?, head: false },
                 moving: r.bool()?,
                 ready: r.bool()?,
@@ -945,6 +957,52 @@ pub fn solo_parking(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     sim
 }
 
+/// `--effects`: семеро в ряд, на каждом свой эффект снова и снова, на мне — все по очереди.
+pub fn solo_effects(lobby: &LobbySettings, s: &Settings) -> LobbySim {
+    let mut sim = solo(lobby, s);
+    sim.night.bots = 0;
+    for k in 0..Effect::ALL.len() {
+        let c = (lobby.character + k + 1) % CHARACTERS.len();
+        sim.join(&Joined { slot: k as u8 + 1, name: Effect::ALL[k].info().word.into(), character: c as u8, hat: ((k * 3) % HATS.len()) as u8 });
+    }
+    sim.crowd();
+    if std::env::var_os("CHUSHPANY_SPOT").is_none() {
+        (sim.players[0].pos, sim.players[0].look) = (Vec2::new(62.0, -50.0), Vec2::new(PI, -0.08));
+    }
+    sim
+}
+/// Такт стенда: ряд стоит на месте, тяжёлый и быстрый бегают взад-вперёд, по домику бьют.
+fn show_effects(sim: &mut LobbySim, dt: f32) {
+    let t = sim.clock;
+    let every = |period: f32| t.rem_euclid(period) < dt;
+    for (k, p) in sim.players.iter_mut().enumerate() {
+        if k == 0 {
+            if every(5.0) {
+                p.held = Held::default();
+                p.held.add(Effect::ALL[((t / 5.0) as usize + 6) % Effect::ALL.len()], 4.0);
+            }
+        } else {
+            let e = Effect::ALL[k - 1];
+            let long = if e == Effect::Stun { 2.0 } else { 5.0 };
+            if every(long + 1.0) {
+                p.held.add(e, long);
+            }
+            p.pos.y = -104.0 + k as f32 * 13.0;
+            if matches!(e, Effect::Slow | Effect::Fast) {
+                let back = if p.pos.x > 20.0 { true } else if p.pos.x < -60.0 { false } else { p.look.x > 1.0 };
+                p.go = Vec2::X * if back { -1.0 } else { 1.0 } * 50.0 * p.held.pace();
+                p.pos.x += p.go.x * dt;
+                (p.look, p.moving) = (Vec2::X * if back { PI } else { 0.0 }, true);
+            } else {
+                (p.pos.x, p.look) = (-4.0, Vec2::ZERO);
+            }
+        }
+        if every(1.6) {
+            p.held.guard();
+        }
+    }
+}
+
 /// Числа из переменной для снимков: наборы — через `;`, числа в них — через запятую.
 fn staged(var: &str) -> Vec<Vec<f32>> {
     std::env::var(var).map_or(vec![], |s| s.split(';').map(|p| p.split(',').filter_map(|x| x.trim().parse().ok()).collect()).collect())
@@ -1016,6 +1074,9 @@ fn step(
 ) {
     let inputs = &tick.inputs;
     fx.0 = sim.step(|slot| inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default(), time.delta_secs());
+    if cfg.effects {
+        show_effects(&mut sim, time.delta_secs());
+    }
     for (s, c) in &tick.cmds {
         match *c {
             Cmd::Look { character, hat } => {
@@ -1218,18 +1279,15 @@ fn visuals(
             }
             Fx::Slash(slot) => if slot == net.slot { Sfx::Slash } else { continue },
             Fx::Hurt { at, dead, .. } => match dead {
-                // неуязвимый: искры, и ничего
-                None => {
-                    air.stars(at.truncate());
-                    Sfx::Click
-                }
+                // в домике: мел с линии сбивает `effects_view`
+                None => Sfx::Click,
                 Some(dead) => {
                     air.chips(at, if dead { 14 } else { 5 }, rgb(palette::RED) * 0.8);
                     if dead { Sfx::Hit } else { Sfx::Thud }
                 }
             },
             Fx::Rise(at) => {
-                air.stars(at);
+                air.dust(at, 8);
                 Sfx::Go
             }
             Fx::Door(at, shut) => {
@@ -1986,7 +2044,7 @@ mod tests {
         let push = press(0, Intent { action: true, ..default() });
         let fx = sim.step(&push, DT);
         assert!(fx.iter().any(|e| matches!(e, Fx::Push { slot: 0, dir, hit: true } if dir.x < -0.99)), "{fx:?}");
-        assert!(sim.players[1].vel.x < 0.0 && sim.players[1].stun > 0.0);
+        assert!(sim.players[1].vel.x < 0.0 && sim.players[1].held.has(Effect::Stun));
         assert!(!sim.step(&push, DT).iter().any(|e| matches!(e, Fx::Push { .. })));
     }
 
@@ -2047,7 +2105,7 @@ mod tests {
             }
         }
         assert_eq!(sim.players[0].own, 7);
-        assert!(sim.dark && sim.players[0].ready && sim.players[0].boost > 0.0);
+        assert!(sim.dark && sim.players[0].ready && sim.players[0].held.has(Effect::Fast));
         // то же оружие ещё раз — повесил обратно
         sim.players[0].cd = 0.0;
         sim.step(press(0, Intent { alt: true, ..default() }), DT);
@@ -2083,7 +2141,7 @@ mod tests {
         assert!(sim.players[1].pos.distance(at) < 2.0 && sim.players[1].hp == HP);
         // пять секунд пули отскакивают, потом снова бьют
         let (mut safe, mut bounced) = (0, 0);
-        while sim.players[1].safe > 0.0 {
+        while sim.players[1].held.has(Effect::Safe) {
             bounced += sim.step(&fire, DT).iter().filter(|f| matches!(f, Fx::Hurt { slot: 1, dead: None, .. })).count();
             assert!(sim.players[1].hp == HP && sim.players[1].dead <= 0.0);
             safe += 1;
@@ -2161,7 +2219,7 @@ mod tests {
         assert!(d.players[0].ready && d.players[1].ready && !d.players[2].ready);
         // отметка остаётся, куда бы ни ушёл
         d.players[0].pos = Vec2::new(0.0, -60.0);
-        d.players[0].stun = 0.8;
+        d.players[0].held.add(Effect::Stun, 0.8);
         // ушёл неотмеченный — отсчёт по оставшимся, снимок помнит отметки
         d.leave(2);
         assert_eq!(LobbySim::decode(&d.encode()).unwrap(), d);

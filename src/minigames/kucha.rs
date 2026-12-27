@@ -88,7 +88,7 @@ fn logic(
     mut commands: Commands,
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (effects, intents): (Res<Effects>, Res<Intents>),
     roster: Res<Roster>,
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
@@ -106,7 +106,7 @@ fn logic(
             sfx.write(Sfx::Whoosh);
         }
     }
-    walk(&mut list, &intents, dt, SPEED, MIN, MAX, |_, p| {
+    walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |_, p| {
         let e = ell(p, PILE);
         if e < 1.0 && !on_top(p) { SLOPE } else { 1.0 }
     });

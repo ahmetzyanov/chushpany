@@ -144,11 +144,12 @@ impl Stage for LobbySim {
     fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
         ALL.iter().copied()
     }
-    fn tint(&self, i: usize) -> LinearRgba {
-        // неуязвимый мерцает
-        let safe = self.players.get(i).map_or(0., |p| p.safe);
-        let k = if safe > 0. { 0.5 + 0.5 * (safe * 11.).sin() } else { 0. };
-        LinearRgba::rgb(1. - 0.55 * k, 1. + 0.35 * k, 1. + 0.25 * k)
+    fn tint(&self, _: usize) -> LinearRgba {
+        LinearRgba::WHITE
+    }
+    fn held<'a>(&'a self, i: usize, effects: &'a Effects) -> &'a Held {
+        // `usize::MAX` ни у кого нет: там и пусто
+        self.players.get(i).map_or(effects.of(usize::MAX), |p| &p.held)
     }
     fn run(&self, i: usize) -> f32 {
         let p = &self.players[i];
@@ -761,12 +762,7 @@ fn screen(
     let (ride, gunner) = (sim.ride(p.slot).is_some(), sim.gunner(p.slot).is_some());
     let here = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && windows.is_empty();
     let playing = here && (!ride || gunner && armed);
-    let rim = if p.safe > 0. {
-        // неуязвим: край экрана мерцает, под конец тает
-        Color::srgb(0.35, 1., 0.8).with_alpha(p.safe.min(1.) * (0.3 + 0.12 * (p.safe * 11.).sin()))
-    } else {
-        palette::RED.with_alpha(((p.sore - HEAL + SORE) / SORE * 0.55).max((HP - p.hp) as f32 * 0.1).max(0.))
-    };
+    let rim = palette::RED.with_alpha(((p.sore - HEAL + SORE) / SORE * 0.55).max((HP - p.hp) as f32 * 0.1).max(0.));
     let aimer = Aimer {
         arms: armed.then_some(&p.arms),
         playing,

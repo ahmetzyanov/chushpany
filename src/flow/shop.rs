@@ -1,5 +1,6 @@
 //! Порядок совпадает с ячейками badges.svg. По сети передаём индекс на общей полке.
 use super::{Effects, GameRng, PendingPranks, Roster};
+use crate::effects::{Effect, When};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShopItem {
@@ -42,7 +43,7 @@ impl ShopItem {
             Cap => ("Пацанская кепка", "Блок одной подлянки", 2),
             Mirror => ("Зеркальце", "Вернуть одну подлянку", 3),
             Seeds => ("Семки", "Помехи вдвое короче", 1),
-            Belt => ("Батин ремень", "5 с без оглушений и падений", 3),
+            Belt => ("Батин ремень", "5 с в домике: ничего не берёт", 3),
             Lottery => ("Лотерейка", "Выигрыш от 0 до 4 крышек", 1),
             Bet => ("Спор на слабо", "+6 крышек за победу в серии", 2),
             Influence => ("Авторитет", "Твой голос идёт за три", 2),
@@ -192,25 +193,27 @@ pub(super) fn settle(pending: &mut PendingPranks, roster: &mut Roster, rng: &mut
 }
 
 pub(super) fn activate(purchases: &[(usize, ShopItem, usize)], effects: &mut Effects, rng: &mut GameRng, limit: f32) {
+    // сначала защита — потом то, от чего она спасает
     for &(i, item, _) in purchases {
+        let Some(h) = effects.of_mut(i) else { continue };
         match item {
-            Seeds => effects.0[i].seeds = true,
-            Belt => effects.0[i].belt = 5.0,
-            Energy => effects.0[i].speed = 1.25,
+            Seeds => h.tough = true,
+            Belt => _ = h.add(Effect::Safe, 5.0),
+            Energy => _ = h.add(Effect::Fast, f32::INFINITY),
             _ => {}
         }
     }
     for &(_, item, target) in purchases {
-        let e = &mut effects.0[target];
+        let Some(h) = effects.of_mut(target) else { continue };
         match item {
-            Banana => e.banana_at = Some(rng.range(4.0, (limit * 0.6).max(6.0))),
-            Bucket => e.bucket = e.duration(3.0),
-            Brick => e.slow = e.duration(5.0),
-            Hypnosis => e.swap = e.duration(5.0),
-            Laces => e.laces = true,
-            Firecracker => e.hits.push((3.0, 1.0)),
-            Slipper => e.hits.push((rng.range(1.0, limit * 0.7), 1.5)),
-            Police => e.hit(1.0),
+            Banana => h.later(Effect::Stun, 2.0, When::At(rng.range(4.0, (limit * 0.6).max(6.0)))),
+            Laces => h.later(Effect::Stun, 1.0, When::Step),
+            Firecracker => h.later(Effect::Stun, 1.0, When::At(3.0)),
+            Slipper => h.later(Effect::Stun, 1.5, When::At(rng.range(1.0, limit * 0.7))),
+            Bucket => _ = h.add(Effect::Flip, 3.0),
+            Brick => _ = h.add(Effect::Slow, 5.0),
+            Hypnosis => _ = h.add(Effect::Swap, 5.0),
+            Police => _ = h.add(Effect::Stun, 1.0),
             _ => {}
         }
     }

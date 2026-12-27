@@ -39,7 +39,6 @@ const HIT_CD: f32 = 1.2;
 /// Ошибся: столько над тобой «!».
 const EXPOSED: f32 = 5.;
 /// И столько от скорости остаётся, пока он горит.
-const LIMP: f32 = 0.8;
 const DOWN: f32 = 2.4;
 /// Колокольчик: толпа тянется на одну площадку.
 const BELLS: [f32; 3] = [9., 23., 37.];
@@ -184,7 +183,6 @@ struct Real {
     fell: Vec2,
     blow: Blow,
     ready: f32,
-    exposed: f32,
     /// Насколько ведёт себя не как болванчик. Копится у всех одинаково, боты смотрят только на тех, кого видят.
     odd: f32,
     still: f32,
@@ -275,10 +273,6 @@ impl Yard {
         (now < BELLS[k] + GATHER).then_some((k + 1, self.hot[k]))
     }
 
-    fn exposed(&self, i: usize, now: f32) -> bool {
-        self.reals[i].out.is_none() && (now < self.reals[i].exposed || now + EPS >= FINAL)
-    }
-
     /// Кого достанет `i`: ближайший перед мордой, вплотную — любой. `lag` — насколько в прошлом он видит других.
     fn target(&self, i: usize, now: f32, lag: u8) -> Option<usize> {
         let me = &self.dolls[i];
@@ -297,9 +291,14 @@ impl Yard {
         RoundOver::from_scores(&scores)
     }
 
-    fn advance(&mut self, now: f32, dt: f32, intents: &Intents, rng: &mut GameRng) -> News {
+    fn advance(&mut self, now: f32, dt: f32, effects: &mut Effects, intents: &Intents, rng: &mut GameRng) -> News {
         let mut news = News::default();
         let n = self.reals.len();
+        if now + EPS >= FINAL {
+            for i in (0..n).filter(|&i| self.reals[i].out.is_none()) {
+                effects.add(i, Effect::Marked, f32::INFINITY);
+            }
+        }
         let bell = self.bell(now);
         let town = self.town.clone();
         for (i, d) in self.dolls.iter_mut().enumerate() {
@@ -333,7 +332,8 @@ impl Yard {
                 (d.walker.think(&town, d.pos, now, bell, home, rng), false)
             };
             let old = d.pos;
-            let limp = if i < n && now < self.reals[i].exposed { LIMP } else { 1. };
+            // намерение сведено к восьми сторонам, поэтому замедление — отдельно; энергетик выдал бы сразу, его тут нет
+            let limp = if i < n && effects.has(i, Effect::Slow) { crate::effects::SLOW } else { 1. };
             d.pos = town.walk(old, mv * SPEED * if run { SPRINT } else { 1. } * limp * dt);
             d.moving = old.distance_squared(d.pos) > 0.0001;
             d.running = run && d.moving;
@@ -341,15 +341,15 @@ impl Yard {
                 d.face = mv.normalize();
             }
         }
-        self.strikes(now, intents, &mut news);
+        self.strikes(now, effects, intents, &mut news);
         for i in 0..n {
-            self.watch(i, now, dt, bell);
+            self.watch(i, now, dt, bell, effects.has(i, Effect::Marked));
         }
         news
     }
 
     /// Все замахи такта сразу: двое могут стукнуть друг друга.
-    fn strikes(&mut self, now: f32, intents: &Intents, news: &mut News) {
+    fn strikes(&mut self, now: f32, effects: &mut Effects, intents: &Intents, news: &mut News) {
         if now < PEACE {
             return;
         }
@@ -377,7 +377,8 @@ impl Yard {
             self.dolls[i].face = toward.normalize_or(self.dolls[i].face);
             if j >= n {
                 self.dolls[j].down_until = now + DOWN;
-                self.reals[i].exposed = now + EXPOSED;
+                effects.add(i, Effect::Marked, EXPOSED);
+                effects.add(i, Effect::Slow, EXPOSED);
                 news.fooled.push(self.dolls[j].pos);
                 continue;
             }
@@ -393,7 +394,7 @@ impl Yard {
     }
 
     /// Приметы живого: бежит, машет, дёргается, стоит посреди дороги, не пошёл на колокольчик.
-    fn watch(&mut self, i: usize, now: f32, dt: f32, bell: Option<(usize, usize)>) {
+    fn watch(&mut self, i: usize, now: f32, dt: f32, bell: Option<(usize, usize)>, marked: bool) {
         let d = &self.dolls[i];
         let r = &mut self.reals[i];
         r.odd = (r.odd - 0.25 * dt).max(0.);
@@ -418,14 +419,14 @@ impl Yard {
         {
             r.odd += 0.35 * dt;
         }
-        if now < r.exposed || now + EPS >= FINAL {
+        if marked {
             r.odd = r.odd.max(6.);
         }
         r.odd = r.odd.min(8.);
     }
 
     /// Бот: ходит, как болванчик, присматривается, подкрадывается к подозрительному. И сам иногда прокалывается.
-    fn bot(&mut self, i: usize, now: f32, skill: f32, rng: &mut GameRng) -> Intent {
+    fn bot(&mut self, i: usize, now: f32, skill: f32, effects: &Effects, rng: &mut GameRng) -> Intent {
         if self.reals[i].out.is_some() {
             return Intent::default();
         }
@@ -459,7 +460,7 @@ impl Yard {
             }
         }
         // засветился — удирает и снова прячется
-        if now < self.reals[i].exposed && !last {
+        if effects.has(i, Effect::Marked) && !last {
             let b = &mut self.reals[i].bot;
             b.prey = None;
             b.freeze_until = 0.;
@@ -468,7 +469,7 @@ impl Yard {
         if let Some((j, until)) = self.reals[i].bot.prey {
             let lost = self.dolls[j].gone || now >= until || now < self.dolls[j].down_until;
             if !lost {
-                return self.hunt(i, j, now, skill, last, rng);
+                return self.hunt(i, j, now, skill, last, effects.has(j, Effect::Marked), rng);
             }
             let b = &mut self.reals[i].bot;
             b.prey = None;
@@ -491,7 +492,8 @@ impl Yard {
         Intent { mv, alt_held: run && mv != Vec2::ZERO, ..default() }
     }
 
-    fn hunt(&mut self, i: usize, j: usize, now: f32, skill: f32, last: bool, rng: &mut GameRng) -> Intent {
+    #[allow(clippy::too_many_arguments)]
+    fn hunt(&mut self, i: usize, j: usize, now: f32, skill: f32, last: bool, marked: bool, rng: &mut GameRng) -> Intent {
         let (p, q) = (self.dolls[i].pos, self.dolls[j].pos);
         let near = p.distance_squared(q) < (REACH - 4.) * (REACH - 4.);
         let b = &mut self.reals[i].bot;
@@ -518,7 +520,7 @@ impl Yard {
         };
         self.reals[i].bot.path = path;
         // бежит, только если добыча уже раскрыта: иначе выдаст себя
-        let run = !near && (last || self.dolls[j].running || j < self.reals.len() && now < self.reals[j].exposed && skill > 0.5);
+        let run = !near && (last || self.dolls[j].running || marked && skill > 0.5);
         Intent { mv, action, alt_held: run, ..default() }
     }
 }
@@ -537,14 +539,14 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     view::sim_types(r);
 }
 
-fn bots(roster: Res<Roster>, skill: Res<BotSkill>, clock: Res<RoundClock>, mut yard: ResMut<Yard>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
+fn bots(roster: Res<Roster>, skill: Res<BotSkill>, clock: Res<RoundClock>, mut yard: ResMut<Yard>, effects: Res<Effects>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
     #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
     let _timer = bench::Timer::new("bots");
     if yard.end.over() {
         return;
     }
     for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
-        let it = yard.bot(i, clock.elapsed, skill.get(i), &mut rng);
+        let it = yard.bot(i, clock.elapsed, skill.get(i), &effects, &mut rng);
         intents.set(i, it);
     }
 }
@@ -553,7 +555,7 @@ fn bots(roster: Res<Roster>, skill: Res<BotSkill>, clock: Res<RoundClock>, mut y
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     roster: Res<Roster>,
     mut yard: ResMut<Yard>,
     mut rng: ResMut<GameRng>,
@@ -570,7 +572,7 @@ fn logic(
     }
     let (now, dt) = (clock.elapsed, time.delta_secs().min(0.1));
     let me = roster.me().unwrap_or(0);
-    let news = if now + EPS < clock.limit { yard.advance(now, dt, &intents, &mut rng) } else { News::default() };
+    let news = if now + EPS < clock.limit { yard.advance(now, dt, &mut effects, &intents, &mut rng) } else { News::default() };
     let ear = yard.dolls[me].pos;
     if news.found.contains(&me) {
         sfx.write(Sfx::Fail);
@@ -651,15 +653,16 @@ mod tests {
     fn play(n: usize, seed: u64) -> (Yard, f32) {
         let mut rng = rng(seed);
         let mut y = Yard::new(n, &mut rng);
-        let mut intents = Intents::default();
+        let (mut intents, mut fx) = (Intents::default(), Effects::new(n));
         let mut now = 0.;
         while now < 60. && y.alive() > 1 {
             now += DT;
             for i in 0..n {
-                let it = y.bot(i, now, 0.35 + 0.5 * i as f32 / n as f32, &mut rng);
+                let it = y.bot(i, now, 0.35 + 0.5 * i as f32 / n as f32, &fx, &mut rng);
                 intents.set(i, it);
             }
-            y.advance(now, DT, &intents, &mut rng);
+            fx.step(&mut intents, now, DT);
+            y.advance(now, DT, &mut fx, &intents, &mut rng);
         }
         (y, now)
     }
@@ -682,33 +685,36 @@ mod tests {
             y.dolls[k].pos = at + Vec2::X * dx;
             y.dolls[k].face = Vec2::X;
         }
-        let mut news = News::default();
+        let (mut news, mut fx) = (News::default(), Effects::new(3));
         // первые секунды мирные
-        y.strikes(PEACE - 0.1, &hit(0), &mut news);
+        y.strikes(PEACE - 0.1, &mut fx, &hit(0), &mut news);
         assert!(news.found.is_empty() && y.reals[0].ready == 0.);
         // ближний — настоящий: выбыл, «!» нет
-        y.strikes(5., &hit(0), &mut news);
+        y.strikes(5., &mut fx, &hit(0), &mut news);
         assert_eq!((news.found.as_slice(), y.reals[0].found, y.alive()), (&[1][..], 1, 2));
-        assert!(!y.exposed(0, 5.));
+        assert!(!fx.has(0, Effect::Marked));
         // за верный удар штрафа нет
         assert_eq!(y.reals[0].ready, 0.);
         // болванчик: лежит и встанет, обидчик ждёт, и над ним «!»
-        y.strikes(7., &hit(0), &mut news);
+        y.strikes(7., &mut fx, &hit(0), &mut news);
         assert_eq!(y.reals[0].ready, 7. + HIT_CD);
         assert_eq!(y.dolls[3].down_until, 7. + DOWN);
-        assert!(y.exposed(0, 7. + EXPOSED - 0.1) && !y.exposed(0, 7. + EXPOSED + 0.1));
+        assert_eq!((fx.of(0).secs(Effect::Marked), fx.of(0).secs(Effect::Slow)), (EXPOSED, EXPOSED));
         assert_eq!(y.result().places, [0, 2, 1]);
-        assert!(y.exposed(2, FINAL));
-        // пока горит «!», он на пятую часть медленнее
-        let mut step = |now: f32| {
+        // пока горит «!», он ещё и хромает
+        let mut step = |fx: &mut Effects, now: f32| {
             y.dolls[0].pos = at;
             let mut go = Intents::default();
             go.set(0, Intent { mv: Vec2::X, ..default() });
-            y.advance(now, 0.01, &go, &mut rng);
+            y.advance(now, 0.01, fx, &go, &mut rng);
             y.dolls[0].pos.x - at.x
         };
-        let (slow, usual) = (step(7.1), step(7. + EXPOSED + 0.1));
-        assert!((slow / usual - LIMP).abs() < 0.01, "{slow} {usual}");
+        let slow = step(&mut fx, 7.1);
+        fx.step(&mut Intents::default(), 0., EXPOSED);
+        let usual = step(&mut fx, 7. + EXPOSED + 0.1);
+        assert!((slow / usual - crate::effects::SLOW).abs() < 0.01, "{slow} {usual}");
+        step(&mut fx, FINAL);
+        assert!(fx.has(2, Effect::Marked) && !fx.has(2, Effect::Slow) && !fx.has(1, Effect::Marked));
     }
 
     #[test]
@@ -721,7 +727,7 @@ mod tests {
         (y.dolls[0].pos, y.dolls[1].pos) = (at, at + Vec2::X * 5.);
         let mut both = hit(0);
         both.set(1, Intent { action: true, ..default() });
-        y.strikes(8., &both, &mut News::default());
+        y.strikes(8., &mut Effects::new(2), &both, &mut News::default());
         assert_eq!(y.alive(), 0);
         assert_eq!(y.result().places, [0, 0]);
     }
@@ -733,6 +739,7 @@ mod tests {
         for bots in [10, 27, 50, 100] {
             let mut rng = rng(42);
             let mut y = Yard::with_count(2, bots + 1, &mut rng);
+            let mut fx = Effects::new(2);
             assert_eq!(y.dolls.len(), bots + 1);
             assert_eq!(y.hot, reference.hot);
             assert_eq!(y.town, reference.town);
@@ -741,9 +748,9 @@ mod tests {
                 let now = frame as f32 * DT;
                 let mut intents = Intents::default();
                 for i in 0..2 {
-                    intents.set(i, y.bot(i, now, 0.6, &mut rng));
+                    intents.set(i, y.bot(i, now, 0.6, &fx, &mut rng));
                 }
-                y.advance(now, DT, &intents, &mut rng);
+                y.advance(now, DT, &mut fx, &intents, &mut rng);
             }
             assert!(y.dolls.iter().all(|d| d.pos.is_finite() && !d.gone));
             assert!(y.dolls[2..].iter().zip(&start[2..]).any(|(d, p)| d.pos != *p));
@@ -759,7 +766,7 @@ mod tests {
             let mut came = 0;
             while now < FINAL {
                 now += DT;
-                y.advance(now, DT, &Intents::default(), &mut rng);
+                y.advance(now, DT, &mut Effects::new(2), &Intents::default(), &mut rng);
                 if (now - BELLS[0] - GATHER + 0.5).abs() < DT * 0.5 {
                     let hot = y.town.lots[y.hot[0]].rect().inflate(2.5 * C);
                     came = y.dolls[2..].iter().filter(|d| hot.contains(d.pos)).count();
@@ -787,7 +794,7 @@ mod tests {
                 let mv = d.walker.think(&town, d.pos, now, bell, false, &mut rng);
                 intents.set(i, Intent { mv, ..default() });
             }
-            y.advance(now, DT, &intents, &mut rng);
+            y.advance(now, DT, &mut Effects::new(6), &intents, &mut rng);
             worst = y.reals.iter().fold(worst, |w, r| w.max(r.odd));
         }
         assert!(worst < 2.6, "болванчик подозрителен на {worst}");

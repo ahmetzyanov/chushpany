@@ -16,6 +16,8 @@ mod clay;
 mod common;
 mod cursor;
 mod debug;
+mod effects;
+mod effects_view;
 mod flow;
 mod lobby;
 mod look;
@@ -46,6 +48,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
     let mut cfg = Config {
         autoplay: false,
         parking: false,
+        effects: false,
         only_game: None,
         rounds: None,
         repeats: None,
@@ -87,6 +90,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
             "--headless" => headless = true,
             "--hitboxes" => hitboxes = true,
             "--parking" => cfg.parking = true,
+            "--effects" => cfg.effects = true,
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
@@ -167,6 +171,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
                      --exit-after-match --matches N --headless (без окна и без vsync: быстрее, на экран не лезет; снимки тоже)\n\
                      --game KEY (только эта мини-игра) --rounds N (испытаний) --repeats N (раундов в каждом) --bots N --speed X\n\
                      --parking (сразу в подземном паркинге, у двери машины)\n\
+                     --effects (все эффекты в ряд, на тебе — по очереди; V — своими глазами; с --game — прямо в мини-игре)\n\
                      --range (полигон: «Стрелка» без часов, мишени встают снова) --gun ak|pistol|rifle|knife (с чем)\n\
                      --screenshots DIR --screenshot-every SECS --hitboxes (как в отладочном окне по F1)\n\
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
@@ -236,6 +241,7 @@ fn main() {
         space::SpacePlugin,
         sharp::SharpPlugin,
         look::LookPlugin,
+        effects_view::plugin,
         flow::FlowPlugin,
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,

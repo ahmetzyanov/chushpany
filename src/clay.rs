@@ -41,7 +41,7 @@ pub const AIM: usize = 6;
 /// Плечо правой и левой лапы, следом локоть и кисть: порядок костей — из `skeleton` в `tools/cast/kit.mjs`.
 const ARMS: [usize; 2] = [6, 22];
 /// Шея: на ней голова с ушами.
-const NECK: usize = 3;
+pub const NECK: usize = 3;
 /// Хват перед глазами, правая и левая: правая на рукояти, как в `AIM`, левая обнимает ствол снизу. Предплечье продолжает кисть и
 /// гнётся в запястье не больше `BEND`: сломанной лапы не бывает. Подобран на всех двенадцати сразу; единицы — лепные.
 const HOLD: [Hold; 2] = [
@@ -194,8 +194,11 @@ pub struct Model {
     nor: Vec<[i8; 4]>,
     color: Vec<[u8; 4]>,
     extra: Vec<[u8; 4]>,
-    /// Цвет с закрытыми глазами: у всего, кроме глаз, он тот же.
+    /// Цвет с закрытыми глазами (у всего, кроме глаз, он тот же) и высота внутри глаза: по ней веко опускается.
     lid: Vec<[u8; 4]>,
+    /// Глаза: низ и верх; и насколько голова вокруг них раздаётся от своей кости.
+    pub eyes: Vec2,
+    pub girth: f32,
     bone: Vec<[u8; 4]>,
     weight: Vec<[u8; 4]>,
     /// Во что вершина слипается издали.
@@ -382,14 +385,38 @@ impl Model {
         let (pos, nor) = (r.four(verts, 2, |x| x as i16), r.four(verts, 1, |x| x as i8));
         let [color, extra] = [(); 2].map(|_| r.four(verts, 1, |x| x as u8));
         // разница с открытыми глазами: почти всюду ноль
-        let lid = r.columns(verts, 3, 1).chunks_exact(3).zip(&color).map(|(d, c)| [0, 1, 2, 3].map(|k| c[k].wrapping_add(d.get(k).map_or(0, |&d| d as u8)))).collect();
+        let shut = r.columns(verts, 3, 1);
+        // глаза левый и правый: у каждого своя высота
+        let mut span = [(i16::MAX, i16::MIN); 2];
+        for v in (0..verts).filter(|&v| shut[v * 3..][..3].iter().any(|&d| d as u8 != 0)) {
+            let s = &mut span[(pos[v][0] > 0) as usize];
+            *s = (s.0.min(pos[v][2]), s.1.max(pos[v][2]));
+        }
+        let lid = (0..verts)
+            .map(|v| {
+                let (lo, hi) = span[(pos[v][0] > 0) as usize];
+                // и у тех, кто вокруг глаза: на его краю высота не должна обрываться
+                let up = 255. * (pos[v][2] as f32 - lo as f32) / (hi as f32 - lo as f32).max(1.);
+                let c = |k: usize| color[v][k].wrapping_add(shut[v * 3 + k] as u8);
+                [c(0), c(1), c(2), up as u8]
+            })
+            .collect();
+        let eyes = Vec2::new(span[0].0.min(span[1].0) as f32, span[0].1.max(span[1].1) as f32) / grain;
         let [bone, weight] = [(); 2].map(|_| r.four(verts, 1, |x| x as u8));
         let far = r.columns(verts, 1, 4).into_iter().map(|x| x as u32).collect();
         let mut index: Vec<u32> = r.columns(body + bare + gun, 1, 4).into_iter().map(|x| x as u32).collect();
         let gun = index.split_off(body + bare);
         let bare = index.split_off(body);
         let anim = if first > 0 { r.columns(first, bones.len() * 7 + 3, 2).into_iter().map(|x| x as i16).collect() } else { vec![] };
-        Model { grain, pos, nor, color, extra, lid, bone, weight, far, index: [index, bare, gun], head, gun: muzzle, stride, bones, clips, seats, anim }
+        let girth = {
+            let mid = bones.get(head).map_or(Vec3::ZERO, |b| b.rest);
+            let skull = (0..verts).filter(|&v| bone[v][0] as usize == head && weight[v][0] > 200 && (eyes.x..eyes.y + 1.).contains(&(pos[v][2] as f32 / grain)));
+            let mut wide: Vec<f32> = skull.map(|v| (pos[v][0] as f32 / grain - mid.x).hypot(pos[v][1] as f32 / grain - mid.y)).collect();
+            wide.sort_by(f32::total_cmp);
+            // клюв, усы и уши торчат: голова — всё, что ближе
+            wide.get(wide.len() * 9 / 10).copied().unwrap_or(0.)
+        };
+        Model { grain, pos, nor, color, extra, lid, eyes, girth, bone, weight, far, index: [index, bare, gun], head, gun: muzzle, stride, bones, clips, seats, anim }
     }
 
     /// Сетка целиком: чушпан, на нём шапка (номер в `HATS`), в лапах оружие (`guns.png`). Вблизи и издали.
@@ -834,6 +861,27 @@ impl Model {
     }
     pub fn head(&self, pose: &Pose) -> Vec3 {
         pose.spot(self.head, self.bones[self.head].rest)
+    }
+    /// Середина головы на уровне глаз и куда голова повёрнута.
+    pub fn face(&self, pose: &Pose) -> (Vec3, Quat) {
+        let mid = self.bones[self.head].rest.with_z((self.eyes.x + self.eyes.y) * 0.5);
+        (pose.spot(self.head, mid), Quat::from_vec4(pose.bones[self.head * 2]))
+    }
+    /// Носок правой ноги: за него привязывают кирпич.
+    pub fn toe(&self, pose: &Pose) -> Vec3 {
+        let b = ARMS[0] + 13;
+        pose.spot(b, self.bones[b].rest)
+    }
+    /// Довернуть готовую позу: кость `root` со всем, что на ней, — вокруг её начала.
+    pub fn bend(&self, pose: &mut Pose, root: usize, turn: Quat) {
+        let pin = pose.spot(root, self.bones[root].rest);
+        for b in 0..BONES {
+            // дальше своих костей — висячее на шапке, оно идёт за головой
+            if self.under(if b < self.bones.len() { b } else { self.head }, root) {
+                let (q, at) = (Quat::from_vec4(pose.bones[b * 2]), pose.spot(b, Vec3::ZERO));
+                pose.set(b, turn * q, pin + turn * (at - pin));
+            }
+        }
     }
 
     /// Сколько кадров прошло за `t` секунд (незамкнутое движение замирает в конце).
@@ -1388,7 +1436,7 @@ fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Ve
 
 /// Одна точка трижды, одна кость на месте.
 fn speck() -> Model {
-    Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] }
+    Model { grain: 1., pos: vec![[0; 4]], nor: vec![[0, 0, 127, 0]], color: vec![[0; 4]], extra: vec![[0; 4]], lid: vec![[0; 4]], eyes: Vec2::ZERO, girth: 0., bone: vec![[0; 4]], weight: vec![[255, 0, 0, 0]], far: vec![0], index: [vec![0; 3], vec![], vec![]], head: 0, gun: 0, stride: [1.; 2], bones: vec![Bone { up: 0, ear: false, rest: Vec3::ZERO }], clips: vec![], seats: vec![], anim: vec![] }
 }
 
 /// Пустышка для прогрева шейдера.

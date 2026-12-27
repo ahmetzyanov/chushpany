@@ -44,6 +44,9 @@ pub struct Look {
     pub grain: f32,
     /// Где свет приглушён: на сколько ступеней темнее обычного (ставит само место).
     pub dim: f32,
+    /// Оглушён, смотрим его глазами: насколько двоится, 0..1.
+    // ponytail: у «мультика» прохода плёнки нет — там не двоится
+    pub twin: f32,
 }
 
 impl Default for Look {
@@ -53,7 +56,7 @@ impl Default for Look {
             Ok("bodycam") => Kind::Bodycam,
             _ => Kind::Real,
         };
-        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0. }
+        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0. }
     }
 }
 
@@ -235,7 +238,7 @@ fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, With<Extract
             was,
             eye,
             part: Vec4::new(part, part, view.clip_from_view.w_axis.z, bodycam as u8 as f32),
-            knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, 0.),
+            knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, look.twin),
         });
     }
 }
