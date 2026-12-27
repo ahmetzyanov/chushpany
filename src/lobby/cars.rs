@@ -40,8 +40,8 @@ pub(super) struct Fleet {
     cars: Vec<Seen>,
     marks: VecDeque<[Vec3; 4]>,
     paint: Vec<Handle<Sheet3d>>,
-    /// Что на машинах навешано и сетки под это: кузов, стёкла, две двери с их стёклами, колесо.
-    kits: Vec<(Option<u16>, Kit, [Handle<Mesh>; 7])>,
+    /// Что на машинах навешано и сетки под это: кузов, стёкла, две двери с их стёклами, колесо, салон и руль.
+    kits: Vec<(Option<u16>, Kit, [Handle<Mesh>; 9])>,
     /// Во сколько раз ужать чушпана в шапке, чтобы влез под крышу: считается по всем вершинам, поэтому один раз на образ.
     fit: HashMap<(usize, usize), f32>,
 }
@@ -70,18 +70,16 @@ enum What {
 pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: &mut Assets<Sheet3d>, ld: &mut ArtLoader, images: &mut Assets<Image>, (dot, motors): (&Handle<Image>, Option<&mut Assets<Motors>>)) {
     let scope = DespawnOnExit(AppState::Lobby);
     let image = ld.load("zhiguli-car.webp", true);
-    let cabin = meshes.add(car::cabin(Some(&mut car::Door::pair())).mesh());
-    let helm = meshes.add(car::helm().mesh());
     let fires = Fire::ALL.map(|f| (f, f.image(images)));
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
     let (mut paint, mut kits) = (vec![], vec![]);
     for k in 0..parking::MOST {
         let sheet = sheets.add(Sheet3d { light: garage::light(), ..Sheet3d::new(image.clone()) });
         // сетки пока пустые: что навешано, скажет подвал (`outfit`)
-        let own: [Handle<Mesh>; 7] = std::array::from_fn(|_| meshes.reserve_handle());
-        let [shell, glass, left, lp, right, rp, tire] = &own;
+        let own: [Handle<Mesh>; 9] = std::array::from_fn(|_| meshes.reserve_handle());
+        let [shell, glass, left, lp, right, rp, tire, cabin, helm] = &own;
         let solid = [(What::Shell, shell), (What::Glass, glass), (What::Door(Seat::Driver), left), (What::Pane(Seat::Driver), lp),
-            (What::Door(Seat::Passenger), right), (What::Pane(Seat::Passenger), rp), (What::Cabin, &cabin), (What::Helm, &helm)];
+            (What::Door(Seat::Passenger), right), (What::Pane(Seat::Passenger), rp), (What::Cabin, cabin), (What::Helm, helm)];
         for (what, mesh) in solid.into_iter().chain((0..4).map(|w| (What::Wheel(w), tire))) {
             commands.spawn((Piece(k, what), Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
         }
@@ -112,14 +110,14 @@ pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: R
         (*seed, *kit) = (Some(c.kit), Kit::roll(c.kit));
         let mut doors = car::Door::pair();
         let [shell, glass] = car::shell(Some(&mut doors), kit);
-        car::cabin(Some(&mut doors));
+        let cabin = car::cabin(Some(&mut doors), kit.body);
         for (door, seat) in doors.iter_mut().zip(Seat::BOTH) {
-            let hinge = Transform::from_translation(-seat.mirror(HINGE) / SCALE);
+            let hinge = Transform::from_translation(-seat.mirror(HINGE + kit.body.cab() * METRE) / SCALE);
             door.panel.place(0, &hinge);
             door.glass.place(0, &hinge);
         }
         let [left, right] = doors;
-        for (h, s) in own.iter().zip([shell, glass, left.panel, left.glass, right.panel, right.glass, zhiguli_tune::wheel(kit)]) {
+        for (h, s) in own.iter().zip([shell, glass, left.panel, left.glass, right.panel, right.glass, zhiguli_tune::wheel(kit), cabin, car::helm(kit.body)]) {
             let _ = meshes.insert(h.id(), s.mesh());
         }
     }
@@ -226,24 +224,25 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let base = car.translation.z + LOW;
     let limit = base + CLEAR - 13.;
     let mut side = car.mul_transform(own);
-    let focus = e.position().lerp(e.seat.mirror(CUSHION), 0.32);
+    let focus = e.position().lerp(e.seat.mirror(CUSHION + e.cab()), 0.32);
     let goal = side.translation.with_z(side.translation.z.min(limit));
-    let safe = pull(car.transform_point(focus.with_z(29.)), goal);
+    let safe = pull(car.transform_point(focus.with_z(29. + e.cab().z)), goal);
     side.translation = side.translation.lerp(safe, e.turn());
-    let aim = side.looking_at(car.transform_point(focus.with_z(11.)), Vec3::Z);
+    let aim = side.looking_at(car.transform_point(focus.with_z(11. + e.cab().z)), Vec3::Z);
     side.rotation = side.rotation.slerp(aim.rotation, e.turn());
     sight.chase += ((e.time > 3.) as u8 as f32 - sight.chase) * ease(if e.exiting { 9. } else { 3. });
     let nose = (car.rotation * Vec3::X).truncate().to_angle();
     sight.yaw = if sight.chase < 0.01 { nose } else { sight.yaw + wrap(nose - sight.yaw) * ease(5.5) };
     let a = Vec2::from_angle(sight.yaw + sight.gaze.x);
-    let mid = car.translation + Vec3::Z * 21.;
+    let lift = (e.body.roof() - car::Body::Zhiguli.roof()) * METRE;
+    let mid = car.translation + Vec3::Z * (21. + lift);
     let grade = tilt(car.translation.truncate(), base) * a.x;
     let way = (-a).extend((0.22 - sight.gaze.y - grade).clamp(-0.1, 1.)).normalize();
     let distance = 122. + (v * 1.5).min(24.);
     let far = strike(&ALL, mid, way, distance).map_or(distance, |h| (h.0 - 3.).max(6.));
     let mut eye = mid + way * far;
     // прижало кормой к стене — камера поднимается над крышей; крыши чужих машин и так ниже
-    eye.z = eye.z.lerp(eye.z.max(base + 43.), smooth((84. - far) / 30.));
+    eye.z = eye.z.lerp(eye.z.max(base + 43. + lift), smooth((84. - far) / 30.));
     eye.z = eye.z.min(limit);
     let chase = Transform::from_translation(eye).looking_at(mid + (a * 40.).extend((grade + sight.gaze.y.max(0.)) * 40.), Vec3::Z);
     let k = smooth(sight.chase);
@@ -282,6 +281,7 @@ pub(super) fn place(
         };
         vis.set_if_neq(Visibility::Visible);
         let body = s.tf.with_scale(Vec3::splat(SCALE));
+        let cab = body * Transform::from_translation(c.body().cab() * car::U);
         let on_road = |mut tf: Transform| {
             let p = tf.translation.truncate();
             let z = road(p, c.z);
@@ -291,10 +291,10 @@ pub(super) fn place(
         };
         *tf = match *what {
             What::Shell | What::Glass | What::Cabin => body,
-            What::Helm => body * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)),
+            What::Helm => cab * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)),
             What::Door(seat) | What::Pane(seat) => {
                 let rider = if seat == Seat::Driver { c.driver } else { c.passenger };
-                let door = rider.map_or(Transform::from_translation(seat.mirror(HINGE)), |(_, e)| e.door());
+                let door = rider.map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), |(_, e)| e.door());
                 s.tf * door * Transform::from_scale(Vec3::splat(SCALE))
             }
             What::Wheel(w) => {
@@ -320,11 +320,11 @@ pub(super) fn place(
                 let turn = if hand { -std::f32::consts::PI * (0.75 + 1.5 * to.clamp(-0.02, 1.03)) } else { 0. };
                 // лицом к водителю
                 let face = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X));
-                body * Transform::from_translation(car::at(car::DIALS[d].0) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn))
+                cab * Transform::from_translation(car::at(c.body().dial(d)) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn))
             }
             What::Pine => {
                 let sway = (c.car.acc * 0.05).clamp(Vec2::splat(-0.6), Vec2::splat(0.6));
-                body * Transform::from_translation(car::at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(-sway.y) * Quat::from_rotation_y(sway.x))
+                cab * Transform::from_translation(car::at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(-sway.y) * Quat::from_rotation_y(sway.x))
             }
         };
     }

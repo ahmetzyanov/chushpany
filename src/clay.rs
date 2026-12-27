@@ -1818,8 +1818,9 @@ mod tests {
         use crate::car_entry::{DURATION, Entry, GRIP, HANDLE, PULL, Seat, rim};
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            for seat in Seat::BOTH {
-                let mut e = Entry { seat, ..Entry::new(seat.outside()) };
+            for (body, seat) in crate::zhiguli_car::Body::ALL.into_iter().flat_map(|b| Seat::BOTH.map(|seat| (b, seat))) {
+                let from = seat.outside() + body.cab().truncate() * crate::car_entry::METRE;
+                let mut e = Entry { seat, ..Entry::new(from, body) };
                 for t in [0., 0.2, 0.5, 0.71, 1.3, 1.8, 2.3, 2.6, 2.85, DURATION] {
                     e.time = t;
                     let (base, pose) = e.pose(&m, None, -1.33 * seat.side(), t, 1., 0., false);
@@ -1831,7 +1832,7 @@ mod tests {
                     }
                     if e.seated() && seat == Seat::Driver {
                         for (b, side) in [(8, -1.), (24, 1.)] {
-                            let rim = rim(side * GRIP, 0.);
+                            let rim = rim(side * GRIP, 0.) + e.cab();
                             assert!(wrist(b).distance(rim) < 3., "{} at {t}", c.key);
                         }
                     }
@@ -1844,24 +1845,26 @@ mod tests {
     #[test]
     fn driver_sleeves_leave_below_the_view() {
         use crate::car_entry::{DURATION, Entry, SHOULDER};
-        let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.)) };
-        let eye = e.camera(Transform::IDENTITY, false);
         // шире 100° настройка не пускает
         let edge = 50f32.to_radians().tan();
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            for helm in [-3., -1.6, 0., 0.9, 3.] {
-                let [(_, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own));
-                for (arm, side) in ARMS.into_iter().zip([1., -1.]) {
-                    let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
-                    assert!(own.spot(arm + 2, wrist).distance(body.spot(arm + 2, wrist)) < 0.01, "{}: кисть съехала с руля", c.key);
-                    let to = eye.translation + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.));
-                    let elbow = base.transform_point(own.spot(arm + 1, fore));
-                    // рукав за локтем вылеплен вдоль предплечья
-                    let end = base.transform_point(own.spot(arm, fore + (fore - wrist).normalize() * elbow.distance(to)));
-                    assert!(end.distance(to) < 0.05, "{}: рукав {arm} идёт мимо плеча при руле {helm}: {end} вместо {to}", c.key);
-                    let seen = eye.to_matrix().inverse().transform_point3(end);
-                    assert!(seen.y < seen.z * edge, "{}: плечо {arm} в кадре, {seen}", c.key);
+            for model in crate::zhiguli_car::Body::ALL {
+                let e = Entry { time: DURATION, ..Entry::new(Vec2::new(-7., 29.), model) };
+                let eye = e.camera(Transform::IDENTITY, false);
+                for helm in [-3., -1.6, 0., 0.9, 3.] {
+                    let [(_, body), (base, own)] = [false, true].map(|own| e.pose(&m, None, -1.33, 0., 1., helm, own));
+                    for (arm, side) in ARMS.into_iter().zip([1., -1.]) {
+                        let [fore, wrist] = [arm + 1, arm + 2].map(|b| m.bones[b].rest);
+                        assert!(own.spot(arm + 2, wrist).distance(body.spot(arm + 2, wrist)) < 0.01, "{}: кисть съехала с руля", c.key);
+                        let to = eye.translation + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.));
+                        let elbow = base.transform_point(own.spot(arm + 1, fore));
+                        // рукав за локтем вылеплен вдоль предплечья
+                        let end = base.transform_point(own.spot(arm, fore + (fore - wrist).normalize() * elbow.distance(to)));
+                        assert!(end.distance(to) < 0.05, "{}: рукав {arm} идёт мимо плеча при руле {helm}: {end} вместо {to}", c.key);
+                        let seen = eye.to_matrix().inverse().transform_point3(end);
+                        assert!(seen.y < seen.z * edge, "{}: плечо {arm} в кадре, {seen}", c.key);
+                    }
                 }
             }
         }

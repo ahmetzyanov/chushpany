@@ -315,7 +315,7 @@ fn take_aim(
         sight.gaze = if sight.behind { Vec2::new(wrap(sight.gaze.x), sight.gaze.y.clamp(-0.7, 0.2)) } else { sight.gaze.clamp(Vec2::new(-2.5, -0.6), Vec2::new(2.5, 0.5)) };
         if e.time < 0. {
             // При обходе держим машину в кадре, к концу смотрим на нужную ручку.
-            let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE).truncate();
+            let target = (crate::car_entry::HANDLE + crate::car_entry::HINGE + e.cab()).truncate();
             let to = target.with_y(target.y * e.seat.side()) - e.position().truncate();
             let yaw = sim.cars[k].car.yaw + to.to_angle();
             sight.look.x = wrap(sight.look.x + wrap(yaw - sight.look.x) * (1. - (-10. * time.delta_secs()).exp()));

@@ -936,9 +936,15 @@ fn pose(sim: &mut LobbySim) {
     let cars = staged("CHUSHPANY_CARS");
     if !cars.is_empty() {
         // фары: за рулём никого, но машина думает, что кто-то есть
-        let ghost = (u8::MAX, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::ZERO) });
+        let ghost = |kit| (u8::MAX, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::ZERO, crate::zhiguli_car::Body::of(kit)) });
         sim.cars = (cars.iter().enumerate().filter(|(_, v)| v.len() > 3))
-            .map(|(k, v)| parking::Ride { paint: v[3] as u8, kit: v.get(5).map_or(k as u16, |&s| s as u16), car: crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]), driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost), passenger: None, ..default() })
+            .map(|(k, v)| {
+                let kit = v.get(5).map_or(k as u16, |&s| s as u16);
+                let palette = crate::zhiguli_car::Body::of(kit).palette();
+                let paint = if palette.contains(&(v[3] as u8)) { v[3] as u8 } else { palette[0] };
+                let car = crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]);
+                parking::Ride { paint, kit, car, driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost(kit)), ..default() }
+            })
             .collect();
     }
     let Ok(s) = std::env::var("CHUSHPANY_SPOT") else { return };
@@ -963,7 +969,7 @@ fn pose(sim: &mut LobbySim) {
     for k in 0..(get(7) as usize).min(sim.players.len()) {
         let way = Vec2::from_angle(look.x);
         sim.cars[k].car = crate::minigames::zhiguli::Car::put((at + way * (k as f32 * 130.0) + way.perp() * (k as f32 * 24.0)) / crate::car_entry::METRE, look.x);
-        sim.cars[k].driver = Some((sim.players[k].slot, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::new(-7.0, 28.0)) }));
+        sim.cars[k].driver = Some((sim.players[k].slot, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::new(-7.0, 28.0), sim.cars[k].body()) }));
     }
     if let Some(&gun) = (get(4) as usize).checked_sub(1).and_then(|k| Weapon::ALL.get(k)) {
         sim.players[0].arms.take(gun);

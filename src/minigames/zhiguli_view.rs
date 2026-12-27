@@ -1,7 +1,7 @@
 //! Картинка «Жигулей»: вечерний двор вокруг трассы, машины с водителями, камера за кормой или из салона, приборы и финиш.
 //! На игру не влияет: после своего финиша время на этом экране замедляется, а гонка идёт как шла.
 use super::*;
-use crate::zhiguli_car::*;
+use crate::zhiguli_car::{Body, *};
 use crate::zhiguli_tune::{self, DROP, Kit};
 use crate::{
     art::{self, Art, ArtLoader, CHARACTERS, HATS, Sheet},
@@ -558,11 +558,14 @@ pub(super) fn setup(
     }
 
     // машины
-    let [cabin, helm] = [cabin(None), helm()].map(|s| meshes.add(s.mesh()));
+    let mut cabins = std::collections::HashMap::new();
     let kits: Vec<Kit> = race.kits.iter().map(|k| Kit::roll(*k)).collect();
     let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
         let kit = &kits[i];
+        let (interior, wheel_mesh) = cabins.entry(kit.body).or_insert_with(|| {
+            (meshes.add(cabin(None, kit.body).mesh()), meshes.add(helm(kit.body).mesh()))
+        });
         let [body, glass] = shell(None, kit).map(|s| meshes.add(s.mesh()));
         let tire = meshes.add(zhiguli_tune::wheel(kit).mesh());
         let color = enamel(race.paints[i]);
@@ -571,7 +574,7 @@ pub(super) fn setup(
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
             commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(paint.clone()), NoFrustumCulling, hidden()));
         };
-        for (what, mesh) in [(What::Shell, &body), (What::Glass, &glass), (What::Cabin, &cabin), (What::Helm, &helm)] {
+        for (what, mesh) in [(What::Shell, &body), (What::Glass, &glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh)] {
             solid(what, mesh);
         }
         for k in 0..4 {
@@ -741,8 +744,9 @@ fn camera(
         eye -= way.perp() * sign(lane) * over;
     }
     let ahead = at + Vec2::from_angle(show.yaw) * 5. * (1. - k);
-    let eye = (eye.extend(mix(2.3, 1.3, k)) + jolt) * U;
-    *tf = Transform::from_translation(eye).looking_at(ahead.extend(mix(1.1, 0.85, k)) * U, Vec3::Z);
+    let lift = show.kits[me].body.roof() - Body::Zhiguli.roof();
+    let eye = (eye.extend(mix(2.3, 1.3, k) + lift) + jolt) * U;
+    *tf = Transform::from_translation(eye).looking_at(ahead.extend(mix(1.1, 0.85, k) + lift * (1. - k * 0.5)) * U, Vec3::Z);
     // справа выезжает таблица — машину сдвигаем влево
     let aside = ((show.fin.unwrap_or(0.) - TABLE + 0.4) / 0.9).clamp(0., 1.);
     tf.rotate_local_y(-0.36 * aside * aside * (3. - 2. * aside));
@@ -756,7 +760,7 @@ fn camera(
         let sway = Vec3::new(-c.acc.x * 0.003, -c.acc.y * 0.004, 0.).clamp_length_max(0.06);
         let buzz = Vec3::Z * ((show.now * 47.).sin() + (show.now * 31.).sin()) * 0.0012 * (v / 12.).min(1.) * if c.off { 4. } else { 1. };
         let dir = Quat::from_rotation_z(show.gaze) * Vec3::new(1., 0., -0.13);
-        *tf = Transform::from_translation(body.transform_point(self::at(EYE) + (sway + buzz + jolt * 0.35) * U)).looking_to(c.rot * dir, c.rot * Vec3::Z);
+        *tf = Transform::from_translation(body.transform_point(show.kits[me].body.eye() + (show.kits[me].body.cab() + sway + buzz + jolt * 0.35) * U)).looking_to(c.rot * dir, c.rot * Vec3::Z);
         space::set_fov(&mut lens, view.car.to_radians() + v * 0.004);
     }
     if let Projection::Perspective(p) = &mut *lens {
@@ -825,10 +829,11 @@ fn seat(
         // макушка под крышей; высокая шапка — чушпан мельче, чтобы глаза остались в окне
         let [tall, bare] = show.crown[i].1;
         let eyes = bare - 4.5;
+        let cab = show.kits[i].body.cab() * U;
         let (roof, sill) = (1.385 * U, 1.1 * U);
         let size = ((roof - sill) / (tall - eyes)).min(0.62);
-        let base = Transform::from_translation(Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size)).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
-        let (wheel, turn, back) = (wheel_at(), show.helm[i], base.to_matrix().inverse());
+        let base = Transform::from_translation(cab + Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size)).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
+        let (wheel, turn, back) = (Transform::from_translation(cab) * wheel_at(), show.helm[i], base.to_matrix().inverse());
         let hands = [-1f32, 1.].map(|side| {
             // со стороны поворота перехватывают раньше
             let (slip, lift) = regrip(turn.abs(), if side * turn > 0. { 0.75 } else { 1.35 });
@@ -853,7 +858,7 @@ fn seat(
         let mut pose = m.drive(hat, |side| g.sway.swing(key, CHARACTERS[who].key, side), m.frame(clay::IDLE, t), &drive);
         if hide == Some(i) {
             // машина тут мельче, чем на паркинге
-            let shoulder = |side: f32| self::at(EYE) + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.)) / SCALE;
+            let shoulder = |side: f32| show.kits[i].body.eye() + cab + base.rotation * (SHOULDER * Vec3::new(side, 1., 1.)) / SCALE;
             m.sleeves(&mut pose, [1., -1.].map(|side| back.transform_point3(shoulder(side))));
         }
         pose.lid = clay::blink(t);
@@ -920,6 +925,7 @@ fn dress(
         // со старта все стоят в одной точке: чужие на волос меньше, поэтому видна своя, а не рябь
         let size = if *i == me { 1.004 } else { 1. - *i as f32 * 0.0015 };
         let body = c.body().with_scale(Vec3::splat(size));
+        let cab = body * Transform::from_translation(show.kits[*i].body.cab() * U);
         let veil = show.veil(*i, me);
         let fade = |a: f32| {
             if let Some(mut s) = sprite {
@@ -944,13 +950,13 @@ fn dress(
                 }
             }
             What::Glass | What::Cabin => *tf = body,
-            What::Helm => *tf = body * wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-show.helm[*i])),
+            What::Helm => *tf = cab * wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-show.helm[*i])),
             What::Pine => {
                 let [swing, _] = show.pine;
-                *tf = body * Transform::from_translation(at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(swing.y) * Quat::from_rotation_y(-swing.x));
+                *tf = cab * Transform::from_translation(at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(swing.y) * Quat::from_rotation_y(-swing.x));
             }
             What::Dial(k) | What::Hand(k) => {
-                let (p, _) = DIALS[*k];
+                let p = show.kits[*i].body.dial(*k);
                 let hand = matches!(what, What::Hand(_));
                 let turn = match k {
                     0 => show.needle / 120.,
@@ -961,7 +967,7 @@ fn dress(
                 let turn = if hand { -PI * 0.75 - PI * 1.5 * turn.clamp(0., 1.03) } else { 0. };
                 // лицом к водителю
                 let face = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X));
-                *tf = body * Transform::from_translation(at(p) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn));
+                *tf = cab * Transform::from_translation(at(p) - Vec3::X * if hand { 0.12 } else { 0. }).with_rotation(face * Quat::from_rotation_z(turn));
             }
             What::Wheel(k) => {
                 let (w, camber) = show.kits[*i].wheel(*k);
@@ -987,7 +993,7 @@ fn dress(
         let back = tf.rotation.inverse();
         for (k, kid) in kids.iter().enumerate() {
             if let Ok(mut b) = badges.get_mut(kid) {
-                let up = Vec3::Z * 27. + face * Vec3::X * (k as f32 - (n - 1.) * 0.5) * 11.;
+                let up = Vec3::Z * (27. + (show.kits[c.player].body.roof() - Body::Zhiguli.roof()) * U) + face * Vec3::X * (k as f32 - (n - 1.) * 0.5) * 11.;
                 (b.translation, b.rotation) = (back * up, back * face);
             }
         }
