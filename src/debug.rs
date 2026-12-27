@@ -51,7 +51,7 @@ const ROWS: usize = 24;
 struct Dbg {
     open: bool,
     prev_sel: usize,
-    /// 0 — голосование, иначе `Game::ALL[game - 1]`.
+    /// 0 — голосование, иначе номер в `Game::selectable()`.
     game: usize,
     night: Night,
     limit: usize,
@@ -70,7 +70,7 @@ impl Default for Dbg {
 
 impl Dbg {
     fn game(&self) -> Option<Game> {
-        self.game.checked_sub(1).map(|i| Game::ALL[i])
+        self.game.checked_sub(1).and_then(|i| Game::selectable().nth(i))
     }
     /// Ботов так, чтобы командная игра делилась поровну: ближайшее число вверх, иначе вниз.
     fn bots(&self) -> u8 {
@@ -118,7 +118,7 @@ impl Dbg {
         let wrap = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
         let n = &mut self.night;
         match row {
-            R_GAME => self.game = wrap(self.game, Game::ALL.len() + 1),
+            R_GAME => self.game = wrap(self.game, Game::selectable().count() + 1),
             R_RANGE => view.range = RANGES[wrap(view.range as usize, RANGES.len())].0,
             R_BOTS => n.bots = (n.bots as i32 + d).clamp(0, MAX_BOTS as i32) as u8,
             R_DIFF => n.difficulty = wrap(n.difficulty as usize, 3) as u8,
@@ -282,7 +282,7 @@ fn debug_input(
         let range = view.range != Range::Off;
         inside.0 |= range;
         cfg.only_game = if range { Some(Game::Paintball) } else { dbg.game() };
-        cfg.limit = if range { Some(f32::INFINITY) } else { (LIMITS[dbg.limit] > 0.0).then_some(LIMITS[dbg.limit]) };
+        cfg.limit = if range || cfg.only_game == Some(Game::Shukher) && dbg.limit == 0 && !dbg.watch { Some(f32::INFINITY) } else { (LIMITS[dbg.limit] > 0.0).then_some(LIMITS[dbg.limit]) };
         cfg.autoplay = dbg.watch;
         cfg.quick = true;
         lobby.night = Night { bots: if range { dbg.night.bots } else { dbg.bots() }, ..dbg.night };

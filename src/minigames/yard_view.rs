@@ -43,6 +43,7 @@ pub(super) trait Scene: Stage {
     const CRAMPED: bool = false;
     /// На трассе мышь рулит и за спиной, а камера следует за высотой ног.
     const FREE_LOOK: bool = false;
+    fn eye_height(&self) -> f32 { EYE }
     fn chase(&self, _at: Vec3, _look: Vec2) -> Option<(Vec3, Vec3, f32)> {
         None
     }
@@ -395,7 +396,7 @@ fn camera<A: Scene>(
         sight.dip += (low - sight.dip) * ease(if low > sight.dip { 26. } else { 9. });
         // в подкате глаза у земли: насколько, едет в растяжке (`Moves::sink`)
         let slide = arena.moves(me).and_then(|_| critters.iter().find(|c| c.0.player == me)).map_or(0., |c| (c.1.scale.z - 1.) * 100.);
-        let eye = (p - flat * BACK).extend(EYE + bob - sight.dip - slide) + arena.lift(me);
+        let eye = (p - flat * BACK).extend(arena.eye_height() + bob - sight.dip - slide) + arena.lift(me);
         let dir = flat.extend(sight.look.y.tan() + sight.dip * 0.028);
         ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians().max(1.15)), 1.)
     } else if let Some(w) = winner {

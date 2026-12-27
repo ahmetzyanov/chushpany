@@ -133,6 +133,7 @@ Rust (edition 2024) + Bevy 0.20. Нужен Rust не ниже 1.97.1: `rustup u
 ```sh
 cargo run --release                               # игра
 cargo run -- --help                               # все ключи
+cargo run -- --game shukher                       # свободная прогулка по рынку «Шухера»
 cargo run -- --game surf --rounds 1 --repeats 3   # три трассы подряд
 cargo run -- --game glide --rounds 1 --repeats 3  # один полёт через 18 колец
 cargo run -- --game palych --rounds 1 --bots 3    # сразу в одну мини-игру

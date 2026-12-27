@@ -606,7 +606,7 @@ fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" | "surf" | "glide" => "roof",
-        "paintball" | "dvoyniki" | "balkon" => "zelenka",
+        "paintball" | "dvoyniki" | "balkon" | "shukher" => "zelenka",
         k => k,
     }
 }
@@ -2029,7 +2029,7 @@ fn intro_update(
     }
     let loading = loader.is_some_and(|ld| !ld.idle());
     // При быстром старте двор и модели могут ещё грузиться. В сети отсчёт у всех общий.
-    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych)
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher)
         && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
     {
         t.0 = t.0.max(1.);

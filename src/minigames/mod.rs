@@ -39,6 +39,7 @@ pub mod paintball;
 pub mod raid;
 pub mod zhiguli;
 pub mod surf;
+mod shukher;
 pub mod glide;
 pub mod stub;
 pub(crate) mod tricks;
@@ -84,6 +85,8 @@ pub enum Game {
     Balkon,
     Surf,
     Glide,
+    /// Свободная прогулка по рынку. До появления режима охоты доступна через F1 и --game.
+    Shukher,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +159,7 @@ impl Game {
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Surf | Game::Glide | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Shukher | Game::Surf | Game::Glide | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Закреплённый вид: из глаз или сбоку. Не зависит от голосования в прошлой игре.
     pub fn fixed_view(self) -> Option<bool> {
@@ -192,7 +195,11 @@ impl Game {
     }
 
     pub fn from_key(k: &str) -> Option<Game> {
-        Game::ALL.into_iter().find(|g| g.info().key == k)
+        Self::selectable().find(|g| g.info().key == k)
+    }
+
+    pub fn selectable() -> impl Iterator<Item = Game> {
+        Game::ALL.into_iter().chain([Game::Shukher])
     }
 
     pub fn info(self) -> GameInfo {
@@ -408,6 +415,14 @@ impl Game {
                 controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "метнуть нож"), (Ctl::Alt, "рывок")],
                 limit: 45.0,
             },
+            Game::Shukher => GameInfo {
+                key: "shukher",
+                title: "Шухер!",
+                mode: Mode::Ffa,
+                rules: "Исследуй барахолку и примерь вещи рядом",
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "прыгать"), (Ctl::Alt, "сменить облик"), (Ctl::View, "вид")],
+                limit: 90.,
+            },
             Game::Surf => GameInfo {
                 key: "surf",
                 title: "Сёрф",
@@ -498,6 +513,7 @@ impl Plugin for MiniGamesPlugin {
         balkon::plugin(app);
         surf::plugin(app);
         glide::plugin(app);
+        shukher::plugin(app);
     }
 }
 
@@ -565,4 +581,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     balkon::sim_types(r);
     surf::sim_types(r);
     glide::sim_types(r);
+    shukher::sim_types(r);
 }

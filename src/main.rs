@@ -90,7 +90,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
             "--game" => {
                 cfg.only_game = Game::from_key(&val(i));
                 if cfg.only_game.is_none() {
-                    eprintln!("Неизвестная мини-игра {:?}. Есть: {:?}", val(i), Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>());
+                    eprintln!("Неизвестная мини-игра {:?}. Есть: {:?}", val(i), Game::selectable().map(|g| g.info().key).collect::<Vec<_>>());
                     std::process::exit(2);
                 }
                 i += 1;
@@ -172,7 +172,7 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
                      --podium 14,12,12,10 (сразу пьедестал: крышечки по игрокам, первый — ты)\n\
                      По сети без меню: --net-create (хозяин стартует, когда людей --net-players N) или --net-join КОД\n\
                      Мини-игры: {}",
-                    Game::ALL.iter().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
+                    Game::selectable().map(|g| g.info().key).collect::<Vec<_>>().join(", ")
                 );
                 std::process::exit(0);
             }
@@ -182,6 +182,9 @@ fn parse_args() -> (Config, bool, f32, bool, bool, bool, bool, common::Weapon) {
     }
     #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
     minigames::dvoyniki::bench::configure(&mut cfg);
+    if cfg.only_game == Some(Game::Shukher) && !cfg.autoplay {
+        cfg.limit.get_or_insert(f32::INFINITY);
+    }
     (cfg, mute, speed, fullscreen, headless, hitboxes, range, gun)
 }
 
