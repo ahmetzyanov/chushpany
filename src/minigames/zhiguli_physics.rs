@@ -106,8 +106,11 @@ impl Car {
 
     /// Во сколько раз быстрее дороги крутятся колёса. Ручник блокирует только задние.
     pub fn wheel_rates(&self) -> Vec2 {
-        let front = if self.drives_front() { self.skid.min(self.burn) } else { 0. };
-        Vec2::new(1. + front, if self.pedals.hand { 0. } else { 1. + self.slip })
+        let spin = self.rally_burn.unwrap_or_else(|| {
+            let front = if self.drives_front() { self.skid.min(self.burn) } else { 0. };
+            Vec2::new(front, self.slip)
+        });
+        Vec2::new(1. + spin.x, if self.pedals.hand { 0. } else { 1. + spin.y })
     }
 
     fn steer_wheels(&mut self, wheel: f32, v: f32, assist: f32, h: f32) {

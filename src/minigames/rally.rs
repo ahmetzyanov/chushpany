@@ -138,7 +138,7 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
     let roll = (c.acc.y * spec.height / 1.4).clamp(-3.5, 3.5);
     let mut force = -Vec2::new(f, l) * (0.00135 * v);
     let mut moment = 0.;
-    c.burn = 0.;
+    let mut burn = Vec2::ZERO;
     c.slip = 0.;
     c.skid = 0.;
     for (axle, front) in [true, false].into_iter().enumerate() {
@@ -182,7 +182,7 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
                 // Боковая и продольная силы делят круг сцепления. Сорванная
                 // шина скользит, лишний момент мотора уходит в пробуксовку.
                 if !braking && u.gas != 0. {
-                    c.burn = c.burn.max((push.abs() / cap - 1.).max(0.));
+                    burn[axle] = burn[axle].max(push.abs() / cap - 1.);
                 }
                 axis.rotate(Vec2::new(push, corner).clamp_length_max(cap))
             };
@@ -198,7 +198,11 @@ pub(super) fn drive(c: &mut Car, road: &Track, spec: &Spec, u: Pedals, h: f32) {
             }
         }
     }
-    c.slip = c.slip.max(c.burn.min(1.));
+    c.burn = burn.max_element();
+    let spin = burn.min(Vec2::ONE);
+    c.rally_burn = Some(spin);
+    c.skid = c.skid.max(spin.x);
+    c.slip = c.slip.max(spin.y);
     c.advance(nose, force, moment * c.handling().mass, assist, u.gas == 0., h);
 }
 
@@ -226,6 +230,22 @@ mod tests {
             seen[[Body::Niva, Body::Gazelle, Body::Bukhanka].iter().position(|&b| b == model).unwrap()] = true;
         }
         assert!(seen.into_iter().all(|ok| ok));
+    }
+
+    #[test]
+    fn rally_wheels_spin_only_on_driven_axles_in_mud() {
+        let road = course();
+        let (at, side, _, _) = BOGS[0];
+        for spec in POOL {
+            let mut car = Car::new(road, spec.body.with_seed(0), at * road.lap, side);
+            let gas = Pedals { gas: 1., ..default() };
+            drive(&mut car, road, &spec, gas, 1. / 120.);
+            let rates = car.wheel_rates();
+            assert_eq!(rates.x > 1., spec.body != Body::Gazelle, "{}", spec.name);
+            assert!(rates.y > 1., "{}", spec.name);
+            car.pedals.hand = true;
+            assert_eq!(car.wheel_rates().y, 0.);
+        }
     }
 
     #[test]
