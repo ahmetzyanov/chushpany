@@ -687,13 +687,17 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
     let holder = |w: f32, h: f32, m: f32| Node { width: Val::Px(w * k), height: Val::Px(h * k), margin: UiRect::vertical(Val::Px(m * k)), flex_shrink: 0.0, ..default() };
     let round = |face: Color, side: Color| Cap { width: 31.0, height: 35.0, radius: 16.0, lip: 4.0, face, side };
     let (cap, letter) = match it.press {
-        Press::Do(Ctl::Fire | Ctl::Hit) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Hit) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Do(Ctl::Slide) => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
-        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire | Ctl::Hit | Ctl::Hop) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Hit | Ctl::Hop) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Do(Ctl::Alt | Ctl::Duck | Ctl::Reload | Ctl::Take) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
         Press::Do(Ctl::Gestures) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LB"),
         Press::Gas => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RT"),
-        Press::Brake | Press::Do(Ctl::Scope) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
+        Press::Do(Ctl::Fire | Ctl::Scope) => {
+            let rt = (it.press == Press::Do(Ctl::Fire)) != it.odd;
+            (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, if rt { "RT" } else { "LT" })
+        }
+        Press::Brake => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
         Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),
         Press::Do(Ctl::Knife) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "R"),
         // левый стик нажать

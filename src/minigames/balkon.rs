@@ -20,7 +20,12 @@ const NEST: Vec3 = Vec3::new(0., DEEP - 7.2, 54.5);
 const DOOR: (f32, f32) = (-23., 25.);
 /// Куда убраны отыгравшие.
 const AWAY: f32 = 1000.;
-/// Перезарядка: одному бегуну — передышка, на толпу стрелок успевает.
+// Оставшаяся работа в секундах базовой перезарядки. Кирпич может закончиться посреди неё.
+fn reload_left(left: f32, dt: f32, held: &crate::effects::Held) -> f32 {
+    (left - dt * held.item_pace()).max(0.)
+}
+
+/// Одному бегуну — передышка, на толпу стрелок успевает.
 fn reload(runners: usize) -> f32 {
     0.72 + 1.68 / runners.max(1) as f32
 }
@@ -300,7 +305,7 @@ pub fn on_duty(roster: &Roster, turn: &MatchState) -> usize {
 }
 
 fn setup(mut commands: Commands, roster: Res<Roster>, turn: Res<MatchState>, mut rng: ResMut<GameRng>) {
-    // не чаще раза в 1,25 с, сколько бы ни было бегунов
+    // Базовая перезарядка до поправки на предметы.
     let reload = reload(roster.len() - 1).max(1.25);
     commands.insert_resource(Arena {
         shooter: on_duty(&roster, &turn),
@@ -497,9 +502,12 @@ fn logic(
     // оглушён подлянкой — ствол замер, где был
     if !effects.has(s, Effect::Stun) {
         arena.aim = it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE);
+        arena.load = reload_left(arena.load, dt, effects.of(s));
     }
-    arena.load -= dt;
-    if arena.load <= 0. && (it.action || it.action_held) {
+    let shoot = arena.load <= 0. && (it.action || it.action_held);
+    if shoot && effects.of_mut(s).is_some_and(|h| h.trip_on_shot()) {
+        sfx.write(Sfx::Slip);
+    } else if shoot {
         arena.load = arena.reload;
         let dir = aim_dir(arena.aim);
         let (mut t, _) = ray(EYE, dir, 1500.);
@@ -556,6 +564,21 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_progress_tracks_fire_rate_and_expiry() {
+        let mut fx = Effects::new(1);
+        let h = fx.of_mut(0).unwrap();
+        assert_eq!(reload_left(2., 1., h), 1.);
+        h.add(Effect::Fast, f32::INFINITY);
+        assert_eq!(reload_left(2., 1., h), 0.75);
+        h.clear(Effect::Fast);
+        h.add(Effect::Slow, 5.);
+        let left = reload_left(2., 1., h);
+        assert_eq!(left, 1.3);
+        h.tick(5.);
+        assert_eq!(reload_left(left, 1., h), left - 1.);
+    }
 
     #[test]
     fn stopped_runner_keeps_the_last_facing_and_a_gap_between_feet() {
@@ -641,6 +664,27 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
+    #[test]
+    fn hypnosis_moves_the_balcony_trigger_to_the_other_button() {
+        for (button, swap, fires) in [
+            (MouseButton::Left, false, true), (MouseButton::Right, false, false),
+            (MouseButton::Left, true, false), (MouseButton::Right, true, true),
+        ] {
+            let mut w = World::new();
+            w.insert_resource(Arena { shooter: 0, players: vec![default(), default()], aim: Vec2::ZERO, load: 0., reload: 1., homes: 0, bot: default(), end: default() });
+            let player = PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: Color::NONE, slot: Some(0), you: true };
+            w.insert_resource(Roster { players: vec![player] });
+            let mut effects = Effects::new(1);
+            effects.of_mut(0).unwrap().control = crate::effects::Control::Shooter;
+            if swap { effects.add(0, Effect::Swap, 5.); }
+            w.insert_resource(effects);
+            let mut intents = Intents(vec![view::walk_once(&mut w, true, button)]);
+            w.resource_mut::<Effects>().step(&mut intents, 0., 0.01);
+            let it = intents.get(0);
+            assert_eq!((it.action, it.action_held, it.alt), (fires, fires, !fires));
+        }
+    }
+
     /// Бегун из глаз идёт туда, куда смотрит; со спины и у выбывшего W прежняя. Левая кнопка мыши толкает в обоих видах.
     #[test]
     fn runner_walks_where_he_looks() {
@@ -650,7 +694,7 @@ mod tests {
             let players = vec![Runner { out, ..default() }, default()];
             w.insert_resource(Arena { shooter: 1, players, aim: Vec2::ZERO, load: 0., reload: 1., homes: 0, bot: default(), end: default() });
             w.insert_resource(Roster { players: vec![player(0), player(1)] });
-            view::walk_once(&mut w, inside)
+            view::walk_once(&mut w, inside, MouseButton::Left)
         };
         // стрелкой повернулся на четверть влево: вперёд — это теперь −x
         let (eyes, back, out) = (run(true, None), run(false, None), run(true, Some(1.)));

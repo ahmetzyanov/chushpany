@@ -1353,6 +1353,7 @@ pub(super) fn display(clock: Res<RoundClock>, arena: Res<Arena>, roster: Res<Ros
 /// Мышь, стрелки и стик ведут прицел, а бегуну из глаз крутят голову. Дальше всё едет как обычное нажатие, в том числе по сети.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
+    effects: Res<Effects>,
     arena: Option<Res<Arena>>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
@@ -1410,16 +1411,23 @@ fn take_aim(
     }
     let rate = if sight.zoom { 0.35 } else { 1.1 };
     sight.input = (sight.input + local.it.mv * rate * time.delta_secs()).clamp(Vec2::NEG_ONE, Vec2::ONE);
-    if local.it.alt || prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true) {
-        sight.zoom = !sight.zoom;
-    }
-    if roll != 0. {
-        sight.zoom = roll > 0.;
-    }
     let it = &mut local.it;
-    (it.mv, it.alt, it.aim) = (Vec2::ZERO, false, sight.aim());
-    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
+    use crate::settings::Bind;
+    it.action |= prefs.active(Bind::Fire, &keys, &mouse, true);
+    it.action_held |= prefs.active(Bind::Fire, &keys, &mouse, false);
+    it.alt |= prefs.active(Bind::Aim, &keys, &mouse, true);
+    // У стрелка нет приседа. Ctrl и переключатель приседа не должны стрелять.
+    it.alt_held = prefs.active(Bind::Aim, &keys, &mouse, false) || prefs.active(Bind::Alt, &keys, &mouse, false);
+    for pad in &pads {
+        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
+        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
+        it.alt |= pad.just_pressed(GamepadButton::LeftTrigger2);
+        it.alt_held |= pad.pressed(GamepadButton::LeftTrigger2) || pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
+    }
+    let zoom = if effects.has(me, Effect::Swap) { it.action } else { it.alt };
+    if zoom { sight.zoom = !sight.zoom; }
+    if roll != 0. { sight.zoom = roll > 0.; }
+    (it.mv, it.aim) = (Vec2::ZERO, sight.aim());
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -2348,7 +2356,8 @@ fn screen(
 
 /// Для проверки: щёлкнул левой и держит W, сколько нужно стрелке «влево», чтобы повернуть на четверть. Что уйдёт в игру.
 #[cfg(test)]
-pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
+pub(super) fn walk_once(w: &mut World, inside: bool, button: MouseButton) -> Intent {
+    w.init_resource::<Effects>();
     let mut time = Time::<Real>::default();
     time.update_with_duration(default());
     time.update_with_duration(std::time::Duration::from_secs_f32(FRAC_PI_2 / 2.6));
@@ -2357,7 +2366,7 @@ pub(super) fn walk_once(w: &mut World, inside: bool) -> Intent {
     w.insert_resource(Inside(inside));
     w.insert_resource(Sight { look: AHEAD, tall: BODY.y, ..default() });
     let mut mouse = ButtonInput::default();
-    mouse.press(MouseButton::Left);
+    mouse.press(button);
     w.insert_resource(mouse);
     w.init_resource::<crate::settings::Settings>();
     w.init_resource::<AccumulatedMouseMotion>();

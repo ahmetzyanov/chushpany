@@ -92,6 +92,21 @@ pub enum When {
     Step,
 }
 
+/// Где важна сила действия или скорость симуляции, длину вектора ввода не меняем.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Control {
+    #[default]
+    Walk,
+    Pull,
+    Shooter,
+    Paintball,
+    Stride,
+    Drive,
+    Flight,
+    Arrows,
+    Turn,
+}
+
 /// Что сейчас с одним чушпаном.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
@@ -102,6 +117,9 @@ pub struct Held {
     beers: u8,
     /// Семечки: беда вдвое короче.
     pub tough: bool,
+    pub(crate) control: Control,
+    pub(crate) paused: bool,
+    paused_for: f32,
     rest: f32,
     /// Домик только что выдержал удар: столько ещё дрожит.
     pub knock: f32,
@@ -180,6 +198,9 @@ impl Held {
 
     /// Энергетик и ускорение от жестов показываем одним значком.
     pub fn speed_secs(&self) -> f32 {
+        if matches!(self.control, Control::Pull | Control::Shooter | Control::Arrows | Control::Turn) {
+            return self.secs(Effect::Fast);
+        }
         self.secs(Effect::Fast).max(self.cigar).max(self.beer)
     }
 
@@ -195,6 +216,12 @@ impl Held {
         bonus.sort_unstable_by(|a, b| b.total_cmp(a));
         let [a, b, c, d] = bonus;
         (1. + a + 0.5 * b + 0.25 * c + 0.125 * d) * if self.has(Effect::Slow) { SLOW } else { 1. }
+    }
+
+    /// Предметы меняют темп стрельбы и силу тяги, жесты — только скорость движения.
+    pub fn item_pace(&self) -> f32 {
+        let fast = if self.has(Effect::Fast) { FAST } else { 1. };
+        fast * if self.has(Effect::Slow) { SLOW } else { 1. }
     }
 
     pub fn pace(&self) -> f32 {
@@ -239,27 +266,59 @@ impl Held {
         }
     }
 
+    // Не теряем вторую подлянку, если срок пришёл во время первой.
+    fn trigger(&mut self, due: impl Fn(When) -> bool) -> bool {
+        if self.has(Effect::Stun) || self.rest > 0. {
+            return false;
+        }
+        let Some(i) = self.later.iter().position(|l| due(l.2)) else { return false };
+        let (e, secs, _) = self.later.remove(i);
+        self.add(e, secs)
+    }
+
+    /// Шнурки у стрелка — только при готовом оружии, даже если огонь зажали заранее.
+    pub fn trip_on_shot(&mut self) -> bool {
+        self.trigger(|when| when == When::Step)
+    }
+
     /// Такт раунда: отложенному — сработать, управлению — исказиться. `true` — поскользнулся на отложенном.
     fn step(&mut self, it: &mut Intent, elapsed: f32, dt: f32) -> bool {
-        let (walks, ready) = (it.mv != Vec2::ZERO && !self.has(Effect::Stun), self.rest <= 0.0);
-        let (due, wait) = std::mem::take(&mut self.later).into_iter().partition(|l| ready && match l.2 {
-            When::At(t) => elapsed >= t,
-            When::Step => walks,
+        if self.paused {
+            self.paused_for += dt;
+            *it = Intent::default();
+            return false;
+        }
+        if self.has(Effect::Swap) {
+            std::mem::swap(&mut it.action, &mut it.alt);
+            if self.control == Control::Paintball {
+                // Удержание второго действия — спринт, у прицела своя кнопка.
+                std::mem::swap(&mut it.action_held, &mut it.ads);
+            } else {
+                std::mem::swap(&mut it.action_held, &mut it.alt_held);
+            }
+        }
+        let first = match self.control {
+            Control::Pull => it.action,
+            Control::Shooter => false,
+            Control::Stride => it.mv.x.abs() > 0.3,
+            Control::Arrows => it.mv.length() >= 0.6,
+            Control::Turn => it.mv.length() >= 0.5,
+            _ => it.mv != Vec2::ZERO,
+        };
+        let active = elapsed - self.paused_for;
+        let slipped = self.trigger(|when| match when {
+            When::At(t) => active >= t,
+            When::Step => first,
         });
-        self.later = wait;
-        let due: Vec<_> = due;
-        let slipped = due.into_iter().fold(false, |s, (e, secs, _)| self.add(e, secs) | s);
         self.gesture_input(it);
         if self.has(Effect::Stun) {
             *it = Intent::default();
         } else {
-            it.mv *= self.pace();
+            if matches!(self.control, Control::Walk | Control::Paintball) {
+                it.mv *= self.pace();
+            }
             if self.has(Effect::Flip) {
                 (it.mv, it.aim) = (-it.mv, -it.aim);
-            }
-            if self.has(Effect::Swap) {
-                std::mem::swap(&mut it.action, &mut it.alt);
-                std::mem::swap(&mut it.action_held, &mut it.alt_held);
             }
         }
         self.tick(dt);
@@ -292,7 +351,7 @@ impl Held {
 #[derive(Resource, Default, Clone)]
 pub struct Effects(Vec<Held>);
 
-pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; Effect::ALL.len()], play: None, cigar: 0., beer: 0., beers: 0, tough: false, rest: 0.0, knock: 0.0, later: vec![] };
+pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; Effect::ALL.len()], play: None, cigar: 0., beer: 0., beers: 0, tough: false, control: Control::Walk, paused: false, paused_for: 0., rest: 0.0, knock: 0.0, later: vec![] };
 
 impl Effects {
     /// Новый матч или раунд: ни на ком ничего.
@@ -319,6 +378,12 @@ impl Effects {
     /// Удар, который не просто вешает эффект: `true` — игрок в домике, бить нечего.
     pub fn guard(&mut self, i: usize) -> bool {
         self.of_mut(i).is_some_and(Held::guard)
+    }
+    /// До обработки ввода: на этом такте у игрока нет управления по правилам игры.
+    pub fn set_paused(&mut self, i: usize, paused: bool) {
+        if let Some(h) = self.of_mut(i) {
+            h.paused = paused;
+        }
     }
     /// Такт для всех. `true` — кто-то поскользнулся.
     pub fn step(&mut self, intents: &mut Intents, elapsed: f32, dt: f32) -> bool {
@@ -507,6 +572,55 @@ mod tests {
         let mut walking = Intent { mv: Vec2::X, ..default() };
         assert!(h.step(&mut walking, 5.0, 0.1));
         assert!(!h.waiting(Stun) && walking.mv == Vec2::ZERO);
+    }
+
+    #[test]
+    fn blocked_controls_do_not_spend_protection_or_delayed_hits() {
+        for delay in [3.65, 12.] {
+            let mut fx = Effects::new(2);
+            fx.add(0, Flip, 3.);
+            fx.add(1, Safe, 5.);
+            fx.of_mut(0).unwrap().later(Stun, 1., When::At(3.));
+            let input = Intent { mv: Vec2::X, ..default() };
+            let mut intents = Intents(vec![input; 2]);
+            for i in 0..2 { fx.set_paused(i, true); }
+            assert!(!fx.step(&mut intents, delay, delay));
+            assert_eq!(intents.get(0).mv, Vec2::ZERO);
+            assert_eq!(fx.of(0).secs(Flip), 3.);
+            assert_eq!(fx.of(1).secs(Safe), 5.);
+            fx.set_paused(0, false);
+            intents.set(0, input);
+            assert!(!fx.step(&mut intents, delay + 0.1, 0.1));
+            assert_eq!(intents.get(0).mv, -Vec2::X);
+            assert!(fx.step(&mut intents, delay + 3.1, 0.1));
+        }
+    }
+
+    #[test]
+    fn first_pull_is_an_action_even_under_hypnosis() {
+        let mut h = Held { control: Control::Pull, ..default() };
+        h.later(Stun, 1., When::Step);
+        h.add(Swap, 5.);
+        let mut wrong = Intent { action: true, mv: Vec2::Y, ..default() };
+        assert!(!h.step(&mut wrong, 0., 0.1));
+        let mut pull = Intent { alt: true, ..default() };
+        assert!(h.step(&mut pull, 0.1, 0.1));
+        assert!(!pull.action);
+    }
+
+    #[test]
+    fn speed_items_leave_steering_and_analog_thresholds_alone() {
+        for (effect, pace) in [(Fast, 1.25), (Slow, 0.7)] {
+            for control in [Control::Stride, Control::Flight, Control::Drive, Control::Pull] {
+                let mut h = Held { control, ..default() };
+                h.add(effect, 5.);
+                let mut it = Intent { mv: Vec2::new(0.31, 0.75), ..default() };
+                h.step(&mut it, 0., 0.1);
+                assert_eq!(it.mv.x, 0.31);
+                assert_eq!(it.mv.y, 0.75);
+                assert_eq!(h.item_pace(), pace);
+            }
+        }
     }
 
     #[test]

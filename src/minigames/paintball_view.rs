@@ -510,21 +510,19 @@ fn take_aim(
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, dt)
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
+    // Отправляем обе физические кнопки отдельно от бега. Перестановка в Effects
+    // одинакова для человека, сетевого игрока и бота. Учитываем режим прицела «по нажатию».
+    use crate::settings::Bind;
+    it.action |= prefs.active(Bind::Fire, &keys, &mouse, true);
+    it.alt |= prefs.active(Bind::Aim, &keys, &mouse, true);
     for pad in &pads {
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-
+        it.alt |= pad.just_pressed(GamepadButton::LeftTrigger2);
     }
-    it.ads = sight.zoom;
-    // целится — не бежит
-    it.alt_held &= !sight.zoom || swap;
-    if swap {
-        it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
-        it.alt_held |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, false);
-    } else {
-        it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-        it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
-    }
+    let fire = prefs.active(if swap { Bind::Aim } else { Bind::Fire }, &keys, &mouse, false)
+        || pads.iter().any(|p| p.pressed(if swap { GamepadButton::LeftTrigger2 } else { GamepadButton::RightTrigger2 }));
+    (it.action_held, it.ads) = if swap { (sight.zoom, fire) } else { (fire, sight.zoom) };
+    it.alt_held &= !sight.zoom;
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(troupe.floor(), PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if inside.0 {
@@ -1235,15 +1233,20 @@ fn right_button_aims() {
         mouse.press(button);
         w.insert_resource(mouse);
         // Shift зажат
-        w.insert_resource(LocalInput { it: Intent { alt_held: swap == 0., ..default() }, ..default() });
+        w.insert_resource(LocalInput { it: Intent { alt_held: true, ..default() }, ..default() });
         let id = w.register_system(take_aim);
         w.run_system(id).unwrap();
-        let it = w.resource::<LocalInput>().it;
-        (w.resource::<Sight>().zoom, it.action_held, it.alt_held)
+        let mut intents = Intents(vec![w.resource::<LocalInput>().it]);
+        let mut effects = w.resource_mut::<Effects>();
+        effects.of_mut(0).unwrap().control = crate::effects::Control::Paintball;
+        effects.step(&mut intents, 0., 0.01);
+        let it = intents.get(0);
+        assert_eq!(it.ads, w.resource::<Sight>().zoom);
+        (it.ads, it.action_held, it.alt_held)
     };
     assert_eq!(run(MouseButton::Right, 0.), (true, false, false));
     assert_eq!(run(MouseButton::Left, 0.), (false, true, true));
-    // дальше гипноз сам поменяет второе действие на первое
-    assert_eq!(run(MouseButton::Right, 1.), (false, false, true));
+    assert_eq!(run(MouseButton::Middle, 1.), (false, false, true));
+    assert_eq!(run(MouseButton::Right, 1.), (false, true, true));
     assert_eq!(run(MouseButton::Left, 1.), (true, false, false));
 }

@@ -640,7 +640,7 @@ pub fn hold(state: &mut (bool, bool), down: bool, toggle: bool) -> bool {
 
 impl Settings {
     pub fn aim(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool) -> bool {
-        self.active(if swap { Bind::Fire } else { Bind::Aim }, keys, mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger2))
+        self.active(if swap { Bind::Fire } else { Bind::Aim }, keys, mouse, false) || pads.iter().any(|p| p.pressed(if swap { GamepadButton::RightTrigger2 } else { GamepadButton::LeftTrigger2 }))
     }
     pub fn view(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) -> bool {
         self.active(Bind::View, keys, mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::North))

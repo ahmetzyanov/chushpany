@@ -275,8 +275,10 @@ fn setup(mut y: Yard, clock: Res<RoundClock>, series: Res<MatchState>) {
     y.commands.insert_resource(walk);
 }
 
-fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, effects: Res<Effects>, mut input: ResMut<Intents>) {
-    for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
+fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, mut effects: ResMut<Effects>, mut input: ResMut<Intents>) {
+    for i in roster.ids() {
+        effects.set_paused(i, walk.visitors[i].role.hunter && walk.time < walk.hide);
+        if !roster.players[i].is_bot { continue; }
         if !walk.practice {
             input.set(i, walk.bot(i, &effects));
             continue;

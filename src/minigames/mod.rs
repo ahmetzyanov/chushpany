@@ -21,6 +21,7 @@ pub mod futbol;
 pub mod kanat;
 pub(crate) mod hit;
 mod kit;
+pub(crate) use kit::split_into;
 pub mod kroty;
 pub mod kucha;
 pub mod luzha;

@@ -58,10 +58,10 @@ fn side(team: u8) -> f32 {
     if team == 0 { -1.0 } else { 1.0 }
 }
 
-fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
+fn setup(turn: Res<crate::flow::MatchState>, mut y: Yard, mut rng: ResMut<GameRng>) {
     let n = y.roster.len();
     court::build(&mut y, G, view::ground());
-    let team = split_teams(n, &mut rng);
+    let team = turn.teams_for(G, n, &mut rng);
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
         let p = Vec2::new(side(team[i]) * (GAP + k as f32 * STEP), GROUND);
@@ -77,6 +77,7 @@ fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
+    effects: Res<Effects>,
     roster: Res<Roster>,
     mut st: ResMut<St>,
     mut sfx: MessageWriter<Sfx>,
@@ -90,7 +91,7 @@ fn logic(
     for i in 0..n {
         st.power[i] *= (-DECAY * dt).exp_x();
         if intents.get(i).action {
-            st.power[i] += 1.0;
+            st.power[i] += effects.of(i).item_pace();
             st.presses[i] += 1;
         }
     }
@@ -199,14 +200,19 @@ fn winning_pull_moves_the_other_team_into_the_water() {
     w.init_resource::<Time>();
     w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
     w.init_resource::<Bits>();
+    let mut effects = Effects::new(2);
+    effects.add(0, Effect::Fast, f32::INFINITY);
+    effects.add(1, Effect::Slow, 5.);
+    w.insert_resource(effects);
     w.init_resource::<Roster>();
     w.init_resource::<Messages<Sfx>>();
     w.init_resource::<HudLine>();
     w.insert_resource(RoundClock { limit: 30., ..default() });
-    w.insert_resource(Intents(vec![Intent { action: true, ..default() }, default()]));
+    w.insert_resource(Intents(vec![Intent { action: true, ..default() }; 2]));
     w.insert_resource(St { team: vec![0, 1], power: vec![0.; 2], presses: vec![0; 2], rope: -WIN_AT + 0.01, vel: 0., winner: None, end: default() });
     let id = w.spawn((Puller { i: 1, k: 0 }, Transform::default(), Critter::test(1))).id();
     w.run_system_once(logic).unwrap();
+    assert_eq!(w.resource::<St>().power, [1.25, 0.7]);
     assert_eq!(w.resource::<St>().winner, Some(0));
     w.resource_mut::<RoundClock>().elapsed = 0.5;
     w.run_system_once(place).unwrap();

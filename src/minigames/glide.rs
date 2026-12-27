@@ -70,6 +70,7 @@ fn course(repeats: usize, variant: usize) -> Vec<Gate> {
 
 #[derive(Clone, Default)]
 struct Pilot {
+    remainder: f32,
     pos: Vec3,
     vel: Vec3,
     passed: usize,
@@ -90,6 +91,15 @@ impl Pilot {
     fn reset(&mut self, gates: &[Gate], i: usize) {
         self.resets += 1;
         self.launch(gates, i);
+    }
+
+    // Темп меняет количество шагов, а не физику полёта или чувствительность руля.
+    fn advance(&mut self, gates: &[Gate], i: usize, mv: Vec2, pace: f32, now: f32, dt: f32) {
+        self.remainder += dt * pace;
+        while self.remainder >= STEP && self.finish.is_none() {
+            self.remainder -= STEP;
+            self.step(gates, i, mv, now - self.remainder / pace);
+        }
     }
 
     fn step(&mut self, gates: &[Gate], i: usize, mv: Vec2, now: f32) {
@@ -135,7 +145,6 @@ impl Pilot {
 struct Race {
     gates: Arc<[Gate]>,
     pilots: Vec<Pilot>,
-    remainder: f32,
     sent: bool,
 }
 
@@ -153,7 +162,7 @@ fn setup(mut commands: Commands, roster: Res<Roster>, state: Res<MatchState>) {
     for (i, p) in pilots.iter_mut().enumerate() {
         p.launch(&gates, i);
     }
-    commands.insert_resource(Race { gates: gates.into(), pilots, remainder: 0., sent: false });
+    commands.insert_resource(Race { gates: gates.into(), pilots, sent: false });
 }
 
 fn steer(p: &Pilot, gates: &[Gate], i: usize, skill: f32) -> Vec2 {
@@ -180,6 +189,7 @@ fn logic(
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     intents: Res<Intents>,
+    effects: Res<Effects>,
     mut race: ResMut<Race>,
     mut critters: Query<(&mut Transform, &mut Critter)>,
     mut hud: ResMut<HudLine>,
@@ -196,13 +206,7 @@ fn logic(
         if p.finish.is_none() && intents.get(i).reload {
             p.reset(&race.gates, i);
         }
-    }
-    race.remainder += time.delta_secs();
-    while race.remainder >= STEP {
-        race.remainder -= STEP;
-        for (i, p) in race.pilots.iter_mut().enumerate() {
-            p.step(&race.gates, i, intents.get(i).mv, clock.elapsed - race.remainder);
-        }
+        p.advance(&race.gates, i, intents.get(i).mv, effects.of(i).pace(), clock.elapsed, time.delta_secs());
     }
     for (mut tf, mut c) in &mut critters {
         let p = &race.pilots[c.player];
@@ -219,7 +223,7 @@ fn logic(
     }
     hud.0 = match p.finish {
         Some(t) => format!("Финиш   {t:.2} с"),
-        None => format!("Кольца   {} / {}\n{:.0} u/s", p.passed, race.gates.len(), p.vel.length() * 4.),
+        None => format!("Кольца   {} / {}\n{:.0} u/s", p.passed, race.gates.len(), p.vel.length() * effects.of(me).pace() * 4.),
     };
     if clock.time_up() || race.pilots.iter().all(|p| p.finish.is_some()) {
         race.sent = true;
@@ -287,6 +291,28 @@ mod tests {
                 }
             }
             assert!(p.finish.is_some() && p.resets == 0, "маршрут {variant}, кольцо {}", p.passed);
+        }
+    }
+
+    #[test]
+    fn speed_items_change_flight_time_without_changing_the_course() {
+        let dt = 1. / 60.;
+        for v in 0..6 {
+            let gates = course(1, v);
+            let [normal, fast, slow] = [1., 1.25, 0.7].map(|rate| {
+                let mut p = Pilot::default();
+                p.launch(&gates, 0);
+                for tick in 1..=1920 {
+                    let now = tick as f32 * dt;
+                    let pace = if rate < 1. && now >= 5. { 1. } else { rate };
+                    p.advance(&gates, 0, steer(&p, &gates, 0, 0.6), pace, now, dt);
+                    if p.finish.is_some() { break; }
+                }
+                assert_eq!(p.resets, 0);
+                p.finish.unwrap()
+            });
+            assert!((fast * 1.25 - normal).abs() < 0.1);
+            assert!((slow - normal - 1.5).abs() < 0.1);
         }
     }
 

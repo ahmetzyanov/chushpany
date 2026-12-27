@@ -125,9 +125,9 @@ fn afoot() -> Moves {
     Moves { ground: true, ..default() }
 }
 
-fn setup(mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
+fn setup(turn: Res<crate::flow::MatchState>, mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
     let n = roster.len();
-    let team = split_teams(n, &mut rng);
+    let team = turn.teams_for(G, n, &mut rng);
     let to = rng.chance(0.5) as u8;
     commands.spawn((kickoff(&mut rng, to), Transform::default(), DespawnOnExit(G)));
     commands.insert_resource(St::new(team));
@@ -184,9 +184,6 @@ fn logic(
                 let at = spot(&st.team, b.i);
                 (tf.translation.x, tf.translation.y) = (at.x, at.y);
                 *b.as_mut() = fresh(&st.team, b.i);
-                if let Some(h) = effects.of_mut(b.i) {
-                    h.clear(Effect::Stun);
-                }
                 st.face[b.i] = b.face;
                 c.anim = Anim::Idle;
             }
@@ -361,6 +358,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 /// Любой, у кого мяч под ногой, бьёт в сторону чужих ворот.
 #[allow(clippy::too_many_arguments)]
 fn bots(
+    mut effects: ResMut<Effects>,
     time: Res<Time>,
     roster: Res<Roster>,
     skill: Res<BotSkill>,
@@ -376,6 +374,7 @@ fn bots(
     at.sort_by_key(|x| x.0);
     let (bc, bp) = (ball.0, pos(ball.1));
     for &(i, p) in &at {
+        effects.set_paused(i, st.cheer > 0.);
         if !roster.players[i].is_bot {
             continue;
         }

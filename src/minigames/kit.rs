@@ -241,13 +241,8 @@ pub(super) fn rgb(c: Color) -> [u8; 3] {
     [(s.red * 255.0).round() as u8, (s.green * 255.0).round() as u8, (s.blue * 255.0).round() as u8]
 }
 
-/// Команды поровну, вперемешку. `team[i]` — 0 или 1.
-pub(super) fn split_teams(n: usize, rng: &mut GameRng) -> Vec<u8> {
-    split_into(n, 2, rng)
-}
-
-/// То же на `k` команд: `team[i]` от 0 до k-1.
-pub(super) fn split_into(n: usize, k: usize, rng: &mut GameRng) -> Vec<u8> {
+/// Команды поровну, вперемешку. `team[i]` от 0 до k-1.
+pub(crate) fn split_into(n: usize, k: usize, rng: &mut GameRng) -> Vec<u8> {
     let mut order: Vec<usize> = (0..n).collect();
     rng.shuffle(&mut order);
     let mut team = vec![0u8; n];
@@ -408,7 +403,7 @@ mod tests {
         assert!(mid.due(&RoundClock { more: true, ..clock.clone() }));
         let later = RoundClock { elapsed: 5.0 + END_PAUSE, ..clock };
         assert!(e.due(&later) && !e.due(&later));
-        let t = split_teams(5, &mut GameRng(rand::SeedableRng::seed_from_u64(1)));
+        let t = split_into(5, 2, &mut GameRng(rand::SeedableRng::seed_from_u64(1)));
         assert_eq!(t.iter().filter(|&&x| x == 0).count(), 3);
     }
 }

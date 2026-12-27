@@ -289,9 +289,10 @@ fn paint(st: Option<Res<St>>, mut keys: Query<(&Key, &mut Sprite), Without<Bar>>
 }
 
 /// Боты набирают код с паузами по умению; ошибаются чаще на длинных кодах.
-fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>, mut brains: ResMut<Brains>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
+fn bots(mut effects: ResMut<Effects>, time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, st: Res<St>, mut brains: ResMut<Brains>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>) {
     let dt = time.delta_secs();
     for i in roster.ids() {
+        effects.set_paused(i, st.phase != Phase::Input || st.done[i] || st.failed_now[i]);
         if !roster.players[i].is_bot {
             continue;
         }
@@ -328,4 +329,37 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Pl>();
     r.res::<St>();
     r.res::<Brains>();
+}
+
+#[test]
+fn showing_the_code_does_not_consume_the_players_effects() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    w.init_resource::<Time>();
+    w.init_resource::<BotSkill>();
+    w.init_resource::<GameRng>();
+    w.init_resource::<Brains>();
+    w.init_resource::<Intents>();
+    let human = PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: Color::NONE, slot: Some(0), you: true };
+    w.insert_resource(Roster { players: vec![human] });
+    w.insert_resource(St {
+        phase: Phase::Show, t: 0., code: vec![0; START_LEN], progress: vec![0], out: vec![None], failed_now: vec![false],
+        done: vec![false], armed: vec![true], flash: None, rounds: 0, end: default(),
+    });
+    let mut fx = Effects::new(1);
+    fx.add(0, Effect::Stun, 1.);
+    fx.of_mut(0).unwrap().later(Effect::Stun, 1., crate::effects::When::At(3.));
+    w.insert_resource(fx);
+    let mut input = Intents(vec![Intent { mv: Vec2::X, ..default() }]);
+    w.run_system_once(bots).unwrap();
+    let mut fx = w.resource_mut::<Effects>();
+    assert!(!fx.step(&mut input, 3.65, 3.65));
+    assert_eq!(fx.of(0).secs(Effect::Stun), 1.);
+    w.resource_mut::<St>().phase = Phase::Input;
+    w.run_system_once(bots).unwrap();
+    let mut fx = w.resource_mut::<Effects>();
+    fx.step(&mut input, 4.65, 1.);
+    assert!(!fx.has(0, Effect::Stun));
+    assert!(!fx.step(&mut input, 5.65, 1.));
+    assert!(fx.step(&mut input, 6.66, 0.01));
 }

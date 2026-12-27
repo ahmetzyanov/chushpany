@@ -126,6 +126,7 @@ fn course(variant: usize) -> Vec<Ramp> {
 
 #[derive(Clone, Default)]
 struct Rider {
+    remainder: f32,
     pos: Vec3,
     vel: Vec3,
     checkpoint: usize,
@@ -164,6 +165,15 @@ impl Rider {
         let n = face.normal();
         self.vel -= n * self.vel.dot(n).min(0.);
         self.pos += n * 0.0005;
+    }
+
+    // Темп меняет количество шагов, а не физику полёта или чувствительность руля.
+    fn advance(&mut self, ramps: &[Ramp], i: usize, mv: Vec2, pace: f32, now: f32, dt: f32) {
+        self.remainder += dt * pace;
+        while self.remainder >= STEP && self.finish.is_none() {
+            self.remainder -= STEP;
+            self.step(ramps, i, mv, now - self.remainder / pace);
+        }
     }
 
     fn step(&mut self, ramps: &[Ramp], i: usize, mv: Vec2, now: f32) {
@@ -235,7 +245,6 @@ struct Race {
     route: usize,
     ramps: std::sync::Arc<[Ramp]>,
     riders: Vec<Rider>,
-    remainder: f32,
     sent: bool,
 }
 
@@ -254,7 +263,7 @@ fn setup(mut commands: Commands, roster: Res<Roster>, state: Res<MatchState>) {
     for (i, rider) in riders.iter_mut().enumerate() {
         rider.launch(&ramps, i);
     }
-    commands.insert_resource(Race { route: variant % ROUTES.len(), ramps: ramps.into(), riders, remainder: 0., sent: false });
+    commands.insert_resource(Race { route: variant % ROUTES.len(), ramps: ramps.into(), riders, sent: false });
 }
 
 fn steer(r: &Rider, ramps: &[Ramp]) -> Vec2 {
@@ -265,7 +274,9 @@ fn steer(r: &Rider, ramps: &[Ramp]) -> Vec2 {
     let next = &ramps[(r.checkpoint + 1).min(COUNT - 1)];
     let flying = r.pos.y >= ramp.end.y;
     let aim = if flying { next } else { ramp };
-    let x = r.pos.x - aim.start.x;
+    // До смены ската чушпана ещё несёт вбок. Целимся с поправкой на снос,
+    // иначе на зигзаге успеваем перелететь за гребень ещё до смены клавиши.
+    let x = r.pos.x + r.vel.x * 0.3 - aim.start.x;
     let side = if x >= 0. { 1. } else { -1. };
     let across = x - side * aim.fork;
     if flying {
@@ -292,6 +303,7 @@ fn logic(
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     intents: Res<Intents>,
+    effects: Res<Effects>,
     mut race: ResMut<Race>,
     mut critters: Query<(&mut Transform, &mut Critter)>,
     mut hud: ResMut<HudLine>,
@@ -308,13 +320,7 @@ fn logic(
         if r.finish.is_none() && intents.get(i).reload {
             r.reset(&race.ramps, i);
         }
-    }
-    race.remainder += time.delta_secs();
-    while race.remainder >= STEP {
-        race.remainder -= STEP;
-        for (i, r) in race.riders.iter_mut().enumerate() {
-            r.step(&race.ramps, i, intents.get(i).mv, clock.elapsed - race.remainder);
-        }
+        r.advance(&race.ramps, i, intents.get(i).mv, effects.of(i).pace(), clock.elapsed, time.delta_secs());
     }
     for (mut tf, mut c) in &mut critters {
         let r = &race.riders[c.player];
@@ -329,7 +335,7 @@ fn logic(
     } else if r.checkpoint != prev.checkpoint {
         sfx.write(Sfx::Whoosh);
     }
-    let speed = r.vel.truncate().length() / UNIT;
+    let speed = r.vel.truncate().length() * effects.of(me).pace() / UNIT;
     hud.0 = match r.finish {
         Some(t) => format!("Финиш   {t:.2} с"),
         None => format!("{}   {} / {COUNT}\n{speed:.0} u/s", NAMES[race.route], r.checkpoint + 1),
@@ -533,6 +539,32 @@ mod tests {
                 }
             }
             assert!(r.finish.is_some(), "вариант {v}");
+        }
+    }
+
+    #[test]
+    fn speed_items_keep_every_course_playable() {
+        let dt = 1. / 60.;
+        for v in 0..9 {
+            let ramps = course(v);
+            for rate in [1.25, 0.7] {
+                for i in 0..=10 {
+                    // Десять стартовых мест ботов и проезд с клавишами без мыши.
+                    let keyboard = i == 10;
+                    let player = if keyboard { 0 } else { i };
+                    let mut r = Rider::default();
+                    r.launch(&ramps, player);
+                    for tick in 1..=3600 {
+                        let now = tick as f32 * dt;
+                        let mv = steer(&r, &ramps);
+                        let mv = if keyboard { Vec2::X * mv.x.signum() } else { mv };
+                        let pace = if rate < 1. && now >= 5. { 1. } else { rate };
+                        r.advance(&ramps, player, mv, pace, now, dt);
+                        if r.finish.is_some() { break; }
+                    }
+                    assert!(r.finish.is_some(), "трасса {v}, место {i}, темп {rate}");
+                }
+            }
         }
     }
 

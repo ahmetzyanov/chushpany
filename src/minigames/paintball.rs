@@ -354,13 +354,13 @@ pub(crate) fn strike(boxes: &[[Vec3; 2]], from: Vec3, dir: Vec3, mut far: f32) -
     best
 }
 
-fn setup(mut commands: Commands, roster: Res<Roster>, clock: Res<RoundClock>, view: Option<Res<crate::space::Eyes>>, mut rng: ResMut<GameRng>) {
+fn setup(turn: Res<crate::flow::MatchState>, mut commands: Commands, roster: Res<Roster>, clock: Res<RoundClock>, view: Option<Res<crate::space::Eyes>>, mut rng: ResMut<GameRng>) {
     let (walls, things) = quarter(&mut rng);
     // полигон — только когда часов нет: обычный бой с забытой в отладочном окне строкой им не станет
     let range = view.as_ref().map_or(Range::Off, |v| v.range);
     let range = if clock.limit.is_finite() { Range::Off } else { range };
     let shooter = roster.ids().find(|&i| !roster.players[i].is_bot).unwrap_or(0);
-    let mut team = split_into(roster.len(), G.team_count(roster.len()).unwrap_or(2), &mut rng);
+    let mut team = turn.teams_for(G, roster.len(), &mut rng);
     if range != Range::Off {
         team = roster.ids().map(|i| (i != shooter) as u8).collect();
     }
@@ -521,7 +521,7 @@ fn people(roster: Res<Roster>, view: Option<Res<crate::space::Eyes>>, mut arena:
             (f.look, way) = (look, it.mv);
         }
         let ahead = f.ahead();
-        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, alt: false, ..it });
+        intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, ..it });
     }
 }
 

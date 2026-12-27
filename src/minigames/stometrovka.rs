@@ -114,6 +114,7 @@ fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
     intents: Res<Intents>,
+    effects: Res<Effects>,
     mut st: ResMut<St>,
     mut sfx: MessageWriter<Sfx>,
     mut q: Query<(&mut Runner, &mut Transform, &mut Critter)>,
@@ -159,7 +160,7 @@ fn logic(
                 r.vy = 0.0;
             }
         }
-        r.d += r.v * dt;
+        r.d += r.v * dt * effects.of(r.i).pace();
         // честная зона: ноги над бордюром на всём его протяжении, а не в одной точке
         if let Some(&hd) = HURDLES.get(r.next) {
             if r.d >= hd - CURB_HALF && r.h < CLEAR {
@@ -236,7 +237,7 @@ fn pace(mut commands: Commands, time: Res<Time>, mut acc: Local<f32>, mut q: Que
 }
 
 /// Боты жмут по очереди с частотой по умению, иногда сбиваются, прыгают перед бордюром.
-fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut brains: ResMut<Brains>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>, q: Query<&Runner>) {
+fn bots(effects: Res<Effects>, time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut brains: ResMut<Brains>, mut intents: ResMut<Intents>, mut rng: ResMut<GameRng>, q: Query<&Runner>) {
     let dt = time.delta_secs();
     let air = 2.0 * JUMP_V / GRAVITY;
     let mut rs: Vec<&Runner> = q.iter().collect();
@@ -258,7 +259,7 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut brains: 
                 it.mv.x = if b.foot == 1 { -1.0 } else { 1.0 };
             }
             if r.next < HURDLES.len() && b.jumped <= r.next {
-                let to = (HURDLES[r.next] - r.d) / r.v.max(0.5);
+                let to = (HURDLES[r.next] - r.d) / (r.v * effects.of(i).pace()).max(0.5);
                 // ошибка на этот бордюр; иногда прыгает слишком рано
                 let err = *b.jump_err.get_or_insert_with(|| if rng.chance(0.02 + (1.0 - sk) * 0.12) { 0.35 } else { rng.range(-1.0, 1.0) * (0.02 + (1.0 - sk) * 0.08) });
                 if to <= air * 0.5 + err && r.h <= 0.0 {
@@ -278,4 +279,32 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Hurdle>();
     r.res::<St>();
     r.res::<Brains>();
+}
+
+#[test]
+fn same_step_covers_more_or_less_ground_with_speed_items() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    w.init_resource::<Time>();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+    w.init_resource::<Messages<Sfx>>();
+    w.insert_resource(RoundClock { limit: 35., ..default() });
+    w.insert_resource(St { knocked: vec![[false; 4]; 3], finished: 0, end: default() });
+    let mut effects = Effects::new(3);
+    effects.add(1, Effect::Fast, f32::INFINITY);
+    effects.add(2, Effect::Slow, 5.);
+    let mut intents = Intents(vec![Intent { mv: Vec2::X * 0.31, ..default() }; 3]);
+    let ids = [0, 1, 2].map(|i| {
+        effects.of_mut(i).unwrap().control = crate::effects::Control::Stride;
+        let runner = Runner { i, lane_y: 0., d: 0., v: 0., last: 0, h: 0., vy: 0., held: 0, trip: 0., next: 0, finish: None };
+        w.spawn((runner, Transform::default(), Critter::test(i))).id()
+    });
+    effects.step(&mut intents, 0., 0.05);
+    w.insert_resource(effects);
+    w.insert_resource(intents);
+    w.run_system_once(logic).unwrap();
+    let [normal, fast, slow] = ids.map(|id| w.get::<Runner>(id).unwrap().d);
+    assert!(normal > 0.);
+    assert!((fast / normal - 1.25).abs() < 1e-5);
+    assert!((slow / normal - 0.7).abs() < 1e-5);
 }

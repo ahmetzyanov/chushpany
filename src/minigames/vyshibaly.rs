@@ -86,11 +86,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
-fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
+fn setup(turn: Res<crate::flow::MatchState>, mut y: Yard, mut rng: ResMut<GameRng>) {
     let n = y.roster.len();
     court::build(&mut y, G, view::court_lines());
     y.faces(G);
-    let team = split_teams(n, &mut rng);
+    let team = turn.teams_for(G, n, &mut rng);
     let face: Vec<_> = team.iter().map(|&t| Vec2::X * -side(t)).collect();
     for i in 0..n {
         let k = team[..i].iter().filter(|&&t| t == team[i]).count();

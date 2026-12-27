@@ -337,6 +337,7 @@ const MAP: f32 = 0.6;
 /// Мышь крутит головой, левая кнопка отдирает, бросает и толкает. Взгляд и ход едут вместе (`pack`).
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
+    effects: Res<Effects>,
     arena: Option<Res<Arena>>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
@@ -364,7 +365,14 @@ fn take_aim(
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, time.delta_secs());
     it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
     it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
+    let swap = effects.has(eyes(&roster), Effect::Swap);
+    if swap {
+        it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
+        it.alt_held |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, false);
+    }
     for pad in &pads {
+        it.alt |= swap && pad.just_pressed(GamepadButton::LeftTrigger2);
+        it.alt_held |= swap && pad.pressed(GamepadButton::LeftTrigger2);
         it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
         it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
         it.alt_held |= pad.pressed(GamepadButton::LeftThumb);

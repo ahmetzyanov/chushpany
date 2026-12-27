@@ -66,6 +66,7 @@ impl std::ops::Index<Effect> for Glows {
 }
 impl Glows {
     pub fn step(&mut self, held: &Held, dt: f32) {
+        if held.paused { return; }
         for (g, e) in self.0.iter_mut().zip(Effect::ALL) {
             if e == Effect::Fast && held.speed_secs() > held.secs(e) {
                 self::age(g, true, dt);

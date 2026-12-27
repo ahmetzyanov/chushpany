@@ -146,6 +146,8 @@ pub struct MatchState {
     pub sub_places: Vec<Vec<u32>>,
     /// Ставки сохраняются до подведения итогов всей серии.
     bets: Vec<usize>,
+    /// Если вызвали ментов, жеребьёвка нужна ещё до разбора защит.
+    teams: Vec<u8>,
     previous_shelves: Vec<Vec<ShopItem>>,
     /// Подлянки на первый раунд испытания: (покупатель, что, цель).
     pub pranks: Vec<(usize, ShopItem, usize)>,
@@ -158,6 +160,16 @@ pub struct MatchState {
 impl MatchState {
     pub fn current(&self) -> Game {
         self.schedule.get(self.round).copied().unwrap_or(Game::None)
+    }
+    pub(crate) fn teams_for(&self, game: Game, n: usize, rng: &mut GameRng) -> Vec<u8> {
+        let k = game.team_count(n).unwrap_or(2);
+        if self.teams.is_empty() || self.current() != game {
+            return crate::minigames::split_into(n, k, rng);
+        }
+        let mut teams = self.teams.clone();
+        // Опоздавшие до старта добавляются целыми группами, без новой жеребьёвки.
+        teams.extend((teams.len()..n).map(|i| (i % k) as u8));
+        teams
     }
     pub fn is_final(&self) -> bool {
         self.round + 1 == self.total
@@ -185,7 +197,16 @@ impl MatchState {
     /// Клавиши мини-игры для подсказок: V — только тому, у кого она работает.
     fn keys(&self, roster: &Roster) -> impl Iterator<Item = (Ctl, &'static str)> {
         let peek = self.can_peek(roster);
-        self.current().info().controls.iter().copied().filter(move |c| peek || c.0 != Ctl::View)
+        let controls: &[(Ctl, &'static str)] = if self.current() == Game::Balkon {
+            if roster.me() == Some(crate::minigames::balkon::on_duty(roster, self)) {
+                &[(Ctl::Look, "целиться"), (Ctl::Hit, "стрелять"), (Ctl::Scope, "приблизить")]
+            } else {
+                &[(Ctl::Move, "бегать"), (Ctl::Hit, "толкнуть"), (Ctl::Duck, "присесть"), (Ctl::View, "вид")]
+            }
+        } else {
+            self.current().info().controls
+        };
+        controls.iter().copied().filter(move |c| peek || c.0 != Ctl::View)
     }
 }
 
@@ -402,7 +423,6 @@ pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInpu
         // стреляют мышью, а пробел — прыжок
         return Intent {
             mv: mv.clamp_length_max(1.0), digital: true, duck_press,
-            alt: kj(Bind::Alt),
             alt_held: k(Bind::Alt),
             jump: kj(Bind::Action),
             duck,
@@ -1207,7 +1227,8 @@ fn admit_late(
         let max = crate::net::proto::MAX_PLAYERS;
         let new = sim.people().filter(|p| roster.index_of(p.slot).is_none()).count();
         let n = (roster.len() + new).min(max).max(roster.len());
-        if n != roster.len() && mstate.current().team_count(n).is_none() {
+        let game = mstate.current();
+        if n != roster.len() && (game.team_count(n).is_none() || (!mstate.teams.is_empty() && game.team_count(n) != game.team_count(roster.len()))) {
             return;
         }
     }
@@ -1786,7 +1807,11 @@ fn vote_logic(
                     ui.order.push(i);
                 }
             }
-            mstate.log = shop::settle(&mut pending, &mut roster, &mut rng);
+            let k = ui.options[w].team_count(roster.len()).unwrap_or(1);
+            mstate.teams = if k > 1 && pending.0.iter().any(|x| x.1 == ShopItem::Police) {
+                crate::minigames::split_into(roster.len(), k, &mut rng)
+            } else { vec![] };
+            mstate.log = shop::settle(&mut pending, &mut roster, &mstate.teams, &mut rng);
             let (spin, win_at) = spin_steps(&tied, w);
             ui.end_at = if cfg.autoplay { 0.3 } else if spin.is_empty() { WIN_T } else { win_at + SPIN_AFTER };
             if !cfg.autoplay && !mstate.log.is_empty() {
@@ -1939,14 +1964,31 @@ fn paint_cards(
 
 // ================================================================= карточка перед раундом
 
-fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, players: usize, rng: &mut GameRng, limit: f32) {
+fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, roster: &Roster, rng: &mut GameRng, limit: f32) {
     if mstate.sub == 0 {
         mstate.pranks = std::mem::take(&mut pending.0);
         mstate.bets = mstate.pranks.iter().filter(|x| x.1 == ShopItem::Bet).map(|x| x.0).collect();
     } else {
         mstate.pranks.clear();
+        mstate.teams.clear();
     }
-    *effects = Effects::new(players);
+    let g = mstate.current();
+    *effects = Effects::new(roster.len());
+    use crate::effects::Control;
+    let shooter = (g == Game::Balkon).then(|| crate::minigames::balkon::on_duty(roster, mstate));
+    for i in roster.ids() {
+        effects.of_mut(i).unwrap().control = match g {
+            Game::Balkon if shooter == Some(i) => Control::Shooter,
+            Game::Kanat => Control::Pull,
+            Game::Paintball => Control::Paintball,
+            Game::Stometrovka => Control::Stride,
+            Game::Domofon => Control::Arrows,
+            Game::Melki => Control::Turn,
+            Game::Zhiguli | Game::Rally => Control::Drive,
+            Game::Surf | Game::Glide => Control::Flight,
+            _ => Control::Walk,
+        };
+    }
     shop::activate(&mstate.pranks, effects, rng, limit);
 }
 
@@ -1982,7 +2024,7 @@ fn enter_intro(
         mstate.points = vec![0; n];
         mstate.sub_places.clear();
     }
-    apply_round_pranks(&mut mstate, &mut pending, &mut effects, n, &mut rng, info.limit);
+    apply_round_pranks(&mut mstate, &mut pending, &mut effects, &roster, &mut rng, info.limit);
     crate::minigames::balkon::view::repaint(&rng);
     let scope = DespawnOnExit(AppState::Intro);
     let first = mstate.sub == 0 && info.limit.is_finite();
@@ -2157,7 +2199,7 @@ fn prank_icons(
         commands.entity(e).insert(PrankDone);
         let mine: Vec<_> = want.iter().filter_map(|&(buyer, item, target)| {
             let visible = match item {
-                ShopItem::Police if shop && vote.winner.is_none() => buyer != c.player,
+                ShopItem::Police if shop && vote.winner.is_none() => buyer == c.player,
                 ShopItem::Police => target == c.player,
                 _ if item.targeted() => target == c.player,
                 _ => buyer == c.player,
@@ -2236,7 +2278,7 @@ fn hud_keys(
             if let Ok((mut q, mut turn)) = cues.get_mut(c) {
                 q.set_if_neq(Cue { press, odd, ..*q });
                 // ведро на голове: клавиши бега стоят вверх ногами
-                let over = (flip && odd) as u8 as f32 * std::f32::consts::PI;
+                let over = (flip && matches!(k.press, Press::Do(Ctl::Move | Ctl::Left | Ctl::Right | Ctl::Up | Ctl::Down))) as u8 as f32 * std::f32::consts::PI;
                 let now = turn.rotation.as_radians().abs();
                 if (over - now).abs() > 0.001 {
                     turn.rotation = Rot2::radians(now + (over - now) * (dt * 14.0).min(1.0));
@@ -2807,15 +2849,16 @@ fn badge_node(art: &Art, item: ShopItem, size: f32) -> impl Bundle {
 fn journal_entry(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster, me: Option<usize>, o: &Outcome, size: f32, shown: bool, extra: impl Bundle) {
     let hits_me = me.is_some() && match o.fate {
         Fate::Reflected => Some(o.buyer) == me,
-        Fate::Blocked | Fate::Own => false,
-        _ => o.target == me || (o.target.is_none() && o.item == ShopItem::Police && Some(o.buyer) != me),
+        Fate::Blocked(_) | Fate::Own => false,
+        Fate::PoliceHit(mask) => me.is_some_and(|i| mask & (1 << i) != 0),
+        _ => o.target == me,
     };
     let line = if Some(o.buyer) == me { T_GOLD } else if hits_me { T_RED } else { Color::NONE };
     let display = if shown { Display::Flex } else { Display::None };
     // На ставне 430 px. У зеркальца три портрета, у кепки и кражи ещё знак исхода.
     let (size, nick_width) = match o.fate {
         Fate::Reflected => (size.min(26.0), 70.0),
-        Fate::Blocked | Fate::Stole(_) => (size.min(34.0), 98.0),
+        Fate::Blocked(_) | Fate::Queued | Fate::Stole(_) => (size.min(34.0), 98.0),
         _ => (size, 112.0),
     };
     let player = |p: &mut ChildSpawnerCommands, i: usize| {
@@ -2831,7 +2874,7 @@ fn journal_entry(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster, me: O
         if o.fate == Fate::Own {
             return;
         }
-        let arrow = if matches!(o.fate, Fate::Stole(_)) { Icon::Back } else { Icon::Next };
+        let arrow = if matches!(o.fate, Fate::Stole(n) if n >= 0) { Icon::Back } else { Icon::Next };
         p.spawn(ico(arrow, size * 0.6, HUD_DIM));
         if let Some(t) = o.target {
             player(p, t);
@@ -2839,18 +2882,20 @@ fn journal_entry(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster, me: O
             p.spawn(ico(Icon::People, size * 0.8, PAPER));
         }
         match o.fate {
-            Fate::Own | Fate::Hit => {}
+            Fate::Own | Fate::Hit | Fate::PoliceHit(_) => {}
+            Fate::Queued => { p.spawn(ico(Icon::Clock, size * 0.6, HUD_DIM)); }
             Fate::Reflected => {
                 p.spawn(badge_node(art, ShopItem::Mirror, size * 0.8));
                 p.spawn(ico(Icon::Undo, size * 0.6, T_RED));
                 player(p, o.buyer);
             }
-            Fate::Blocked => {
-                p.spawn(badge_node(art, ShopItem::Cap, size * 0.8));
+            Fate::Blocked(shield) => {
+                p.spawn(badge_node(art, shield, size * 0.8));
                 p.spawn(ico(Icon::Close, size * 0.6, T_RED));
             }
             Fate::Stole(n) => {
-                p.spawn(big(format!("+{n}"), size * 0.6, T_MINT));
+                let (amount, color) = if n == 0 { ("0".to_owned(), HUD_DIM) } else { (format!("{n:+}"), if n < 0 { T_RED } else { T_MINT }) };
+                p.spawn(big(amount, size * 0.6, color));
             }
         }
     });
@@ -2882,7 +2927,7 @@ fn enter_shop(
     sel.0 = 0;
     // следующая игра: голосованием; с `--game` она уже в расписании — одна карточка
     let options = if mstate.schedule.len() > mstate.round { vec![mstate.current()] } else { vote_options(&mstate.schedule, n, &mut rng) };
-    let shelves = shop::shelves(&mstate.previous_shelves, n, options.len() > 1, &mut rng);
+    let shelves = shop::shelves(&mstate.previous_shelves, n, &options, &mut rng);
     mstate.previous_shelves.clone_from(&shelves);
     let lottery = (0..n).map(|_| rng.int(0, 5)).collect();
     let limit = if cfg.monkey { 6.0 } else if cfg.autoplay { 0.5 } else { SHOP_T };
@@ -3505,9 +3550,9 @@ fn shop_reveal(
         let o = &mstate.log[shown - 1];
         sfx.write(match o.fate {
             Fate::Stole(_) => Sfx::Coin,
-            Fate::Blocked | Fate::Reflected => Sfx::Thud,
-            Fate::Own => Sfx::Click,
-            Fate::Hit => Sfx::Slip,
+            Fate::Blocked(_) | Fate::Reflected => Sfx::Thud,
+            Fate::Own | Fate::Queued => Sfx::Click,
+            Fate::Hit | Fate::PoliceHit(_) => Sfx::Slip,
         });
         ui.shown = shown;
     }
@@ -3844,16 +3889,17 @@ mod tests {
 
     #[test]
     fn shop_effects_and_icons_only_last_one_round() {
+        let roster = shop_world().remove_resource::<Roster>().unwrap();
         let mut state = MatchState::default();
         let mut pending = PendingPranks(vec![(0, ShopItem::Bucket, 1), (0, ShopItem::Banana, 1), (0, ShopItem::Energy, 0)]);
         let mut effects = Effects::new(2);
         let mut rng = GameRng(StdRng::seed_from_u64(7));
-        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.0);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &roster, &mut rng, 30.0);
         assert_eq!(state.pranks.len(), 3);
         assert!(pending.0.is_empty());
         assert!(effects.has(1, Effect::Flip) && effects.of(1).waiting(Effect::Stun) && effects.has(0, Effect::Fast));
         state.sub = 1;
-        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.0);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &roster, &mut rng, 30.0);
         assert!(state.pranks.is_empty());
         assert!((0..2).all(|i| *effects.of(i) == default()));
     }
@@ -3885,8 +3931,9 @@ mod tests {
         let mut rare = 0;
         for i in 0..5000 {
             let voting = i % 2 == 0;
-            let items = shop::shelf(&prev, voting, &mut a);
-            assert_eq!(items, shop::shelf(&prev, voting, &mut b));
+            let options = &[Game::Luzha, Game::Futbol][..1 + voting as usize];
+            let items = shop::shelf(&prev, options, &mut a);
+            assert_eq!(items, shop::shelf(&prev, options, &mut b));
             assert_eq!(items.len(), SHOP_GAMES);
             assert!(items.iter().filter(|x| x.targeted()).count() >= 2);
             assert!(items.iter().any(|x| matches!(x, Energy | Cap | Mirror | Seeds | Belt)));
@@ -3908,11 +3955,137 @@ mod tests {
         let mut rng = GameRng(StdRng::seed_from_u64(17));
         let mut previous = vec![];
         for i in 0..500 {
-            let all = shop::shelves(&previous, 8, i % 2 == 0, &mut rng);
+            let all = shop::shelves(&previous, 8, &[Game::Domofon, Game::Kanat][..1 + i % 2], &mut rng);
             for (k, items) in all.iter().enumerate() {
                 assert!(all[..k].iter().all(|other| items.iter().any(|x| !other.contains(x))));
             }
             previous = all;
+        }
+    }
+
+    #[test]
+    fn every_shelf_works_for_every_possible_winner() {
+        use ShopItem::*;
+        let games: Vec<_> = Game::ALL.into_iter().filter(|g| !DISABLED.contains(g)).collect();
+        let mut rng = GameRng(StdRng::seed_from_u64(75));
+        let mut previous = vec![];
+        for &a in &games {
+            for &b in &games {
+                let options = if a == b { vec![a] } else { vec![a, b] };
+                let all = shop::shelves(&previous, 10, &options, &mut rng);
+                for &item in all.iter().flatten() {
+                    assert!(item.fits(&options));
+                    for &g in &options {
+                        match item {
+                            Energy | Brick => assert!(!matches!(g, Game::Melki | Game::Domofon)),
+                            Bucket => assert_ne!(g, Game::Kanat),
+                            Hypnosis => assert!(g.info().controls.iter().any(|c| matches!(c.0, Ctl::Hit | Ctl::Fire | Ctl::Action | Ctl::Alt))),
+                            Influence | Blat => assert_ne!(a, b),
+                            _ => {}
+                        }
+                    }
+                }
+                previous = all;
+            }
+        }
+        for &g in &[Game::Kanat, Game::Balkon, Game::Stometrovka] {
+            assert!(Energy.fits(&[g]) && Brick.fits(&[g]) && Laces.fits(&[g]));
+        }
+    }
+
+    #[test]
+    fn shooter_and_runner_get_different_effects_from_the_same_item() {
+        use ShopItem::*;
+        let roster = shop_world().remove_resource::<Roster>().unwrap();
+        let mut state = MatchState { schedule: vec![Game::Balkon], ..default() };
+        let mut effects = Effects::default();
+        let mut rng = GameRng(StdRng::seed_from_u64(17));
+        let mut pending = PendingPranks(vec![(0, Energy, 0), (1, Laces, 0), (1, Energy, 1)]);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, &roster, &mut rng, 45.);
+        assert_eq!(effects.of(0).control, crate::effects::Control::Shooter);
+        assert_eq!(effects.of(0).item_pace(), 1.25);
+        assert_eq!(effects.of(1).control, crate::effects::Control::Walk);
+        let mut intents = Intents(vec![Intent { mv: Vec2::X, action_held: true, ..default() }; 2]);
+        assert!(!effects.step(&mut intents, 0., 0.1));
+        assert_eq!(intents.get(1).mv.x, 1.25);
+        let h = effects.of_mut(0).unwrap();
+        assert!(h.trip_on_shot() && h.has(Effect::Stun));
+        assert!(!h.waiting(Effect::Stun));
+    }
+
+    #[test]
+    fn police_uses_the_actual_draw_and_leaves_ally_shields_intact() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        roster.players.resize(8, roster.players[0].clone());
+        let mut rng = GameRng(StdRng::seed_from_u64(8));
+        for g in [Game::Kanat, Game::Vyshibaly, Game::Futbol, Game::Paintball] {
+            let teams = crate::minigames::split_into(8, g.team_count(8).unwrap(), &mut rng);
+            let state = MatchState { schedule: vec![g], teams: teams.clone(), ..default() };
+            let ally = (1..8).find(|&i| teams[i] == teams[0]).unwrap();
+            let foe = (1..8).find(|&i| teams[i] != teams[0]).unwrap();
+            let mut pending = PendingPranks(vec![(0, Police, 0), (ally, Cap, ally), (foe, Banana, ally)]);
+            let log = shop::settle(&mut pending, &mut roster, &teams, &mut rng);
+            assert_eq!(state.teams_for(g, 8, &mut rng), teams);
+            assert!(log.iter().any(|o| o.item == Banana && o.fate == Fate::Blocked(Cap)));
+            let mask = roster.ids().filter(|&i| teams[i] != teams[0]).fold(0, |m, i| m | (1 << i));
+            assert_eq!(log[0].fate, Fate::PoliceHit(mask));
+            for i in roster.ids() {
+                assert_eq!(pending.0.contains(&(0, Police, i)), teams[i] != teams[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn belt_reports_blocks_and_never_prevents_theft() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        roster.players[1].caps = 3;
+        let mut rng = GameRng(StdRng::seed_from_u64(5));
+        let mut pending = PendingPranks(vec![(0, Brick, 1), (1, Belt, 1), (0, Police, 0), (0, Firecracker, 1), (0, Steal, 1), (0, Laces, 1)]);
+        let log = shop::settle(&mut pending, &mut roster, &[], &mut rng);
+        assert_eq!(log.iter().filter(|o| o.fate == Fate::Blocked(Belt)).count(), 3);
+        assert!(!log.iter().any(|o| matches!(o.fate, Fate::Hit | Fate::PoliceHit(_))));
+        assert_eq!(roster.players[1].caps, 0);
+        assert_eq!(pending.0, [(1, Belt, 1), (0, Laces, 1)]);
+    }
+
+    #[test]
+    fn theft_never_targets_buyer_and_magnet_reports_net_transfer() {
+        use ShopItem::*;
+        let mut roster = shop_world().remove_resource::<Roster>().unwrap();
+        roster.players.push(roster.players[1].clone());
+        let mut rng = GameRng(StdRng::seed_from_u64(5));
+        for _ in 0..80 {
+            for p in &mut roster.players { p.caps = 3; }
+            let mut pending = PendingPranks(vec![(1, Steal, 0), (2, Chaos, 2)]);
+            let log = shop::settle(&mut pending, &mut roster, &[], &mut rng);
+            assert_ne!(log[0].target, Some(1));
+            assert_eq!(log[0].fate, Fate::Stole(3));
+            assert_eq!(roster.players[1].caps, 6);
+        }
+        for (balance, net) in [(2, 0), (0, -2)] {
+            roster.players[0].caps = 3;
+            roster.players[2].caps = balance;
+            let mut pending = PendingPranks(vec![(0, Magnet, 0), (1, Mirror, 1)]);
+            let log = shop::settle(&mut pending, &mut roster, &[], &mut rng);
+            assert_eq!(roster.players[0].caps, 3 + net);
+            assert_eq!(log.last().unwrap().fate, Fate::Stole(net));
+        }
+    }
+
+    #[test]
+    fn random_hits_happen_early_even_in_long_games() {
+        use ShopItem::*;
+        let mut rng = GameRng(StdRng::seed_from_u64(43));
+        for item in [Banana, Slipper] {
+            for _ in 0..100 {
+                let mut effects = Effects::new(1);
+                shop::activate(&[(1, item, 0)], &mut effects, &mut rng, Game::Petarda.info().limit);
+                let mut intents = Intents(vec![default()]);
+                assert!(!effects.step(&mut intents, 0.9, 0.1));
+                assert!(effects.step(&mut intents, 4., 0.1));
+            }
         }
     }
 
@@ -3923,7 +4096,7 @@ mod tests {
         let mut rng = GameRng(StdRng::seed_from_u64(5));
         for (protection, expected) in [(Energy, [0., 1.]), (Seeds, [0., 0.5]), (Mirror, [1., 0.]), (Belt, [0., 0.]), (Cap, [0., 0.])] {
             let mut pending = PendingPranks(vec![(0, Police, 0), (1, protection, 1)]);
-            shop::settle(&mut pending, &mut roster, &mut rng);
+            shop::settle(&mut pending, &mut roster, &[], &mut rng);
             let mut effects = Effects::new(2);
             shop::activate(&pending.0, &mut effects, &mut rng, 30.);
             assert_eq!([0, 1].map(|i| effects.of(i).secs(Effect::Stun)), expected);
@@ -3938,10 +4111,10 @@ mod tests {
         roster.players[0].caps = 2;
         roster.players[1].caps = 1;
         let mut pending = PendingPranks(vec![(0, Steal, 1), (1, Mirror, 1)]);
-        shop::settle(&mut pending, &mut roster, &mut rng);
+        shop::settle(&mut pending, &mut roster, &[], &mut rng);
         assert_eq!((roster.players[0].caps, roster.players[1].caps), (0, 3));
         let mut pending = PendingPranks(vec![(0, Magnet, 0)]);
-        shop::settle(&mut pending, &mut roster, &mut rng);
+        shop::settle(&mut pending, &mut roster, &[], &mut rng);
         assert_eq!((roster.players[0].caps, roster.players[1].caps), (2, 1));
     }
 
@@ -3984,10 +4157,10 @@ mod tests {
         let mut pending = PendingPranks(vec![(0, ShopItem::Bet, 0)]);
         let mut effects = Effects::new(2);
         let mut rng = GameRng(StdRng::seed_from_u64(3));
-        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, w.resource::<Roster>(), &mut rng, 30.);
         state.sub = 1;
         state.points = vec![1, 0];
-        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, w.resource::<Roster>(), &mut rng, 30.);
         w.insert_resource(state);
         w.insert_resource(rng);
         w.init_resource::<RoundClock>();
@@ -4286,11 +4459,11 @@ mod tests {
         roster.players[2].caps = 2;
         let mut rng = GameRng(StdRng::seed_from_u64(5));
         let mut pending = PendingPranks(vec![(0, Banana, 1), (1, Mirror, 1), (2, Bucket, 0), (0, Cap, 0), (1, Steal, 2), (2, Energy, 2)]);
-        let log = shop::settle(&mut pending, &mut roster, &mut rng);
+        let log = shop::settle(&mut pending, &mut roster, &[], &mut rng);
         let o = |buyer, item, target, fate| Outcome { buyer, item, target, fate };
         assert_eq!(log, [
             o(0, Banana, Some(1), Fate::Reflected),
-            o(2, Bucket, Some(0), Fate::Blocked),
+            o(2, Bucket, Some(0), Fate::Blocked(Cap)),
             o(1, Steal, Some(2), Fate::Stole(2)),
             o(2, Energy, None, Fate::Own),
         ]);

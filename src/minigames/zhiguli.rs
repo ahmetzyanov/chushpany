@@ -166,6 +166,17 @@ pub(crate) struct Pedals {
     pub hand: bool,
 }
 
+impl Pedals {
+    /// Та же ось включает тормоз, пока машина едет в противоположную сторону.
+    fn powered(mut self, car: &Car, pace: f32) -> Self {
+        let forward = car.vel.dot(dir(car.yaw));
+        if forward.abs() <= 0.4 || self.gas * forward >= 0. {
+            self.gas = (self.gas * pace).clamp(-1.3, 1.3);
+        }
+        self
+    }
+}
+
 impl From<Intent> for Pedals {
     fn from(it: Intent) -> Self {
         let k = if it.digital && it.mv.x != 0. && it.mv.y != 0. { std::f32::consts::SQRT_2 } else { 1. };
@@ -612,6 +623,7 @@ fn logic(
     clock: Res<RoundClock>,
     roster: Res<Roster>,
     intents: Res<Intents>,
+    effects: Res<Effects>,
     mut race: ResMut<Race>,
     mut q: Query<(&Critter, &mut Transform)>,
     mut sfx: MessageWriter<Sfx>,
@@ -626,7 +638,9 @@ fn logic(
     let was: Vec<_> = race.cars.iter().map(|c| (c.d, c.done, c.hit, wet(c))).collect();
     for k in 0..n as i32 {
         let t = clock.elapsed - dt + dt * (k + 1) as f32 / n;
-        race.tick(t, dt / n, clock.limit, |i, _| intents.get(i).into());
+        race.tick(t, dt / n, clock.limit, |i, race| {
+            Pedals::from(intents.get(i)).powered(&race.cars[i], effects.of(i).pace())
+        });
     }
     for (i, (c, (d, done, hit, soaked))) in race.cars.iter().zip(was).enumerate() {
         if !soaked && wet(c) && c.vel.length() > 3. && i == roster.me().unwrap_or(0) {
@@ -855,6 +869,17 @@ mod tests {
         let v = [5., 20., 45., 90.].map(run);
         println!("после ограды: {v:?}");
         assert!(v[0] > 22. && v[1] > 14. && v[2] < 16. && v[3].abs() < 1., "{v:?}");
+    }
+
+    #[test]
+    fn shop_items_change_thrust_but_not_brakes_or_steering() {
+        let car = Car { vel: Vec2::X * 5., yaw: 0., ..default() };
+        for pace in [0.7, 1.25] {
+            let pedal = Pedals { gas: 1., wheel: 0.5, hand: false };
+            assert_eq!(pedal.powered(&car, pace), Pedals { gas: pace, ..pedal });
+            let braking = Pedals { gas: -1., ..pedal };
+            assert_eq!(braking.powered(&car, pace), braking);
+        }
     }
 
     #[test]

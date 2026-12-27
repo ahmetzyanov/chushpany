@@ -283,6 +283,7 @@ fn finish(clock: Res<RoundClock>, roster: Res<Roster>, mut st: ResMut<St>, mut o
 /// сидящий отталкивает того, кто лезет на его табуретку.
 #[allow(clippy::too_many_arguments)]
 fn bots(
+    mut effects: ResMut<Effects>,
     time: Res<Time>,
     roster: Res<Roster>,
     skill: Res<BotSkill>,
@@ -296,6 +297,7 @@ fn bots(
     let mut all: Vec<(usize, Vec2, bool, bool, f32, f32)> = q.iter().map(|(b, tf)| (b.i, pos(tf), b.out, st.seat[b.i].is_some(), b.cd, b.push_cd)).collect();
     all.sort_by_key(|x| x.0);
     for &(i, p, out, seated, cd, pcd) in &all {
+        effects.set_paused(i, st.phase == Phase::Rest);
         if !roster.players[i].is_bot {
             continue;
         }
