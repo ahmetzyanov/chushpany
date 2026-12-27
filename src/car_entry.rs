@@ -54,6 +54,11 @@ const TILT: f32 = 0.7;
 pub const DURATION: f32 = 3.2;
 /// Время на пересадку через тоннель после захлопывания правой двери.
 pub const TRANSFER: f32 = 1.25;
+/// Сколько дёргает зажатую дверь: столько времени сверх `DURATION` у того, кто уже сидит на своём месте.
+pub const JAM: f32 = 1.3;
+/// Когда при этом плечо бьёт в дверь, в долях `JAM`, и сколько длится толчок.
+pub const KNOCKS: [f32; 3] = [0.28, 0.48, 0.68];
+const KNOCK: f32 = 0.16;
 
 /// Обход с противоположного борта идёт до нулевого кадра посадки.
 pub const AROUND: f32 = 2.1;
@@ -106,6 +111,8 @@ pub struct Entry {
     pub from: Vec2,
     pub time: f32,
     pub exiting: bool,
+    /// Перелезает за руль, чтобы выйти: как сядет, сам возьмётся за водительскую дверь.
+    pub out: bool,
 }
 
 fn ease(t: f32, start: f32, end: f32) -> f32 {
@@ -113,9 +120,15 @@ fn ease(t: f32, start: f32, end: f32) -> f32 {
     k * k * (3. - 2. * k)
 }
 
+/// Горка: 0 — 1 — 0. Место и дверь считает симуляция, поэтому без синусов.
+fn bump(t: f32, start: f32, end: f32) -> f32 {
+    let k = ((t - start) / (end - start)).clamp(0., 1.);
+    4. * k * (1. - k)
+}
+
 impl Entry {
     pub fn new(from: Vec2, body: car::Body) -> Self {
-        Self { body, seat: Seat::Driver, front: false, from, time: 0., exiting: false }
+        Self { body, seat: Seat::Driver, front: false, from, time: 0., exiting: false, out: false }
     }
 
     pub fn cab(self) -> Vec3 {
@@ -138,7 +151,21 @@ impl Entry {
 
     /// Доля пересадки от правой подушки к рулю, с задержкой перед первым движением.
     fn across(self) -> f32 {
-        ease(self.time, DURATION + 0.1, DURATION + TRANSFER - 0.15)
+        if self.via_passenger() { ease(self.time, DURATION + 0.1, DURATION + TRANSFER - 0.15) } else { 0. }
+    }
+
+    /// Дверь зажата: насколько тянется к ней и насколько сейчас наваливается плечом.
+    fn jam(self) -> (f32, f32) {
+        if self.exiting || self.via_passenger() || self.time <= DURATION {
+            return (0., 0.);
+        }
+        let k = 1. - (self.time - DURATION) / JAM;
+        (ease(k, 0., 0.18) * (1. - ease(k, 0.8, 1.)), KNOCKS.map(|t| bump(k, t - KNOCK * 0.5, t + KNOCK * 0.5)).iter().sum())
+    }
+
+    /// Насколько толчок в зажатую дверь кренит кузов, в радианах.
+    pub fn rock(self) -> f32 {
+        -0.035 * self.jam().1 * self.seat.side()
     }
 
     /// Над тоннелем приподнимает таз и пригибает голову.
@@ -148,7 +175,7 @@ impl Entry {
     }
 
     pub fn seated(self) -> bool {
-        !self.exiting && self.time >= self.duration()
+        !self.exiting && self.time == self.duration()
     }
 
     /// Выйти можно, когда сел на своё место. На выходе играем обычную посадку назад.
@@ -160,7 +187,13 @@ impl Entry {
             self.from = self.seat.outside() + self.cab().truncate();
             self.front = false;
         }
-        self.time = if self.exiting { (self.time - dt).max(0.) } else { (self.time + dt).min(self.duration()) };
+        self.time = if self.exiting {
+            (self.time - dt).max(0.)
+        } else if self.time > self.duration() {
+            (self.time - dt).max(self.duration())
+        } else {
+            (self.time + dt).min(self.duration())
+        };
         if self.via_passenger() && self.seated() {
             // Водитель выходит уже через левую дверь.
             self.from = Seat::Driver.outside() + self.cab().truncate();
@@ -219,13 +252,14 @@ impl Entry {
         let step = ease(t, 1.26, 1.84) * (1. - ease(t, 1.84, 2.28));
         let sit = door.mirror(at) + Vec3::Z * (3.1 * step - 0.45 * ease(t, 2.18, 2.31) * (1. - ease(t, 2.31, 2.54)));
         // Переносит вес на левую ногу, чуть привстаёт над тоннелем и опускается за руль.
-        sit.lerp(SEAT + cab, self.across()) + Vec3::new(0.8, 0., 1.45) * self.tuck()
+        sit.lerp(SEAT + cab, self.across()) + Vec3::new(0.8, 0., 1.45) * self.tuck() + Vec3::Y * 0.9 * self.jam().1 * door.side()
     }
 
     pub fn angle(self) -> f32 {
         // Лапа тянет дверь за собой уже при опускании на сиденье.
         let open = ease(self.time, 0.5, 1.18) * (1. - 0.70 * ease(self.time, 1.76, 2.33) - 0.30 * ease(self.time, 2.33, 2.93));
-        -1.24 * open * self.door_seat().side()
+        // зажатая чуть отходит и бьётся обо что-то снаружи
+        -(1.24 * open + 0.07 * self.jam().1) * self.door_seat().side()
     }
 
     pub fn door(self) -> Transform {
@@ -245,9 +279,9 @@ impl Entry {
         ease(self.time, 1.55, 2.28)
     }
 
-    /// Тянется за дверью, чтобы захлопнуть.
+    /// Тянется за дверью, чтобы захлопнуть, или к зажатой.
     fn reach(self) -> f32 {
-        ease(self.time, 1.96, 2.32) * (1. - ease(self.time, 2.55, 3.18))
+        ease(self.time, 1.96, 2.32) * (1. - ease(self.time, 2.55, 3.18)) + self.jam().0
     }
 
     fn eye(self) -> Vec3 {
@@ -298,7 +332,9 @@ impl Entry {
     /// `own` — смотрим его глазами, видим грудь, лапы и ноги.
     #[allow(clippy::too_many_arguments)]
     pub fn pose(self, model: &Model, hat: Option<(usize, &Model)>, yaw: f32, clock: f32, seated_scale: f32, helm: f32, own: bool, arm: &Armed) -> (Transform, Pose) {
-        let t = self.time;
+        // дёргает дверь — сидит, как сидел: ведёт его `jam`
+        let t = self.time.min(self.duration());
+        let (jam, knock) = self.jam();
         let k = self.turn();
         let entry = self.door_seat();
         let sign = entry.side();
@@ -334,7 +370,7 @@ impl Entry {
         };
         let base = Transform::from_translation(self.position() + rise - back).with_rotation(rotation).with_scale(Vec3::splat(scale));
         // Стоит — лапа у окна лежит на нём, другая держит руль сверху. По дороге лапа приподнимается.
-        let rest_on = ease(arm.rest, 0., 1.);
+        let rest_on = ease(arm.rest, 0., 1.) * (1. - jam);
         let door = self.door();
         let local = |p: Vec3| rotation.inverse() * (p - base.translation) / scale;
         let axle = rotation.inverse() * car::wheel_at().rotation * Vec3::X;
@@ -348,7 +384,7 @@ impl Entry {
             let (slip, lift) = slide(side);
             let a = side * GRIP + slip;
             let up = rotation.inverse() * (rim(a - side * 0.05, 0.) - rim(a + side * 0.05, 0.)).normalize();
-            let on = if side == sign { ease(t, 2.87, 3.19) * (1. - rest_on) * (1. - arm.out) } else { ease(t, 1.68, 2.24) };
+            let on = if side == sign { (ease(t, 2.87, 3.19) - jam) * (1. - rest_on) * (1. - arm.out) } else { ease(t, 1.68, 2.24) };
             (local(rim(a, lift) + self.cab()), Quat::from_mat3(&Mat3::from_cols(axle.cross(up), axle, up)), if passenger { grab(side) } else { on })
         });
         let hands = [-1., 1.].map(|side: f32| {
@@ -368,12 +404,12 @@ impl Entry {
             } else {
                 let outside = local(door.transform_point(entry.mirror(HANDLE)));
                 let inside = local(door.transform_point(entry.mirror(PULL)));
-                outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rest, ease(t, 2.87, 3.19))
+                outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rest, ease(t, 2.87, 3.19) - jam)
             };
             let fist = Quat::from_axis_angle(axle, -slip) * Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-side * 0.41);
             let grip = if outer {
                 let bar = rotation.inverse() * door.rotation * Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_y(sign * FRAC_PI_2);
-                bar.slerp(fist, ease(t, 0.72, 1.06) - ease(t, 1.62, 2.22) + ease(t, 2.87, 3.19))
+                bar.slerp(fist, ease(t, 0.72, 1.06) - ease(t, 1.62, 2.22) + ease(t, 2.87, 3.19) - jam)
             } else {
                 fist
             };
@@ -395,7 +431,7 @@ impl Entry {
             let at = self.muzzle(0., arm.look.x).lerp(self.muzzle(1., arm.look.x) + turn * sight * scale, arm.lean);
             (target.lerp(local(at), arm.out), grip.slerp(rotation.inverse() * turn, arm.out))
         });
-        let pull = ease(t, 1.85, 2.29) * (1. - ease(t, 2.35, 2.95));
+        let pull = ease(t, 1.85, 2.29) * (1. - ease(t, 2.35, 2.95)) + jam * 0.7 + knock * 0.6;
         // целится — грудь доворачивается к цели, остальное добирает шея
         let aside = self.limit(arm.look.x);
         let twist = (aside * 0.4).clamp(-0.9, 0.9) * arm.out;

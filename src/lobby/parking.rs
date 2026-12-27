@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::{
-    car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, LOW, METRE, SCALE, STEP, Seat},
+    car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, JAM, KNOCKS, LOW, METRE, SCALE, STEP, Seat, TRANSFER},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
     zhiguli_car::{Body, PAINTS, deal},
 };
@@ -22,12 +22,6 @@ const ROUND: f32 = 6.;
 const SHUT: f32 = 2.93;
 /// Стоит без водителя: на ручнике.
 const PARKED: Pedals = Pedals { wheel: 0., gas: 0., hand: true };
-/// Куда выходят, в осях машины: через свою дверь, а если она прижата — где свободно.
-fn exits(e: Entry) -> [Vec2; 6] {
-    let step = STEP + e.cab().truncate();
-    [step, step.with_y(-step.y), Vec2::new(-56., 0.), Vec2::new(56., 0.), Vec2::new(-56., 28.), Vec2::new(56., -28.)]
-        .map(|q| q.with_y(q.y * e.seat.side()))
-}
 
 /// Треугольники в единицах подвала. Стёкла пропускают луч, стойки и крыша — нет.
 type Metal = [Vec<[Vec3; 3]>; 3];
@@ -84,7 +78,11 @@ impl Ride {
         self.body().roof() * METRE - LOW
     }
     fn step(&self) -> Vec2 {
-        STEP + self.body().cab().truncate() * METRE
+        self.outside(Seat::Driver)
+    }
+    /// Где стоят у этой двери, в осях машины.
+    fn outside(&self, seat: Seat) -> Vec2 {
+        seat.outside() + self.body().cab().truncate() * METRE
     }
     pub fn transform(&self) -> Transform {
         let slope = plan::tilt(self.at(), self.z);
@@ -100,9 +98,9 @@ impl Ride {
         [self.driver, self.passenger].into_iter().flatten()
     }
     /// Кто сейчас занимает дверь. Водитель может сесть справа первым,
-    /// а при пересадке уступает закрытую дверь следующему.
+    /// а перелезая от неё к рулю, уступает закрытую дверь следующему.
     pub fn at_door(&self, seat: Seat) -> Option<Entry> {
-        self.occupants().map(|(_, e)| e).find(|e| e.door_seat() == seat && e.time < DURATION)
+        self.occupants().map(|(_, e)| e).find(|e| e.door_seat() == seat && (e.time < DURATION || e.exiting || !e.via_passenger()))
     }
     pub fn release(&mut self, slot: u8) {
         if self.driver.is_some_and(|d| d.0 == slot) {
@@ -120,7 +118,7 @@ impl Ride {
     }
     /// Мотор работает, фары и габариты горят.
     pub fn lit(&self) -> bool {
-        self.driver.is_some_and(|(_, e)| e.time >= SHUT && !e.via_passenger())
+        self.driver.is_some_and(|(_, e)| e.time >= SHUT && !e.exiting && !e.via_passenger())
     }
     pub fn at(&self) -> Vec2 {
         self.car.pos * METRE
@@ -306,37 +304,49 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
         }
         take = false;
     }
+    if e.seated() {
+        // перелез за руль ради двери — берётся за неё сам
+        take |= std::mem::take(&mut e.out);
+    }
     // на ходу не выходят
     take &= e.seated() && cars[k].car.vel.length() < 2.;
-    if take {
-        let exits = exits(e);
-        match exits.iter().position(|&q| free(cars, cars[k].z, cars[k].world(q))) {
-            Some(0) => e.from = exits[0],
-            // дверь прижата: вылезает, где свободно
-            Some(i) => {
-                p.pos = cars[k].world(exits[i]);
-                p.m.z = plan::road(p.pos, cars[k].z);
-                cars[k].release(p.slot);
-                fx.push(Fx::Door(p.pos, true));
-                return true;
-            }
-            None => {
-                fx.push(Fx::Door(p.pos, false));
-                take = false;
-            }
-        }
-    }
+    let blocked = |seat: Seat| !free(cars, cars[k].z, cars[k].world(cars[k].outside(seat)));
+    let shut = Seat::BOTH.map(blocked);
+    // Перелезть за руль: обычная пересадка от правой двери, только потом сам возьмётся за левую.
+    let over = Entry { time: DURATION, out: true, ..Entry::new(cars[k].outside(Seat::Passenger), cars[k].body()) };
     if take {
         // дверь открывают той же лапой
         (p.up, p.arms.ads) = (false, 0.);
+        if !shut[e.seat as usize] {
+            e.from = cars[k].outside(e.seat);
+        } else if e.seat == Seat::Driver && cars[k].passenger.is_none() && !shut[1] {
+            // своя дверь зажата, правая нет: та же пересадка задом наперёд
+            e = Entry { time: DURATION + TRANSFER, exiting: true, out: false, ..over };
+        } else if e.seat == Seat::Passenger && cars[k].driver.is_none() && !shut[0] {
+            cars[k].release(p.slot);
+            e = over;
+        } else {
+            // никак: подёргает дверь и останется
+            e.time = DURATION + JAM;
+        }
     }
     // Пассажир может обойти машину, но ждёт у правой двери, пока её не освободит водитель.
     let wait = e.seat == Seat::Passenger && cars[k].at_door(Seat::Passenger).is_some_and(|first| first.seat == Seat::Driver);
-    let was = e.time;
+    let (was, jammed) = (e.time, !e.exiting && !e.via_passenger() && e.time > DURATION);
     let done = e.advance(take, if wait { dt.min(-was).max(0.) } else { dt });
     let past = |t: f32| (was < t) != (e.time < t);
     if past(0.5) || past(SHUT) {
         fx.push(Fx::Door(p.pos, past(SHUT) != e.exiting));
+    }
+    if jammed {
+        if KNOCKS.iter().any(|t| past(DURATION + JAM * (1. - t))) {
+            fx.push(Fx::Door(p.pos, true));
+        }
+        if e.seated() && e.seat == Seat::Passenger && shut[1] && cars[k].driver.is_none() {
+            // подёргал свою, а за рулём никого: пробует водительскую и остаётся там — хоть отъедет
+            cars[k].release(p.slot);
+            e = over;
+        }
     }
     let c = &mut cars[k];
     if e.seat == Seat::Driver {
@@ -502,7 +512,7 @@ pub(super) fn save(cars: &[Ride], w: &mut W) {
         let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1 | (plan::level(c.z) as u8) << 2 | (c.both as u8) << 4;
         c.car.save(w.u8(c.paint).u16(c.car.kit).u8(seats));
         for (slot, e) in c.occupants() {
-            w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).u8(e.exiting as u8 | (e.front as u8) << 1);
+            w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).u8(if e.out { 3 } else { e.exiting as u8 | (e.front as u8) << 1 });
         }
     }
 }
@@ -528,8 +538,9 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
             }
             let slot = r.u8()?;
             let (from, time, flags) = (Vec2::new(r.f32()?, r.f32()?), r.f32()?, r.u8()?);
-            let e = Entry { body: Body::of(kit), seat, from, time, exiting: flags == 1, front: flags == 2 };
-            if !(-AROUND..=e.duration()).contains(&time) || !from.is_finite() || flags > 2 || (e.exiting && (time < 0. || e.via_passenger())) || (e.front && time >= 0.)
+            let e = Entry { body: Body::of(kit), seat, from, time, exiting: flags == 1, front: flags == 2, out: flags == 3 };
+            let most = if e.exiting || e.via_passenger() { e.duration() } else { DURATION + JAM };
+            if !(-AROUND..=most).contains(&time) || !from.is_finite() || flags > 3 || (e.exiting && time < 0.) || (e.front && time >= 0.) || (e.out && time < DURATION)
                 || occupied[slot as usize] || !players.iter().any(|p| p.slot == slot) {
                 return None;
             }
@@ -970,6 +981,65 @@ mod tests {
             assert!(c.bullet_hit(from.with_z(handle).with_y(-45.), Vec3::Y, 45.).is_none(), "{model:?} right");
             let roof = c.bullet_hit(Vec3::Z * 60., Vec3::NEG_Z, 60.).unwrap();
             assert!((60. - roof - c.height()).abs() < 0.002, "{model:?} roof");
+        }
+    }
+
+    /// Своя дверь зажата: перелезает к свободной соседней и выходит там; место занято или зажаты обе — дёргает и остаётся.
+    /// Одинокий пассажир после своей двери дёргает и водительскую — и остаётся за рулём.
+    #[test]
+    fn parking_blocked_door_means_climbing_over_or_staying() {
+        for body in Body::ALL {
+            for (i, seat) in Seat::BOTH.into_iter().enumerate() {
+                for (alone, both) in [(true, false), (false, false), (true, true)] {
+                    blocked_door(body, i, seat, alone, both);
+                }
+            }
+        }
+    }
+
+    fn blocked_door(body: Body, i: usize, seat: Seat, alone: bool, both: bool) {
+        let mut sim = board_both(1., body);
+        run(&mut sim, 5.5, Vec2::ZERO);
+        let slot = sim.players[i].slot;
+        if alone {
+            let gone = sim.players[1 - i].slot;
+            sim.leave(gone);
+        }
+        let at = |sim: &LobbySim| sim.players.iter().find(|p| p.slot == slot).unwrap().pos;
+        for side in [seat.side(), -seat.side()].into_iter().take(1 + both as usize) {
+            let at = sim.cars[0].world(Vec2::new(0., side * 36.));
+            sim.cars.push(Ride { car: Car::put(0, at / METRE, 0.), ..default() });
+        }
+        sim.cars.iter_mut().for_each(|c| c.car.pedals = PARKED);
+        let (climbs, start) = (alone && !both, at(&sim));
+        let mut fx = sim.step(|s| Intent { alt: s == slot, ..default() }, DT);
+        assert_eq!(sim.ride(slot).unwrap().1.via_passenger(), climbs);
+        assert!(!sim.ride(slot).unwrap().1.seated() && at(&sim).distance(start) < 1., "прыгнул с места");
+        for _ in 0..(6. / DT) as usize {
+            let was = at(&sim);
+            // гость может войти в любой миг возни
+            let mut guest = LobbySim::decode(&sim.encode()).unwrap();
+            fx.extend(sim.step(|_| Intent::default(), DT));
+            guest.step(|_| Intent::default(), DT);
+            assert_eq!(sim, guest);
+            assert!(at(&sim).distance(was) < 1.5, "{body:?}, телепорт: {was} -> {}", at(&sim));
+        }
+        let c = &sim.cars[0];
+        if climbs {
+            assert!(sim.ride(slot).is_none() && c.local(at(&sim)).y * seat.side() < -HINGE.y && free(&sim.cars, c.z, at(&sim)));
+            return;
+        }
+        let e = sim.ride(slot).unwrap().1;
+        let moves = alone && seat == Seat::Passenger;
+        assert!(e.seated() && e.seat == if moves { Seat::Driver } else { seat });
+        let knocks = fx.iter().filter(|f| matches!(f, Fx::Door(_, true))).count();
+        assert_eq!(knocks, KNOCKS.len() * (1 + moves as usize));
+        assert!(moves || at(&sim).distance(start) < 0.01);
+        if moves {
+            for _ in 0..5 {
+                sim.step(|s| if s == slot { Intent { aim: pack(LOOK), mv: Vec2::Y, ..default() } } else { Intent::default() }, DT);
+            }
+            assert!(sim.cars[0].lit() && sim.cars[0].car.vel.length() > 0., "за рулём, а не едет");
         }
     }
 

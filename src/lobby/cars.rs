@@ -11,7 +11,7 @@ use super::{parking::clear, plan::*, view::{Scene, Sight}, *};
 use crate::{
     art::ArtLoader,
     audio::AudioSettings,
-    car_entry::{Armed, CLOSE, Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, SILL, Seat},
+    car_entry::{Armed, CLOSE, DURATION, Entry, HINGE, LOW, METRE, SCALE, SEAT as CUSHION, SILL, Seat},
     clay::Clay,
     flow::Paused,
     minigames::{
@@ -32,6 +32,8 @@ struct Seen {
     /// Насколько повернулись передние и задние колёса; руль — в радианах, плюс — влево.
     roll: Vec2,
     helm: f32,
+    /// Крен кузова от толчков в зажатую дверь.
+    rock: f32,
     motor: Gearbox,
     /// Оружие в левом и правом окне.
     arms: [Armed; 2],
@@ -136,8 +138,11 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
     for (CarAt(k), tf) in &at {
         let (Some(c), Some(s)) = (sim.cars.get(*k), cars.get_mut(*k)) else { continue };
         let far = s.tf.translation.distance(tf.translation) > 60.;
-        let rot = if fresh || far { tf.rotation } else { s.tf.rotation.slerp(tf.rotation, 1. - (-35. * dt).exp()) };
-        s.tf = Transform::from_translation(tf.translation).with_rotation(rot);
+        // крен от толчков в дверь — поверх сглаженного поворота
+        let was = s.tf.rotation * Quat::from_rotation_x(-s.rock);
+        let rot = if fresh || far { tf.rotation } else { was.slerp(tf.rotation, 1. - (-35. * dt).exp()) };
+        s.rock = c.occupants().map(|(_, e)| e.rock()).sum();
+        s.tf = Transform::from_translation(tf.translation).with_rotation(rot * Quat::from_rotation_x(s.rock));
         s.tf.translation.z -= LOW;
         let (u, along) = (c.car.pedals, c.car.vel.dot(dir(c.car.yaw)));
         let turn = along * dt / car::RIM;
@@ -246,6 +251,10 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let mut own = e.camera(walking, sight.behind);
     if !sight.behind {
         own.translation.x += CLOSE * e.sat();
+        // перелезает или дёргает дверь — смотрит туда, а не куда вертел головой
+        if e.time > DURATION {
+            sight.gaze *= 1. - ease(9.);
+        }
         let k = smooth((e.time - 2.6) / 0.6);
         // целится — глаз за окном; у самой стены — насколько пускает
         let out = clear(car.transform_point(own.translation), car.transform_point(e.muzzle(1., 0.)));
