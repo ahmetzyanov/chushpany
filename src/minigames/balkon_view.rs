@@ -1095,7 +1095,7 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     // Нож наготове, остриём к середине и вперёд.
     let knife = hands.weapon == Some(Weapon::Knife);
     let (aim, up) = if knife {
-        let held = clay::held() * Quat::from_rotation_x(FRAC_PI_2);
+        let held = clay::knife_hold(trick.turn) * Quat::from_rotation_x(FRAC_PI_2);
         let sway = Quat::from_euler(EulerRot::YXZ, -drag.x * 0.4, drag.y * 0.3 + breath * 0.012, drag.x * 0.3 - step.x * 0.08);
         (sway * held, sway * Quat::from_euler(EulerRot::YXZ, -0.18 + swing * 0.15, -0.08, 0.15 + swing * 0.23) * held)
     } else {
@@ -1125,9 +1125,9 @@ pub(crate) fn aimed(cam: &Transform, view: &Eyes, size: f32, t: f32, hands: Hand
     if view.left && hands.weapon.is_none() {
         at.x = -at.x;
     }
-    let own = Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
-    // нож лежит поперёк: его крутим в осях глаза, вокруг кулака
-    turn = if knife { own * turn } else { turn * own };
+    if !knife {
+        turn *= Quat::from_euler(EulerRot::YXZ, trick.turn.x, trick.turn.y, trick.turn.z);
+    }
     // Из осей чушпана (+y вперёд, +z вверх) в оси камеры.
     let at = Transform { translation: at * size + shift, rotation: turn * Quat::from_rotation_x(-FRAC_PI_2), scale: Vec3::splat(size) };
     Grip { at: *cam * at * Transform::from_translation(HELD_CENTER), hands, left: view.left }
@@ -2035,15 +2035,15 @@ pub(crate) fn act<A: Stage>(
             g.hook = Some(hook(m, &pose, base, (g.go, g.step), knock));
         }
         if hide == Some(i) {
-            // Дым, вспышка и след ножа рисуются камерой мира. Совмещаем их со стволом на экране.
+            // Дым и вспышка рисуются камерой мира. Совмещаем их со стволом на экране.
             g.nose = places[i].filter(|_| armed).map(|tf| {
                 let tip = cam.rotation.inverse() * (tf.transform_point(m.nose(&pose, gun)) - cam.translation);
                 cam.transform_point(tip * pose.view_scale.extend(1.))
             });
         }
         // пока ствол в воздухе, пальцы его не огибают
-        if armed && trick.spin == Vec3::ZERO && trick.air == Vec3::ZERO {
-            pose.gun = m.gun_index() * if matches!(gun, Weapon::Pistol | Weapon::Knife) { -1 } else { 1 };
+        if armed && gun != Weapon::Knife && trick.spin == Vec3::ZERO && trick.air == Vec3::ZERO {
+            pose.gun = m.gun_index() * if gun == Weapon::Pistol { -1 } else { 1 };
         }
         pose.slide = pose.slide.max(0.92 * (g.kick - 0.32) / 0.68);
         g.show(&mut clays, &pose, arena.tint(i), hide == Some(i));

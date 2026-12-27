@@ -70,7 +70,9 @@ const ASKEW: f32 = 0.75;
 const STOCK: Vec3 = Vec3::new(0.2, 0., 0.93);
 /// Сдвиг от позы AIM в осях оружия. Левой обхватываем рукоять снизу или держим цевьё перед магазином.
 fn seat(gun: Weapon, arm: usize, wrist: Vec3) -> (Vec3, Quat) {
-    if arm == ARMS[0] {
+    if gun == Weapon::Knife && arm == ARMS[0] {
+        (Vec3::new(0.04, -0.44, -1.06), Quat::from_rotation_x(-0.09))
+    } else if arm == ARMS[0] {
         (Vec3::new(0.14, -0.18, -0.53), Quat::from_rotation_x(-0.09))
     } else if matches!(gun, Weapon::Pistol | Weapon::Knife) {
         let to = Vec3::new((wrist.x - 0.38).max(-1.96), -0.58, -1.59);
@@ -1108,13 +1110,22 @@ impl Model {
         // качается вместе с грудью, но втрое слабее
         let front = Quat::IDENTITY.slerp(q[2], 0.3) * eye;
         // из глаз остриё сходится к перекрестью само, перспективой, а со стороны его доворачиваем к цели
-        let own = front * Quat::from_rotation_y(-0.5) * Quat::from_euler(EulerRot::YXZ, k.turn.x, k.turn.y, k.turn.z) * held();
+        let stab = (k.spin.y / PI) * ss(-1.8, 4.45, -k.at.z);
+        let inspect = ss(0., 0.39, k.turn.y) * (1. - k.spin.y / PI);
+        let angle = k.turn * Vec3::new(0.56, 1., 0.8) - Vec3::new(0., 0.38 * inspect, 0.32 * inspect);
+        let own = front * Quat::from_rotation_y(-0.5) * knife_hold(angle.lerp(Vec3::new(-0.96, 1.92, 1.44), stab));
         for (arm, fist) in ARMS.into_iter().zip(FISTS) {
             let (fore, hand, right) = (arm + 1, arm + 2, arm == ARMS[0]);
             let running = (!right && run > 0.).then(|| (q.to_vec(), p.to_vec()));
             let long = self.bones[arm].rest.distance(self.bones[fore].rest) + self.bones[fore].rest.distance(self.bones[hand].rest);
             // правая ходит вокруг плеча и распрямляется, а не едет по прямой: лапа короткая, до груди ей не достать
-            let to = if right { Quat::from_euler(EulerRot::YXZ, k.at.x * -0.07, k.at.y * 0.07, 0.) * fist * (1. - k.at.z * 0.04) } else { fist + k.palm * SWEEP };
+            let to = if right {
+                let swing = Quat::from_euler(EulerRot::YXZ, k.at.x * -0.07, k.at.y * 0.07, 0.) * fist * (1. - k.at.z * 0.04);
+                let raised = swing + Vec3::new(0.46, 0.12, -0.1) * inspect;
+                raised.lerp(Vec3::new(-0.8, 0.17, -0.6), stab)
+            } else {
+                fist + k.palm * SWEEP
+            };
             let wrist = p[arm] + front * to.clamp_length_max(0.97) * long;
             if right {
                 // кулак с ножом — как в `AIM`
@@ -1519,6 +1530,10 @@ impl Model {
             }
             // При броске локоть согнут под кистью, рукав уходит вниз из кадра.
             let shoulder = if h.grasp.is_some() && right { Vec3::new(5.6, -14., 1.) } else { hold.shoulder[0] };
+            // В стойке с ножом локоть ближе к корпусу, на взмахе отходит наружу.
+            let shoulder = if right && h.weapon == Some(Weapon::Knife) {
+                Vec3::new(6.05, -8.2, 2.8).lerp(shoulder, ss(0., 4., h.trick.at.length()))
+            } else { shoulder };
             if let Some(grasp) = h.grasp {
                 // Кулак тянется к точке захвата, локоть следует за ним. У разных чушпанов
                 // длина пальцев разная, поэтому совмещаем костяшки, а не запястья.
@@ -1572,17 +1587,10 @@ impl Model {
     }
 }
 
-/// Поворот ножа в осях глаза при прямом запястье.
-pub(crate) fn held() -> Quat {
-    lay(Vec3::new(-0.78, 0.52, -0.35), Vec3::new(0.15, 0.62, 0.77))
-}
-/// Нож, у которого клинок смотрит в `blade`, а щека — примерно в `cheek`.
-pub(crate) fn lay(blade: Vec3, cheek: Vec3) -> Quat {
-    let blade = blade.normalize();
-    let cheek = cheek.reject_from(blade).normalize();
-    let edge = blade.cross(cheek);
-    let Vec3 { y: c, z: s, .. } = POINT;
-    Quat::from_mat3(&Mat3::from_cols(cheek, edge * s + blade * c, blade * s - edge * c))
+/// Клинок вдоль +y до наклона рукояти в tools/guns.mjs. Сначала вращаем
+/// вокруг собственной оси, затем направляем остриё в глубину и в сторону.
+pub(crate) fn knife_hold(turn: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::ZXY, 0.99 + turn.z, -0.36 + turn.y, -0.93 + turn.x) * Quat::from_rotation_x(-1.165)
 }
 
 /// На сколько довернуть нож вместе с кистью, чтобы запястье не ломалось: `own` — как он повёрнут, `calm` — где в его осях локоть
@@ -1593,7 +1601,12 @@ fn spare(own: Quat, calm: Vec3, want: Vec3) -> Quat {
     // поперёк клинка и вдоль него
     let bend = |v: Vec3| Vec2::new(v.x.clamp(-1., 1.).asin(), (-v.z).atan2(-v.y));
     let rest = bend(calm);
-    let k = (bend(own.inverse() * want) - rest).clamp(Vec2::new(-FLEX, WRIST[0]), Vec2::new(FLEX, WRIST[1])) + rest;
+    let local = own.inverse() * want;
+    let mut offset = (bend(local) - rest).clamp(Vec2::new(-FLEX, WRIST[0]), Vec2::new(FLEX, WRIST[1]));
+    // Рядом с осью X и на переходе от −π к π угол вдоль клинка
+    // неустойчив. Плавно распрямляем кисть, остальное делает предплечье.
+    offset.y *= ss(0., 0.85, local.y.min(0.).hypot(local.z));
+    let k = rest + offset;
     let to = Vec3::new(k.x.sin(), -k.x.cos() * k.y.cos(), -k.x.cos() * k.y.sin());
     let turn = Quat::from_rotation_arc((own * to).normalize(), want);
     let (from, way) = ((turn * own * POINT).reject_from(want), (own * POINT).reject_from(want));
@@ -1606,7 +1619,7 @@ fn spare(own: Quat, calm: Vec3, want: Vec3) -> Quat {
 fn toss(gun: Weapon, spin: Vec3, air: Vec3) -> (Quat, Vec3) {
     let pin = match gun {
         Weapon::Pistol => Vec3::new(0., 1.75, -0.45),
-        Weapon::Knife => Vec3::new(0., -0.2, -1.),
+        Weapon::Knife => Vec3::Y * 0.17 - POINT * 1.6,
         _ => Vec3::new(0., 3.5, 0.5),
     };
     let r = Quat::from_euler(EulerRot::ZXY, spin.x, spin.y, -spin.z);
@@ -2028,6 +2041,29 @@ mod tests {
         CHARACTERS.iter().map(|c| (c.key, Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)))))
     }
 
+    /// Поперёк клинка луч проходит сквозь окно, но не сквозь металл по краям.
+    #[test]
+    fn knife_has_an_open_slot() {
+        let guns = Model::new(&crate::art::raw("clay/guns.png"));
+        let mesh: Vec<_> = guns.gun_indices(Weapon::Knife).collect();
+        let flat = |v: u32| {
+            let p = Vec3::from_slice(&guns.pos[v as usize].map(|x| x as f32 / guns.grain));
+            (Quat::from_rotation_x(-1.165) * (p - Vec3::Y * 0.17)).yz()
+        };
+        let metal = |y, z| mesh.chunks_exact(3).any(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(flat);
+            let d = (b - a).perp_dot(c - a);
+            if d.abs() < 1e-7 { return false }
+            let p = Vec2::new(y, z) - a;
+            let (u, v) = (p.perp_dot(c - a) / d, (b - a).perp_dot(p) / d);
+            u >= 0. && v >= 0. && u + v <= 1.
+        });
+        for y in [4.63, 4.88, 5.12] {
+            assert!(!metal(y, 0.) && metal(y, 0.24) && metal(y, -0.24));
+        }
+        assert!(metal(4.45, 0.) && metal(5.32, 0.));
+    }
+
     /// Нож: в обоих видах запястье не ломается ни в стойке, ни в ударе, лапа со стороны не тянется, а стойка и ладонь левой — одни и те же.
     #[test]
     fn knife_is_one_stance() {
@@ -2081,7 +2117,7 @@ mod tests {
             let shows = (0..4).map(|dice| {
                 let mut f = tricks::Flair::default();
                 (0..960).for_each(|_| { f.step(dt, Weapon::Knife, 0., false, false, dice); });
-                (format!("трюк {dice}"), (0..720).map(|i| f.step(dt, Weapon::Knife, 0., false, i == 0, dice).0).collect())
+                (format!("трюк {dice}"), (0..960).map(|i| f.step(dt, Weapon::Knife, 0., false, i == 0, dice).0).collect())
             });
             for (name, tricks) in cuts.chain(shows) {
                 let mut was: Option<[Quat; 2]> = None;

@@ -689,7 +689,7 @@ impl LobbySim {
                 fx.push(Fx::Shot { slot, gun, trace, wall });
             }
             if on(&shot) {
-                hits.push((i, gun, hurt, eye + shot.0 * shot.1, shot.0, shot.2, shot.3));
+                hits.push((i, gun, hurt, eye + shot.0 * shot.1, shot.0, shot.2, !knife && shot.3));
             }
         }
         for (i, gun, hurt, at, dir, mark, head) in hits {
@@ -2278,6 +2278,26 @@ mod tests {
         sim.players[0].cd = 0.0;
         sim.step(press(0, Intent { alt: true, ..default() }), DT);
         assert!(!sim.players[0].holds(Weapon::Knife) && sim.players[0].own == 3);
+    }
+
+    #[test]
+    fn knife_kills_in_two_slashes_or_one_stab_even_at_head_height() {
+        for stab in [false, true] {
+            let mut sim = cellar(&[(Vec2::new(18., -60.), std::f32::consts::PI), (Vec2::new(0., -60.), 0.)]);
+            sim.ball = Vec3::new(60., -90., BALL_R);
+            sim.players[0].arms.take(Weapon::Knife);
+            (sim.players[0].own, sim.players[0].up) = (4, true);
+            let hit = press(0, Intent { action: !stab, ads: stab, ..default() });
+            for n in 1..=if stab { 1 } else { 2 } {
+                for _ in 0..30 {
+                    sim.step(idle, DT);
+                }
+                sim.step(&hit, DT);
+                assert_eq!(sim.players[0].hits, n);
+                assert_eq!(sim.players[0].heads, 0);
+                assert_eq!(sim.players[1].dead > 0., stab || n == 2);
+            }
+        }
     }
 
     /// Убитый лежит две секунды, встаёт там же и ещё пять секунд неуязвим.

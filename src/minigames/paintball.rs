@@ -701,6 +701,7 @@ fn logic(
             .reduce(|a, b| if a.2.is_some() { a } else { b })
             .map_or((dir, 0., None), |h| h);
         if let Some((j, head)) = victim {
+            let head = !knife && head;
             hits[j].push((i, hurt + head as u8, head));
             arena.players[j].blow = Blow { push: dir * shove(gun), head };
         }

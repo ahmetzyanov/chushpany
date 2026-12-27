@@ -87,8 +87,6 @@ struct Sight {
     head: bool,
     /// По каждому: какой выстрел уже дымил, что делали ноги — для гильз и пыли.
     seen: Vec<(f32, Act, bool)>,
-    /// По каждому: где было острие ножа кадр назад — от него тянется след.
-    tips: Vec<Option<Vec3>>,
 }
 
 impl Sight {
@@ -490,7 +488,7 @@ fn take_aim(
     if !aiming {
         *zoom = default();
     }
-    sight.zoom = aiming && crate::settings::hold(&mut zoom, prefs.aim(&keys, &mouse, &pads, swap), prefs.on(crate::settings::Opt::Zoom));
+    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, swap, arena.players[me].arms.gun() == Weapon::Knife, &mut zoom);
     if !on {
         return;
     }
@@ -875,23 +873,11 @@ fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Are
     let soft = |color: Color| sprite(&art.soft_shadow, Vec2::ZERO, color);
     let r = &mut rng.0;
     sight.seen.resize(arena.players.len(), (-1., Act::Walk, true));
-    sight.tips.resize(arena.players.len(), None);
     for (b, tf) in &bodies {
         let (f, was) = (&arena.players[b.i], sight.seen[b.i]);
         // по сети такт могут переиграть: тот же выстрел второй раз не дымит
         let shot = f.last_shot.filter(|t| (t - was.0).abs() > 0.03);
         sight.seen[b.i] = (shot.unwrap_or(was.0), f.m.act, f.m.ground);
-        // след за клинком, пока идёт взмах: дугой от прошлого кадра, чтобы не рвалась
-        let tip = f.arms.cut.filter(|&(kind, t)| f.arms.gun() == Weapon::Knife && tricks::swinging(kind, t)).and_then(|c| Some((c.0, troupe.nose(b.i)?)));
-        if let (Some((kind, nose)), Some(was)) = (tip, sight.tips[b.i]) {
-            let k = troupe.grip.filter(|_| troupe.hide == Some(b.i)).map_or(1., |g| g.at.scale.x);
-            let color = if kind == crate::minigames::weapons::STAB { Color::srgb(1., 0.25, 0.15) } else { Color::srgb(0.75, 0.92, 1.) };
-            for n in 0..8 {
-                // у глаза мелкое гаснет (`bits`), поэтому ярче обычного
-                spray(was.lerp(nose, n as f32 / 8.), soft(color), Bit { vel: Vec3::ZERO, fall: 0., size: [1.6 * k, 0.2 * k], age: 0., life: 0.11, alpha: 1.5, spin: 0. });
-            }
-        }
-        sight.tips[b.i] = tip.map(|t| t.1);
         if let (Some(_), Some(nose), Some(dir), Some(gun)) = (shot.filter(|_| f.arms.gun() != Weapon::Knife), troupe.nose(b.i), arena.aim(b.i), arena.weapon(b.i)) {
             // перед глазами ствол мельче: и дым, и гильза тоже
             let k = troupe.grip.filter(|_| troupe.hide == Some(b.i)).map_or(1., |g| g.at.scale.x);

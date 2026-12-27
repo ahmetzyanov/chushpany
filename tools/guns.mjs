@@ -425,15 +425,40 @@ function knife(g) {
     const at = [0.2, 0.7, SAW[0]].map((y) => cut(y, false));
     at.push(cut(SAW[0] + 0.001, true), cut(2.6), cut(SAW[1] - 0.001, true), cut(SAW[1], false));
     for (let i = 0; i <= 16; i++) at.push(cut(4.45 + (TIP - 4.45) * i / 16, false));
+    // Сквозное окно кусачек. На концах полукругов обе половины щеки сходятся.
+    const start = 4.51, end = 5.25, radius = 0.16;
+    for (const y of [start, start + 0.04, start + radius, end - radius, end - 0.04, end]) at.push(cut(y));
+    at.sort((a, b) => a.y - b.y);
+    const rim = (c, side, half, inset = 0) => {
+      const dy = max(0, radius - min(c.y - start, end - c.y));
+      const height = Math.sqrt(max(0, radius ** 2 - dy ** 2));
+      return [side * (c.w - inset), c.y, half * height * (1 - inset * 4)];
+    };
     const EDGE = [STEEL, 0xd5dae0, 1], CHEEK = [STEEL, 0x6d747d, 0.7], SPINE = [STEEL, 0x9aa1a9, 0.8];
     for (let i = 1; i < at.length; i++) {
       const [p, q] = [at[i - 1], at[i]], out = [0, (p.y + q.y) / 2, (p.e + p.s + q.e + q.s) / 4];
       if (q.y - p.y < 0.01) { g.use(...CHEEK); g.face([[-W, p.y, min(p.s, q.s)], [W, p.y, min(p.s, q.s)], [W, p.y, max(p.s, q.s)], [-W, p.y, max(p.s, q.s)]], { out: [0, p.s > q.s ? 0 : 9, 0.5] }); continue; }
+      const window = p.y >= start && q.y <= end;
+      if (window) {
+        // Внутри нормали направлены в просвет, с обеих сторон снята фаска.
+        g.use(...SPINE);
+        for (const h of [-1, 1]) {
+          const wall = (c, s) => rim(c, s, h, 0.035);
+          g.face([wall(p, -1), wall(q, -1), wall(q, 1), wall(p, 1)], { out: [0, out[1], h] });
+          g.both((s) => g.face([rim(p, s, h), rim(q, s, h), wall(q, s), wall(p, s)], { out: [0, out[1], h], edge: 1 }));
+        }
+      }
       for (const s of [1, -1]) {
         // спуск гладкий: нормаль своя в каждом сечении
         const slope = (c) => norm([s * (c.b - c.e), 0, -c.w - 0.001]);
         g.use(...EDGE); g.face([[0, p.y, p.e], [0, q.y, q.e], [s * q.w, q.y, q.b], [s * p.w, p.y, p.b]], { out, nors: [slope(p), slope(q), slope(q), slope(p)] });
-        g.use(...CHEEK); g.face([[s * p.w, p.y, p.b], [s * q.w, q.y, q.b], [s * q.w, q.y, q.t], [s * p.w, p.y, p.t]], { out, nors: Array(4).fill([s, 0, 0]) });
+        const cheek = (a, b, c, d) => g.face([a, b, c, d], { out, nors: Array(4).fill([s, 0, 0]) });
+        const low = (c) => [s * c.w, c.y, c.b], high = (c) => [s * c.w, c.y, c.t];
+        g.use(...CHEEK);
+        if (window) {
+          cheek(low(p), low(q), rim(q, s, -1), rim(p, s, -1));
+          cheek(rim(p, s, 1), rim(q, s, 1), high(q), high(p));
+        } else cheek(low(p), low(q), high(q), high(p));
         g.use(...SPINE); g.face([[s * p.w, p.y, p.t], [s * q.w, q.y, q.t], [s * q.ws, q.y, q.s], [s * p.ws, p.y, p.s]], { out });
       }
       g.use(...SPINE); g.face([[-p.ws, p.y, p.s], [p.ws, p.y, p.s], [q.ws, q.y, q.s], [-q.ws, q.y, q.s]], { out });
@@ -443,10 +468,9 @@ function knife(g) {
     const n = 8, step = (SAW[1] - SAW[0]) / n;
     for (let i = 0; i < n; i++) { const y = SAW[0] + step * (i + 0.42); g.slab(0, W * 1.7, 0.012, [[y, 0.4], [y + step * 0.6, 0.4], [y + step * 0.5, 0.66], [y + step * 0.2, 0.66]]); }
     g.fine(() => g.both((s) => {
-      // дол и окно кусачек
+      // дол
       g.use(STEEL, 0x2b2f35, 0.6); g.box(s * (W - 0.004), 0.75, 0.16, 0.02, 3.5, 0.15, 0);
       g.use(STEEL, 0xd5dae0, 1); g.box(s * (W - 0.003), 0.75, 0.072, 0.02, 3.5, 0.022, 0);
-      g.use(...SPINE); g.at([s * (W + 0.002), 0, 0.1], [0, s * PI / 2, 0], () => g.slot(0, 4.62, 0.26, 0.7));
     }));
     // гладкая труба овалом: ряды [y, полуширина, полувысота]
     const tube = (rows, n = 26) => {

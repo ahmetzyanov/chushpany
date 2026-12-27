@@ -311,7 +311,7 @@ fn take_aim(
     if !aiming {
         *zoom = default();
     }
-    sight.zoom = aiming && crate::settings::hold(&mut zoom, prefs.aim(&keys, &mouse, &pads, false), prefs.on(crate::settings::Opt::Zoom));
+    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, false, sim.weapon(me) == Some(Weapon::Knife), &mut zoom);
     let it = &mut local.it;
     if wardrobe.open {
         // переодевается — стоит лицом к камере, то есть спиной к зеркалу

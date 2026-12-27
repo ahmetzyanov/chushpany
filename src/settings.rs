@@ -660,6 +660,16 @@ impl Settings {
     pub fn aim(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool) -> bool {
         self.active(if swap { Bind::Fire } else { Bind::Aim }, keys, mouse, false) || pads.iter().any(|p| p.pressed(if swap { GamepadButton::RightTrigger2 } else { GamepadButton::LeftTrigger2 }))
     }
+    pub fn aim_or_stab(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool, knife: bool, zoom: &mut (bool, bool)) -> bool {
+        let bind = if swap { Bind::Fire } else { Bind::Aim };
+        let down = self.aim(keys, mouse, pads, swap);
+        // Укол не защёлкивается вместе с прицелом. Учитываем и клик, закончившийся за один кадр.
+        if knife {
+            *zoom = (down, false);
+            return down || self.active(bind, keys, mouse, true) || pads.iter().any(|p| p.just_pressed(if swap { GamepadButton::RightTrigger2 } else { GamepadButton::LeftTrigger2 }));
+        }
+        hold(zoom, down, self.on(Opt::Zoom))
+    }
     pub fn view(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) -> bool {
         self.active(Bind::View, keys, mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::North))
     }
@@ -802,6 +812,26 @@ mod tests {
         s.reset_group(0);
         assert!(!s.on(Opt::Adaptive));
     }
+    #[test]
+    fn knife_right_click_never_latches() {
+        use bevy::ecs::system::RunSystemOnce;
+        World::new().run_system_once(|pads: Query<&Gamepad>| {
+            let mut s = Settings::default();
+            if !s.on(Opt::Zoom) {
+                s.change(Opt::Zoom, 1);
+            }
+            let (keys, mut mouse, mut zoom) = (ButtonInput::default(), ButtonInput::default(), (false, true));
+            let stab = |mouse: &ButtonInput<MouseButton>, zoom: &mut (bool, bool)| s.aim_or_stab(&keys, mouse, &pads, false, true, zoom);
+            assert!(!stab(&mouse, &mut zoom));
+            mouse.press(MouseButton::Right);
+            assert!(stab(&mouse, &mut zoom));
+            mouse.clear();
+            mouse.release(MouseButton::Right);
+            assert!(!stab(&mouse, &mut zoom));
+            assert!(!s.aim_or_stab(&keys, &mouse, &pads, false, false, &mut zoom));
+        }).unwrap();
+    }
+
     #[test]
     fn aim_and_toggle() {
         let mut s = Settings::default();
