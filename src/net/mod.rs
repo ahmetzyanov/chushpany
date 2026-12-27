@@ -193,7 +193,12 @@ pub struct TickIn {
 
 impl TickIn {
     pub fn input(&self, slot: u8) -> Intent {
-        self.inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default()
+        let mut it = self.inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default();
+        it.gesture = self.cmds.iter().rev().find_map(|(s, c)| match c {
+            Cmd::Gesture { pick } if *s == slot => crate::emote::Gesture::from_pick(*pick),
+            _ => None,
+        });
+        it
     }
 }
 
@@ -260,10 +265,14 @@ impl Plugin for NetPlugin {
 }
 
 /// Нажатия людей из такта → `Intents` по номерам в составе матча.
-fn apply_tick_inputs(tick: Res<TickIn>, roster: Res<Roster>, mut intents: ResMut<Intents>) {
+fn apply_tick_inputs(tick: Res<TickIn>, roster: Res<Roster>, game: Res<State<Game>>, mut intents: ResMut<Intents>) {
     for (i, p) in roster.players.iter().enumerate() {
         if let (false, Some(s)) = (p.is_bot, p.slot) {
-            intents.set(i, tick.input(s));
+            let mut it = tick.input(s);
+            if !crate::emote::Gesture::allowed(*game.get()) {
+                it.gesture = None;
+            }
+            intents.set(i, it);
         }
     }
 }
@@ -273,6 +282,7 @@ fn to_intent(i: &NetInput) -> Intent {
     Intent {
         knife,
         show,
+        gesture: None,
         mv: (Vec2::new(i.mx as f32, i.my as f32) / 100.0).clamp_length_max(1.0),
         action: i.pressed & BTN_ACTION != 0,
         action_held: i.held & BTN_ACTION != 0,
@@ -915,6 +925,19 @@ mod tests {
         assert!(!l.outgoing().digital);
         l.moved = None;
         assert_eq!(l.outgoing().mv, Vec2::ZERO);
+    }
+
+    #[test]
+    fn gestures_are_per_slot_and_cannot_request_a_fridge() {
+        let tick = TickIn { cmds: vec![(5, Cmd::Gesture { pick: 1 }), (3, Cmd::Gesture { pick: crate::emote::Gesture::Fridge as u8 })], ..default() };
+        assert_eq!(tick.input(5).gesture, Some(crate::emote::Gesture::Beer));
+        assert_eq!(tick.input(5).held().gesture, None);
+        assert_eq!(tick.input(3).gesture, None);
+        for (pick, what) in crate::emote::Gesture::WHEEL.into_iter().enumerate() {
+            let tick = TickIn { cmds: vec![(1, Cmd::Gesture { pick: pick as u8 })], ..default() };
+            assert_eq!(tick.input(1).gesture, Some(what));
+            assert_eq!(tick.input(2).gesture, None);
+        }
     }
 
     #[test]

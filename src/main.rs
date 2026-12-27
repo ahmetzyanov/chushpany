@@ -18,6 +18,7 @@ mod cursor;
 mod debug;
 mod effects;
 mod effects_view;
+mod emote;
 mod flow;
 mod lobby;
 mod look;
@@ -247,6 +248,7 @@ fn main() {
         sharp::SharpPlugin,
         look::LookPlugin,
         effects_view::plugin,
+        emote::wheel::plugin,
         flow::FlowPlugin,
         lobby::LobbyPlugin,
         minigames::MiniGamesPlugin,

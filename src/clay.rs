@@ -25,6 +25,7 @@ use bevy::{
 use crate::{common::Weapon, space::Light};
 
 pub mod doll;
+mod gesture;
 
 pub fn winged(who: &str) -> bool {
     matches!(who, "golub" | "vorona" | "chayka" | "mysh" | "mol")
@@ -252,6 +253,8 @@ pub struct Pose {
     pub mag: Vec4,
     /// Проекция своих лап относительно камеры. Отрицательный x отражает весь хват.
     pub view_scale: Vec2,
+    /// Насколько приоткрыт один глаз при закрытых веках. Знак выбирает сторону.
+    pub peek: f32,
 }
 
 /// Рамка, из которой чушпан не вылезает ни в одной позе и шапке: по ней Bevy не рисует тех, кто за кадром
@@ -1612,7 +1615,7 @@ fn toss(gun: Weapon, spin: Vec3, air: Vec3) -> (Quat, Vec3) {
 
 /// Повороты и места костей → то, что понимает шейдер.
 fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Vec4) -> Pose {
-    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE };
+    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0. };
     for (b, rest) in rest.into_iter().enumerate() {
         pose.set(b, q[b], p[b] - q[b] * rest);
     }
@@ -1628,7 +1631,7 @@ fn speck() -> Model {
 pub fn blank() -> (Mesh, Pose) {
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE })
+    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0. })
 }
 
 /// Ствол сам по себе, без лап: висит на стенде. Поза — из `blank`; с ним — углы его коробки в осях ствола (вперёд — y).

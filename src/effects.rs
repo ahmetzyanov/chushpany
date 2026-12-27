@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use crate::{
     audio::Sfx,
+    emote::{Gesture, Play, PUFF, SIP},
     common::{Intent, Intents, RoundClock},
 };
 
@@ -29,6 +30,7 @@ pub enum Effect {
     Fast,
     /// Ничего плохое не берёт.
     Safe,
+    Dizzy,
 }
 
 /// Форма рамки на полке: беда — восьмиугольник, польза — круг, защита — домик.
@@ -48,7 +50,7 @@ pub struct Info {
 }
 
 impl Effect {
-    pub const ALL: [Self; 7] = [Self::Stun, Self::Slow, Self::Flip, Self::Swap, Self::Marked, Self::Fast, Self::Safe];
+    pub const ALL: [Self; 8] = [Self::Stun, Self::Slow, Self::Flip, Self::Swap, Self::Marked, Self::Fast, Self::Safe, Self::Dizzy];
 
     pub fn info(self) -> Info {
         let (word, kind, on, off) = match self {
@@ -58,6 +60,7 @@ impl Effect {
             Self::Swap => ("кнопки", Kind::Bad, Sfx::Hiss, Sfx::Click),
             Self::Marked => ("засекли", Kind::Bad, Sfx::Bark, Sfx::Click),
             Self::Fast => ("быстро", Kind::Good, Sfx::Whoosh, Sfx::Pant),
+            Self::Dizzy => ("кружится", Kind::Bad, Sfx::Hiss, Sfx::Click),
             Self::Safe => ("в домике", Kind::Guard, Sfx::Cap, Sfx::Click),
         };
         Info { word, kind, on, off }
@@ -66,6 +69,9 @@ impl Effect {
 
 pub const SLOW: f32 = 0.7;
 const FAST: f32 = 1.25;
+const BUZZ: f32 = 6.;
+const TIMERS: usize = Effect::ALL.len() * 2;
+pub const PACKED: usize = TIMERS + 7;
 /// Передышка после стана: новый не берёт, иначе из толкучки не встать.
 const REST: f32 = 0.6;
 /// Сколько домик дрожит от удара, который не взял.
@@ -89,7 +95,11 @@ pub enum When {
 /// Что сейчас с одним чушпаном.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
-    timers: [Timer; 7],
+    timers: [Timer; Effect::ALL.len()],
+    pub play: Option<Play>,
+    cigar: f32,
+    beer: f32,
+    beers: u8,
     /// Семечки: беда вдвое короче.
     pub tough: bool,
     rest: f32,
@@ -108,6 +118,9 @@ impl Held {
             if self.tough {
                 secs *= 0.5;
             }
+        }
+        if e == Effect::Stun {
+            self.play = None;
         }
         let t = &mut self.timers[e as usize];
         if secs > t.left {
@@ -145,9 +158,52 @@ impl Held {
     pub fn clear(&mut self, e: Effect) {
         self.timers[e as usize] = Timer::default();
     }
-    /// Во сколько раз он быстрее обычного.
+    pub fn gesture_input(&mut self, it: &Intent) {
+        // Мёртвую зону стика уже применили при чтении ввода.
+        let moving = it.mv != Vec2::ZERO || it.jump || it.duck_press;
+        let stationary = it.gesture.or(self.play.map(|p| p.what)).is_some_and(|g| g.looping() || g == Gesture::PlayDead);
+        self.request(it.gesture, it.interrupts_gesture() || (stationary && moving));
+    }
+
+    pub fn request(&mut self, gesture: Option<Gesture>, busy: bool) {
+        if busy || self.has(Effect::Stun) {
+            self.play = None;
+        } else if let Some(what) = gesture && !self.play.is_some_and(Play::fetch) {
+            let stop = what.looping() && self.play.is_some_and(|p| p.what == what);
+            self.play = (!stop).then_some(Play { what, t: 0. });
+        }
+    }
+
+    pub fn dizziness(&self) -> u16 {
+        if self.has(Effect::Dizzy) { (self.beers as u16 + (self.cigar > 0.) as u16).max(1) } else { 0 }
+    }
+
+    /// Энергетик и ускорение от жестов показываем одним значком.
+    pub fn speed_secs(&self) -> f32 {
+        self.secs(Effect::Fast).max(self.cigar).max(self.beer)
+    }
+
+    /// Самый сильный источник целиком, остальные по убыванию — половина, четверть…
+    /// Замедления применяются отдельно, рывки и отлёт не меняем.
+    pub fn pace_with(&self, extra: f32) -> f32 {
+        let mut bonus = [
+            if self.has(Effect::Fast) { FAST - 1. } else { 0. },
+            if self.beer > 0. { 0.15 } else { 0. },
+            if self.cigar > 0. { 0.10 } else { 0. },
+            extra,
+        ];
+        bonus.sort_unstable_by(|a, b| b.total_cmp(a));
+        let [a, b, c, d] = bonus;
+        (1. + a + 0.5 * b + 0.25 * c + 0.125 * d) * if self.has(Effect::Slow) { SLOW } else { 1. }
+    }
+
     pub fn pace(&self) -> f32 {
-        (if self.has(Effect::Fast) { FAST } else { 1.0 }) * (if self.has(Effect::Slow) { SLOW } else { 1.0 })
+        self.pace_with(0.)
+    }
+
+    /// В мини-игре `step` уже умножил ход на `pace`.
+    pub fn extra(&self, bonus: f32) -> f32 {
+        self.pace_with(bonus) / self.pace()
     }
 
     /// Прошло `dt` секунд.
@@ -156,6 +212,26 @@ impl Held {
         let less = |t: f32| if t <= dt + 1e-6 { 0.0 } else { t - dt };
         for t in &mut self.timers {
             t.left = less(t.left);
+        }
+        (self.cigar, self.beer) = (less(self.cigar), less(self.beer));
+        if self.beer == 0. {
+            self.beers = 0;
+        }
+        if let Some(play) = self.play {
+            let crossed = |t: f32, at: f32| t < at && t + dt >= at;
+            let puff = play.what == Gesture::Cigar && crossed(play.t, PUFF);
+            let sip = play.beer_time().is_some_and(|t| crossed(t, SIP));
+            if puff || sip {
+                if puff {
+                    self.cigar = BUZZ;
+                } else {
+                    self.beer = BUZZ;
+                    self.beers = self.beers.saturating_add(1);
+                }
+                // Домик и семечки защищают от чужих подлянок, а это сделал сам.
+                self.timers[Effect::Dizzy as usize] = Timer { left: BUZZ, full: BUZZ };
+            }
+            self.play = play.advance(dt);
         }
         (self.rest, self.knock) = (less(self.rest), less(self.knock));
         if stunned && !self.has(Effect::Stun) {
@@ -173,6 +249,7 @@ impl Held {
         self.later = wait;
         let due: Vec<_> = due;
         let slipped = due.into_iter().fold(false, |s, (e, secs, _)| self.add(e, secs) | s);
+        self.gesture_input(it);
         if self.has(Effect::Stun) {
             *it = Intent::default();
         } else {
@@ -190,16 +267,24 @@ impl Held {
     }
 
     /// Для отпечатка и передачи по сети. Отложенного и семечек вне матча не бывает.
-    pub fn pack(&self) -> [f32; 16] {
+    pub fn pack(&self) -> [f32; PACKED] {
+        let (kind, t) = self.play.map_or((0., 0.), |p| (p.what as u8 as f32 + 1., p.t));
+        let tail = [self.rest, self.knock, self.cigar, self.beer, self.beers as f32, kind, t];
         std::array::from_fn(|i| match i {
-            14 => self.rest,
-            15 => self.knock,
+            i if i >= TIMERS => tail[i - TIMERS],
             _ if i % 2 == 0 => self.timers[i / 2].left,
             _ => self.timers[i / 2].full,
         })
     }
-    pub fn unpack(v: [f32; 16]) -> Self {
-        Held { timers: std::array::from_fn(|i| Timer { left: v[i * 2], full: v[i * 2 + 1] }), rest: v[14], knock: v[15], ..default() }
+    pub fn unpack(v: [f32; PACKED]) -> Self {
+        let what = (v[TIMERS + 5] as u8).checked_sub(1).and_then(|i| {
+            if i == Gesture::Fridge as u8 { Some(Gesture::Fridge) } else { Gesture::from_pick(i) }
+        });
+        Held {
+            timers: std::array::from_fn(|i| Timer { left: v[i * 2], full: v[i * 2 + 1] }),
+            rest: v[TIMERS], knock: v[TIMERS + 1], cigar: v[TIMERS + 2], beer: v[TIMERS + 3], beers: v[TIMERS + 4] as u8,
+            play: what.map(|what| Play { what, t: v[TIMERS + 6] }), ..default()
+        }
     }
 }
 
@@ -207,7 +292,7 @@ impl Held {
 #[derive(Resource, Default, Clone)]
 pub struct Effects(Vec<Held>);
 
-pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; 7], tough: false, rest: 0.0, knock: 0.0, later: vec![] };
+pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; Effect::ALL.len()], play: None, cigar: 0., beer: 0., beers: 0, tough: false, rest: 0.0, knock: 0.0, later: vec![] };
 
 impl Effects {
     /// Новый матч или раунд: ни на ком ничего.
@@ -275,6 +360,95 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    fn finish(h: &mut Held, what: Gesture) {
+        h.request(Some(what), false);
+        for _ in 0..(what.duration() * 60.).ceil() as usize + 1 {
+            h.tick(1. / 60.);
+        }
+    }
+
+    #[test]
+    fn gesture_bonuses_are_ranked_but_dizziness_adds() {
+        let mut h = Held::default();
+        finish(&mut h, Gesture::Cigar);
+        finish(&mut h, Gesture::Cigar);
+        assert_eq!((h.pace(), h.dizziness()), (1.1, 1));
+        finish(&mut h, Gesture::Beer);
+        assert!((h.pace() - 1.20).abs() < 1e-6);
+        assert_eq!(h.dizziness(), 2);
+        h.add(Fast, 2.);
+        assert!((h.pace() - 1.35).abs() < 1e-6);
+        assert!((h.pace_with(0.35) - 1.525).abs() < 1e-6);
+        h.add(Slow, 0.5);
+        assert!((h.pace() - 1.35 * SLOW).abs() < 1e-6);
+        finish(&mut h, Gesture::Beer);
+        assert_eq!((h.pace(), h.dizziness()), (1.15, 2));
+        finish(&mut h, Gesture::Beer);
+        assert_eq!((h.pace(), h.dizziness()), (1.15, 3));
+        h.tick(BUZZ);
+        assert_eq!((h.pace(), h.dizziness()), (1., 0));
+    }
+
+    #[test]
+    fn a_new_gesture_can_replace_the_last_except_at_the_fridge() {
+        let mut h = Held::default();
+        h.request(Some(Gesture::Wave), false);
+        h.tick(Gesture::Wave.duration() - 0.1);
+        h.request(Some(Gesture::Shame), false);
+        assert_eq!(h.play.unwrap().what, Gesture::Shame);
+        h.request(Some(Gesture::Fridge), false);
+        h.tick(0.5);
+        h.request(Some(Gesture::Cigar), false);
+        assert!(h.play.unwrap().fetch());
+        h.tick(crate::emote::FETCH);
+        h.request(Some(Gesture::Cigar), false);
+        h.tick(PUFF);
+        assert_eq!((h.pace(), h.dizziness()), (1.1, 1));
+    }
+
+    #[test]
+    fn loops_stay_in_pose_until_cancelled_and_never_give_a_bonus() {
+        for what in [Gesture::Squat, Gesture::Dance] {
+            let mut h = Held::default();
+            let choose = Intent { gesture: Some(what), ..default() };
+            h.gesture_input(&choose);
+            for _ in 0..3000 {
+                h.tick(0.1);
+                let p = h.play.unwrap();
+                assert_eq!(p.what, what);
+                assert!(p.t < 2. * what.duration());
+                if p.t > 0.35 { assert_eq!(p.weight(), 1.); }
+            }
+            assert_eq!(Held::unpack(h.pack()), h);
+            assert!(!h.tough && h.pace() == 1. && h.dizziness() == 0);
+            for mut stop in [choose, Intent { mv: Vec2::X, ..default() }, Intent { jump: true, ..default() }, Intent { action: true, ..default() }] {
+                let mut copy = h.clone();
+                copy.step(&mut stop, 0., 0.016);
+                assert!(copy.play.is_none());
+            }
+            h.request(Some(Gesture::Wave), false);
+            assert_eq!(h.play.unwrap().what, Gesture::Wave);
+            h.tick(3.);
+            assert!(h.play.is_none());
+        }
+    }
+
+    #[test]
+    fn gesture_waits_for_contact_and_can_be_interrupted() {
+        let mut h = Held::default();
+        h.request(Some(Gesture::Beer), false);
+        h.tick(SIP - 0.01);
+        assert_eq!(h.pace(), 1.);
+        h.add(Stun, 0.5);
+        h.tick(3.);
+        assert_eq!(h.dizziness(), 0);
+        h.add(Safe, 9.);
+        h.request(Some(Gesture::Beer), false);
+        h.tick(SIP);
+        assert_eq!((h.pace(), h.dizziness()), (1.15, 1));
+        assert_eq!(Held::unpack(h.pack()), h);
+    }
 
     #[test]
     fn freeze_lasts_one_second() {

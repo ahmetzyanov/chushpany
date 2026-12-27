@@ -22,7 +22,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(UiMaterialPlugin::<Ink>::default())
         .add_systems(Startup, setup)
         // после `EachFrame`: чушпаны и камера уже на местах
-        .add_systems(PostUpdate, (body, own).before(bevy::ui::UiSystems::Layout).before(bevy::asset::AssetEventSystems));
+        .add_systems(PostUpdate, (body, own).chain().before(TransformSystems::Propagate).before(bevy::ui::UiSystems::Layout).before(bevy::asset::AssetEventSystems));
 }
 
 // ---------------------------------------------------------------- вход, жизнь, выход
@@ -57,7 +57,7 @@ impl Glow {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Glows([Glow; 7]);
+pub struct Glows([Glow; Effect::ALL.len()]);
 impl std::ops::Index<Effect> for Glows {
     type Output = Glow;
     fn index(&self, e: Effect) -> &Glow {
@@ -67,6 +67,12 @@ impl std::ops::Index<Effect> for Glows {
 impl Glows {
     pub fn step(&mut self, held: &Held, dt: f32) {
         for (g, e) in self.0.iter_mut().zip(Effect::ALL) {
+            if e == Effect::Fast && held.speed_secs() > held.secs(e) {
+                self::age(g, true, dt);
+                g.secs = held.speed_secs();
+                g.left = held.left(Effect::Dizzy);
+                continue;
+            }
             self::age(g, held.has(e), dt);
             if g.on {
                 (g.left, g.secs) = (held.left(e), held.secs(e));
@@ -352,6 +358,14 @@ impl Pen<'_> {
                     self.s.orb(at, Vec3::splat((0.4 + rand(i)) * hit), 4, CHALK, mark::SIGN, 0.);
                 }
             }
+            Effect::Dizzy => {
+                let center = p.head + Vec3::Z * (p.girth + 2.);
+                for i in 0..3 {
+                    let a = t * 3. + TAU * i as f32 / 3.;
+                    let tip = center + Vec3::new(a.cos() * 5., a.sin() * 5., (a + t).sin());
+                    self.s.orb(tip, Vec3::splat(0.65 * k), 4, if i == 0 { CHALK } else { GOLD }, mark::SIGN, 0.13);
+                }
+            }
             // мигнули — в этот миг рисовать нечего
             Effect::Swap | Effect::Fast | Effect::Safe => {}
         }
@@ -382,6 +396,9 @@ fn body(
     let (tf, lens) = *cam;
     let mut s = Shape::new(Vec2::ONE);
     if let (Some(troupe), Projection::Perspective(lens)) = (troupe, lens) {
+        for prop in troupe.gait.iter().filter_map(|g| g.prop) {
+            prop.draw(&mut s);
+        }
         let mut pen = Pen { s: &mut s, cam: *tf, scale: 360. / (lens.fov * 0.5).tan() };
         for (hook, glows) in troupe.signs() {
             pen.figure(hook, glows, time.elapsed_secs());
@@ -404,7 +421,7 @@ struct Ink {
     now: Vec4,
     /// Сила, возраст, какая доля прошла, сколько всего секунд.
     #[uniform(1)]
-    fx: [Vec4; 7],
+    fx: [Vec4; Effect::ALL.len()],
 }
 impl UiMaterial for Ink {
     fn fragment_shader() -> ShaderRef {
@@ -431,7 +448,7 @@ fn setup(mut commands: Commands, mut inks: ResMut<Assets<Ink>>, mut meshes: ResM
     dot.plain([Vec3::Z * -900.; 4], Vec3::ZERO);
     commands.spawn((Canvas, Mesh2d(meshes.add(dot.mesh())), MeshMaterial2d(sheets.add(Sheet3d::new(white))), NoFrustumCulling, Visibility::Hidden));
 
-    let mut ink = |what: f32| MaterialNode(inks.add(Ink { now: Vec4::new(0., what, 0., 0.), fx: [Vec4::ZERO; 7] }));
+    let mut ink = |what: f32| MaterialNode(inks.add(Ink { now: Vec4::new(0., what, 0., 0.), fx: [Vec4::ZERO; Effect::ALL.len()] }));
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() };
     commands.spawn((Edge, full, ink(-1.), ZIndex(-1), Visibility::Hidden));
     let row = Node { position_type: PositionType::Absolute, left: Val::Px(12.), bottom: Val::Px(54.), ..hbox(18.) };
@@ -454,6 +471,9 @@ fn own(
     critters: Query<&Critter>,
     look: Option<ResMut<crate::look::Look>>,
     mut glows: Local<Glows>,
+    (mut cam, mut roll): (Single<&mut Transform, With<Camera2d>>, Local<f32>),
+    mut names: Query<&mut Text>,
+    settings: Res<crate::settings::Settings>,
     mut inks: ResMut<Assets<Ink>>,
     edge: Single<(&MaterialNode<Ink>, &mut Visibility), With<Edge>>,
     mut shelf: Single<&mut Node, (With<Shelf>, Without<Slot>)>,
@@ -472,6 +492,12 @@ fn own(
     let held = held.filter(|h| troupe.is_none() || !critters.iter().any(|c| Some(c.player) == me && out(c, h)));
     let playing = held.is_some();
     let held = held.unwrap_or(&NONE);
+    let levels = held.dizziness();
+    // Покачивается горизонт; сама линия прицела и управление остаются на месте.
+    *roll += ((levels as f32).min(6.) - *roll) * (1. - (-5. * time.delta_secs()).exp());
+    if playing && troupe.is_some() && *roll > 0.001 && !settings.on(crate::settings::Opt::Still) {
+        cam.rotate_local_z(0.014 * *roll * ((t * 2.45).sin() + 0.25 * (t * 4.1).sin()));
+    }
     let was = *glows;
     glows.step(held, time.delta_secs());
     for e in Effect::ALL {
@@ -525,6 +551,14 @@ fn own(
             continue;
         }
         tf.scale = Vec2::splat(if waits { 1. } else { (pop(g.t / 0.2) * if g.on { 1. } else { k }).max(0.01) });
+        if g.on && matches!(e, Effect::Dizzy | Effect::Fast) && let Ok(mut label) = names.get_mut(kids[1]) {
+            let word = if e == Effect::Dizzy {
+                format!("кружится ×{}", levels.max(1))
+            } else {
+                format!("быстро +{:.0}%", (held.pace() / if held.has(Effect::Slow) { crate::effects::SLOW } else { 1. } - 1.) * 100.)
+            };
+            if label.0 != word { label.0 = word; }
+        }
         let ring = if waits { 2. } else if g.on && g.secs.is_infinite() { 1. } else { 0. };
         for ink in kids.iter().filter_map(|c| badges.get(c).ok()) {
             if let Some(mut ink) = inks.get_mut(&ink.0) {

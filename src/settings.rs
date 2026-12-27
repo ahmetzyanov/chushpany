@@ -70,9 +70,10 @@ pub enum Bind {
     Side,
     Knife,
     Inspect,
+    Gestures,
 }
 impl Bind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -91,6 +92,7 @@ impl Bind {
         Self::Side,
         Self::Knife,
         Self::Inspect,
+        Self::Gestures,
     ];
     pub fn label(self) -> &'static str {
         [
@@ -112,10 +114,11 @@ impl Bind {
             "Пистолет",
             "Нож",
             "Осмотреть",
+            "Колесо жестов",
         ][self as usize]
     }
     fn key(self) -> &'static str {
-        ["up", "down", "left", "right", "action", "alt", "pause", "take", "view", "fire", "aim", "duck", "reload", "swap", "main", "side", "knife", "inspect"]
+        ["up", "down", "left", "right", "action", "alt", "pause", "take", "view", "fire", "aim", "duck", "reload", "swap", "main", "side", "knife", "inspect", "gestures"]
             [self as usize]
     }
 }
@@ -157,11 +160,13 @@ pub enum Ctl {
     View,
     /// Взять, повернуть, открыть (подвал): E, на геймпаде X.
     Take,
+    Gestures,
 }
 
 impl Ctl {
     pub fn binds(self) -> &'static [Bind] {
         match self {
+            Ctl::Gestures => &[Bind::Gestures],
             Ctl::Up => &[Bind::Up],
             Ctl::Down => &[Bind::Down],
             Ctl::Left => &[Bind::Left],
@@ -202,6 +207,7 @@ const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::Digit2)), None],
     [Some(Button::Key(KeyCode::Digit3)), None],
     [Some(Button::Key(KeyCode::KeyF)), None],
+    [Some(Button::Key(KeyCode::KeyG)), None],
 ];
 
 /// Клавиши, которые можно назначить, и как они подписаны.

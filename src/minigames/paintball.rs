@@ -642,7 +642,7 @@ fn logic(
     }
     walk(&mut list, &effects, &intents, dt, SPEED, -EDGE, EDGE, |i, _| {
         let m = &arena.players[i].m;
-        (1. + (SPRINT - 1.) * m.run / RAISE) * m.pace()
+        effects.of(i).extra((SPRINT - 1.) * m.run / RAISE) * m.pace()
     });
     let Arena { on, players, .. } = &mut *arena;
     for ((b, t, _), from) in list.iter_mut().zip(before) {

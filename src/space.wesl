@@ -545,6 +545,7 @@ struct Pose {
     // магазин: сдвиг и наклон
     mag: vec4<f32>,
     view_scale: vec2<f32>,
+    peek: f32,
 }
 @if(CLAY)
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pose: Pose;
@@ -570,6 +571,7 @@ struct Shown {
     @if(!INK || REAL) @location(3) extra: vec4<f32>,
     // цвет века и высота внутри глаза
     @if(!INK) @location(4) lid: vec4<f32>,
+    @if(!INK) @location(6) blink: f32,
     // место на неподвижном чушпане: шерсть не плывёт, когда он бежит
     @if(REAL) @location(5) rest: vec3<f32>,
 }
@@ -676,6 +678,9 @@ fn vertex(in: Skin) -> Shown {
         out.normal = normal;
         out.color = vec4<f32>(linear(in.color.rgb), in.color.a);
         @if(!INK) {
+            // У «Дохлика» приоткрывается один глаз. Сторону определяем до поворота головы.
+            let peek = select(0.0, abs(pose.peek), in.place.x * pose.peek > 0.0);
+            out.blink = max(0.0, pose.lid - peek);
             out.lid = vec4<f32>(linear(in.lid.rgb), in.lid.a);
         }
         out.extra = vec4<f32>(in.place.w, in.extra.yzw);
@@ -697,13 +702,13 @@ fn vertex(in: Skin) -> Shown {
 
 // Веко опускается сверху, нижнее чуть поднимается навстречу; край у них тёмный. `pose.lid`: 0 — глаз открыт, 1 — закрыт.
 @if(CLAY && !INK)
-fn eyelid(open: vec3<f32>, lid: vec4<f32>) -> vec3<f32> {
-    let top = 1.06 - pose.lid * 1.12;
-    let low = pose.lid * 0.2 - 0.03;
+fn eyelid(open: vec3<f32>, lid: vec4<f32>, blink: f32) -> vec3<f32> {
+    let top = 1.06 - blink * 1.12;
+    let low = blink * 0.2 - 0.03;
     let shut = max(smoothstep(top - 0.025, top + 0.025, lid.a), 1.0 - smoothstep(low - 0.02, low + 0.02, lid.a));
     let a = (lid.a - top + 0.03) / 0.045;
     let b = (lid.a - low) / 0.03;
-    let edge = max(exp(-a * a), 0.7 * exp(-b * b)) * step(0.02, pose.lid) * smoothstep(0.02, 0.12, distance(open, lid.rgb));
+    let edge = max(exp(-a * a), 0.7 * exp(-b * b)) * step(0.02, blink) * smoothstep(0.02, 0.12, distance(open, lid.rgb));
     return mix(open, lid.rgb, shut) * (1.0 - 0.75 * edge);
 }
 
@@ -828,7 +833,7 @@ fn fragment(in: Shown) -> @location(0) vec4<f32> {
         let warm = pools(vec3<f32>(in.world.xy, 0.0));
         let dark = mix(vec3<f32>(0.36, 0.32, 0.42), vec3<f32>(0.36, 0.45, 0.62), smoothstep(-0.7, 0.7, n.z));
         let day = mix(vec3<f32>(0.92, 0.88, 0.84), vec3<f32>(1.16, 1.02, 0.84), warm) * mix(0.9, 1.04, smoothstep(-0.1, 0.9, d));
-        let own = eyelid(in.color.rgb, in.lid);
+        let own = eyelid(in.color.rgb, in.lid, in.blink);
         var c = own;
         c *= mix(dark, day, lit);
         c *= mix(vec3<f32>(0.34, 0.29, 0.40), vec3<f32>(1.0), smoothstep(0.05, 0.66, ao + jag * 0.3));
@@ -1356,7 +1361,7 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
             return vec4<f32>(air(in.color.rgb * tint.rgb * 0.04, away), tint.a);
         }
         n = fur_normal;
-        let own = eyelid(in.color.rgb, in.lid);
+        let own = eyelid(in.color.rgb, in.lid, in.blink);
         let base = own * mix(1.0, 0.45 + 1.0 * strand, fur * 0.85);
         let ao = mix(0.2, 1.0, smoothstep(0.05, 0.7, in.extra.x)) * mix(1.0, smoothstep(0.1, 0.6, strand), fur * 0.4);
         let gloss = clamp(in.extra.y * 1.6, 0.0, 1.0);

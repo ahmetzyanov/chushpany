@@ -118,6 +118,7 @@ pub struct Intent {
     /// Там же: достать нож; покрутить то, что в лапах, — это видят все.
     pub knife: bool,
     pub show: bool,
+    pub gesture: Option<crate::emote::Gesture>,
     pub ads: bool,
     /// Прицел мышью, по осям −1..1, независимо от движения.
     pub aim: Vec2,
@@ -141,9 +142,13 @@ impl Intent {
     pub fn direction(&self, last: Vec2) -> Vec2 {
         self.facing().unwrap_or_else(|| if self.mv.length_squared() > 0.04 { self.mv.normalize() } else { last })
     }
+    /// Руки понадобились для обычного действия. Движение проверяем отдельно для поз на месте.
+    pub fn interrupts_gesture(&self) -> bool {
+        self.action || self.action_held || self.ads || self.reload || self.show || self.main || self.side || self.knife
+    }
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
-        Self { action: false, alt: false, duck_press: false, jump: false, reload: false, main: false, side: false, knife: false, show: false, ..self }
+        Self { action: false, alt: false, duck_press: false, jump: false, reload: false, main: false, side: false, knife: false, show: false, gesture: None, ..self }
     }
     /// Новый кадр поверх прошлого: зажатое — из нового, а нажатия копятся, пока их не заберёт такт.
     pub fn after(self, was: Self) -> Self {
@@ -157,6 +162,7 @@ impl Intent {
             side: self.side || was.side,
             knife: self.knife || was.knife,
             show: self.show || was.show,
+            gesture: self.gesture.or(was.gesture),
             ..self
         }
     }

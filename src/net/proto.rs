@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -51,6 +51,8 @@ pub const BTN_ADS: u8 = 64;
 /// Решения игрока, которые меняют общую игру (меню у каждого своё, а покупка — общая).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
+    /// Один выбор на колесе жестов, по порядку с верхнего сектора.
+    Gesture { pick: u8 },
     /// «Готов» на карточке, в итогах, в ларьке («ухожу») и на пьедестале («в подвал»).
     Ready,
     /// Покупка в ларьке: товар и цель (номер в составе матча).
@@ -230,6 +232,7 @@ fn r_input(r: &mut R) -> Option<NetInput> {
 
 fn w_cmd(w: &mut W, c: &Cmd) {
     match c {
+        Cmd::Gesture { pick } => { w.u8(7).u8(*pick); }
         Cmd::Ready => {
             w.u8(0);
         }
@@ -263,6 +266,7 @@ fn r_cmd(r: &mut R) -> Option<Cmd> {
         4 => Cmd::Vote { pick: r.u8()? },
         5 => Cmd::Look { character: r.u8()?, hat: r.u8()? },
         6 => Cmd::View { pick: r.u8()? },
+        7 => Cmd::Gesture { pick: r.u8()? },
         _ => return None,
     })
 }
@@ -486,7 +490,7 @@ mod tests {
         let f = Frame {
             tick: 77,
             inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }), (5, NetInput::default())],
-            cmds: vec![(0, Cmd::Ready), (1, Cmd::View { pick: 1 }), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
+            cmds: vec![(0, Cmd::Ready), (2, Cmd::Gesture { pick: 5 }), (1, Cmd::View { pick: 1 }), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
         };

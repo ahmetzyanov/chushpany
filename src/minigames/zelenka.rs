@@ -295,7 +295,7 @@ impl Arena {
             if effects.has(i, Effect::Stun) {
                 continue;
             }
-            let speed = SPEED * if p.zombie { 1.15 } else { 1. };
+            let speed = SPEED * if p.zombie { effects.of(i).extra(0.15) } else { 1. };
             let old = p.pos;
             p.pos = walk(&self.walls, EDGE, old, intents.get(i).mv * speed * dt);
             p.moving = old.distance_squared(p.pos) > 0.0001;

@@ -676,7 +676,7 @@ fn logic(
     walk(&mut list, &effects, &intents, dt, SPEED, -YARD, YARD, |i, _| match who {
         // с бомбой на лице идёшь медленнее, а пока отдираешь — еле-еле
         Some(w) if w == i && face => if intents.get(i).action_held { 0.45 } else { 0.75 },
-        _ if a.players[i].run => SPRINT,
+        _ if a.players[i].run => effects.of(i).extra(SPRINT - 1.),
         _ => 1.,
     });
     for ((b, t, _), from) in list.iter_mut().zip(before) {

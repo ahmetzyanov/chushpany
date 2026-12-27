@@ -1,4 +1,4 @@
-//! Синтезированные эффекты, сэмплы оружия и музыка играются как свой источник `Pcm`.
+//! Синтезированные эффекты, сэмплы и музыка играются как свой источник `Pcm`.
 //! Музыка — три петли по месту действия, между ними плавный переход.
 //! Громкость: общая × музыка или × эффекты, в квадрате — так ползунок ощущается ровнее.
 use std::f32::consts::{PI, TAU};
@@ -51,6 +51,12 @@ pub enum Sfx {
     Lock(Weapon),
     HandleGun,
     CatchGun,
+    Clap,
+    Whistle,
+    Seed,
+    Gulp,
+    CigarDraw,
+    CigarExhale,
 }
 
 /// Звук со стороны: `pan` −1 слева, 1 справа. Только для экрана, на игру не влияет.
@@ -61,7 +67,8 @@ pub struct SfxAt {
     pub gain: f32,
 }
 
-const ALL: [Sfx; 44] = [
+const ALL: [Sfx; 50] = [
+    Sfx::Clap, Sfx::Gulp, Sfx::CigarDraw, Sfx::CigarExhale, Sfx::Whistle, Sfx::Seed,
     Sfx::Bell, Sfx::Beep, Sfx::Go, Sfx::Jump, Sfx::Hit, Sfx::Cap, Sfx::Fail, Sfx::Win, Sfx::Splash,
     Sfx::Whoosh, Sfx::Slash, Sfx::Bark, Sfx::Honk, Sfx::Click, Sfx::Shot(Weapon::Pistol), Sfx::FarShot(Weapon::Pistol),
     Sfx::Shot(Weapon::Ak), Sfx::FarShot(Weapon::Ak), Sfx::Shot(Weapon::Rifle), Sfx::FarShot(Weapon::Rifle), Sfx::Slip, Sfx::Thud, Sfx::Splat, Sfx::Coin,
@@ -303,6 +310,41 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
             }
             (room(v.into_iter().map(|s| (1.7 * s).tanh()).collect(), 0.3, 0.5), 0.18)
         }
+        Sfx::Clap => {
+            for (i, at) in [0., 0.009, 0.022].into_iter().enumerate() {
+                let slap = swish(0.13, 28 + i as u32, 1.1, |_| 1650., |t| (-t * 39.).exp());
+                add(&mut v, &slap, at, 1. - 0.22 * i as f32);
+            }
+            (room(v, 0.23, 0.38), 0.095)
+        }
+        Sfx::Whistle => {
+            // Два выдоха сквозь зубы, высота немного плывёт.
+            for (at, start, end, dur) in [(0., 990., 1460., 0.48), (0.65, 1390., 870., 0.82)] {
+                let (mut tone, mut air) = (Osc::default(), Rng::new(71));
+                let breath = voice(dur + 0.1, |t| {
+                    let f = start + (end - start) * crate::emote::ease(0., dur, t);
+                    let pitch = f + 14. * (t * 31.).sin() + 5. * air.next();
+                    (tone.sine(pitch) + 0.06 * air.next()) * env(t, dur, 0.09, 0., 0.1)
+                });
+                add(&mut v, &breath, at, 1.);
+            }
+            (room(v, 0.13, 0.19), 0.049)
+        }
+        Sfx::Seed => {
+            add(&mut v, &thump(1780., 850., 0.008, 2.1, 7900.), 0., 1.);
+            add(&mut v, &grit(53, 0.043, 5400.), 0.027, 0.96);
+            add(&mut v, &grit(82, 0.083, 2300.), 0.12, 0.29);
+            (v, 0.035)
+        }
+        Sfx::Gulp => {
+            for (at, low) in [(0., 235.), (0.23, 182.)] {
+                add(&mut v, &thump(low * 0.66, low * 1.38, 0.032, 0.34, 640.), at, 0.8);
+                add(&mut v, &thump(low, low * 0.52, 0.041, 0.45, 960.), at + 0.06, 0.93);
+            }
+            (v, 0.105)
+        }
+        Sfx::CigarDraw => (sample(include_bytes!("../assets/audio/cigar_draw.pcm")), 0.076),
+        Sfx::CigarExhale => (sample(include_bytes!("../assets/audio/cigar_exhale.pcm")), 0.048),
         Sfx::Click => {
             add(&mut v, &thump(630.0, 270.0, 0.009, 1.6, 4800.0), 0.0, 1.0);
             add(&mut v, &cowbell(940.0, 0.008), 0.019, 0.55);

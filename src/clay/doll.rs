@@ -120,6 +120,8 @@ pub struct Doll {
     loose: Vec<[(Quat, Vec3); 2]>,
     /// Куда клонит.
     way: Vec2,
+    /// «Дохлик» сам укладывается на бок, даже если упёрся лапой в пол.
+    flop: Option<Quat>,
     squash: Vec4,
     /// Сколько прошло со смерти, сколько считаем с последнего толчка и сколько из этого лежит смирно.
     t: f32,
@@ -262,7 +264,7 @@ impl Doll {
         };
         // уши под шапкой уже отогнуты: второй раз не гнём
         let loose = (0..now.len()).map(|b| [local(if hat.is_some() && m.bones[b].ear { &calm } else { &now }, b), local(&calm, b)]).collect();
-        let mut doll = Doll { parts, joints, loose, way: blow.push.truncate().try_normalize().unwrap_or(Vec2::from_angle(odd * PI)), squash: last.squash, t: 0., busy: 0., still: 0., near: 0, born: base.translation.truncate(), shift: Vec3::ZERO };
+        let mut doll = Doll { parts, joints, loose, flop: None, way: blow.push.truncate().try_normalize().unwrap_or(Vec2::from_angle(odd * PI)), squash: last.squash, t: 0., busy: 0., still: 0., near: 0, born: base.translation.truncate(), shift: Vec3::ZERO };
         // колени подкосились, корпус повело, ствол вылетел из лап
         for (k, w) in [(5, 3.), (6, -6.), (9, 2.), (10, -5.)] {
             doll.parts[k].w = side * w * knee;
@@ -276,6 +278,18 @@ impl Doll {
             gun.w = side * 4. + Vec3::Z * odd * 7.;
         }
         doll
+    }
+
+    pub fn pretending(&self) -> bool {
+        self.flop.is_some()
+    }
+
+    pub fn flop(&mut self, facing: Quat) {
+        self.flop = Some(facing * Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-1.38));
+        self.way = (facing * Vec3::NEG_X).truncate().normalize_or_zero();
+        for p in &mut self.parts[..3] {
+            p.w = Vec3::Z.cross(self.way.extend(0.)) * 5.4;
+        }
     }
 
     /// Середина груди: сюда смотрит камера, под ней тень.
@@ -333,6 +347,13 @@ impl Doll {
     }
 
     fn tick(&mut self, boxes: &[[Vec3; 2]], h: f32) {
+        if let Some(goal) = self.flop {
+            // Ведём только таз, грудь и голову. Лапы и контакт с полом остаются у решателя.
+            for p in &mut self.parts[..3] {
+                let turn = near(goal * p.q.inverse()).to_scaled_axis();
+                p.w = p.w.lerp((turn * 14.).clamp_length_max(7.), (h * 82.).min(1.));
+            }
+        }
         for p in &mut self.parts {
             p.was = (p.x, p.q);
             p.v.z -= GRAVITY * h;
@@ -340,7 +361,7 @@ impl Doll {
             p.turn(p.w * h);
         }
         let up = self.parts[1].q * Vec3::Z;
-        if up.z > 0.4 {
+        if self.flop.is_none() && up.z > 0.4 {
             // не лёг сразу — упёрся головой или стволом, тогда набок
             let lean = up.truncate();
             let to = lean * 2. + self.way + lean.perp() * 8. * ss(0.6, 1.2, self.t);
@@ -457,6 +478,26 @@ impl Doll {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS, raw};
+
+    #[test]
+    fn playing_dead_settles_on_one_side() {
+        for (i, who) in CHARACTERS.iter().enumerate() {
+            let m = Model::new(&raw(&format!("clay/{}.png", who.key)));
+            let mut pose = m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 1., 1.)], None);
+            let base = Transform::from_rotation(Quat::from_rotation_z(i as f32));
+            let play = crate::emote::Play { what: crate::emote::Gesture::PlayDead, t: 0.2 };
+            m.gesture(who.key, &mut pose, base, play, false);
+            let mut doll = Doll::new(&m, None, None, &pose, &base, Vec3::ZERO, Blow::default());
+            doll.flop(base.rotation);
+            for _ in 0..54 {
+                doll.haul(Vec2::ZERO, Vec2::ZERO, 0., 0.33);
+                doll.step(std::iter::empty(), 1. / 30.);
+            }
+            let head = m.face(&doll.pose(&m, None, |_| Quat::IDENTITY)).1;
+            assert!((head * Vec3::X).z.abs() > 0.55, "{}: не лёг на бок", who.key);
+            assert!((head * Vec3::Y).dot(base.rotation * Vec3::Y) > 0.5, "{}: отвернулся", who.key);
+        }
+    }
 
     /// Оглушённого толкнули: обмяк, лежит у своего места в игре, а встаёт без рывка и не растягивая лап; добили лежачего — поза та же.
     #[test]

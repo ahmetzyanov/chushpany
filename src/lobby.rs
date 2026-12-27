@@ -1,5 +1,5 @@
 //! Подвал — лобби-локация, и тир за стеной. Пока все собираются: мяч и ворота из ящиков, толкотня, шина-батут,
-//! зеркало-гардероб (чушпаны и шапки), холодильник с «Бодрячком», вентиль гасит свет, доска объявлений
+//! зеркало-гардероб (чушпаны и шапки), холодильник с пивом, вентиль гасит свет, доска объявлений
 //! с настройками ночи. В тире — любое оружие: из него бьют банки, мишени и друг друга, где угодно. Убитый лежит
 //! `LIE` секунд, встаёт на том же месте и ещё `SAFE` секунд неуязвим. Ночь начинается, когда все отметятся у двери во двор.
 //!
@@ -19,6 +19,7 @@ use crate::audio::{Sfx, SfxAt};
 use crate::clay::doll::Blow;
 use crate::common::*;
 use crate::effects::{Effect, Held};
+use crate::emote::{Gesture, Play};
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
 use crate::minigames::{
     balkon::{BODY, pierce, view::{bullet, flat_off}},
@@ -257,7 +258,6 @@ pub enum Fx {
     Goal(usize),
     Push { slot: u8, dir: Vec2, hit: bool },
     Boing(Vec2),
-    Can(Vec2),
     Switch,
     Mirror(Vec2),
     /// Отметился у двери (true) или снял отметку.
@@ -325,6 +325,14 @@ impl LobbySim {
             p.rest = dice(&mut self.luck) * 2.0;
             self.players.push(p);
         }
+    }
+
+    pub fn can_gesture(&self, slot: u8) -> bool {
+        !self.go && self.ride(slot).is_none() && self.player(slot).is_some_and(|p| !p.lying() && !p.held.play.is_some_and(Play::fetch))
+    }
+
+    fn fetching(&self) -> Option<Play> {
+        self.players.iter().filter_map(|p| p.held.play).find(|p| p.fetch())
     }
 
     pub fn player(&self, slot: u8) -> Option<&LPlayer> {
@@ -448,7 +456,15 @@ impl LobbySim {
         // кто что нажал и куда бы ушёл без стен
         let mut its = vec![];
         let mut want = vec![];
+        let mut fridge_busy = self.fetching().is_some();
         for p in &mut self.players {
+            let mut it = input(p.slot);
+            if p.lying() || it.interrupts_gesture() {
+                p.held.play = None;
+            }
+            if p.held.play.is_some_and(|p| p.fetch() && p.t + dt >= crate::emote::FETCH) {
+                fx.push(Fx::Door(p.pos, true));
+            }
             p.held.tick(dt);
             for t in [&mut p.cd, &mut p.sore] {
                 *t = (*t - dt).max(0.0);
@@ -467,7 +483,6 @@ impl LobbySim {
                     fx.push(Fx::Rise(p.pos));
                 }
             }
-            let mut it = input(p.slot);
             let mut way = Vec2::ZERO;
             if let Some(look) = unpack(it.aim).filter(|_| p.dead <= 0.0) {
                 (p.look, way) = (look, it.mv);
@@ -477,6 +492,7 @@ impl LobbySim {
             }
             let ahead = p.ahead();
             if parking::ride(&mut self.cars, p, &it, way, dt, &mut fx) {
+                p.held.play = None;
                 // толкотни с ним нет, пинать нечем, а стрелять — из окна
                 want.push((p.pos, 0.0));
                 its.push((Intent { mv: Vec2::ZERO, ..it }, 0.0));
@@ -486,7 +502,8 @@ impl LobbySim {
             if p.lying() {
                 it = Intent::default();
             }
-            if let Some(spot) = p.spot().filter(|_| it.alt) {
+            p.held.gesture_input(&it);
+            if let Some(spot) = p.spot().filter(|_| it.alt && !p.held.play.is_some_and(Play::fetch)) {
                 // на геймпаде это одна кнопка с магазином
                 it.reload = false;
                 match spot {
@@ -495,9 +512,11 @@ impl LobbySim {
                     _ if p.cd > 0.0 => {}
                     Spot::Door => p.mark(&mut fx),
                     Spot::Fridge => {
-                        p.held.add(Effect::Fast, 6.0);
-                        p.cd = 0.5;
-                        fx.push(Fx::Can(p.pos));
+                        if !fridge_busy && !it.interrupts_gesture() {
+                            fridge_busy = true;
+                            p.held.request(Some(Gesture::Fridge), false);
+                            fx.push(Fx::Door(p.pos, false));
+                        }
                     }
                     Spot::Valve => {
                         self.dark = !self.dark;
@@ -525,6 +544,12 @@ impl LobbySim {
                     }
                 }
             }
+            // Подходит сбоку от створки тем же шагом, с теми же стенами и толкотнёй.
+            if p.held.play.is_some_and(Play::fetch) {
+                p.look = Vec2::new(1.79, -0.18);
+                way = ((crate::emote::props::STAND - p.pos) / (SPEED * dt.max(0.001))).clamp_length_max(1.);
+                it = Intent { mv: way, ..default() };
+            }
             p.moving = way != Vec2::ZERO && !p.lying();
             // бежит только вперёд; огонь и присед важнее бега
             let armed = p.up && p.own > 0;
@@ -533,7 +558,11 @@ impl LobbySim {
             let on = it.alt_held && it.mv.dot(ahead) > 0.3 && calm;
             p.m.sprint(on, &it, dt);
             let fast = SPEED * p.held.pace();
-            let step = it.mv * fast * (1.0 + (SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() * dt;
+            let step = if p.held.play.is_some_and(Play::fetch) {
+                it.mv * SPEED * dt
+            } else {
+                it.mv * SPEED * p.held.pace_with((SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() * dt
+            };
             let shove = crate::common::coast(&mut p.vel, 7., dt);
             want.push((p.pos + step + shove, if p.dead > 0.0 { 0.0 } else { 5.0 }));
             its.push((it, fast));
@@ -835,7 +864,7 @@ impl LobbySim {
                 go: two(r)?,
                 look: two(r)?,
                 held: {
-                    let mut v = [0.0; 16];
+                    let mut v = [0.0; crate::effects::PACKED];
                     for v in &mut v {
                         *v = r.f32()?;
                     }
@@ -994,7 +1023,7 @@ pub fn solo_parking(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     sim
 }
 
-/// `--effects`: семеро в ряд, на каждом свой эффект снова и снова, на мне — все по очереди.
+/// `--effects`: в ряд, на каждом свой эффект снова и снова, на мне — все по очереди.
 pub fn solo_effects(lobby: &LobbySettings, s: &Settings) -> LobbySim {
     let mut sim = solo(lobby, s);
     sim.night.bots = 0;
@@ -1115,8 +1144,7 @@ fn step(
     mut sent: Local<bool>,
     mut start: StartMatch,
 ) {
-    let inputs = &tick.inputs;
-    fx.0 = sim.step(|slot| inputs.iter().find(|(s, _)| *s == slot).map(|x| x.1).unwrap_or_default(), time.delta_secs());
+    fx.0 = sim.step(|slot| tick.input(slot), time.delta_secs());
     if cfg.effects {
         show_effects(&mut sim, time.delta_secs());
     }
@@ -1278,10 +1306,6 @@ fn visuals(
                 air.dust(at, 8);
                 Sfx::Jump
             }
-            Fx::Can(at) => {
-                air.stars(at);
-                Sfx::Coin
-            }
             Fx::Switch => Sfx::Click,
             Fx::Mirror(at) => {
                 air.stars(at);
@@ -1427,7 +1451,7 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
 }
 
 /// Клавиши подвала. Стволов и прицела тут нет: их клавиши — у самих стволов на экране.
-const KEYS: [(Ctl, &str); 6] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид")];
+const KEYS: [(Ctl, &str); 7] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид"), (Ctl::Gestures, "жесты")];
 /// То же за рулём.
 const WHEEL: [(Ctl, &str); 4] = [(Ctl::Move, "ехать"), (Ctl::Hop, "ручник"), (Ctl::Take, "выйти"), (Ctl::View, "вид")];
 
@@ -1515,6 +1539,7 @@ fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
         Spot::Mirror => whole(Icon::Hanger),
         Spot::Board => (Icon::Gear, T_INK),
         Spot::Door => leave,
+        Spot::Fridge if sim.fetching().is_some() || p.held.play.is_some() => return None,
         Spot::Fridge => whole(Icon::Bolt),
         // лампочка погаснет — серая
         Spot::Valve => (Icon::Bulb, if sim.dark { Color::WHITE } else { Color::srgb(0.5, 0.55, 0.6) }),
@@ -2174,6 +2199,55 @@ mod tests {
         assert_eq!(LobbySim::decode(&a.encode()).unwrap(), a);
     }
 
+    #[test]
+    fn gestures_survive_joining_and_playing_dead_is_only_a_pose() {
+        let mut sim = cellar(&[(SPAWN, SPAWN_YAW)]);
+        for what in Gesture::WHEEL {
+            let pick = Intent { gesture: Some(what), ..default() };
+            sim.step(press(0, pick), DT);
+            for _ in 0..45 { sim.step(idle, DT); }
+            let p = &sim.players[0];
+            assert_eq!(p.held.play.unwrap().what, what);
+            assert!(!p.lying() && p.hp == HP);
+            let mut copy = LobbySim::decode(&sim.encode()).unwrap();
+            for _ in 0..420 {
+                assert_eq!(sim.step(idle, DT), copy.step(idle, DT));
+            }
+            assert_eq!(sim, copy);
+            assert_eq!(sim.players[0].held.play.is_some(), what.looping());
+            if what.looping() {
+                let aim = crate::minigames::paintball::pack(Vec2::new(SPAWN_YAW + 0.5, 0.));
+                copy.step(press(0, Intent { aim, ..default() }), DT);
+                assert_eq!(copy.players[0].held.play.unwrap().what, what);
+                copy.step(press(0, Intent { aim, mv: Vec2::Y * 0.12, ..default() }), DT);
+                assert!(copy.players[0].held.play.is_none(), "{what:?}");
+                sim.step(press(0, pick), DT);
+                assert!(sim.players[0].held.play.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn fridge_and_wheel_share_the_drink_even_after_joining() {
+        let mut sim = cellar(&[(SPAWN, SPAWN_YAW)]);
+        stand_at(&mut sim, 0, Spot::Fridge);
+        sim.step(press(0, Intent { alt: true, ..default() }), DT);
+        for _ in 0..50 { sim.step(idle, DT); }
+        assert!(sim.fetching().is_some());
+        assert_eq!(sim.players[0].held.dizziness(), 0);
+        let mut copy = LobbySim::decode(&sim.encode()).unwrap();
+        for _ in 0..250 {
+            assert_eq!(sim.step(idle, DT), copy.step(idle, DT));
+        }
+        assert_eq!(sim, copy);
+        assert_eq!(sim.players[0].held.dizziness(), 1);
+        sim.step(press(0, Intent { gesture: Some(Gesture::Beer), ..default() }), DT);
+        for _ in 0..180 { sim.step(idle, DT); }
+        let held = &sim.players[0].held;
+        assert_eq!((held.dizziness(), held.pace()), (2, 1.15));
+        assert_eq!(LobbySim::decode(&sim.encode()).unwrap(), sim);
+    }
+
     /// До каждой вещи можно подойти ногами, и взгляд на неё находит именно её.
     #[test]
     fn everything_is_within_reach() {
@@ -2188,13 +2262,18 @@ mod tests {
             let fx = sim.step(press(0, Intent { alt: true, ..default() }), DT);
             // гардероб и доска открываются у самого игрока, остальное слышно всем; и никто не подпрыгнул
             assert_eq!(fx.is_empty(), matches!(what, Spot::Mirror | Spot::Board), "{what:?}: {fx:?}");
+            if what == Spot::Fridge {
+                assert_eq!(sim.players[0].held.pace(), 1.);
+                for _ in 0..(5. / DT) as usize { sim.step(idle, DT); }
+                assert_eq!(sim.players[0].held.pace(), 1.15);
+            }
             assert!(sim.players[0].m.ground && before == (sim.players[0].character, sim.players[0].hat));
             if let Spot::Gun(gun) = what {
                 assert!(sim.players[0].holds(gun));
             }
         }
         assert_eq!(sim.players[0].own, 7);
-        assert!(sim.dark && sim.players[0].ready && sim.players[0].held.has(Effect::Fast));
+        assert!(sim.dark && sim.players[0].ready && sim.players[0].held.has(Effect::Dizzy));
         // то же оружие ещё раз — повесил обратно
         sim.players[0].cd = 0.0;
         sim.step(press(0, Intent { alt: true, ..default() }), DT);

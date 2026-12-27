@@ -156,7 +156,7 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup.run_if(on))
         .add_systems(OnExit(G), (space::leave, cleanup).run_if(on))
-        .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)).run_if(on))
+        .add_systems(PreUpdate, take_aim.after(crate::emote::wheel::choose).run_if(crate::emote::wheel::aiming).run_if(on_screen(G)).run_if(on))
         .add_systems(EachFrame, (camera, stand, dress::<Arena>, act::<Arena>, bomb, screen, noise).chain().run_if(on_screen(G)).run_if(on));
 }
 

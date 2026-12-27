@@ -325,7 +325,23 @@ pub(super) fn fixed() -> [Shape; 2] {
     chest(s, sofa[1], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 1.05);
     chest(s, sofa[2], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
     chest(s, sofa[3], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
-    chest(s, SOLIDS[SHELL + 5], [leaf::FRIDGE, leaf::ENAMEL, leaf::ENAMEL, leaf::ENAMEL, leaf::ENAMEL], None, 1.05);
+    // Корпус без передней стенки. Дверца на петле — в moving.
+    let [lo, hi] = SOLIDS[SHELL + 5];
+    chest(s, [lo.with_y(7.), hi], whole(leaf::ENAMEL), None, 0.68);
+    for x in [lo.x, hi.x - 0.85] {
+        chest(s, [Vec3::new(x, 0., 0.), Vec3::new(x + 0.85, 7., hi.z)], whole(leaf::ENAMEL), None, 1.05);
+    }
+    for z in [0., 4.7, 9.7, 15.3, 22.8] {
+        let h = if z == 22.8 { 1.2 } else { 0.34 };
+        s.bar(&Transform::from_xyz(2., 3.6, z + h*0.5), Vec3::new(13.9, 7.2, h), Vec3::new(0.67, 0.8, 0.87), mark::GLOSS, 0.05);
+    }
+    for z in [7.25, 12.3, 17.95] {
+        for x in [-2., 2., 6.] {
+            if z != 12.3 || x != 6. {
+                crate::emote::props::can(s, Transform::from_xyz(x, 2., z), -1.);
+            }
+        }
+    }
     chest(s, SOLIDS[SHELL + 6], [leaf::RUST, leaf::RUST, leaf::GATE, leaf::GATE, leaf::RUST], None, 1.);
     for (k, b) in SOLIDS[SHELL + 7..SHELL + 11].iter().enumerate() {
         chest(s, *b, if k % 2 == 0 { whole(leaf::CRATE) } else { whole(leaf::CRATE_UP) }, None, 1.1);
@@ -561,6 +577,18 @@ impl Motion {
 }
 
 pub(super) fn moving(s: &mut Shape, sim: &LobbySim, m: &Motion, clock: f32, t: f32) {
+    use crate::emote::{GRAB, props};
+    let fetch = sim.fetching();
+    let t_door = fetch.map_or(0., |p| p.t);
+    let door = props::door(t_door);
+    let first = s.len();
+    s.solid(Vec3::new(7., -0.05, 0.), Vec3::new(14., 1.1, 24.), 0.,
+        [leaf::FRIDGE, leaf::ENAMEL, leaf::ENAMEL, leaf::ENAMEL], Some(leaf::ENAMEL), 0.94);
+    s.bar(&Transform::from_translation(props::HANDLE), Vec3::new(0.65, 1.5, 5.), STEEL, mark::GLOSS, 0.12);
+    s.place(first, &door);
+    if t_door < GRAB && t_door > 0. {
+        props::can(s, Transform::from_translation(props::SHELF), -1.);
+    }
     // вентиль
     let turn = Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(m.wheel);
     let hub = Vec3::new(-75.5, 1.6, 15.);

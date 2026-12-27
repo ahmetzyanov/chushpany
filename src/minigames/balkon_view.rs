@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     effects::{Held, NONE},
+    emote::Gesture,
     effects_view::{self, Glows, Hook, lids},
     art::{self, Art, ArtLoader, CHARACTERS, FOOT, HATS, Sheet},
     clay::{self, Clay, Hands, Model, Pose, Sway, Trick, doll::{Blow, Doll}},
@@ -338,6 +339,8 @@ pub(crate) struct Gait {
     /// Насколько в подкате, нырке, на пузе и в воздухе.
     form: [f32; 4],
     pub nose: Option<Vec3>,
+    pub prop: Option<crate::emote::props::Prop>,
+    last_gesture: Option<crate::emote::Play>,
     pub kick: f32,
     /// Что лапы делают с оружием, что вышло в этом кадре и сколько раз уже просил покрутить.
     pub flair: Flair,
@@ -491,7 +494,7 @@ pub(super) fn plugin(app: &mut App) {
             commands.remove_resource::<Cast>();
         })
         .add_systems(OnExit(G), (space::leave, cleanup))
-        .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)))
+        .add_systems(PreUpdate, take_aim.after(crate::emote::wheel::choose).run_if(crate::emote::wheel::aiming).run_if(on_screen(G)))
         .add_systems(EachFrame, (camera, stand, hold, dress::<Arena>, act::<Arena>, flash, laser, fly, screen, hitboxes).chain().run_if(on_screen(G)));
 }
 
@@ -1508,6 +1511,7 @@ pub(crate) fn dress<A: Stage>(
     mut commands: Commands,
     roster: Res<Roster>,
     arena: Res<A>,
+    effects: Res<Effects>,
     (mut troupe, mut cast, mut ld): (ResMut<Troupe>, ResMut<Cast>, ResMut<ArtLoader>),
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1519,7 +1523,8 @@ pub(crate) fn dress<A: Stage>(
     let pail: Vec<bool> = troupe.gait.iter().map(|g| g.glows[Effect::Flip].k() > 0.).collect();
     let look = |i: usize| {
         let (who, hat) = arena.guise(i, &roster).unwrap_or_else(|| (roster.players[i].character, roster.players[i].hat));
-        (who, if pail[i] { 0 } else { hat }, arena.weapon(i))
+        let weapon = arena.weapon(i).filter(|_| arena.held(i, &effects).play.is_none() || arena.fallen(i).is_some());
+        (who, if pail[i] { 0 } else { hat }, weapon)
     };
     let keys = |(who, hat, gun): Look| std::iter::once(CHARACTERS[who].key).chain((hat > 0).then(|| HATS[hat].key)).chain(gun.map(|_| "guns"));
     // больше четырёх разом не ждём: каждая картинка — до пяти мегабайт памяти, пока не разобрана
@@ -1635,7 +1640,10 @@ pub(crate) fn act<A: Stage>(
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
-    critters: Query<(Entity, &Critter, &Transform), Without<Camera2d>>,
+    critters: Query<(Entity, &Critter, &Transform, Has<crate::common::YouMarker>), Without<Camera2d>>,
+    roster: Res<Roster>,
+    mut sfx: MessageWriter<Sfx>,
+    mut spatial: MessageWriter<crate::audio::SfxAt>,
     mut arcs: Query<(&ChildOf, &mut Sprite), With<ShoveArc>>,
     mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility), (Without<Critter>, Without<Camera2d>)>,
     mut trunk: Query<(&mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>), (With<Trunk>, Without<Skin>, Without<Critter>, Without<Camera2d>)>,
@@ -1644,11 +1652,16 @@ pub(crate) fn act<A: Stage>(
     let Projection::Perspective(lens) = &mut *lens else { return };
     #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
     let _timer = super::super::dvoyniki::bench::Timer::new("animation");
+    // Глаза садятся вместе с чушпаном. Прицел и рост в симуляции жест не меняет.
+    if let Some(play) = troupe.hide.and_then(|i| arena.held(i, &effects).play).filter(|p| p.what == Gesture::Squat) {
+        view.translation.z -= 3.4 * play.weight();
+    }
     let (cam, dt) = (*view, time.delta_secs());
     let (mut hit, mut own, mut lifted) = (None, None, false);
     let mut places = vec![None; troupe.gait.len()];
     let (hide, grip, down) = (troupe.hide, troupe.grip, troupe.daze.k);
-    for (e, c, tf) in &critters {
+    let me = roster.me();
+    for (e, c, tf, marked) in &critters {
         let i = arena.figure(c.player);
         let visible = troupe.clear_of_camera(i, tf.translation, cam.translation);
         // своя дуга толчка — пятно поперёк глаз: вместо неё лапы
@@ -1656,9 +1669,27 @@ pub(crate) fn act<A: Stage>(
             arcs.iter_mut().filter(|a| a.0.parent() == e).for_each(|mut a| a.1.color = Color::NONE);
         }
         let Some(g) = troupe.gait.get_mut(i) else { continue };
+        g.prop = None;
         let held = arena.held(i, &effects);
         let out = effects_view::out(c, held);
         let (thing, masked) = (arena.thing(i), arena.masked(i));
+        let play = held.play.filter(|_| !out && thing.is_none() && c.anim != Anim::Hidden);
+        if let Some(p) = play {
+            p.sounds(g.last_gesture, |s| {
+                if marked || Some(c.player) == me {
+                    sfx.write(s);
+                } else if !masked {
+                    let delta = tf.translation.truncate() - cam.translation.truncate();
+                    let gain = 0.68 / (1. + delta.length_squared() / 42_f32.powi(2));
+                    if gain > 0.08 {
+                        let pan = cam.right().truncate().dot(delta.normalize_or_zero());
+                        spatial.write(crate::audio::SfxAt { s, gain, pan });
+                    }
+                }
+            });
+        }
+        let stood_up = g.last_gesture.is_some_and(|p| p.what.looping()) && play.is_none();
+        g.last_gesture = play;
         if masked {
             // звёзды над кастрюлей выдали бы, что она живая
             let down = thing.is_none() && (c.anim == Anim::Fail || held.has(Effect::Stun));
@@ -1744,18 +1775,32 @@ pub(crate) fn act<A: Stage>(
             }
             continue;
         }
+        // Со стороны и в зеркале всегда видна целая фигура. Отдельные лапы
+        // перед глазами не должны менять мировую позу, даже при смене вида.
+        let rest = |clip| m.frame(clip, g.rest + i as f32 * 1.7);
+        let first_person = |play| {
+            let hands = cam * Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)) * Transform::from_xyz(0., 0., -14.5);
+            let mut pose = m.pose(None, |_| Quat::IDENTITY, &[(clay::IDLE, rest(clay::IDLE), 1.)], None);
+            let prop = m.gesture(who, &mut pose, hands, play, true);
+            (pose, hands, prop)
+        };
         let dead = arena.fallen(i);
         let floor = tf.translation.z + arena.lift(i).z;
         let mut stun = c.anim != Anim::Hidden && (c.anim == Anim::Fail || held.has(Effect::Stun));
+        // «Дохлик» использует ту же физику, пока не пора встать. Здоровье,
+        // управление и состояние оглушения в симуляции остаются прежними.
+        let pretend = play.filter(|p| p.what == Gesture::PlayDead && p.t >= 0.21 && p.t < p.what.duration() - RISE);
         // своими глазами себя не видно: вместо фигуры падает камера
         if hide == Some(i) {
-            hit = (stun && dead.is_none()).then_some((went, floor));
+            hit = ((stun || pretend.is_some()) && dead.is_none()).then_some((went, floor));
             stun = false;
         }
-        if let Some(blow) = dead.or(stun.then(|| Blow { push: (went / dt.max(0.001)).clamp_length_max(130.).extend(30.), head: false })) {
+        let fake = pretend.filter(|_| !stun && dead.is_none());
+        let blow = dead.or_else(|| stun.then(|| Blow { push: (went / dt.max(0.001)).clamp_length_max(130.).extend(30.), head: false }));
+        if let Some(blow) = blow.or_else(|| fake.map(|_| Blow::default())) {
             let dazed = dead.is_none();
-            // добили лежачего: толкает заново
-            if g.dazed && !dazed {
+            // Если ударили лежащего «Дохлика», падает уже от настоящего удара.
+            if g.dazed && (!dazed || fake.is_none() && g.doll.as_ref().is_some_and(|d| d.pretending())) {
                 g.doll = None;
             }
             (g.dazed, g.rise) = (dazed, None);
@@ -1763,7 +1808,12 @@ pub(crate) fn act<A: Stage>(
             let doll = g.doll.get_or_insert_with(|| {
                 let (last, mut at) = g.last.take().unwrap_or_else(|| (m.pose(worn, |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)], None), Transform::from_translation(tf.translation).with_rotation(Quat::from_rotation_z(yaw))));
                 at.translation.z -= floor;
-                Box::new(Doll::new(m, worn, look.2.map(|w| (w, &*cast.models["guns"])), &last, &at, if dazed || arena.rides() { Vec3::ZERO } else { g.speed }, blow))
+                let speed = if dazed || arena.rides() { Vec3::ZERO } else { g.speed };
+                let mut doll = Doll::new(m, worn, look.2.map(|w| (w, &*cast.models["guns"])), &last, &at, speed, blow);
+                if fake.is_some() {
+                    doll.flop(at.rotation);
+                }
+                Box::new(doll)
             });
             g.nose = None;
             if dazed {
@@ -1779,23 +1829,38 @@ pub(crate) fn act<A: Stage>(
             // улёгся — видеокарта позу уже знает
             if !calm || dazed {
                 let mut pose = doll.pose(m, worn, |side| g.sway.swing(cap, who, side));
-                if dazed {
+                if let Some(p) = fake {
+                    let peek = smooth((p.t - 1.27) / 0.26) * smooth((2.94 - p.t) / 0.19);
+                    let (_, head) = m.face(&pose);
+                    let forward = Quat::from_rotation_z(yaw) * Vec3::new(0., 0.87, 0.49).normalize();
+                    let glance = Quat::from_rotation_arc(head * Vec3::Y, forward).to_scaled_axis().clamp_length_max(0.64);
+                    m.bend(&mut pose, clay::NECK, Quat::from_scaled_axis(glance * peek));
+                    // Открывается глаз, который дальше от пола.
+                    pose.peek = (head * Vec3::X).z.signum() * peek * 0.84;
+                } else if dazed {
                     // мёртвый закрыл глаза, а этот ещё моргает
                     let left = if masked || !held.has(Effect::Stun) { 1e3 } else { held.secs(Effect::Stun) };
                     pose.lid = lids(doll.age(), left);
                 }
                 g.sway.step(m.head(&pose), 0., 0., dt);
-                g.show(&mut clays, &pose, arena.tint(i), hide == Some(i));
+                if let Some(play) = fake.filter(|_| hide == Some(i)) {
+                    let (arms, hands, _) = first_person(play);
+                    g.show(&mut clays, &arms, arena.tint(i), true);
+                    places[i] = Some(hands);
+                    lifted = true;
+                } else {
+                    g.show(&mut clays, &pose, arena.tint(i), hide == Some(i));
+                }
                 g.last = Some((pose, base));
             }
             g.size(tall(base.translation));
-            if let Some((pose, _)) = g.last.as_ref().filter(|_| dazed && places[i].is_some()) {
+            if let Some((pose, _)) = g.last.as_ref().filter(|_| dazed && hide != Some(i) && places[i].is_some()) {
                 g.hook = Some(hook(m, pose, base, (0., g.step), knock));
             }
             continue;
         }
         g.doll = None;
-        if std::mem::take(&mut g.dazed) {
+        if std::mem::take(&mut g.dazed) || stood_up {
             g.rise = g.last.take().map(|(pose, at)| (pose, at, 0.));
         }
         // есть куда целиться — держит ствол перед собой
@@ -1812,14 +1877,26 @@ pub(crate) fn act<A: Stage>(
             g.hip += (hip.clamp(-1., 1.) - g.hip) * ease(11.);
             g.step += cadence(way / round / dt.max(0.001)) * dt * if back { -1. } else { 1. };
         }
-        let rest = |clip| m.frame(clip, g.rest + i as f32 * 1.7);
         let push = g.push.map_or(0., |t| (t / 0.05).min((0.5 - t) / 0.18).clamp(0., 1.));
         let win = if c.anim == Anim::Win { (g.t * 8.).min(1.) } else { 0. };
         let calm = (1. - push) * (1. - win);
         // в подкате, нырке и прыжке лапы не бегут и не приседают: ноги ставит `stance`
         let shaped = g.form.iter().sum::<f32>().min(1.);
         let (go, low) = (g.go * (1. - shaped), g.low * (1. - shaped));
-        let (stand, legs, level) = stance(g.form, lean);
+        let (stand, mut legs, level) = stance(g.form, lean);
+        let gesture = play.filter(|_| look.2.is_none());
+        let crouch = low;
+        let low = if let Some(p) = gesture.filter(|p| p.what == Gesture::Squat) {
+            low.lerp(1., p.weight() * (1. - go))
+        } else if let Some(p) = gesture.filter(|p| p.what == Gesture::Dance) {
+            let k = p.weight() * (1. - go);
+            let kick = (p.t * 8.).sin();
+            for (leg, side) in legs.iter_mut().zip([1., -1.]) {
+                leg.x += (kick * side).max(0.) * k * 1.05;
+                leg.y += (kick * side).max(0.) * k * 0.35;
+            }
+            low.lerp(0.50 + 0.46 * kick.abs(), k)
+        } else { low };
         let mut mix = vec![];
         for (clip, at, w) in [
             (clay::IDLE, rest(clay::IDLE), calm * (1. - go) * (1. - low)),
@@ -1873,7 +1950,7 @@ pub(crate) fn act<A: Stage>(
         let lean = aim.filter(|_| armed).map_or(0., |a| (a.z.max(-0.65) * 0.35).lerp(-0.12, run) + g.kick * 0.09) - 0.2 * fast;
         let mut base = Transform::from_translation(tf.translation + arena.lift(i)).with_rotation(Quat::from_rotation_z(yaw)) * stand * Transform::from_rotation(Quat::from_rotation_x(lean));
         if combat && rail.is_none() {
-            crate::minigames::moves::compress(&mut base, tf.translation + arena.lift(i), low, g.form);
+            crate::minigames::moves::compress(&mut base, tf.translation + arena.lift(i), crouch, g.form);
         }
         g.nose = armed.then(|| {
             // какого бы роста ни был стрелок, ствол лежит на перилах
@@ -1889,8 +1966,16 @@ pub(crate) fn act<A: Stage>(
         if let Some((_, was)) = g.last.as_ref().filter(|_| dt > 0.) {
             g.speed = g.speed.lerp((base.translation - was.translation) / dt, 0.5).clamp_length_max(200.);
         }
+        if let Some(play) = gesture.filter(|p| p.what != Gesture::PlayDead || p.t < 0.21) {
+            g.prop = m.gesture(who, &mut pose, base, play, false).filter(|_| visible);
+        }
         g.last = Some((pose.clone(), base));
-        places[i] = if hide == Some(i) {
+        places[i] = if let Some(play) = gesture.filter(|_| hide == Some(i)) {
+            let hands;
+            (pose, hands, g.prop) = first_person(play);
+            lifted = true;
+            Some(hands)
+        } else if hide == Some(i) {
             // с балкона смотрит вниз, в подкате и нырке глаза у самого живота: тело закрыло бы двор.
             // Встаёт после удара — тело уже стоит, а глаза ещё у земли: ждём, пока поднимутся
             if mine && hit.is_none() && down < 0.05 && rail.is_none() && g.form[..3].iter().sum::<f32>() < 0.05 {

@@ -164,7 +164,7 @@ pub(super) fn plugin(app: &mut App) {
     let on = in_state(AppState::Lobby).and_then(resource_exists::<Scene>).and_then(resource_exists::<LobbySim>);
     app.add_systems(OnEnter(AppState::Lobby), setup)
         .add_systems(OnExit(AppState::Lobby), (space::leave, cleanup, |look: Option<ResMut<crate::look::Look>>| look.into_iter().for_each(|mut l| l.dim = 0.)))
-        .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
+        .add_systems(PreUpdate, take_aim.after(crate::emote::wheel::choose).run_if(crate::emote::wheel::aiming).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
             (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place, cars::rubber).chain(),
@@ -295,6 +295,16 @@ fn take_aim(
         sight.behind = !sight.behind;
     }
     sight.v = v;
+    if sim.players[me].held.play.is_some_and(Play::fetch) {
+        let to = sim.players[me].look;
+        let k = 1. - (-10. * time.delta_secs()).exp();
+        sight.look.x += wrap(to.x - sight.look.x) * k;
+        sight.look.y += (to.y - sight.look.y) * k;
+        sight.shot = sight.look;
+        sight.zoom = false;
+        local.it.aim = pack(sight.look);
+        return;
+    }
     let armed = sim.armed(me);
     let roll = wheel.read().map(|m| m.y).sum::<f32>();
     let aiming = on && armed;

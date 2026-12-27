@@ -691,6 +691,7 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
         Press::Do(Ctl::Slide) => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Do(Ctl::Action | Ctl::Jump | Ctl::Fire | Ctl::Hit | Ctl::Hop) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Do(Ctl::Alt | Ctl::Duck | Ctl::Reload | Ctl::Take) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+        Press::Do(Ctl::Gestures) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LB"),
         Press::Gas => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RT"),
         Press::Brake | Press::Do(Ctl::Scope) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
         Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),

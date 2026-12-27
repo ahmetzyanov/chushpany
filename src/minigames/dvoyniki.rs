@@ -332,9 +332,9 @@ impl Yard {
                 (d.walker.think(&town, d.pos, now, bell, home, rng), false)
             };
             let old = d.pos;
-            // намерение сведено к восьми сторонам, поэтому замедление — отдельно; энергетик выдал бы сразу, его тут нет
-            let limp = if i < n && effects.has(i, Effect::Slow) { crate::effects::SLOW } else { 1. };
-            d.pos = town.walk(old, mv * SPEED * if run { SPRINT } else { 1. } * limp * dt);
+            // Восемь направлений стёрли и длину шага — возвращаем её вместе с бегом.
+            let pace = effects.of(i).pace_with(if run { SPRINT - 1. } else { 0. });
+            d.pos = town.walk(old, mv * SPEED * pace * dt);
             d.moving = old.distance_squared(d.pos) > 0.0001;
             d.running = run && d.moving;
             if mv.length_squared() > 0.04 {

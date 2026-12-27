@@ -206,7 +206,7 @@ fn move_players(
             continue;
         }
         let it = intents.get(pp.i);
-        let mv = it.mv.clamp_length_max(1.3);
+        let mv = it.mv.clamp_length_max(1.4);
         let moving = mv.length() > MOVE_EPS;
         if spotting && moving {
             // заметил!

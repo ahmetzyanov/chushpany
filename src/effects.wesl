@@ -5,7 +5,7 @@ import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 // время; −1 — край экрана, иначе номер эффекта на полке; у экрана — веко и удар по домику, у значка — погас ли и что с кольцом
 @group(1) @binding(0) var<uniform> now: vec4<f32>;
 // у каждого эффекта: сила, возраст, какая доля прошла, сколько всего секунд
-@group(1) @binding(1) var<uniform> fx: array<vec4<f32>, 7>;
+@group(1) @binding(1) var<uniform> fx: array<vec4<f32>, 8>;
 
 const PI = 3.14159265;
 const TAU = 6.2831853;
@@ -16,6 +16,7 @@ const SWAP = 3;
 const MARKED = 4;
 const FAST = 5;
 const SAFE = 6;
+const DIZZY = 7;
 
 const INK = vec3<f32>(0.0055, 0.0045, 0.0052);
 const CHALK = vec3<f32>(0.922, 0.888, 0.807);
@@ -112,6 +113,11 @@ fn eyes(at: vec2<f32>, wide: f32) -> vec4<f32> {
     let sign = select(1.0, -1.0, at.x > wide * 0.5);
     var c = vec4<f32>(0.0);
 
+    let dizzy = fx[DIZZY];
+    if dizzy.x > 0.0 && side < 100.0 {
+        let wave = 22.0 + 16.0 * sin(at.y*0.021 + 2.5*t*sign);
+        c = lay(c, side-wave, GOLD, 0.15*dizzy.x, 36.0);
+    }
     // полосы ветра по бокам; на весь раунд они приглушены
     let fast = fx[FAST];
     if fast.x > 0.0 && side < 220.0 {
@@ -261,6 +267,12 @@ fn icon(under: vec4<f32>, what: i32, at: vec2<f32>) -> vec4<f32> {
     let p = at / 12.5;
     let e = 0.06;
     var c = under;
+    if what == DIZZY {
+        let a = now.x * 2.5;
+        let ring = abs(length(p*vec2<f32>(1.0,1.8))-0.9)-0.072;
+        let dot = length(p-vec2<f32>(0.9*cos(a),0.5*sin(a)))-0.23;
+        return lay(c, min(dot,ring), GOLD, 1.0, e);
+    }
     if what == STUN {
         let d = star(p, 1.08);
         c = lay(c, d - 0.2, INK, 1.0, e);

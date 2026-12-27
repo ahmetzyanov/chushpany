@@ -210,7 +210,7 @@ fn logic(
             let (to, beat) = m.step(on, from, Vec2::ZERO, b.face, &Intent { mv: it.mv, duck: it.duck, duck_press: it.duck_press, ..default() }, SPEED, dt);
             // На поле Ctrl только для подката.
             m.sink = 0.;
-            let mv = if m.act == Act::Walk && !sliding { it.mv * (1.0 + (SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
+            let mv = if m.act == Act::Walk && !sliding { it.mv * effects.of(b.i).extra((SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
             feet.set(b.i, Intent { mv, ..it });
             if beat == Some(Beat::Slide) {
                 felled[b.i] = 0;

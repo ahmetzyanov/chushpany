@@ -293,7 +293,7 @@ fn recharge(
 /// Общие системы; свою картинку игра рисует `paint` — последней, когда камера и фигуры уже на местах.
 pub(super) fn plugin<A: Scene, M>(app: &mut App, paint: impl IntoSystem<(), (), M>) {
     app.add_systems(OnExit(A::GAME), (space::leave, cleanup::<A>))
-        .add_systems(PreUpdate, take_aim::<A>.after(crate::flow::read_input).run_if(on_screen(A::GAME)))
+        .add_systems(PreUpdate, take_aim::<A>.after(crate::emote::wheel::choose).run_if(crate::emote::wheel::aiming).run_if(on_screen(A::GAME)))
         .add_systems(EachFrame, (camera::<A>, stand::<A>, dress::<A>, act::<A>, IntoSystem::into_system(paint)).chain().run_if(on_screen(A::GAME)));
 }
 
