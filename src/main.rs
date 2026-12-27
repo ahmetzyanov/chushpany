@@ -321,19 +321,27 @@ struct Offscreen(Handle<Image>);
 
 fn offscreen_camera(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut ui_scale: ResMut<UiScale>, mut cams: Query<(Entity, &mut Projection), With<Camera2d>>) {
     // вдвое, как на экране с Retina: на мелком снимке не разглядеть того, что видит игрок
-    let k: u32 = if settings::perf_on() && std::env::var("CHUSHPANY_PERF_HEIGHT").as_deref() == Ok("720") { 1 } else { 2 };
-    if settings::perf_on() {
-        println!("PERF target {}x{}", 1280 * k, 720 * k);
-    }
-    ui_scale.0 = k as f32;
-    let img = Image::new_target_texture(1280 * k, 720 * k, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
+    let (width, height) = if settings::perf_on() {
+        let size = match std::env::var("CHUSHPANY_PERF_HEIGHT").as_deref() {
+            Ok("720") => (1280, 720),
+            Ok("1080") => (1920, 1080),
+            _ => (2560, 1440),
+        };
+        println!("PERF target {}x{}", size.0, size.1);
+        size
+    } else {
+        (2560, 1440)
+    };
+    let k = height as f32 / 720.0;
+    ui_scale.0 = k;
+    let img = Image::new_target_texture(width, height, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
     let h = images.add(img);
     for (e, mut p) in &mut cams {
         commands.entity(e).insert((bevy::camera::RenderTarget::Image(h.clone().into()), IsDefaultUiCamera));
-        // как pixel_perfect при окне 1280×720: 1 пиксель игры = 4 пикселя картинки
+        // Сохраняем область обзора окна 1280×720 при любом разрешении замера.
         if let Projection::Orthographic(o) = &mut *p {
             o.scaling_mode = bevy::camera::ScalingMode::WindowSize;
-            o.scale = 0.25 / k as f32;
+            o.scale = 0.25 / k;
         }
     }
     commands.insert_resource(Offscreen(h));

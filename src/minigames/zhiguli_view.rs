@@ -1,4 +1,4 @@
-//! Картинка «Жигулей»: вечерний двор вокруг трассы, машины с водителями, камера за кормой или из салона, приборы и финиш.
+//! «Жигули» и «Ралли»: машины с водителями, камера за кормой или из салона, приборы и финиш.
 //! На игру не влияет: после своего финиша время на этом экране замедляется, а гонка идёт как шла.
 use super::*;
 use crate::zhiguli_car::{Body, *};
@@ -24,6 +24,9 @@ use bevy::{audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, 
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 
+#[path = "rally_view.rs"]
+mod forest;
+
 /// Как долго после финиша время почти стоит и когда выезжает таблица.
 const FREEZE: f32 = 1.7;
 const TABLE: f32 = 2.4;
@@ -38,8 +41,11 @@ pub(super) struct Leaves([Handle<Image>; 5]);
 /// Водителей одевает и держит та же труппа, что на «Балконе», а сажает за руль `seat`.
 impl Stage for Race {
     const GAME: Game = G;
+    fn scope(&self) -> impl Bundle + Clone {
+        DespawnOnExit(self.road.game)
+    }
     fn light(&self) -> Light {
-        light()
+        self.road.light()
     }
     fn armed(&self, _: usize) -> bool {
         false
@@ -69,6 +75,9 @@ struct Look {
     skid: f32,
     hit: f32,
     off: bool,
+    /// Глубина грязи под каждым колесом в кадре повтора.
+    mud: [f32; 4],
+    tread: [f32; 4],
     stop: bool,
     /// Для мотора: скорость вдоль машины, газ, выжато ли сцепление, буксует ли.
     along: f32,
@@ -147,9 +156,9 @@ struct Marks(usize);
 /// Клуб дыма или пыли, звезда удара: сколько жить, размер.
 #[derive(Component, Clone)]
 struct Puff(f32, f32);
-/// Осенний лист из-под колёс: сколько жить, как кувыркается.
+/// Лист или комок грязи из-под колёс, время полёта и вращение.
 #[derive(Component, Clone)]
-struct Flake(f32, Vec3);
+struct Flake { life: f32, spin: Vec3, mud: bool }
 /// Болельщик за оградой.
 #[derive(Component, Clone)]
 struct Fan(usize, Vec2);
@@ -221,10 +230,8 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Show>()
-        .add_systems(OnEnter(G), setup)
         .add_systems(OnEnter(AppState::Results), |mut commands: Commands| commands.remove_resource::<Leaves>())
-        .add_systems(OnExit(G), space::leave)
-        .add_systems(EachFrame, (watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G)));
+        .add_systems(EachFrame, (watch, camera, dress, cast::dress::<Race>, seat, trail, smoke, cheer, hum, dash, radar, finish).chain().run_if(on_screen(G).or_else(on_screen(Game::Rally))));
 }
 
 /// Чьими глазами смотрим; в автоигре «меня» нет — глазами первого.
@@ -232,10 +239,21 @@ fn eyes(roster: &Roster) -> usize {
     roster.me().unwrap_or(0)
 }
 
-/// Место у трассы в единицах мира: метр пути, сдвиг влево от осевой.
-fn spot(d: f32, lane: f32) -> (Vec2, f32) {
-    let (p, way) = track().pose(d, lane);
-    (p * U, way.to_angle())
+impl Track {
+    /// Место у трассы в единицах мира: метр пути, сдвиг влево от осевой.
+    fn spot(&self, d: f32, lane: f32) -> (Vec2, f32) {
+        let (p, way) = self.pose(d, lane);
+        (p * U, way.to_angle())
+    }
+
+    /// Фонари с внутренней стороны поворотов.
+    fn lamps(&self) -> impl Iterator<Item = (f32, f32)> {
+        (0..18).map(|i| (i as f32 + 0.35) * self.lap / 18.).map(|d| (d, if self.curve(d) > 0. { 1. } else { -1. }))
+    }
+
+    fn light(&self) -> Light {
+        Light::new(self.lamps().map(|(d, side)| self.spot(d, side * (WALL - 4.2)).0.extend(122.)), Vec2::new(900., 3000.))
+    }
 }
 
 /// Зерно: 0..1, у одного номера всегда одно и то же.
@@ -245,27 +263,18 @@ fn chance(i: usize, seed: f32) -> f32 {
 
 // ---------------------------------------------------------------- двор
 
-/// Фонари вдоль трассы: метр пути и сторона (плюс — слева). Стоят внутри поворота, светят на дорогу.
-fn lamps() -> impl Iterator<Item = (f32, f32)> {
-    (0..18).map(|i| (i as f32 + 0.35) * track().lap / 18.).map(|d| (d, if track().curve(d) > 0. { 1. } else { -1. }))
-}
-
-fn light() -> Light {
-    Light::new(lamps().map(|(d, side)| spot(d, side * (WALL - 4.2)).0.extend(122.)), Vec2::new(900., 3000.))
-}
-
 /// Далеко ли от осевой, метров.
-fn off_road(p: Vec2) -> f32 {
-    track().p.iter().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min).sqrt()
+fn off_road(t: &Track, p: Vec2) -> f32 {
+    t.p.iter().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min).sqrt()
 }
 
 /// Асфальт: полоса вдоль осевой, рисунок туда и обратно, поэтому без швов.
-fn road(s: &mut Shape) {
-    let n = track().p.len();
+fn road(s: &mut Shape, t: &Track) {
+    let n = t.p.len();
     let u = |i: usize| ((i as f32 * 18. / n as f32 + 1.).rem_euclid(2.) - 1.).abs();
     for i in 0..n {
-        let [a, b] = [i, i + 1].map(|i| i as f32 * track().ds);
-        let v = [(a, ROAD), (b, ROAD), (b, -ROAD), (a, -ROAD)].map(|(d, l)| spot(d, l).0.extend(0.25));
+        let [a, b] = [i, i + 1].map(|i| i as f32 * t.ds);
+        let v = [(a, ROAD), (b, ROAD), (b, -ROAD), (a, -ROAD)].map(|(d, l)| t.spot(d, l).0.extend(0.25));
         s.quad(v, [u(i), 0.02, u(i + 1), 0.78], Vec3::splat(1.1));
     }
 }
@@ -275,7 +284,8 @@ const CREAM: Vec3 = Vec3::new(0.95, 0.88, 0.72);
 const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
 
 /// Поперёк дороги: клетчатая черта и ворота с флажками.
-fn gate(s: &mut Shape) {
+fn gate(s: &mut Shape, t: &Track) {
+    let spot = |d, l| t.spot(d, l);
     let on = |d: f32, l: f32, z: f32| spot(d, l).0.extend(z);
     let n = 22;
     for i in 0..n {
@@ -318,7 +328,8 @@ fn gate(s: &mut Shape) {
 }
 
 /// Верёвка с флажками поперёк дороги.
-fn bunting(s: &mut Shape, d: f32, turn: f32) {
+fn bunting(s: &mut Shape, t: &Track, d: f32, turn: f32) {
+    let spot = |d, l| t.spot(d, l);
     let (a, b) = (spot(d, WALL + 0.6).0.extend(66.), spot(d + turn, -WALL - 0.6).0.extend(66.));
     for p in [a, b] {
         s.solid(p.with_z(0.), Vec3::new(3., 3., 67.), 0., [leaf::CHIMNEY; 4], None, 0.8);
@@ -349,8 +360,36 @@ fn cell(p: Vec2) -> usize {
 }
 
 /// Весь двор, кроме асфальта и неба. Второе — тени под предметами: где и какого размера.
-fn yard() -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
-    let (t, mut yard, mut shades) = (track(), (0..CELLS).map(|_| Shape::new(leaf::LEAF)).collect::<Vec<_>>(), vec![]);
+fn yard(t: &Track) -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
+    let (mut yard, mut shades) = ((0..CELLS).map(|_| Shape::new(leaf::LEAF)).collect::<Vec<_>>(), vec![]);
+    let spot = |d, l| t.spot(d, l);
+    if t.rally() {
+        forest::woods(t, &mut yard, &mut shades);
+    } else {
+        city(t, &mut yard, &mut shades);
+    }
+    gate(&mut yard[cell(spot(0., 0.).0)], t);
+    // фонари и флажки
+    for (d, side) in t.lamps() {
+        let (at, yaw) = spot(d, side * (WALL + 0.75));
+        yard[cell(at)].board(at.extend(0.), Vec3::new(27., 1.6, 66.), yaw - side * FRAC_PI_2, leaf::LAMP, 1.1);
+        shades.push((at, Vec2::splat(20.), 0.5));
+    }
+    for (d, turn) in [(52., 2.), (163., -3.), (262., 2.), (372., -2.)] {
+        bunting(&mut yard[cell(spot(d, 0.).0)], t, d, turn);
+    }
+    // земля последней: что ею перекрыто, то уже нарисовано и второй раз не красится
+    for i in 0..6 {
+        let edge = |k: i32| if k.abs() == 3 { k.signum() as f32 * 2500. } else { k as f32 * CELL };
+        for (k, y) in [(-1800., 0.), (0., 1800.)].into_iter().enumerate() {
+            lay(&mut yard[i * 2 + k], (edge(i as i32 - 3), edge(i as i32 - 2)), y, 0., leaf::GRASS, Vec2::splat(90.), 0.94);
+        }
+    }
+    (yard, shades)
+}
+
+fn city(t: &Track, yard: &mut [Shape], shades: &mut Vec<(Vec2, Vec2, f32)>) {
+    let spot = |d, l| t.spot(d, l);
     // поребрик: камень через камень красный, со стороны дороги виден бок
     let n = t.p.len();
     for i in 0..n {
@@ -373,7 +412,6 @@ fn yard() -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
             s.plain([v(a, w), v(b, w), v(b, -w), v(a, -w)], Vec3::new(0.78, 0.66, 0.44) * (0.75 + 0.25 * chance(i, 5.)));
         }
     }
-    gate(&mut yard[cell(spot(0., 0.).0)]);
     // люки, заплаты и мел на дороге
     for (d, lane, size, cut) in [
         (22., 2.6, Vec2::new(46., 30.), leaf::PATCH), (47., -3., Vec2::splat(11.), leaf::HATCH), (88., -2.4, Vec2::new(40., 28.), leaf::PATCH),
@@ -423,15 +461,6 @@ fn yard() -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
             home(Vec2::new(side * 1840., y * 1.5 + 70.), (9, 80.), -side * FRAC_PI_2, 10 + i, 0.8);
         }
     }
-    // фонари и флажки
-    for (d, side) in lamps() {
-        let (at, yaw) = spot(d, side * (WALL + 0.75));
-        yard[cell(at)].board(at.extend(0.), Vec3::new(27., 1.6, 66.), yaw - side * FRAC_PI_2, leaf::LAMP, 1.1);
-        shades.push((at, Vec2::splat(20.), 0.5));
-    }
-    for (d, turn) in [(52., 2.), (163., -3.), (262., 2.), (372., -2.)] {
-        bunting(&mut yard[cell(spot(d, 0.).0)], d, turn);
-    }
     // во дворе: гаражи, ларёк, автобус, площадка, деревья — где хватает места, лицом к трассе
     enum Thing {
         Cover(Prop),
@@ -457,7 +486,7 @@ fn yard() -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
             Tree(_) => 2.2,
         };
         // за последним рядом фонарей дома: не втыкаем в них
-        if at.y.abs() > 56. || off_road(at) < WALL + r + 1.4 || put.iter().any(|o| o.0.distance(at) < o.1 + r + 1.2) {
+        if at.y.abs() > 56. || off_road(t, at) < WALL + r + 1.4 || put.iter().any(|o| o.0.distance(at) < o.1 + r + 1.2) {
             continue;
         }
         put.push((at, r));
@@ -478,19 +507,11 @@ fn yard() -> (Vec<Shape>, Vec<(Vec2, Vec2, f32)>) {
     for i in 0..26 {
         let side = if i % 2 == 0 { 1. } else { -1. };
         let at = Vec2::new(-1240. + i as f32 * 100. + 40. * chance(i, 7.), side * (610. + 34. * chance(i, 8.)));
-        if off_road(at / U) > WALL + 3. {
+        if off_road(t, at / U) > WALL + 3. {
             tree(&mut yard[cell(at)], at, 86. + 30. * chance(i, 9.), i as f32 * 0.9, BELTS);
             shades.push((at, Vec2::splat(72.), 0.6));
         }
     }
-    // земля последней: что ею перекрыто, то уже нарисовано и второй раз не красится
-    for i in 0..6 {
-        let edge = |k: i32| if k.abs() == 3 { k.signum() as f32 * 2500. } else { k as f32 * CELL };
-        for (k, y) in [(-1800., 0.), (0., 1800.)].into_iter().enumerate() {
-            lay(&mut yard[i * 2 + k], (edge(i as i32 - 3), edge(i as i32 - 2)), y, 0., leaf::GRASS, Vec2::splat(90.), 0.94);
-        }
-    }
-    (yard, shades)
 }
 
 // ---------------------------------------------------------------- вход
@@ -515,21 +536,25 @@ pub(super) fn setup(
     for mut v in &mut arrow {
         *v = Visibility::Hidden;
     }
-    let scope = DespawnOnExit(G);
+    let scope = DespawnOnExit(race.road.game);
     let leaves = leaves.map_or_else(|| Leaves(["balkon", "balkon-asphalt", "zhiguli-car", "zhiguli-dial", "zhiguli-needle"].map(|f| ld.load(&format!("{f}.webp"), true))), |l| l.clone());
     commands.insert_resource(leaves.clone());
     let [props, asphalt, car, dial, needle] = leaves.0;
     let n = roster.len();
     let me = eyes(&roster);
-    let light = light();
+    let light = race.light();
     commands.insert_resource(Troupe::new(n));
     if troupe.is_none() {
         commands.insert_resource(Cast::default());
     }
 
-    let (yard, shades) = yard();
+    let (yard, shades) = yard(race.road);
     let mut ground = Shape::new(Vec2::ONE);
-    road(&mut ground);
+    if race.road.rally() {
+        forest::road(&mut ground, race.road);
+    } else {
+        road(&mut ground, race.road);
+    }
     ground.sky();
     for shape in yard {
         let (yard, _) = space::under(&mut commands, (&mut depths, &mut sheets), meshes.add(shape.mesh()), Sheet3d { light, ..Sheet3d::new(props.clone()) }, scope.clone());
@@ -559,26 +584,29 @@ pub(super) fn setup(
 
     // машины
     let mut cabins = std::collections::HashMap::new();
-    let kits: Vec<Kit> = race.kits.iter().map(|k| Kit::roll(*k)).collect();
+    let kits: Vec<Kit> = race.kits.iter().map(|&k| if race.road.rally() { Kit::rally(Body::of(k)) } else { Kit::roll(k) }).collect();
+    let mut shells = std::collections::HashMap::new();
     let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
         let kit = &kits[i];
         let (interior, wheel_mesh) = cabins.entry(kit.body).or_insert_with(|| {
             (meshes.add(cabin(None, kit.body).mesh()), meshes.add(helm(kit.body).mesh()))
         });
-        let [body, glass] = shell(None, kit).map(|s| meshes.add(s.mesh()));
-        let tire = meshes.add(zhiguli_tune::wheel(kit).mesh());
+        let (body, glass, tire) = shells.entry(race.kits[i]).or_insert_with(|| {
+            let [body, glass] = shell(None, kit).map(|s| meshes.add(s.mesh()));
+            (body, glass, meshes.add(zhiguli_tune::wheel(kit).mesh()))
+        });
         let color = enamel(race.paints[i]);
         let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
             commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(paint.clone()), NoFrustumCulling, hidden()));
         };
-        for (what, mesh) in [(What::Shell, &body), (What::Glass, &glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh)] {
+        for (what, mesh) in [(What::Shell, &*body), (What::Glass, &*glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh)] {
             solid(what, mesh);
         }
         for k in 0..4 {
-            solid(What::Wheel(k), &tire);
+            solid(What::Wheel(k), tire);
         }
         if i == me {
             solid(What::Pine, &meshes.add(pine().mesh()));
@@ -597,8 +625,8 @@ pub(super) fn setup(
     }
     // болельщики: у ворот и на поворотах, за оградой
     for (k, d) in [-11f32, -7.6, -4.2, 5.4, 8.6, 12.2, -9.4, -5.6, 6.8, 10.6, 70., 73., 76.4, 205., 208.6, 212., 330., 333., 336.4].into_iter().enumerate() {
-        let side = if d.abs() < 20. { if k < 6 { 1. } else { -1. } } else if track().curve(d) > 0. { -1. } else { 1. };
-        let at = spot(d, side * (WALL + 1.3 + 0.7 * chance(k, 6.))).0;
+        let side = if d.abs() < 20. { if k < 6 { 1. } else { -1. } } else if race.road.curve(d) > 0. { -1. } else { 1. };
+        let at = race.road.spot(d, side * (WALL + 1.3 + 0.7 * chance(k, 6.))).0;
         let who = Sprite { color: Color::srgb(0.86, 0.78, 0.74), ..art.chushpan((k * 5 + 2) % art.cast.len(), art::frame::IDLE) };
         commands.spawn((Fan(k, at), who, art::FOOT, Transform::from_translation(at.extend(0.)), scope.clone()));
     }
@@ -650,6 +678,8 @@ fn watch(
             skid: car.skid,
             hit: car.hit,
             off: car.off(),
+            mud: car.mud,
+            tread: car.tread,
             along: ahead,
             gas: u.gas,
             free: u.hand || !racing,
@@ -657,7 +687,7 @@ fn watch(
             stop: !racing || car.stop(),
             veil: match clock.elapsed {
                 _ if !car.ghost => 1.,
-                t if t > GHOST - BLINK && t < GHOST => if (t * 5.) as i32 % 2 == 1 { 1. } else { 0.25 },
+                t if t > race.road.ghost() - BLINK && t < race.road.ghost() => if (t * 5.) as i32 % 2 == 1 { 1. } else { 0.25 },
                 _ => base,
             },
         };
@@ -738,14 +768,16 @@ fn camera(
     let dist = mix(6.1 + v * 0.045, 5.6, k);
     let mut eye = at - Vec2::from_angle(show.yaw + turn) * dist;
     // в погоне камера выше ограды и может заглянуть за неё, в облёте — нет
-    let (_, lane, way) = track().locate(eye, car.d);
+    let (_, lane, way) = race.road.locate(eye, car.d);
     let over = lane.abs() - (WALL + mix(1.2, -0.8, k));
     if over > 0. {
         eye -= way.perp() * sign(lane) * over;
     }
     let ahead = at + Vec2::from_angle(show.yaw) * 5. * (1. - k);
     let lift = show.kits[me].body.roof() - Body::Zhiguli.roof();
-    let eye = (eye.extend(mix(2.3, 1.3, k) + lift) + jolt) * U;
+    // В ралли видно обе колеи за багажником с запасками даже с крыши Газели.
+    let chase = if race.road.rally() { 3.45 } else { 2.3 };
+    let eye = (eye.extend(mix(chase, 1.3, k) + lift) + jolt) * U;
     *tf = Transform::from_translation(eye).looking_at(ahead.extend(mix(1.1, 0.85, k) + lift * (1. - k * 0.5)) * U, Vec3::Z);
     // справа выезжает таблица — машину сдвигаем влево
     let aside = ((show.fin.unwrap_or(0.) - TABLE + 0.4) / 0.9).clamp(0., 1.);
@@ -1015,13 +1047,14 @@ fn dress(
 /// Следы шин и клубы из-под колёс.
 fn trail(
     mut commands: Commands,
+    race: Res<Race>,
     time: Res<Time>,
     art: Res<Art>,
     mut rng: ResMut<FxRng>,
     mut show: ResMut<Show>,
     mut meshes: ResMut<Assets<Mesh>>,
     marks: Query<(&Marks, &Mesh2d)>,
-    puffs: Query<(), With<Puff>>,
+    puffs: Query<(), Or<(With<Puff>, With<Flake>)>>,
 ) {
     let show = &mut *show;
     let dt = time.delta_secs() * show.rate;
@@ -1038,7 +1071,7 @@ fn trail(
             let near = show.cars.iter().enumerate().filter(|&(j, o)| j != i && o.veil == 1.).map(|(_, o)| o.at).min_by(|a, b| a.distance(c.at).total_cmp(&b.distance(c.at)));
             let at = near.filter(|p| p.distance(c.at) < 4.6 * U).map_or(c.at - (c.rot * c.acc.extend(0.)).truncate().normalize_or_zero() * U, |p| p.midpoint(c.at));
             let size = 9. + 11. * c.hit;
-            commands.spawn((Particle { vel: c.vel * U * 0.6, life: 0.22, gravity: 0. }, Puff(0.22, size), art.prop(Sheet::Fx, 0, size), Transform::from_translation(at.extend(9.)), DespawnOnExit(G)));
+            commands.spawn((Particle { vel: c.vel * U * 0.6, life: 0.22, gravity: 0. }, Puff(0.22, size), art.prop(Sheet::Fx, 0, size), Transform::from_translation(at.extend(9.)), DespawnOnExit(race.road.game)));
         }
         show.bump[i] = c.hit;
     }
@@ -1049,12 +1082,14 @@ fn trail(
             let (w, _) = kit.wheel(k);
             let p = c.at + (nose * w.x + nose.perp() * w.y) * U;
             let s = if k < 2 { c.skid } else { c.slip };
-            if s > 0.12 && v > 0.6 {
+            let mud = c.mud[k];
+            // Загрязнённая шина ещё несколько метров печатает след на асфальте.
+            if (s > 0.12 || c.tread[k] > 0.04 && k >= 2) && v > 0.6 {
                 match last[k] {
                     None => last[k] = Some(p),
                     Some(from) if from.distance(p) > 4. => {
                         if from.distance(p) < 40. {
-                            let side = (p - from).normalize().perp() * (0.7 + 0.5 * s);
+                            let side = (p - from).normalize().perp() * (0.7 + 0.5 * s + 0.55 * c.tread[k]);
                             // разная высота, чтобы полосы не рябили друг на друге
                             let z = 0.44 + (show.next % 7) as f32 * 0.012;
                             let q = [from + side, p + side, p - side, from - side].map(|p| p.extend(z).to_array());
@@ -1070,6 +1105,22 @@ fn trail(
             } else {
                 last[k] = None;
             }
+            if mud > 0. {
+                if blow && room > 0 && v > 1. && (k >= 2 || mud > 0.4) {
+                    // Комья летят из-под колеса назад и наружу. В глубокой луже выше и гуще.
+                    let count = if mud > 0.5 { 3 } else { 1 };
+                    for _ in 0..count.min(room) {
+                        room -= 1;
+                        let life = rng.0.range(0.26, 0.48) + mud * 0.18;
+                        let vel = (c.vel * 0.33 - nose * (s * 4.) + nose.perp() * w.y.signum() * rng.0.range(0.7, 3.8)) * U;
+                        let spin = Vec3::new(rng.0.range(-7., 7.), rng.0.range(-6., 6.), 8.);
+                        let color = Color::srgb(0.51, 0.28, 0.14).mix(&Color::srgb(0.18, 0.09, 0.04), rng.0.f());
+                        let size = Vec2::new(1.3, 0.92) * rng.0.range(0.6, 2.1);
+                        commands.spawn((Particle { vel, life, gravity: 0. }, Flake { life, spin, mud: true }, sprite(&show.leaf, size, color), Transform::from_translation(p.extend(1.)), DespawnOnExit(race.road.game)));
+                    }
+                }
+                continue;
+            }
             let dust = c.off && v > 4.;
             if k > 1 && blow && room > 0 && c.veil == 1. && rng.0.chance((v - 6.) * if c.off { 0.03 } else { 0.012 }) {
                 room -= 1;
@@ -1077,7 +1128,7 @@ fn trail(
                 let color = rng.0.pick(&[Color::srgb(0.93, 0.62, 0.16), Color::srgb(0.85, 0.38, 0.12), Color::srgb(0.7, 0.62, 0.2)]).unwrap();
                 let vel = c.vel * U * rng.0.range(0.15, 0.4) + Vec2::new(rng.0.range(-22., 22.), rng.0.range(-22., 22.));
                 let spin = Vec3::new(rng.0.range(-9., 9.), rng.0.range(-9., 9.), rng.0.range(-5., 5.));
-                commands.spawn((Particle { vel, life, gravity: 0. }, Flake(life, spin), sprite(&show.leaf, Vec2::new(3.4, 2.2), color), Transform::from_translation(p.extend(1.)), DespawnOnExit(G)));
+                commands.spawn((Particle { vel, life, gravity: 0. }, Flake { life, spin, mud: false }, sprite(&show.leaf, Vec2::new(3.4, 2.2), color), Transform::from_translation(p.extend(1.)), DespawnOnExit(race.road.game)));
             }
             if k > 1 && blow && room > 0 && (dust && rng.0.chance(0.6) || s > 0.3 && rng.0.chance(s)) {
                 room -= 1;
@@ -1088,7 +1139,7 @@ fn trail(
                 let mut puff = art.prop(Sheet::Fx, 2, size);
                 puff.color = color;
                 puff.flip_x = rng.0.chance(0.5);
-                commands.spawn((Particle { vel, life, gravity: 0. }, Puff(life, size), puff, Transform::from_translation(p.extend(3.)), DespawnOnExit(G)));
+                commands.spawn((Particle { vel, life, gravity: 0. }, Puff(life, size), puff, Transform::from_translation(p.extend(3.)), DespawnOnExit(race.road.game)));
             }
         }
     }
@@ -1112,11 +1163,15 @@ fn smoke(cams: Query<&Transform, With<Camera2d>>, mut q: Query<(&Particle, &Puff
         tf.translation.z = 3. + k * 15.;
         tf.rotation = face;
     }
-    // листья взлетают, кувыркаются и ложатся
-    for (p, Flake(life, spin), mut tf, mut s) in &mut flakes {
+    // Листья планируют, комья летят по параболе.
+    for (p, &Flake { life, spin, mud }, mut tf, mut s) in &mut flakes {
         let k = 1. - (p.life / life).clamp(0., 1.);
-        tf.translation.z = 0.8 + (k * PI).sin() * (5. + spin.x.abs());
-        tf.rotation = Quat::from_scaled_axis(*spin * *life * k * (1.6 - k));
+        tf.translation.z = 0.8 + if mud {
+            0.5 * 9.81 * U * p.life * (life - p.life)
+        } else {
+            (k * PI).sin() * (5. + spin.x.abs())
+        };
+        tf.rotation = Quat::from_scaled_axis(spin * life * k * (1.6 - k));
         s.color.set_alpha(((1. - k) * 6.).min(1.));
     }
 }
@@ -1171,7 +1226,7 @@ fn hum(
         Tone { rpm: tone.rpm * own * (1. - away / 340.), vol: 0.34 / (1. + (far / 8.) * (far / 8.)), side: (gap.dot(right) / (far + 4.)).clamp(-0.8, 0.8), ..tone }
     });
     let v = mine.vel.length();
-    let squeal = if mine.off { 0. } else { mine.slip.max(mine.skid * 0.7) * (v / 5. + mine.spin).min(1.) * show.rate.min(1.) };
+    let squeal = if mine.off || mine.mud.iter().any(|&d| d > 0.) { 0. } else { mine.slip.max(mine.skid * 0.7) * (v / 5. + mine.spin).min(1.) * show.rate.min(1.) };
     let vol = if show.fin.is_some_and(|t| t > TABLE) { 0.22 } else { 0.8 };
     let mix = Mix { cars: cars.collect(), speed: v * tune, squeal, vol };
     if let Ok(mut m) = motors.0.lock() {
@@ -1192,17 +1247,23 @@ fn on_map(p: Vec2) -> Vec2 {
 }
 
 /// Трасса, нарисованная кистью: тень, светлый край, асфальт, клетчатая черта.
-fn map() -> Image {
+fn map(t: &Track) -> Image {
     let size = Vec2::new(196., 196. * MAP.1.y / MAP.1.x) * MAP.0;
     let (w, h) = (size.x as usize, size.y as usize);
     let mut far = vec![99f32; w * h];
-    let t = track();
+    let mut mud = vec![false; w * h];
     for i in 0..t.p.len() * 3 {
-        let p = on_map(t.pose(i as f32 * t.ds / 3., 0.).0) * size;
+        let at = i as f32 * t.ds / 3.;
+        let p = on_map(t.pose(at, 0.).0) * size;
+        let soft = t.rally() && matches!(rally::surface(t, at, 0.), rally::Surface::Mud(_));
         for y in (p.y as usize).saturating_sub(26)..(p.y as usize + 26).min(h) {
             for x in (p.x as usize).saturating_sub(26)..(p.x as usize + 26).min(w) {
                 let d = &mut far[y * w + x];
-                *d = d.min(p.distance(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)));
+                let gap = p.distance(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+                if gap < *d {
+                    *d = gap;
+                    mud[y * w + x] = soft;
+                }
             }
         }
     }
@@ -1215,7 +1276,8 @@ fn map() -> Image {
         let d = d + ((p.x * 0.11).sin() + (p.y * 0.13).cos()) * 0.7;
         let on = |r: f32| (r - d + 0.5).clamp(0., 1.);
         let (ink, edge, tar) = (on(18.), on(12.5), on(8.));
-        let mut c = Vec3::new(9., 20., 22.).lerp(Vec3::new(255., 234., 192.), edge).lerp(Vec3::new(52., 66., 70.), tar);
+        let road = if mud[k] { Vec3::new(192., 102., 43.) } else { Vec3::new(52., 66., 70.) };
+        let mut c = Vec3::new(9., 20., 22.).lerp(Vec3::new(255., 234., 192.), edge).lerp(road, tar);
         let q = p - start;
         let (a, b) = (q.dot(way), q.dot(way.perp()));
         if a.abs() < 5. && b.abs() < 12. {
@@ -1240,7 +1302,7 @@ fn tag(race: &Race, i: usize) -> Color {
 
 fn panel(commands: &mut Commands, art: &Art, roster: &Roster, race: &Race, images: &mut Assets<Image>, [dial, needle]: [Handle<Image>; 2]) {
     let (me, laps) = (eyes(roster), race.laps);
-    let part = |early: bool| (Dash(early), DespawnOnExit(G), Visibility::Hidden);
+    let part = |early: bool| (Dash(early), DespawnOnExit(race.road.game), Visibility::Hidden);
     let scope = part(false);
     let round = |size: f32| Node { width: Val::Px(size), height: Val::Px(size), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::MAX, position_type: PositionType::Absolute, ..default() };
     // слева: морды по порядку, первый сверху
@@ -1253,13 +1315,16 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, race: &Race, image
     // справа сверху: карта и круги
     commands.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.), ..corner(None, Some(14.), Some(12.), None) }, part(true))).with_children(|c| {
         c.spawn((ui::Brush(T_INK.with_alpha(0.62)), Node { position_type: PositionType::Absolute, left: Val::Px(-14.), right: Val::Px(-26.), top: Val::Px(-14.), bottom: Val::Px(-6.), ..default() }));
-        c.spawn((ImageNode::new(images.add(map())), Node { width: Val::Px(MAP.1.x), height: Val::Px(MAP.1.y), ..default() })).with_children(|c| {
+        c.spawn((ImageNode::new(images.add(map(race.road))), Node { width: Val::Px(MAP.1.x), height: Val::Px(MAP.1.y), ..default() })).with_children(|c| {
             for i in roster.ids() {
                 let size = if i == me { 20. } else { 13. };
                 let edge = if i == me { Color::WHITE } else { T_INK };
                 c.spawn((Pin(i), Node { margin: UiRect { left: Val::Px(-size * 0.5), top: Val::Px(-size * 0.5), ..default() }, ..round(size) }, BackgroundColor(tag(race, i)), BorderColor::all(edge), ZIndex((i == me) as i32)));
             }
         });
+        if let Some(spec) = race.rally {
+            c.spawn(ui::hud_title(spec.name, 21., HUD_TEXT));
+        }
         c.spawn(ui::hbox(12.)).with_children(|c| {
             c.spawn(Node { align_items: AlignItems::Baseline, ..ui::hbox(3.) }).with_children(|c| {
                 c.spawn((LapNum, ui::hud_title("1", 46., T_GOLD), UiTransform::default()));
@@ -1279,7 +1344,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, race: &Race, image
     // под часами: кто сбоку и сзади, если смотрим из салона. Своя машина у верхнего края: вперёд и так видно
     let (wide, tall, me_at) = (150., 150., 50.);
     let plate = Node { width: Val::Px(wide), height: Val::Px(tall), left: Val::Percent(50.), top: Val::Px(84.), margin: UiRect::left(Val::Px(-wide * 0.5)), border_radius: BorderRadius::all(Val::Px(24.)), position_type: PositionType::Absolute, ..default() };
-    commands.spawn((Radar, plate, BackgroundColor(Color::NONE), DespawnOnExit(G), Visibility::Hidden)).with_children(|c| {
+    commands.spawn((Radar, plate, BackgroundColor(Color::NONE), DespawnOnExit(race.road.game), Visibility::Hidden)).with_children(|c| {
         // картинка вдвое длиннее ширины, вокруг неё — место под свечение
         let (car, glow) = (Vec2::new(4.35, 2.18) * SCAN, Vec2::new(4., 1.));
         let (full, half) = (car + glow * 2., car * 0.5 + glow);
@@ -1351,7 +1416,7 @@ fn dash(
         let p = on_map(show.cars[*i].at / U);
         (node.left, node.top) = (Val::Percent(p.x * 100.), Val::Percent(p.y * 100.));
     }
-    let way = car.d.max(0.) / track().lap;
+    let way = car.d.max(0.) / race.road.lap;
     let lap = (way as i32).min(race.laps - 1);
     if lap != show.lap {
         (show.lap, show.pop) = (lap, 1.);
@@ -1406,6 +1471,7 @@ fn seen((at, _, gap): (Vec2, f32, f32)) -> f32 {
 /// Пока машины прозрачные, толкнуть никого нельзя, поэтому радар включается, когда они замигают.
 fn radar(
     clock: Res<RoundClock>,
+    race: Res<Race>,
     roster: Res<Roster>,
     show: Res<Show>,
     mut disc: Query<(&mut Visibility, &mut BackgroundColor), (With<Radar>, Without<Blip>)>,
@@ -1415,7 +1481,7 @@ fn radar(
     let Ok((mut vis, mut back)) = disc.single_mut() else { return };
     let me = eyes(&roster);
     let most = match show.cars.get(me) {
-        Some(my) if show.cab && clock.elapsed > GHOST - BLINK => show.cars.iter().enumerate().filter(|c| c.0 != me).map(|(_, c)| seen(scan(my, c))).fold(0., f32::max),
+        Some(my) if show.cab && clock.elapsed > race.road.ghost() - BLINK => show.cars.iter().enumerate().filter(|c| c.0 != me).map(|(_, c)| seen(scan(my, c))).fold(0., f32::max),
         _ => 0.,
     };
     vis.set_if_neq(if most > 0. { Visibility::Inherited } else { Visibility::Hidden });
@@ -1463,7 +1529,7 @@ fn finish(
     let n = race.cars.len();
     let scores = race.scores();
     let rank = |i: usize| scores.iter().enumerate().filter(|&(j, s)| *s > scores[i] || (*s == scores[i] && j < i)).count();
-    let scope = DespawnOnExit(G);
+    let scope = DespawnOnExit(race.road.game);
     if medal.is_empty() {
         let place = rank(me) + 1;
         let color = match place {
@@ -1563,7 +1629,7 @@ fn finish(
                 say(text, car.done.map_or(String::new(), |t| format!("+{:.1}", t - lead)));
             }
             Cell::Road => show(driving),
-            Cell::Way => node.width = Val::Percent((car.d / (track().lap * race.laps as f32) * 100.).clamp(0., 100.)),
+            Cell::Way => node.width = Val::Percent((car.d / (race.road.lap * race.laps as f32) * 100.).clamp(0., 100.)),
             Cell::Lost => show(car.done.is_none() && late),
         }
     }
@@ -1600,7 +1666,7 @@ mod tests {
     fn head_follows_the_road_not_the_wheel() {
         // руль влево на `hold` секунд; самый большой поворот головы, насколько вид забежал за итоговый курс, быстрота вида и машины
         let run = |v: f32, hold: f32, hand: bool| {
-            let (mut c, h) = (Car::new(0., 0.), 1. / 120.);
+            let (mut c, h) = (Car::new(track(), 0., 0.), 1. / 120.);
             c.vel = dir(c.yaw) * v;
             let (from, mut gaze) = (c.yaw, 0f32);
             let (mut peak, mut top, mut fast) = (0f32, 0f32, Vec2::ZERO);

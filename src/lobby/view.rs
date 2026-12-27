@@ -112,7 +112,7 @@ pub(super) struct Twin(usize, usize);
 
 impl Stage for LobbySim {
     const GAME: Game = Game::None;
-    fn scope() -> impl Bundle + Clone {
+    fn scope(&self) -> impl Bundle + Clone {
         DespawnOnExit(AppState::Lobby)
     }
     fn light(&self) -> Light {
@@ -588,7 +588,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
         // висит боком к комнате, дулом к мишеням; нож растёт вверх — его кладём
         let turn = Quat::from_rotation_z(std::f32::consts::PI) * if size.z > size.y { Quat::from_rotation_x(-FRAC_PI_2) } else { Quat::IDENTITY };
         let k = (16.5 / size.max_element()).min(0.85);
-        commands.spawn((Hung(gun, at, k), Transform::from_translation(at).with_rotation(turn).with_scale(Vec3::splat(k)), Visibility::Visible, LobbySim::scope())).with_children(|c| {
+        commands.spawn((Hung(gun, at, k), Transform::from_translation(at).with_rotation(turn).with_scale(Vec3::splat(k)), Visibility::Visible, sim.scope())).with_children(|c| {
             for skin in &scene.rack {
                 c.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::from_translation(-mid)));
             }
@@ -745,7 +745,7 @@ fn paint(
 
 fn hitboxes(mut wires: space::Wires, sim: Res<LobbySim>, net: Res<Net>) {
     let live = sim.players.iter().filter(|p| p.slot != net.slot && p.dead <= 0.).map(|p| sim.target(p, 0));
-    wires.draw(super::plan::ALL.iter().copied(), live, sim.players.iter().position(|p| p.slot == net.slot), LobbySim::scope());
+    wires.draw(super::plan::ALL.iter().copied(), live, sim.players.iter().position(|p| p.slot == net.slot), sim.scope());
 }
 
 /// Перекрестье, метка попадания, патроны и жизни.

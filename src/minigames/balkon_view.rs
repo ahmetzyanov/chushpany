@@ -62,7 +62,7 @@ const AHEAD: Vec2 = Vec2::new(FRAC_PI_2, 0.08);
 pub(crate) trait Stage: Resource {
     const GAME: Game;
     /// Когда убрать фигуры: по умолчанию — вместе с игрой.
-    fn scope() -> impl Bundle + Clone {
+    fn scope(&self) -> impl Bundle + Clone {
         DespawnOnExit(Self::GAME)
     }
     fn light(&self) -> Light {
@@ -1488,7 +1488,7 @@ pub(crate) fn dress<A: Stage>(
     {
         let (_, pose) = clay::blank();
         let skin = clays.add(Clay { open: true, ..Clay::figure(device.as_deref(), pose, arena.light()) });
-        commands.spawn((Trunk, Mesh2d(mesh.clone()), MeshMaterial2d(skin), clay::bounds(), Transform::default(), Visibility::Hidden, A::scope()));
+        commands.spawn((Trunk, Mesh2d(mesh.clone()), MeshMaterial2d(skin), clay::bounds(), Transform::default(), Visibility::Hidden, arena.scope()));
     }
     // Одинаковые маски уже делят одну сетку. Не растягиваем появление толпы на сотню кадров,
     // но оставляем не больше одной новой сетки за кадр.
@@ -1523,7 +1523,7 @@ pub(crate) fn dress<A: Stage>(
         let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)], None);
         g.skins = Clay::figure(device.as_deref(), pose, arena.light()).pair(&mut clays);
         for (layer, skin) in g.skins.iter().enumerate() {
-            commands.spawn((Skin(i, layer == 1), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, A::scope()));
+            commands.spawn((Skin(i, layer == 1), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, arena.scope()));
         }
         dressed += 1;
         if dressed >= 8 {

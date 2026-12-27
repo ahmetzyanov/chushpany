@@ -100,6 +100,15 @@ impl std::ops::Index<Part> for Kit {
 }
 
 impl Kit {
+    /// В ралли у всех одинаковые диски, запаски с канистрой и стартовая наклейка.
+    pub fn rally(body: Body) -> Kit {
+        let mut kit = Kit { body, ..default() };
+        for (part, kind) in [(Rims, 3), (Roof, 2), (Number, 1), (Strap, 1)] {
+            kit.parts[part as usize] = kind;
+        }
+        kit
+    }
+
     /// У одного числа набор всегда один и тот же.
     pub fn roll(seed: u16) -> Kit {
         if let Ok(s) = std::env::var("CHUSHPANY_KIT") {

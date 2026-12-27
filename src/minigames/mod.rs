@@ -88,6 +88,7 @@ pub enum Game {
     Glide,
     /// Прятки на ночном рынке. Пойманные помогают охотнику.
     Shukher,
+    Rally,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +126,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 31] = [
+    pub const ALL: [Game; 32] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -157,11 +158,12 @@ impl Game {
         Game::Surf,
         Game::Glide,
         Game::Shukher,
+        Game::Rally,
     ];
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Shukher | Game::Surf | Game::Glide | Game::Zhiguli | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Shukher | Game::Surf | Game::Glide | Game::Zhiguli | Game::Rally | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Закреплённый вид: из глаз или сбоку. Не зависит от голосования в прошлой игре.
     pub fn fixed_view(self) -> Option<bool> {
@@ -379,6 +381,14 @@ impl Game {
                 rules: "Перепрыгни провалы и первым доберись живым до флага",
                 controls: &[(Ctl::Left, "влево"), (Ctl::Right, "вправо"), (Ctl::Jump, "прыжок"), (Ctl::Alt, "стрелять")],
                 limit: 35.0,
+            },
+            Game::Rally => GameInfo {
+                key: "rally",
+                title: "Ралли",
+                mode: Mode::Ffa,
+                rules: "Объезжай глубокую грязь и финишируй первым",
+                controls: &[(Ctl::Move, "газ, тормоз, руль"), (Ctl::Action, "ручник"), (Ctl::View, "вид")],
+                limit: 65.,
             },
             Game::Zhiguli => GameInfo {
                 key: "zhiguli",

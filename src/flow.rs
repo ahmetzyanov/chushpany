@@ -163,7 +163,7 @@ impl MatchState {
     }
     /// Число раундов задаёт длину единственной гонки — круги или кольца.
     fn single_race(&self) -> bool {
-        matches!(self.current(), Game::Zhiguli | Game::Glide)
+        matches!(self.current(), Game::Zhiguli | Game::Rally | Game::Glide)
     }
     pub fn rounds(&self) -> usize {
         if self.single_race() { 1 } else { self.repeats }
@@ -615,6 +615,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
+        "rally" => "zhiguli",
         "none" | "raid" | "surf" | "glide" => "roof",
         "paintball" | "dvoyniki" | "balkon" | "shukher" => "zelenka",
         k => k,
@@ -2039,8 +2040,8 @@ fn intro_update(
         return;
     }
     let loading = loader.is_some_and(|ld| !ld.idle());
-    // При быстром старте двор и модели могут ещё грузиться. В сети отсчёт у всех общий.
-    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher)
+    // При быстром старте сцена и модели могут ещё грузиться. В сети отсчёт у всех общий.
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher | Game::Rally)
         && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
     {
         t.0 = t.0.max(1.);
@@ -3899,7 +3900,37 @@ mod tests {
     #[test]
     fn laps_and_rings_extend_one_race() {
         let state = |g| MatchState { schedule: vec![g], total: 1, repeats: 5, ..default() };
-        assert_eq!([Game::Zhiguli, Game::Glide, Game::Kucha].map(|g| state(g).rounds()), [1, 1, 5]);
+        assert_eq!([Game::Zhiguli, Game::Rally, Game::Glide, Game::Kucha].map(|g| state(g).rounds()), [1, 1, 1, 5]);
+    }
+
+    #[test]
+    fn rally_waits_for_car_textures_only_offline() {
+        use bevy::ecs::system::RunSystemOnce;
+        for (online, loading, dressed) in [(false, true, true), (false, false, false), (false, false, true), (true, true, false)] {
+            let mut w = shop_world();
+            w.insert_resource(State::new(Game::Rally));
+            w.init_resource::<NextState<AppState>>();
+            w.init_resource::<MenuInput>();
+            w.init_resource::<Ready>();
+            w.init_resource::<Net>();
+            w.resource_mut::<Net>().online = online;
+            // Лист с кузовами и модели водителей загружаются независимо.
+            let mut drivers = crate::minigames::balkon::view::Troupe::new(w.resource::<Roster>().len());
+            for driver in &mut drivers.gait {
+                driver.look = dressed.then_some((0, 0, None));
+            }
+            w.insert_resource(drivers);
+            let images = Assets::<Image>::default();
+            let mut loader = crate::art::ArtLoader::new(&images);
+            if loading {
+                let _ = loader.load("zhiguli-car.webp", true);
+            }
+            w.insert_resource(loader);
+            w.spawn((StateTimer(0.), IntroReady(true)));
+            w.run_system_once(intro_update).unwrap();
+            let started = matches!(*w.resource::<NextState<AppState>>(), NextState::Pending(AppState::MiniGame));
+            assert_eq!(started, online || (!loading && dressed), "online={online}, loading={loading}, dressed={dressed}");
+        }
     }
 
     fn shop_world() -> World {
@@ -4107,7 +4138,7 @@ mod tests {
             assert_eq!(state(g, None).next_screen(), AppState::Intro);
             assert!(!state(g, Some(false)).can_peek(&Roster::default()));
         }
-        for g in [Game::Zhiguli, Game::Paintball, Game::Balkon] {
+        for g in [Game::Zhiguli, Game::Rally, Game::Paintball, Game::Balkon] {
             assert_eq!([None, Some(false), Some(true)].map(|v| state(g, v).next_screen()), [AppState::View, AppState::Intro, AppState::Intro]);
             let mut roster = shop_world().remove_resource::<Roster>().unwrap();
             // на балконе — у кого меньше крышечек
