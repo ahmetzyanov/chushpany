@@ -2174,6 +2174,34 @@ mod tests {
         }
     }
 
+    /// Даже длинная морда не задевает обод, пока чушпан тянется через салон и садится за руль.
+    #[test]
+    fn head_clears_the_wheel_during_transfer() {
+        use crate::car_entry::{DURATION, Entry, METRE, SCALE, SEAT, Seat, TRANSFER};
+        use crate::zhiguli_car::{Body, RING, wheel_at};
+
+        let wheel = wheel_at();
+        for (who, m) in cast() {
+            let scale = ((1.385 * METRE - SEAT.z) / m.crown(None)).min(1.);
+            let head: Vec<_> = m.pos.iter().enumerate()
+                .filter(|(v, _)| m.bone[*v][0] as usize == m.head && m.weight[*v][0] == 255)
+                .map(|(_, p)| Vec3::from_slice(&p.map(f32::from)) / m.grain)
+                .collect();
+            assert!(!head.is_empty(), "{who}");
+            let mut e = Entry { time: DURATION, ..Entry::new(Seat::Passenger.outside(), Body::Zhiguli) };
+            for frame in 0..=(TRANSFER * 30.) as usize + 1 {
+                let (base, pose) = e.pose(&m, None, 0., e.time, scale, 0., false, &default());
+                for &v in &head {
+                    let p = base.transform_point(pose.spot(m.head, v));
+                    let local = wheel.rotation.inverse() * (p - wheel.translation * SCALE);
+                    let gap = Vec2::new(local.x, local.yz().length() - RING * METRE).length();
+                    assert!(gap > 0.0165 * METRE, "{who}, кадр {frame}, голова в руле: {p}");
+                }
+                e.advance(false, 1. / 30.);
+            }
+        }
+    }
+
     /// Переход между сиденьями начинается в позе пассажира и заканчивается хватом руля.
     #[test]
     fn hands_and_feet_cross_the_cabin_without_a_jump() {

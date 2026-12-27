@@ -323,11 +323,14 @@ impl Entry {
         // высунулся — привстал и подался к двери
         let rise = self.seat.mirror(RISE * METRE) * arm.lean;
         // За рулём откидывается на спинку. Срез шеи остаётся за глазом, внизу видно куртку и колени.
-        let (back, loll) = if own {
+        let (back, loll, nod) = if own {
             let shift = model.behind().lerp(4.5, sat).lerp(1.6, seated);
-            (rotation * Vec3::Y * shift * scale + Vec3::Z * 0.3 * seated, (0.8 * sat).lerp(1.1, seated))
+            (rotation * Vec3::Y * shift * scale + Vec3::Z * 0.3 * seated, (0.8 * sat).lerp(1.1, seated) - 0.45 * tuck, 0.)
         } else {
-            (Vec3::ZERO, 0.)
+            // Со стороны видна и голова. Прижимаемся к спинке, чтобы морда не вошла в обод.
+            // Над тоннелем привстаём ниже, чтобы не задеть крышу.
+            let rest = sat * (1. - arm.lean);
+            (Vec3::new(0.9 * rest + 0.8 * tuck, 0., 0.75 * tuck), 0.36 * rest - 0.09 * tuck, -0.11 * rest)
         };
         let base = Transform::from_translation(self.position() + rise - back).with_rotation(rotation).with_scale(Vec3::splat(scale));
         // Стоит — лапа у окна лежит на нём, другая держит руль сверху. По дороге лапа приподнимается.
@@ -412,8 +415,8 @@ impl Entry {
         let drive = Drive {
             hands,
             rim: hug,
-            lean: Quat::from_rotation_y(-0.32 * sign * pull - TILT * sign * arm.lean) * Quat::from_rotation_z(twist + 0.34 * tuck) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck() + loll - 0.45 * tuck),
-            look: Quat::from_rotation_z(0.46 * sign * pull + turn + 0.18 * tuck) * Quat::from_rotation_x(0.35 * self.duck() + arm.look.y * arm.out) * Quat::from_rotation_y(TILT * 0.8 * sign * arm.lean),
+            lean: Quat::from_rotation_y(-0.32 * sign * pull - TILT * sign * arm.lean) * Quat::from_rotation_z(twist + 0.34 * tuck) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck() + loll),
+            look: Quat::from_rotation_z(0.46 * sign * pull + turn + 0.18 * tuck) * Quat::from_rotation_x(0.35 * self.duck() + nod + arm.look.y * arm.out) * Quat::from_rotation_y(TILT * 0.8 * sign * arm.lean),
             wind: 1.1 * ease(t, 1.18, 1.78),
             feet,
             gun: arm.gun.map(|_| usize::from(sign > 0.)),
