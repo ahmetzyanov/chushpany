@@ -484,7 +484,7 @@ fn camera(
         }
     };
     let goal = match entry {
-        Some(entry) => cars::camera(&sim, &fleet, &mut sight, entry, troupe.whole(me), goal, dt),
+        Some(entry) => cars::camera(&sim, &fleet, &mut sight, entry, goal, dt),
         None => {
             sight.chase = 0.;
             goal
@@ -502,7 +502,7 @@ fn camera(
     for (hall, mut vis) in &mut halls {
         vis.set_if_neq(if cars::seen(&sight.cam, hall.0) { Visibility::Visible } else { Visibility::Hidden });
     }
-    // своими глазами себя не видно, а вплотную к голове фигура закрыла бы экран
+    // Вблизи глаз прячем голову, чтобы она не перекрывала обзор.
     let near = matches!(how, Cam::Eyes | Cam::Back) && sight.cam.translation.distance(eye) < 9.;
     let hide = if entry.is_some() { how == Cam::Eyes } else { near };
     troupe.hide = hide.then_some(me);
@@ -622,7 +622,7 @@ fn hold(opts: Res<crate::settings::Settings>, (sim, net, view, time): (Res<Lobby
     } else {
         // шаг качает оружие, рывок мышью его заносит
         let (step, swing) = sight.stride.hands(run);
-        let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick: troupe.gait[i].trick, whole: troupe.whole(i), ..default() };
+        let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick: troupe.gait[i].trick, ..default() };
         aimed(&sight.cam, &view, 0.41, t, hands, step, sight.drag)
     });
 }

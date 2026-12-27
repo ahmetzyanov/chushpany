@@ -781,11 +781,10 @@ pub(crate) fn fiddle(g: &mut Gait, arms: &Arms, busy: bool, dt: f32) -> Option<S
     let ask = arms.shows > std::mem::replace(&mut g.shows, arms.shows);
     // от скуки не перезаряжает: патроны настоящие
     g.flair.shots = 0;
-    let own = if g.whole() { tricks::M9 } else { 0 };
     let (mut k, sound) = match arms.loading() {
         Some((l, k)) => g.flair.reload(gun, (l.dry, l.n, k)),
         None => match arms.cut {
-            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(own + kind) => (g.flair.strike(gun, own + kind, t), None),
+            Some((kind, t)) if arms.swap <= 0. && t < tricks::cut_len(kind) => (g.flair.strike(gun, kind, t), None),
             _ => g.flair.step(dt, gun, g.kick, busy || stowing, ask, rand::random()),
         },
     };
@@ -843,7 +842,7 @@ fn hold(
         let (run, g) = (arena.run(i), &troupe.gait[i]);
         // шаг качает оружие, рывок мышью его заносит
         let (step, swing) = sight.stride.hands(run);
-        let hands = Hands { weapon: arena.weapon(i), pull: g.kick, run, swing, ads: sight.ads, trick: g.trick, whole: troupe.whole(i), ..default() };
+        let hands = Hands { weapon: arena.weapon(i), pull: g.kick, run, swing, ads: sight.ads, trick: g.trick, ..default() };
         aimed(cam, &view, 0.41, time.elapsed_secs(), hands, step, sight.drag)
     });
 }
@@ -886,7 +885,7 @@ fn sparks(mut commands: Commands, art: Res<Art>, time: Res<Time>, arena: Res<Are
         let shot = f.last_shot.filter(|t| (t - was.0).abs() > 0.03);
         sight.seen[b.i] = (shot.unwrap_or(was.0), f.m.act, f.m.ground);
         // след за клинком, пока идёт взмах: дугой от прошлого кадра, чтобы не рвалась
-        let tip = f.arms.cut.filter(|&(kind, t)| f.arms.gun() == Weapon::Knife && tricks::swinging(if troupe.whole(b.i) { tricks::M9 } else { 0 } + kind, t)).and_then(|c| Some((c.0, troupe.nose(b.i)?)));
+        let tip = f.arms.cut.filter(|&(kind, t)| f.arms.gun() == Weapon::Knife && tricks::swinging(kind, t)).and_then(|c| Some((c.0, troupe.nose(b.i)?)));
         if let (Some((kind, nose)), Some(was)) = (tip, sight.tips[b.i]) {
             let k = troupe.grip.filter(|_| troupe.hide == Some(b.i)).map_or(1., |g| g.at.scale.x);
             let color = if kind == crate::minigames::weapons::STAB { Color::srgb(1., 0.25, 0.15) } else { Color::srgb(0.75, 0.92, 1.) };

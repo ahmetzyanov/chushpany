@@ -15,7 +15,7 @@ use crate::{
     clay::Clay,
     flow::Paused,
     minigames::{
-        balkon::view::{Cast, LENS, Skin, Stage, Troupe, Trunk, smooth, sprite},
+        balkon::view::{Cast, LENS, Skin, Stage, Troupe, smooth, sprite},
         weapons::SWAP,
         zhiguli::dir,
     },
@@ -127,7 +127,7 @@ pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: R
 }
 
 /// Место сглаживает сеть, поворот, колёса и руль — мы.
-pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, troupe: Res<Troupe>, mut fleet: ResMut<Fleet>, at: Query<(&CarAt, &Transform)>) {
+pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, at: Query<(&CarAt, &Transform)>) {
     let dt = time.delta_secs();
     // машины расставили заново — старые повороты ни к чему
     let fresh = fleet.cars.len() != sim.cars.len();
@@ -185,7 +185,7 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, troupe: Res<Troupe>, mu
             let load = p.arms.loading().map_or(0., |(_, k)| smooth((0.5 - (k - 0.5).abs()) * 8.));
             go(&mut a.tip, load.max(!e.covers(to.x) as u8 as f32), 0.18);
             a.gun = gun;
-            let calm = still && gun.is_none() && e.seated() && e.seat == Seat::Driver && troupe.whole(i);
+            let calm = still && gun.is_none() && e.seated() && e.seat == Seat::Driver;
             a.still = if calm { a.still + dt } else { 0. };
             // ложится вразвалку, а к рулю возвращается вдвое быстрее
             go(&mut a.rest, (a.still > 0.8) as u8 as f32, if calm { 0.9 } else { 0.45 });
@@ -229,7 +229,7 @@ pub(super) fn light(sim: &LobbySim, fleet: &Fleet, cam: Vec3) -> Light {
 
 /// Камера того, кто в машине `k`. Посадка — как снято в `car_entry`; за рулём голову поворачивает мышь, а на ходу она сама
 /// возвращается к дороге; со спины — сперва сбоку, потом за кормой.
-pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (usize, Entry), whole: bool, walking: Transform, dt: f32) -> Transform {
+pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (usize, Entry), walking: Transform, dt: f32) -> Transform {
     let Some(seen) = fleet.cars.get(k) else { return walking };
     // для снимков: `CHUSHPANY_GAZE=поворот,наклон[,прицел];…` — по секунде на взгляд
     let shots = staged("CHUSHPANY_GAZE");
@@ -245,7 +245,7 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let walking = Transform::from_translation(back * (walking.translation - car.translation)).with_rotation(back * walking.rotation);
     let mut own = e.camera(walking, sight.behind);
     if !sight.behind {
-        own.translation.x += if whole { CLOSE * e.sat() } else { 0. };
+        own.translation.x += CLOSE * e.sat();
         let k = smooth((e.time - 2.6) / 0.6);
         // целится — глаз за окном; у самой стены — насколько пускает
         let out = clear(car.transform_point(own.translation), car.transform_point(e.muzzle(1., 0.)));
@@ -263,7 +263,7 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
     let base = car.translation.z + LOW;
     let limit = base + CLEAR - 13.;
     let mut side = car.mul_transform(own);
-    let focus = e.position().lerp(e.seat.mirror(CUSHION + e.cab()), 0.32);
+    let focus = e.focus();
     let goal = side.translation.with_z(side.translation.z.min(limit));
     let safe = pull(car.transform_point(focus.with_z(29. + e.cab().z)), goal);
     side.translation = side.translation.lerp(safe, e.turn());
@@ -332,8 +332,7 @@ pub(super) fn place(
             What::Shell | What::Glass | What::Cabin => body,
             What::Helm => cab * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)),
             What::Door(seat) | What::Pane(seat) => {
-                let rider = if seat == Seat::Driver { c.driver } else { c.passenger };
-                let door = rider.map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), |(_, e)| e.door());
+                let door = c.at_door(seat).map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), Entry::door);
                 // достал оружие или кладёт лапу на окно — стекло уходит вниз, под обшивку
                 let up = if matches!(what, What::Pane(_)) { 1. - 0.98 * smooth(s.arms[seat as usize].out.max(s.arms[seat as usize].rest * 2.).min(1.)) } else { 1. };
                 s.tf * door * Transform { translation: seat.mirror(SILL) * (1. - up), rotation: Quat::IDENTITY, scale: Vec3::new(1., up, up) * SCALE }
@@ -371,14 +370,13 @@ pub(super) fn place(
     }
 }
 
-/// Водитель и пассажир: у общей труппы уже есть шапка, контур и сетка одних лап для вида из глаз — меняем только позу и место.
+/// Водитель и пассажир берут у общей труппы готовые сетки, в том числе тело с лапами для вида из глаз.
 pub(super) fn seat(
     (sim, cast, sight): (Res<LobbySim>, Res<Cast>, Res<Sight>),
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut fleet: ResMut<Fleet>,
     mut skins: Query<(&Skin, &mut Mesh2d, &mut Transform, &mut Visibility)>,
-    mut trunk: Query<(&mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>), (With<Trunk>, Without<Skin>)>,
 ) {
     let (fleet, hide) = (&mut *fleet, troupe.hide);
     for (c, s, (slot, e)) in sim.cars.iter().zip(&fleet.cars).flat_map(|(c, s)| c.occupants().map(move |r| (c, s, r))) {
@@ -387,10 +385,9 @@ pub(super) fn seat(
         let Some((who, cap, gun)) = g.look else { continue };
         let own = hide == Some(i);
         let mesh = if own {
-            // лапы с этим стволом ещё не собраны — пока без него
-            let Some(paws) = cast.paws.get(&(who, gun)).or_else(|| cast.paws.get(&(who, None))) else { continue };
-            // настоящее тело — вместе с лапами и стволом, рисовать их отдельно не нужно
-            cast.bodies.get(&(who, gun)).map_or(paws, |b| &b[1])
+            // тело с этим стволом ещё не собрано — пока без него
+            let Some(body) = cast.bodies.get(&(who, gun)).or_else(|| cast.bodies.get(&(who, None))) else { continue };
+            body
         } else {
             &g.meshes[g.far as usize]
         };
@@ -418,18 +415,6 @@ pub(super) fn seat(
             }
         }
         let on = through(sight.cam.translation, c.at(), 40.) && !lens;
-        for (mut shape, mut tf, mut vis, skin) in trunk.iter_mut().filter(|_| own && !model.whole) {
-            let Some(body) = cast.trunks.get(&who).filter(|_| on) else { continue };
-            shape.set_if_neq(Mesh2d(body.clone()));
-            (*tf, *vis) = (s.tf * base, Visibility::Visible);
-            let same = clays.get(&g.skins[0]).map(|c| (c.tint, c.light));
-            if let Some(mut m) = clays.get_mut(&skin.0) {
-                let (tint, light) = same.unwrap_or((m.tint, m.light));
-                Clay::relight(&mut m, &light);
-                let open = m.open;
-                Clay::animate(m, &pose, tint, open);
-            }
-        }
         for (_, mut shape, mut tf, mut vis) in skins.iter_mut().filter(|x| x.0.0 == i) {
             shape.set_if_neq(Mesh2d(mesh.clone()));
             *tf = s.tf * base;
