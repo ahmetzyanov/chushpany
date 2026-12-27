@@ -189,16 +189,13 @@ impl Walk {
         let v = &self.visitors[self.local];
         let r = &v.role;
         let t = self.time;
-        if self.tour {
+        if self.tour || self.waiting() {
             return String::new();
         }
         if !self.practice && self.departure - 2. < t && t < self.departure + 0.6 {
             return "Шухер! Фургон уезжает".into();
         }
         if r.hunter {
-            if t < self.hide {
-                return format!("Ты ищешь через {} с", (self.hide - t).ceil());
-            }
             let hint = if self.local != self.first && r.caught + 1. > t {
                 "Поймали! Теперь ты ищешь".into()
             } else if let Some(p) = self.last_signal(v.at, 3.) {
@@ -407,6 +404,21 @@ mod tests {
 
     fn hit() -> Intent {
         Intent { alt: true, ..default() }
+    }
+
+    #[test]
+    fn only_the_waiting_seeker_gets_the_countdown() {
+        let mut w = round();
+        w.time = 4.25;
+        assert_eq!(w.countdown(), Some((7.75, 12.)));
+        assert!(w.status().is_empty());
+        w.local = 1;
+        assert_eq!(w.countdown(), None);
+        assert!(w.status().starts_with("Прячься!"));
+        w.local = 0;
+        w.time = w.hide;
+        assert_eq!(w.countdown(), None);
+        assert!(w.status().starts_with("Ищи ещё"));
     }
 
     #[test]

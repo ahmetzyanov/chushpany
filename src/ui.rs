@@ -116,6 +116,68 @@ pub fn hud_title(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (Text::new(s.into().to_uppercase()), display(size), TextColor(color), shadow(size, INK))
 }
 
+#[derive(Component)]
+struct CountdownRoot;
+#[derive(Component)]
+struct CountdownRing;
+#[derive(Component)]
+struct CountdownSeconds(u32);
+
+/// Один отсчёт по центру экрана. Время задаёт игра, включая паузы и сетевые такты.
+pub fn hud_countdown(commands: &mut Commands, scope: impl Bundle, label: &str, hint: &str) {
+    use std::f32::consts::TAU;
+    let ring = Node {
+        width: Val::Px(128.), height: Val::Px(128.), border_radius: BorderRadius::MAX,
+        border: UiRect::all(Val::Px(8.)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default()
+    };
+    // Две остановки на одном угле дают чёткую границу золотой дуги.
+    let stops = vec![(T_GOLD, 0.).into(), (T_GOLD, TAU).into(), (PANEL_LINE, TAU).into(), (PANEL_LINE, TAU).into()];
+    let arc = ConicGradient::new(UiPosition::CENTER, stops);
+    commands.spawn((root_center(), CountdownRoot, Visibility::Hidden, scope)).with_children(|p| {
+        p.spawn((ring, CountdownRing, BackgroundColor(INK), BorderGradient::from(arc)))
+            .with_child((big("", 68., HUD_TEXT), CountdownSeconds(0)));
+        p.spawn(gap(20.));
+        p.spawn(Node { padding: UiRect::axes(Val::Px(40.), Val::Px(8.)), ..hbox(12.) }).with_children(|p| {
+            p.spawn((brush_node(), Brush(T_GOLD)));
+            p.spawn(big(label, 40., INK));
+        });
+        p.spawn(gap(12.));
+        p.spawn(hud_text(hint, 24., HUD_TEXT));
+    });
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HudCountdown<'w, 's> {
+    root: Query<'w, 's, &'static mut Visibility, With<CountdownRoot>>,
+    ring: Query<'w, 's, &'static mut BorderGradient, With<CountdownRing>>,
+    digits: Query<'w, 's, (&'static mut Text, &'static mut CountdownSeconds)>,
+}
+
+impl HudCountdown<'_, '_> {
+    pub fn show(&mut self, time: Option<(f32, f32)>) {
+        let Ok(mut visible) = self.root.single_mut() else { return };
+        let Some((left, total)) = time.filter(|&(left, total)| left > 0. && total > 0.) else {
+            visible.set_if_neq(Visibility::Hidden);
+            return;
+        };
+        visible.set_if_neq(Visibility::Inherited);
+        if let Ok((mut text, mut seconds)) = self.digits.single_mut() {
+            let n = left.ceil() as u32;
+            if seconds.0 != n {
+                seconds.0 = n;
+                text.0 = n.to_string();
+            }
+        }
+        if let Ok(mut ring) = self.ring.single_mut()
+            && let [Gradient::Conic(arc)] = ring.0.as_mut_slice()
+        {
+            let angle = std::f32::consts::TAU * (left / total).clamp(0., 1.);
+            arc.stops[1].angle = Some(angle);
+            arc.stops[2].angle = Some(angle);
+        }
+    }
+}
+
 /// Полноэкранный корень, содержимое по центру.
 pub fn root_center() -> Node {
     Node {
@@ -807,6 +869,26 @@ pub fn paint_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_rounds_up_but_the_ring_moves_within_a_second() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.run_system_once(|mut commands: Commands| hud_countdown(&mut commands, (), "Роль", "Подсказка")).unwrap();
+        let mut root = world.query_filtered::<&Visibility, With<CountdownRoot>>();
+        assert_eq!(*root.single(&world).unwrap(), Visibility::Hidden);
+        for left in [5.75, 5.25] {
+            world.run_system_once(move |mut hud: HudCountdown| hud.show(Some((left, 12.)))).unwrap();
+            assert_eq!(*root.single(&world).unwrap(), Visibility::Inherited);
+            assert_eq!(world.query_filtered::<&Text, With<CountdownSeconds>>().single(&world).unwrap().0, "6");
+            let ring = world.query::<&BorderGradient>().single(&world).unwrap();
+            let Gradient::Conic(arc) = &ring.0[0] else { panic!() };
+            assert_eq!(arc.stops[1].angle, Some(std::f32::consts::TAU * (left / 12.)));
+            assert_eq!(arc.stops[1].angle, arc.stops[2].angle);
+        }
+        world.run_system_once(|mut hud: HudCountdown| hud.show(None)).unwrap();
+        assert_eq!(*root.single(&world).unwrap(), Visibility::Hidden);
+    }
 
     fn cue_app() -> App {
         let mut app = App::new();

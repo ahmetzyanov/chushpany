@@ -38,6 +38,16 @@ impl Stage for Walk {
     }
 }
 
+impl Walk {
+    pub(super) fn countdown(&self) -> Option<(f32, f32)> {
+        self.waiting().then_some((self.hide - self.time, self.hide))
+    }
+}
+
+pub(super) fn countdown(walk: Res<Walk>, mut hud: crate::ui::HudCountdown) {
+    hud.show(walk.countdown());
+}
+
 impl Scene for Walk {
     const FREE_LOOK: bool = true;
     const CLICK: bool = true;

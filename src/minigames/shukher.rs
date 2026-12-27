@@ -203,6 +203,7 @@ struct Walk {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
+        .add_systems(EachFrame, view::countdown.run_if(playing(G)))
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, logic.in_set(GameSet::Logic).run_if(playing(G)));
     yard::plugin::<Walk, _>(app, view::paint);
@@ -240,6 +241,9 @@ fn setup(mut y: Yard, clock: Res<RoundClock>, series: Res<MatchState>) {
     };
     if !practice {
         walk.visitors[first].role.hunter = true;
+    }
+    if walk.waiting() {
+        crate::ui::hud_countdown(&mut y.commands, DespawnOnExit(G), "Ты искатель", "Подожди, пока все спрячутся");
     }
     let light = walk.light();
     yard::quarter(&mut city, -EDGE, EDGE);
