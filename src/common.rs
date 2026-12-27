@@ -97,6 +97,10 @@ impl BotSkill {
 pub struct Intent {
     /// Направление движения. Длина обычно 0..1, после эффектов до 1.3. Не нормализуйте.
     pub mv: Vec2,
+    /// Клавиши или крестовина. Их оси можно разделять после нормализации.
+    pub digital: bool,
+    /// Отдельно от удержания, чтобы не потерять короткое нажатие между тактами.
+    pub duck_press: bool,
     /// Основное действие (Пробел / J): нажато в этом кадре.
     pub action: bool,
     /// Основное действие удерживается.
@@ -115,10 +119,9 @@ pub struct Intent {
     pub knife: bool,
     pub show: bool,
     pub ads: bool,
-    /// Прицел мышью, по осям −1..1 («Балкон»). Едет в тех же байтах, что `mv`, поэтому вместе с ним не бывает.
+    /// Прицел мышью, по осям −1..1, независимо от движения.
     pub aim: Vec2,
     /// Куда смотрит из глаз, пока ходит через `mv`: 1..=63 по кругу, 0 — вид со стороны. Туда толкает и бьёт (`facing`).
-    /// Едет в свободных битах, где у `aim` доли, поэтому с ним не бывает: игры с `aim` его не читают.
     pub look: u8,
     /// Чужих игрок видел столько тактов назад (по сети; без сети и у ботов 0). См. `Trail`.
     pub lag: u8,
@@ -134,9 +137,13 @@ impl Intent {
         let a = self.look.checked_sub(1)? as f32 / 63.0 * std::f32::consts::TAU;
         Some(Vec2::new(a.cos_x(), a.sin_x()))
     }
+    /// В такт поворота берём свежий взгляд, затем ход, в покое — прежнее направление.
+    pub fn direction(&self, last: Vec2) -> Vec2 {
+        self.facing().unwrap_or_else(|| if self.mv.length_squared() > 0.04 { self.mv.normalize() } else { last })
+    }
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
-        Self { action: false, alt: false, jump: false, reload: false, main: false, side: false, knife: false, show: false, ..self }
+        Self { action: false, alt: false, duck_press: false, jump: false, reload: false, main: false, side: false, knife: false, show: false, ..self }
     }
     /// Новый кадр поверх прошлого: зажатое — из нового, а нажатия копятся, пока их не заберёт такт.
     pub fn after(self, was: Self) -> Self {
@@ -144,6 +151,7 @@ impl Intent {
             action: self.action || was.action,
             alt: self.alt || was.alt,
             jump: self.jump || was.jump,
+            duck_press: self.duck_press || was.duck_press,
             reload: self.reload || was.reload,
             main: self.main || was.main,
             side: self.side || was.side,
@@ -154,8 +162,57 @@ impl Intent {
     }
     /// Нажато ли или зажато хоть что-то, кроме хода.
     pub fn any(&self) -> bool {
-        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.reload || self.main || self.side || self.knife || self.show || self.ads
+        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.duck_press || self.reload || self.main || self.side || self.knife || self.show || self.ads
     }
+}
+
+/// Сколько ждёт разовое нажатие до конца перезарядки или приземления.
+pub const ACTION_BUFFER: f32 = 0.09;
+
+/// При рывке запоминаем и само нажатие, и направление в этот момент.
+/// Пока действует блокировка движения, ничего не ставим в очередь.
+#[derive(Clone, Copy, Default)]
+pub struct DashQueue(Option<Vec2>);
+
+impl DashQueue {
+    pub fn take(&mut self, pressed: bool, dir: Vec2, cooldown: f32, blocked: bool) -> Option<Vec2> {
+        if blocked || cooldown > ACTION_BUFFER {
+            self.0 = None;
+            return None;
+        }
+        if pressed {
+            self.0 = Some(dir);
+        }
+        if cooldown <= 0. { self.0.take() } else { None }
+    }
+}
+
+/// Доля времени действия внутри текущего шага. Остаток шага отдаём обычному ходу.
+pub fn consume_time(left: &mut f32, dt: f32) -> f32 {
+    let used = left.min(dt).max(0.);
+    *left = (*left - used).max(0.);
+    used
+}
+
+/// Точное перемещение при экспоненциальном торможении.
+pub fn coast(velocity: &mut Vec2, friction: f32, dt: f32) -> Vec2 {
+    let decay = (-friction * dt).exp_x();
+    let delta = *velocity * ((1. - decay) / friction);
+    *velocity *= decay;
+    delta
+}
+
+/// Мокрый асфальт: за рывком следует скольжение с ослабленным управлением.
+#[allow(clippy::too_many_arguments)]
+pub fn skid(dash: &mut f32, lock: &mut f32, velocity: &mut Vec2, dir: Vec2, walk: Vec2, speed: f32, slide: f32, friction: f32, dt: f32) -> Vec2 {
+    let burst = consume_time(dash, dt);
+    if burst > 0. && *dash == 0. {
+        *velocity = dir * slide;
+        *lock = 0.3;
+    }
+    let free = dt - burst;
+    let slow = consume_time(lock, free);
+    dir * (speed * burst) + walk * (free - 0.75 * slow) + coast(velocity, friction, free)
 }
 
 /// Где чушпан стоял в последних тактах. По сети чужие на экране чуть в прошлом, поэтому толчок и касание

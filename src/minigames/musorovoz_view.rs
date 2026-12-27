@@ -582,6 +582,7 @@ fn zones(clock: Res<RoundClock>, st: Res<St>, mut q: Query<(&Zone, &mut Transfor
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn paint(
+    prefs: Res<crate::settings::Settings>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
@@ -661,7 +662,7 @@ fn paint(
     let near = st.trucks.iter().map(|m| 1. - m.at(TRUCK_LEN * 0.5, 0.).distance(st.players[me].at) / 110.).fold(0., f32::max);
     let force = 1.5 * (-6. * (now - hit)).exp() + 0.45 * near;
     let sway = cams.right() * (t * 71.).sin() + cams.up() * (t * 93.).cos();
-    cams.translation += sway * force;
+    cams.translation += sway * prefs.shake() * force;
 }
 
 #[cfg(test)]

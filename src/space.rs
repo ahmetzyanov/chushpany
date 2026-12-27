@@ -317,14 +317,17 @@ fn peek(
 }
 
 /// Насколько повернули голову за кадр: мышь, стрелки (без мыши: они поворачивают, а не водят боком) и правый стик.
-pub fn turn_head(s: &crate::settings::Settings, filter: &mut Vec2, mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, mv: &mut Vec2, dt: f32) -> Vec2 {
+pub fn turn_head(s: &crate::settings::Settings, filter: &mut Vec2, mouse: Vec2, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>, it: &mut crate::common::Intent, dt: f32) -> Vec2 {
     use crate::settings::Opt;
     let mut turn = s.motion(mouse, filter, dt) * -0.0023;
     let arrow = |key, bind: crate::settings::Bind| keys.pressed(key) && s.keys[bind as usize].contains(&Some(crate::settings::Button::Key(key)));
     let arrows = arrow(KeyCode::ArrowLeft, crate::settings::Bind::Left) as i8 - arrow(KeyCode::ArrowRight, crate::settings::Bind::Right) as i8;
     if arrows != 0 {
         turn.x += arrows as f32 * 2.6 * dt;
-        mv.x = 0.;
+        if it.digital {
+            it.mv.x = 0.;
+            if it.mv.y != 0. { it.mv.y = it.mv.y.signum(); }
+        }
     }
     let settings_zone = s.factor(Opt::RightZone);
     let speed = s.factor(Opt::Pad);
@@ -346,12 +349,15 @@ pub struct Wires<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     paints: ResMut<'w, Assets<ColorMaterial>>,
     old: Query<'w, 's, (Entity, &'static Mesh2d), With<Wire>>,
+    shots: Query<'w, 's, (&'static crate::common::Shot, &'static crate::minigames::hit::Trace), Added<crate::minigames::hit::Trace>>,
+    recent: Local<'s, Option<(f32, crate::minigames::hit::Trace)>>,
+    time: Res<'w, Time<Real>>,
 }
 
 impl Wires<'_, '_> {
-    /// `boxes` — нижний и верхний угол, `bodies` — место на земле, радиус и рост. Звать каждый кадр.
+    /// `boxes` — нижний и верхний угол, `bodies` — те же капсулы, что и у луча. Звать каждый кадр.
     /// ponytail: сетка строится каждый кадр заново — это только для отладки.
-    pub fn draw(&mut self, boxes: impl Iterator<Item = [Vec3; 2]>, bodies: impl Iterator<Item = (Vec2, Vec2)>, scope: impl Bundle) {
+    pub fn draw(&mut self, boxes: impl Iterator<Item = [Vec3; 2]>, bodies: impl Iterator<Item = crate::minigames::hit::Target>, shooter: Option<usize>, scope: impl Bundle) {
         if !self.on() {
             return;
         }
@@ -371,14 +377,48 @@ impl Wires<'_, '_> {
                 }
             }
         }
-        for (at, size) in bodies {
-            for i in 0..16 {
-                let [a, b] = [i, i + 1].map(|i| at + Vec2::from_angle(i as f32 / 8. * PI) * size.x);
-                for z in [0.3, size.y] {
-                    line(a.extend(z), b.extend(z), [1., 0.1, 0.1, 1.]);
-                }
-                if i % 4 == 0 {
-                    line(a.extend(0.3), a.extend(size.y), [1., 0.1, 0.1, 1.]);
+        let now = self.time.elapsed_secs();
+        if let Some((_, trace)) = self.shots.iter().filter(|(s, _)| shooter.is_none_or(|i| i == s.0)).last() {
+            *self.recent = Some((now, *trace));
+        }
+        let trace = self.recent.filter(|(t, _)| now - t < 0.8).map(|(_, shot)| shot);
+        if let Some(shot) = trace {
+            let ink = [1., 0.85, 0.1, 1.];
+            line(shot.from, shot.to, ink);
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                line(shot.to - axis, shot.to + axis, ink);
+            }
+        }
+        let old = trace.and_then(|shot| shot.target);
+        for (body, past) in bodies.map(|b| (b, false)).chain(old.map(|b| (b, true))) {
+            for (part, cap) in body.capsules() {
+                use crate::minigames::hit::Part;
+                let ink = match part {
+                    _ if past => [1., 0.85, 0.1, 1.],
+                    Part::Head => [1., 0.2, 0.6, 1.],
+                    Part::Body => [0.1, 0.95, 0.8, 1.],
+                    Part::Leg => [1., 0.45, 0.1, 1.],
+                    Part::Arm => [0.52, 0.48, 1., 1.],
+                };
+                let z = (cap.b - cap.a).normalize_or(Vec3::Z);
+                let x = z.any_orthonormal_vector();
+                let y = z.cross(x);
+                for i in 0..16 {
+                    let [a, b] = [i, i + 1].map(|i| {
+                        let v = Vec2::from_angle(i as f32 * std::f32::consts::PI / 8.) * cap.radius;
+                        x * v.x + y * v.y
+                    });
+                    for end in [cap.a, cap.b] { line(end + a, end + b, ink); }
+                    if i % 4 == 0 {
+                        line(cap.a + a, cap.b + a, ink);
+                        for (end, sign) in [(cap.a, -1.), (cap.b, 1.)] {
+                            let arc = |j: i32| {
+                                let v = Vec2::from_angle(j as f32 * std::f32::consts::PI / 8.);
+                                end + a * v.x + z * (sign * cap.radius * v.y)
+                            };
+                            for j in 0..4 { line(arc(j), arc(j + 1), ink); }
+                        }
+                    }
                 }
             }
         }

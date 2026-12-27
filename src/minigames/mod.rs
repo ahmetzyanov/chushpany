@@ -19,6 +19,7 @@ pub mod dvoyniki;
 pub mod fortochka;
 pub mod futbol;
 pub mod kanat;
+pub(crate) mod hit;
 mod kit;
 pub mod kroty;
 pub mod kucha;
@@ -479,6 +480,7 @@ pub struct MiniGamesPlugin;
 impl Plugin for MiniGamesPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<Game>();
+        yard::cooldowns(app);
         musorovoz::plugin(app);
         divan::plugin(app);
         palych::plugin(app);
@@ -547,6 +549,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     kit::sim_types(r);
     stub::sim_types(r);
     yard::sim_types(r);
+    hit::sim_types(r);
     musorovoz::sim_types(r);
     divan::sim_types(r);
     palych::sim_types(r);

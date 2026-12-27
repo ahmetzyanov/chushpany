@@ -204,13 +204,24 @@ pub struct LocalInput {
     /// Куда шёл с прошлой отправки (последний ход не ноль): как нажатия, короткий тычок между
     /// отправками не теряется. И сглаженный свой, нарисованный на долю такта вперёд, не откатывается,
     /// когда стрелку отпустили до отправки.
-    pub moved: Vec2,
+    pub(crate) moved: Option<(Vec2, bool)>,
 }
 
 impl LocalInput {
     /// Что уйдёт на сервер: ход — зажатый сейчас, а отпущен — последний с прошлой отправки.
     pub fn outgoing(&self) -> Intent {
-        Intent { mv: if self.it.mv == Vec2::ZERO { self.moved } else { self.it.mv }, ..self.it }
+        if let Some((mv, digital)) = self.moved.filter(|_| self.it.mv == Vec2::ZERO) {
+            Intent { mv, digital, ..self.it }
+        } else {
+            self.it
+        }
+    }
+
+    // Запоминаем ход после поворота камеры. Стрелка могла уйти на поворот головы.
+    fn remember_motion(&mut self) {
+        if self.it.mv != Vec2::ZERO {
+            self.moved = Some((self.it.mv, self.it.digital));
+        }
     }
 }
 
@@ -273,7 +284,9 @@ fn to_intent(i: &NetInput) -> Intent {
         main: !knife && !show && i.pressed & BTN_MAIN != 0,
         side: !knife && i.pressed & BTN_SIDE != 0,
         ads: i.pressed & BTN_ADS != 0,
-        aim: Vec2::new(i.mx as f32 * 8.0 + (i.held >> 2 & 7) as f32, i.my as f32 * 8.0 + (i.held >> 5) as f32) / 800.0,
+        aim: Vec2::new(i.aim[0] as f32, i.aim[1] as f32) / 32767.,
+        digital: i.digital,
+        duck_press: i.duck_press,
         look: i.held >> 2,
         lag: 0,
     }
@@ -286,21 +299,16 @@ fn to_net(it: &Intent) -> NetInput {
     let swap = it.main || it.side || it.knife;
     let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload && !swap, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS), (it.knife, BTN_KNIFE), (it.show && !swap, BTN_SHOW)];
     let pressed = more.into_iter().filter(|b| b.0).fold(bits(it.action, it.alt), |all, b| all | b.1);
-    // прицелу сотых мало (на том конце двора это полчушпана): ещё по три бита на ось в свободных битах
-    // `held` — серверу всё равно, что в них, поэтому протокол прежний
-    if it.aim != Vec2::ZERO {
-        let a = (it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE) * 800.0).round().as_ivec2();
-        let fine = (a.x.rem_euclid(8) << 2 | a.y.rem_euclid(8) << 5) as u8;
-        return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed, seq: 0, view: 0 };
-    }
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), held: bits(it.action_held, it.alt_held) | it.look << 2, pressed, seq: 0, view: 0 }
+    let aim = it.aim.to_array().map(|v| (v.clamp(-1., 1.) * 32767.).round() as i16);
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), digital: it.digital, duck_press: it.duck_press, aim,
+        held: bits(it.action_held, it.alt_held) | it.look << 2, pressed, seq: 0, view: 0 }
 }
 
 /// Сервер повторил прошлое нажатие (новое опоздало): всё то же, только `pressed` пуст. Присед и прицел при этом не отпускали.
 fn keep_held(now: &mut [(u8, NetInput)], was: &[(u8, NetInput)]) {
     for (slot, i) in now {
         let old = was.iter().find(|w| w.0 == *slot).map(|w| w.1);
-        if let Some(old) = old.filter(|o| NetInput { pressed: 0, ..*o } == *i) {
+        if let Some(old) = old.filter(|o| NetInput { pressed: 0, duck_press: false, ..*o } == *i) {
             i.pressed = old.pressed & (BTN_DUCK | BTN_ADS);
         }
     }
@@ -408,7 +416,9 @@ fn drive_update(world: &mut World) {
     }
     // зажатые кнопки держим до следующего кадра, нажатия уже ушли
     if n > 0 {
-        *world.resource_mut::<LocalInput>() = LocalInput { it: raw.held(), moved: Vec2::ZERO };
+        *world.resource_mut::<LocalInput>() = LocalInput { it: raw.held(), moved: None };
+    } else {
+        world.resource_mut::<LocalInput>().remember_motion();
     }
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
@@ -897,10 +907,13 @@ mod tests {
         assert!(run(&[step * 2.0; 60]).iter().all(|n| *n == 2));
         assert_eq!(run(&[1.0]), [8]);
         // тычок между отправками: отпустил до отправки — уходит ход, после отправки — стоп
-        let mut l = LocalInput { it: Intent { mv: Vec2::X, ..default() }, moved: Vec2::X };
-        l.it.mv = Vec2::ZERO;
-        assert_eq!(l.outgoing().mv, Vec2::X);
-        l.moved = Vec2::ZERO;
+        let mut l = LocalInput { it: Intent { mv: Vec2::X * 0.4, ..default() }, ..default() };
+        l.remember_motion();
+        l.it = Intent { aim: Vec2::Y, digital: true, ..default() };
+        assert_eq!(l.outgoing().mv, Vec2::X * 0.4);
+        assert_eq!(l.outgoing().aim, Vec2::Y);
+        assert!(!l.outgoing().digital);
+        l.moved = None;
         assert_eq!(l.outgoing().mv, Vec2::ZERO);
     }
 
@@ -911,13 +924,14 @@ mod tests {
         assert!((back.mv - Vec2::new(0.6, -0.8)).length() < 0.01, "{:?}", back.mv);
         assert!(back.action && back.action_held && !back.alt && back.alt_held);
         // прыжок и присед доезжают; сервер повторил опоздавшее — присед держится, прыжок второй раз не играет
-        let sent = NetInput { seq: 7, ..to_net(&Intent { jump: true, duck: true, ..default() }) };
+        let sent = NetInput { seq: 7, ..to_net(&Intent { jump: true, duck: true, duck_press: true, digital: true, ..default() }) };
         let back = to_intent(&sent);
-        assert!(back.jump && back.duck && !back.action && !back.alt);
-        let mut again = [(3, NetInput { pressed: 0, ..sent })];
+        assert!(back.jump && back.duck && back.duck_press && back.digital && !back.action && !back.alt);
+        assert!(!back.held().duck_press);
+        let mut again = [(3, NetInput { pressed: 0, duck_press: false, ..sent })];
         keep_held(&mut again, &[(3, sent)]);
         let back = to_intent(&again[0].1);
-        assert!(back.duck && !back.jump);
+        assert!(back.duck && !back.duck_press && !back.jump);
         // остальные кнопки «Стрелки» — каждая сама и вместе с прицелом
         for k in 0..6 {
             let it = Intent { reload: k == 0, main: k == 1, side: k == 3, knife: k == 4, show: k == 5, ads: k == 2, aim: Vec2::new(0.4, -0.2), ..default() };
@@ -940,9 +954,10 @@ mod tests {
         }
         assert_eq!(to_intent(&to_net(&Intent { mv: Vec2::X, ..default() })).facing(), None);
         for aim in [Vec2::new(0.3337, -0.7123), Vec2::new(-1.0, 1.0), Vec2::new(-0.0013, 0.0)] {
-            let n = to_net(&Intent { aim, action_held: true, ..default() });
+            let n = to_net(&Intent { aim, mv: Vec2::new(-0.23, 0.49), action_held: true, ..default() });
             let back = to_intent(&n);
-            assert!((back.aim - aim).abs().max_element() < 0.0007 && back.action_held && !back.alt_held, "{aim} → {}", back.aim);
+            assert_eq!(back.mv, Vec2::new(-0.23, 0.49));
+            assert!((back.aim - aim).abs().max_element() < 0.000016 && back.action_held && !back.alt_held, "{aim} → {}", back.aim);
             assert_eq!(to_net(&back), n);
         }
     }

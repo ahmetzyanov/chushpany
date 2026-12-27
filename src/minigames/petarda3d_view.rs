@@ -361,7 +361,7 @@ fn take_aim(
         return;
     }
     let it = &mut local.it;
-    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs());
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, time.delta_secs());
     it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
     it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
     for pad in &pads {
@@ -370,8 +370,7 @@ fn take_aim(
         it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
     }
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
-    (it.aim, it.mv) = (pack(sight.look, it.mv), Vec2::ZERO);
-    local.moved = Vec2::ZERO;
+    it.aim = pack(sight.look);
 }
 
 fn look_dir(look: Vec2) -> Vec3 {
@@ -468,9 +467,7 @@ fn camera(
     } else {
         (who.1 == Cam::Eyes && near).then(|| bare(&tf, &view, t, &sight.stride))
     };
-    let eyes = who.1 == Cam::Eyes;
-    // из глаз пошире: бомба на лице закрывает почти всё, но не всё
-    space::set_fov(&mut lens, if eyes { view.fov.to_radians().max(1.2) } else { view.fov.to_radians() });
+    space::set_fov(&mut lens, view.fov.to_radians());
     if let Projection::Perspective(p) = &mut *lens {
         p.near = 0.5;
     }

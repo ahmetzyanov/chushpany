@@ -21,7 +21,8 @@ use crate::common::*;
 use crate::effects::{Effect, Held};
 use crate::flow::{AppState, Config, LobbySettings, StartMatch, StateTimer, plural};
 use crate::minigames::{
-    balkon::{BODY, pierce, touch, view::{bullet, flat_off}},
+    balkon::{BODY, pierce, view::{bullet, flat_off}},
+    hit::{Capsule, History, Target, Trace},
     moves::{Act as Gait, Beat, Moves, RAISE, SPEED, SPRINT},
     paintball::{look_dir, shove, strike, unpack, wrap},
     weapons::Arms,
@@ -57,8 +58,6 @@ const SORE: f32 = 0.3;
 /// Сколько убитый лежит и сколько потом неуязвим.
 const LIE: f32 = 2.0;
 const SAFE: f32 = 5.0;
-/// Выше этой доли роста — голова.
-const HEAD: f32 = 0.74;
 /// Нож: докуда достаёт и насколько прощает промах вбок.
 const BLADE: f32 = 24.0;
 const ARC: f32 = 0.3;
@@ -121,6 +120,8 @@ pub struct LPlayer {
     /// Взгляд: поворот (0 — вдоль x, против часовой) и наклон.
     look: Vec2,
     m: Moves,
+    history: History,
+    guarded_hits: u32,
     /// Лежит от толчка, бежит от банки из холодильника, неуязвим после подъёма.
     pub held: Held,
     /// Перезарядка действия.
@@ -188,9 +189,9 @@ impl LPlayer {
     fn ahead(&self) -> Vec2 {
         Vec2::new(self.look.x.cos_x(), self.look.x.sin_x())
     }
-    /// Во что попадают: ноги (выглянул — тело сдвинуто) и рост.
+    /// Опора фигуры и её рост. Наклон учитывается в общей позе.
     fn body(&self) -> (Vec3, f32) {
-        ((self.pos + self.m.shift(self.look.x) * 4.5).extend(self.m.z), self.m.tall(BODY.y))
+        (self.pos.extend(self.m.z), self.m.tall(BODY.y))
     }
     fn lying(&self) -> bool {
         self.dead > 0.0 || self.held.has(Effect::Stun)
@@ -266,7 +267,7 @@ pub enum Fx {
     Take(u8, bool),
     Moved(u8, Beat),
     /// Выстрелил: куда попал и как там стоит стена, если это она.
-    Shot { slot: u8, gun: Weapon, hit: Vec3, wall: Option<Vec3> },
+    Shot { slot: u8, gun: Weapon, trace: Trace, wall: Option<Vec3> },
     Slash(u8),
     /// Досталось чушпану: кому, куда и насмерть ли; `None` — неуязвим.
     Hurt { slot: u8, at: Vec3, dead: Option<bool> },
@@ -395,33 +396,51 @@ impl LobbySim {
         (feet, tall)
     }
 
-    /// Первое на пути луча игрока `me`: сколько до него и что это.
-    /// ponytail: по сети стреляют в то место, где чужой сейчас, а не где его видно; мешает — завести `Trail`, как в «Стрелке».
+    fn target(&self, p: &LPlayer, lag: u8) -> Target {
+        let feet = self.target_body(p).0;
+        let weapon = (p.up && p.own > 0).then(|| p.arms.gun());
+        p.history.seen(lag, Target::player(feet, p.look, &p.m, weapon))
+    }
+
     fn ray(&self, me: usize, from: Vec3, dir: Vec3) -> (f32, Mark) {
+        let (t, mark, _) = self.ray_at(me, from, dir, 0);
+        (t, mark)
+    }
+
+    fn ray_at(&self, me: usize, from: Vec3, dir: Vec3, lag: u8) -> (f32, Mark, bool) {
         let mut best = strike(&plan::ALL, from, dir, FAR).map_or((FAR, Mark::Wall(-dir)), |(t, out)| (t, Mark::Wall(out)));
         let mut near = |t: Option<f32>, what: Mark| {
             if let Some(t) = t.filter(|t| *t < best.0) {
                 best = (t, what);
             }
         };
-        for (j, o) in self.players.iter().enumerate().filter(|(j, o)| *j != me && o.dead <= 0.0) {
-            let (feet, tall) = self.target_body(o);
-            near(touch(from - Vec3::Z * feet.z, dir, feet.truncate(), tall), Mark::Man(j));
-        }
         for k in (0..TARGETS).filter(|&k| self.down[k] <= 0.0) {
             let [lo, hi] = plan::target(k, self.clock);
             near(pierce(from, dir, lo, hi, FAR).map(|h| h.0), Mark::Target(k));
         }
-        let along = (self.ball - from).dot(dir);
-        near((along > 0.0 && (from + dir * along).distance(self.ball) < BALL_R).then_some(along), Mark::Ball);
+        let ball = Capsule { a: self.ball, b: self.ball, radius: BALL_R };
+        near(ball.enter(from, dir), Mark::Ball);
         let own = self.players.get(me).and_then(|p| self.gunner(p.slot)).map(|r| r.0);
         near(self.bullet_hit(from, dir, FAR, own), Mark::Car);
-        best
+        let mut head = false;
+        for (j, o) in self.players.iter().enumerate().filter(|(j, o)| *j != me && o.dead <= 0.0) {
+            if let Some(hit) = self.target(o, lag).intersect(from, dir).filter(|h| h.t < best.0) {
+                best = (hit.t, Mark::Man(j));
+                head = hit.head;
+            }
+        }
+        (best.0, best.1, head)
     }
 
     /// Один такт подвала. `input(slot)` — намерения игрока.
     pub fn step(&mut self, input: impl Fn(u8) -> Intent, dt: f32) -> Vec<Fx> {
         let mut fx = vec![];
+        for i in 0..self.players.len() {
+            if self.players[i].dead <= 0. {
+                let pose = self.target(&self.players[i], 0);
+                self.players[i].history.record(pose);
+            }
+        }
         self.clock += dt;
         for d in &mut self.down {
             *d = (*d - dt).max(0.0);
@@ -442,6 +461,7 @@ impl LobbySim {
                 p.dead -= dt;
                 if p.dead <= 0.0 {
                     (p.dead, p.hp, p.sore) = (0.0, HP, 0.0);
+                    p.history = default();
                     p.held.add(Effect::Safe, SAFE);
                     p.arms.take(p.arms.gun());
                     fx.push(Fx::Rise(p.pos));
@@ -449,8 +469,8 @@ impl LobbySim {
             }
             let mut it = input(p.slot);
             let mut way = Vec2::ZERO;
-            if let Some(it) = unpack(it.aim).filter(|_| p.dead <= 0.0) {
-                (p.look, way) = it;
+            if let Some(look) = unpack(it.aim).filter(|_| p.dead <= 0.0) {
+                (p.look, way) = (look, it.mv);
             }
             if p.bot() && !p.lying() {
                 way = p.stroll(&mut self.luck, dt);
@@ -509,12 +529,13 @@ impl LobbySim {
             // бежит только вперёд; огонь и присед важнее бега
             let armed = p.up && p.own > 0;
             p.cue |= armed && it.action && p.m.run > 0.0;
-            let calm = !(armed && (it.action_held || p.cue) || it.duck) && p.m.act == Gait::Walk;
+            let calm = !(armed && (it.action || it.action_held || p.cue)) && p.m.act == Gait::Walk;
             let on = it.alt_held && it.mv.dot(ahead) > 0.3 && calm;
-            p.m.run = (p.m.run + if on { dt } else { -dt }).clamp(0.0, RAISE);
+            p.m.sprint(on, &it, dt);
             let fast = SPEED * p.held.pace();
-            want.push((p.pos + (it.mv * fast * (1.0 + (SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() + p.vel) * dt, if p.dead > 0.0 { 0.0 } else { 5.0 }));
-            p.vel *= (1.0 - 7.0 * dt).max(0.0);
+            let step = it.mv * fast * (1.0 + (SPRINT - 1.0) * p.m.run / RAISE) * p.m.pace() * dt;
+            let shove = crate::common::coast(&mut p.vel, 7., dt);
+            want.push((p.pos + step + shove, if p.dead > 0.0 { 0.0 } else { 5.0 }));
             its.push((it, fast));
         }
         // толкотня: чушпаны не проходят друг сквозь друга
@@ -530,6 +551,7 @@ impl LobbySim {
             let (q, beat) = p.m.step(&GROUND[plan::level(base)], p.pos, to - p.pos, p.ahead(), it, *fast, dt);
             // Нырок и подкат заменяют обычный шаг внутри step.
             let q = parking::around(&self.cars, base, p.pos, q);
+            p.m.stride(q - p.pos, p.ahead(), dt);
             let floor = plan::road(q, base);
             p.m.z += floor;
             p.go = (q - p.pos) / dt.max(0.001);
@@ -618,18 +640,30 @@ impl LobbySim {
             let fan = if knife { [0.0, ARC, -ARC].as_slice() } else { &[0.0] };
             let aimed = |a: &f32| {
                 let dir = look_dir(look + Vec2::new(*a, 0.0));
-                let (far, mark) = self.ray(i, eye, dir);
-                (dir, far, mark)
+                let (far, mark, head) = self.ray_at(i, eye, dir, it.lag);
+                (dir, far, mark, head)
             };
-            let on = |h: &(Vec3, f32, Mark)| !matches!(h.2, Mark::Wall(_)) && (!knife || h.1 < BLADE);
+            let on = |h: &(Vec3, f32, Mark, bool)| {
+                !matches!(h.2, Mark::Wall(_) | Mark::Car) && (!knife || h.1 < BLADE &&
+                    !matches!(h.2, Mark::Man(j) if !self.target(&self.players[j], it.lag).within(eye, BLADE)))
+            };
             let shot = fan.iter().map(aimed).reduce(|a, b| if on(&a) { a } else { b }).unwrap();
-            fx.push(if knife { Fx::Slash(slot) } else { Fx::Shot { slot, gun, hit: eye + shot.0 * shot.1, wall: if let Mark::Wall(out) = shot.2 { Some(out) } else { None } } });
+            if knife {
+                fx.push(Fx::Slash(slot));
+            } else {
+                let wall = if let Mark::Wall(out) = shot.2 { Some(out) } else { None };
+                let victim = if let Mark::Man(j) = shot.2 { Some(j) } else { None };
+                let blocked = matches!(shot.2, Mark::Wall(_) | Mark::Car) && shot.1 < FAR;
+                let poses = self.players.iter().enumerate().filter(|(_, o)| o.slot != slot && o.dead <= 0.)
+                    .map(|(j, o)| (j, self.target(o, it.lag)));
+                let trace = Trace::new(eye, eye + shot.0 * shot.1, blocked, victim, poses);
+                fx.push(Fx::Shot { slot, gun, trace, wall });
+            }
             if on(&shot) {
-                hits.push((i, gun, hurt, eye + shot.0 * shot.1, shot.0, shot.2));
+                hits.push((i, gun, hurt, eye + shot.0 * shot.1, shot.0, shot.2, shot.3));
             }
         }
-        for (i, gun, hurt, at, dir, mark) in hits {
-            let mut head = false;
+        for (i, gun, hurt, at, dir, mark, head) in hits {
             match mark {
                 Mark::Wall(_) | Mark::Car => continue,
                 Mark::Ball => {
@@ -641,15 +675,14 @@ impl LobbySim {
                     fx.push(Fx::Target(k, at));
                 }
                 Mark::Man(j) => {
-                    let (feet, tall) = self.target_body(&self.players[j]);
                     let o = &mut self.players[j];
-                    head = at.z - feet.z > tall * HEAD;
                     // двое попали разом: второму достаётся уже лежачий
                     if o.dead > 0.0 {
                         continue;
                     }
                     if o.held.guard() {
                         fx.push(Fx::Hurt { slot: o.slot, at, dead: None });
+                        self.players[i].guarded_hits += 1;
                         continue;
                     }
                     o.hp = o.hp.saturating_sub(hurt + head as u8);
@@ -764,6 +797,8 @@ impl LobbySim {
                 w.f32(v);
             }
             w.bool(p.moving).bool(p.ready).bool(p.up).bool(p.cue).bool(p.blow.head).u8(p.own).u8(p.hp).u32(p.hits).u32(p.heads);
+            w.u32(p.guarded_hits);
+            p.history.save(&mut w);
             p.m.save(&mut w);
             p.arms.save(&mut w);
             w.f32(p.goal.x).f32(p.goal.y).f32(p.legs).f32(p.rest);
@@ -820,6 +855,8 @@ impl LobbySim {
             let p = s.players.last_mut()?;
             p.blow.head = r.bool()?;
             (p.own, p.hp, p.hits, p.heads) = (r.u8()? & 7, r.u8()?, r.u32()?, r.u32()?);
+            p.guarded_hits = r.u32()?;
+            p.history = History::load(r)?;
             p.m = Moves::load(r)?;
             p.arms = Arms::load(r)?;
             (p.goal, p.legs, p.rest) = (two(r)?, r.f32()?, r.f32()?);
@@ -1273,8 +1310,9 @@ fn visuals(
                 sound
             }
             Fx::Take(..) => continue,
-            Fx::Shot { slot, gun, hit, wall } => {
-                bullet(&mut commands, &art, scope.clone(), sim.players.iter().position(|p| p.slot == slot).unwrap_or(0), hit);
+            Fx::Shot { slot, gun, trace, wall } => {
+                let hit = trace.to;
+                bullet(&mut commands, &art, scope.clone(), sim.players.iter().position(|p| p.slot == slot).unwrap_or(0), trace);
                 if let Some(out) = wall {
                     air.chips(hit + out, 3, Vec3::splat(0.3));
                     if let Some(s) = &mut scene {
@@ -2055,6 +2093,51 @@ mod tests {
     }
 
     #[test]
+    fn same_contact_for_every_outfit_and_rewound_pose() {
+        let at = Vec2::new(0., -60.);
+        let mut sim = cellar(&[(at + 40. * Vec2::X, 0.), (at, 0.)]);
+        let from = sim.players[0].pos.extend(14.);
+        let shoot = |sim: &LobbySim, lag| sim.ray_at(0, from, -Vec3::X, lag);
+        let first = shoot(&sim, 0);
+        assert!(matches!(first, (_, Mark::Man(1), true)));
+        let reference = sim.target(&sim.players[1], 0).capsules();
+        for skin in 0..CHARACTERS.len() {
+            sim.look(1, skin as u8, (skin % HATS.len()) as u8);
+            assert!(shoot(&sim, 0) == first, "скин {skin}");
+            assert_eq!(sim.target(&sim.players[1], 0).capsules(), reference);
+            let foot = |y| sim.ray_at(0, from.with_y(at.y + y).with_z(1.), -Vec3::X, 0);
+            assert!(!matches!(foot(0.).1, Mark::Man(_)));
+            for side in [-3., 3.] {
+                assert!(matches!(foot(side), (_, Mark::Man(1), false)), "скин {skin}, нога {side}");
+            }
+        }
+        let standing = sim.target(&sim.players[1], 0);
+        sim.players[1].m.sink = 5.;
+        let crouched = sim.target(&sim.players[1], 0);
+        let p = &mut sim.players[1];
+        p.history.record(standing);
+        for _ in 0..6 { p.history.record(crouched); }
+        p.pos.y += 12.;
+        p.m.z = 18.;
+        assert!(!matches!(shoot(&sim, 0).1, Mark::Man(_)));
+        assert!(!matches!(shoot(&sim, 5).1, Mark::Man(_)));
+        assert!(shoot(&sim, 6) == first);
+        assert!(shoot(&LobbySim::decode(&sim.encode()).unwrap(), 6) == first);
+    }
+
+    #[test]
+    fn full_pose_history_fits_lobby_snapshot() {
+        let mut sim = cellar(&[(SPAWN, SPAWN_YAW); MAX_PLAYERS]);
+        for _ in 0..=crate::common::Trail::MAX_LAG {
+            sim.step(idle, DT);
+        }
+        let state = sim.encode();
+        assert_eq!(sim.players.len(), MAX_PLAYERS);
+        assert!(state.len() < 64 * 1024);
+        assert_eq!(LobbySim::decode(&state).unwrap(), sim);
+    }
+
+    #[test]
     fn same_steps_and_snapshot() {
         use crate::minigames::paintball::pack;
         let mut a = LobbySim::new(Night::default(), 7);
@@ -2066,7 +2149,7 @@ mod tests {
         // бегают, крутят головой, прыгают, стреляют: обе копии идут одинаково
         let input = |t: u32, s: u8| {
             let k = t as f32 * 0.02 + s as f32;
-            Intent { aim: pack(Vec2::new(k, (k * 0.7).sin() * 0.4), Vec2::new((k * 1.3).sin(), 1.0)), action: t % 7 == 0, action_held: t % 90 < 40, jump: t % 50 == 0, alt: t % 37 == 0, duck: t % 130 > 100, alt_held: t % 200 > 90, ..default() }
+            Intent { aim: pack(Vec2::new(k, (k * 0.7).sin() * 0.4)), mv: Vec2::new((k * 1.3).sin(), 1.0).normalize(), action: t % 7 == 0, action_held: t % 90 < 40, jump: t % 50 == 0, alt: t % 37 == 0, duck: t % 130 > 100, alt_held: t % 200 > 90, ..default() }
         };
         for t in 0..900 {
             assert_eq!(a.step(|s| input(t, s), DT), b.step(|s| input(t, s), DT));
@@ -2136,7 +2219,7 @@ mod tests {
         assert!(sim.players[0].hits > 0 && sim.players[1].hp == 0);
         let at = sim.players[1].pos;
         // лежачий никуда не идёт и ничего не жмёт
-        let run = press(1, Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO, Vec2::Y), action: true, jump: true, ..default() });
+        let run = press(1, Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO), mv: Vec2::Y, action: true, jump: true, ..default() });
         let mut lay = 0;
         while sim.players[1].dead > 0.0 {
             sim.step(&run, DT);
@@ -2147,11 +2230,14 @@ mod tests {
         assert!(sim.players[1].pos.distance(at) < 2.0 && sim.players[1].hp == HP);
         // пять секунд пули отскакивают, потом снова бьют
         let (mut safe, mut bounced) = (0, 0);
+        let hits_before = sim.players[0].hits;
         while sim.players[1].held.has(Effect::Safe) {
             bounced += sim.step(&fire, DT).iter().filter(|f| matches!(f, Fx::Hurt { slot: 1, dead: None, .. })).count();
             assert!(sim.players[1].hp == HP && sim.players[1].dead <= 0.0);
             safe += 1;
         }
+        assert_eq!(sim.players[0].hits, hits_before);
+        assert_eq!(sim.players[0].guarded_hits as usize, bounced);
         assert!((safe as f32 * DT - SAFE).abs() < 0.05 && bounced > 0, "неуязвим {safe} тактов, отскочило {bounced}");
         sim.players[0].arms.take(Weapon::Ak);
         assert!((0..240).any(|_| {
@@ -2192,7 +2278,7 @@ mod tests {
         use std::f32::consts::FRAC_PI_2;
         let mut sim = cellar(&[(Vec2::new(0.0, -80.0), -FRAC_PI_2)]);
         sim.ball = Vec3::new(60.0, -90.0, BALL_R);
-        let go = press(0, Intent { aim: pack(Vec2::new(-FRAC_PI_2, 0.0), Vec2::Y), alt_held: true, ..default() });
+        let go = press(0, Intent { aim: pack(Vec2::new(-FRAC_PI_2, 0.0)), mv: Vec2::Y, alt_held: true, ..default() });
         for _ in 0..120 {
             sim.step(&go, DT);
         }

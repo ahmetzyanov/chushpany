@@ -52,6 +52,8 @@ pub(super) struct Body {
     pub out: bool,
     pub dash: f32,
     pub dash_dir: Vec2,
+    pub dashed: bool,
+    pub(super) queue: DashQueue,
     pub cd: f32,
     pub push_cd: f32,
     /// Где стоял в последних тактах и насколько в прошлом видит чужих сам: толчки честны при пинге.
@@ -66,19 +68,18 @@ impl Body {
     /// Рывок по действию, если перезарядился. true — рванул.
     pub fn try_dash(&mut self, intents: &Intents) -> bool {
         let it = intents.get(self.i);
-        self.dash_on(it.action, it.mv)
+        self.dash_on(it.action, it.mv, it.facing())
     }
     /// Рывок по второй кнопке (Shift) — там, где Пробел толкает.
     pub fn try_dash_alt(&mut self, intents: &Intents) -> bool {
         let it = intents.get(self.i);
-        self.dash_on(it.alt, it.mv)
+        self.dash_on(it.alt, it.mv, it.facing())
     }
-    fn dash_on(&mut self, pressed: bool, mv: Vec2) -> bool {
-        if !pressed || self.cd > 0.0 || self.dash > 0.0 || self.out {
-            return false;
-        }
+    fn dash_on(&mut self, pressed: bool, mv: Vec2, look: Option<Vec2>) -> bool {
+        let dir = if mv.length() > 0.2 { mv.normalize() } else { look.unwrap_or(self.face) };
+        let Some(dir) = self.queue.take(pressed, dir, self.cd, self.dash > 0. || self.out) else { return false };
         self.dash = DASH_T;
-        self.dash_dir = if mv.length() > 0.2 { mv.normalize() } else { self.face };
+        self.dash_dir = dir;
         self.cd = DASH_CD;
         true
     }
@@ -113,28 +114,24 @@ pub(super) fn walk(list: &mut Bodies, effects: &Effects, intents: &Intents, dt: 
         b.cd = (b.cd - dt).max(0.0);
         b.push_cd = (b.push_cd - dt).max(0.0);
         b.lag = intents.get(b.i).lag;
+        let dazed = effects.has(b.i, Effect::Stun);
+        if b.out || dazed {
+            b.queue = default();
+        }
         if b.out {
             continue;
         }
         // толкнули в этом же такте — его намерения ещё не погашены (`effects::apply`)
-        let dazed = effects.has(b.i, Effect::Stun);
         let it = if dazed { Intent::default() } else { intents.get(b.i) };
-        if it.mv.length() > 0.2 {
-            b.face = it.mv.normalize();
-        }
-        b.face = it.facing().unwrap_or(b.face);
-        let v = if b.dash > 0.0 {
-            if b.dash == DASH_T {
-                c.shove(b.dash_dir);
-            }
-            b.dash -= dt;
-            b.dash_dir * DASH_V
-        } else {
-            it.mv * speed * speed_of(b.i, pos(tf)) + b.knock
-        };
-        b.knock *= (-FRICTION * dt).exp_x();
-        tf.translation.x += v.x * dt;
-        tf.translation.y += v.y * dt;
+        b.face = it.direction(b.face);
+        if b.dash == DASH_T { c.shove(b.dash_dir); }
+        let burst = consume_time(&mut b.dash, dt);
+        b.dashed = burst > 0.;
+        let free = dt - burst;
+        let delta = b.dash_dir * (DASH_V * burst) + it.mv * (speed * speed_of(b.i, pos(tf)) * free)
+            + coast(&mut b.knock, FRICTION, free);
+        let v = delta / dt.max(1e-6);
+        tf.translation += delta.extend(0.);
         // оглушённый лежит, даже пока скользит от толчка: иначе кажется, что он бежит дальше
         c.anim = if dazed { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
         if v.x.abs() > 4.0 && !dazed {
@@ -158,7 +155,7 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
     let mut hits = vec![];
     let n = list.len();
     for a in 0..n {
-        if list[a].0.dash <= 0.0 || list[a].0.out {
+        if !list[a].0.dashed || list[a].0.out {
             continue;
         }
         let pa = pos(&list[a].1);
@@ -173,7 +170,9 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
             let push = (dir * 0.75 + (pb - pa).normalize_or(dir) * 0.25).normalize_or(dir);
             list[b].0.knock = push * KNOCK;
             list[b].0.dash = 0.0;
+            list[b].0.dashed = false;
             list[a].0.dash = 0.0;
+            list[a].0.dashed = false;
             list[a].0.knock = -dir * 25.0;
             hits.push((list[a].0.i, list[b].0.i));
         }
@@ -185,6 +184,16 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
 /// команды) — вдвое короче. Кто в домике, того с места не сдвинуть. Промах тоже тратит перезарядку.
 /// Возвращает пары (кто, кого).
 pub(super) fn pushes(list: &mut Bodies, effects: &mut Effects, intents: &Intents, team: &[u8]) -> Vec<(usize, usize)> {
+    for (body, _, _) in list.iter_mut() {
+        if !body.out && !effects.has(body.i, Effect::Stun) {
+            body.face = intents.get(body.i).direction(body.face);
+        }
+    }
+    pushes_facing(list, effects, intents, team)
+}
+
+/// Для режимов с собственным выбором направления, например в «Петарде» смотрят вдоль ствола.
+pub(super) fn pushes_facing(list: &mut Bodies, effects: &mut Effects, intents: &Intents, team: &[u8]) -> Vec<(usize, usize)> {
     let mut hits = vec![];
     for a in 0..list.len() {
         let b = &list[a].0;
@@ -204,6 +213,7 @@ pub(super) fn pushes(list: &mut Bodies, effects: &mut Effects, intents: &Intents
             && !effects.guard(list[v].0.i)
         {
             let victim = &mut list[v].0;
+            victim.queue = default();
             victim.knock = d.normalize_or(face) * KNOCK;
             victim.dash = 0.0;
             let mate = team.get(who).is_some_and(|t| *t == team[victim.i]);
@@ -292,11 +302,59 @@ mod tests {
             let mut q = s.get_mut(&mut w).unwrap();
             let mut list = sorted(&mut q);
             let mut fx = Effects::new(3);
-            walk(&mut list, &fx, &intents, 1.0 / 60.0, 50.0, Vec2::splat(-500.0), Vec2::splat(500.0), |_, _| 1.0);
+            // Толчок до ходьбы, в тот же такт, что и разворот.
             pushes(&mut list, &mut fx, &intents, &[])
         };
         assert_eq!(run(Intent::look(0.0)), [(0, 1)]);
         assert_eq!(run(0), [(0, 2)]);
+    }
+
+    #[test]
+    fn dash_contacts_on_last_fraction_only_once() {
+        for hz in [30, 60, 120, 144] {
+            let dt = 1. / hz as f32;
+            let mut world = World::new();
+            let a = Body { dash: dt * 0.5, dash_dir: Vec2::X, ..Body::new(0) };
+            world.spawn((a, Transform::default(), Critter::test(0)));
+            world.spawn((Body::new(1), Transform::from_xyz(HIT_DIST + 0.1, 0., 0.), Critter::test(1)));
+            let mut state = bevy::ecs::system::SystemState::<Query<(&mut Body, &mut Transform, &mut Critter)>>::new(&mut world);
+            let mut query = state.get_mut(&mut world).unwrap();
+            let mut list = sorted(&mut query);
+            walk(&mut list, &Effects::new(2), &default(), dt, 50., Vec2::splat(-100.), Vec2::splat(100.), |_, _| 1.);
+            assert_eq!(shoves(&mut list), [(0, 1)]);
+            assert!(shoves(&mut list).is_empty());
+        }
+    }
+
+    #[test]
+    fn early_dash_waits_for_cooldown_and_keeps_the_turn() {
+        let mut b = Body::new(0);
+        let mut it = Intents(vec![Intent { mv: Vec2::Y, alt: true, ..default() }]);
+        assert!(!b.try_dash_alt(&it));
+        b.cd = 0.;
+        assert!(!b.try_dash_alt(&Intents::default()));
+        b.cd = 0.05;
+        assert!(!b.try_dash_alt(&it));
+        it.0[0] = Intent { mv: Vec2::X, ..default() };
+        b.cd = 0.;
+        assert!(b.try_dash_alt(&it));
+        assert_eq!(b.dash_dir, Vec2::Y);
+        b.cd = 0.;
+        b.dash = 0.;
+        assert!(!b.try_dash_alt(&it));
+    }
+
+    #[test]
+    fn wet_dash_distance_is_frame_independent() {
+        for hz in [30, 60, 120, 144] {
+            let mut at = Vec2::ZERO;
+            let (mut dash, mut lock, mut v) = (0.2, 0., Vec2::ZERO);
+            for _ in 0..hz {
+                at += skid(&mut dash, &mut lock, &mut v, Vec2::X, Vec2::ZERO, 165., 75., 4.5, 1. / hz as f32);
+            }
+            let distance = 33. + 75. * (1. - (-3.6_f32).exp_x()) / 4.5;
+            assert!((at.x - distance).abs() < 0.002, "{hz} {at}");
+        }
     }
 
     /// Толкнутый секунду не управляется и видно, что оглушён; потом бежит сам. Своего — вдвое короче, с семечками — тоже,

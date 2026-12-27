@@ -337,7 +337,7 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
         // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа,
         // а обе педали сразу — вместо бега
         c.both = e.seated() && it.alt_held;
-        c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.duck, ..default() }.into() } else { PARKED };
+        c.car.pedals = if e.seated() { Intent { mv: way, digital: it.digital, action_held: it.duck, ..default() }.into() } else { PARKED };
     }
     *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
@@ -561,8 +561,8 @@ mod tests {
         tick(sim, alt, way, DT)
     }
     fn tick(sim: &mut LobbySim, alt: bool, way: Vec2, dt: f32) -> Vec<Fx> {
-        let aim = pack(sim.players[0].look, way);
-        sim.step(|slot| if slot == 3 { Intent { alt, aim, ..default() } } else { Intent::default() }, dt)
+        let aim = pack(sim.players[0].look);
+        sim.step(|slot| if slot == 3 { Intent { alt, aim, mv: way, ..default() } } else { Intent::default() }, dt)
     }
     fn run(sim: &mut LobbySim, secs: f32, way: Vec2) {
         for _ in 0..(secs / DT) as usize {
@@ -575,7 +575,7 @@ mod tests {
         let mut sim = two_doors(1.);
         run(&mut sim, 5.5, Vec2::ZERO);
         sim.cars[0].car.vel = Vec2::X * 8.;
-        let both = Intent { aim: pack(LOOK, Vec2::Y), alt_held: true, ..default() };
+        let both = Intent { aim: pack(LOOK), mv: Vec2::Y, alt_held: true, ..default() };
         let input = |slot| if slot == 3 { both } else { Intent::default() };
         for _ in 0..120 { sim.step(input, DT); }
         let at = sim.cars[0].at();
@@ -630,9 +630,9 @@ mod tests {
         let r = plan::SLOPES[0];
         let start = Vec2::new(r.end(false) + 35., r.lane.center().y);
         sim.players[0].pos = start;
-        let aim = pack(Vec2::new(std::f32::consts::PI, 0.), Vec2::Y);
+        let aim = pack(Vec2::new(std::f32::consts::PI, 0.));
         for _ in 0..650 {
-            sim.step(|s| if s == 3 { Intent { aim, ..default() } } else { Intent::default() }, DT);
+            sim.step(|s| if s == 3 { Intent { aim, mv: Vec2::Y, ..default() } } else { Intent::default() }, DT);
         }
         let p = &sim.players[0];
         assert!(p.pos.x < r.end(true) && p.m.ground && p.m.z == plan::DECK);
@@ -745,7 +745,7 @@ mod tests {
             p.pos = c.world(Vec2::new(x + model.cab().x * METRE, STEP.y * side));
             p.look = LOOK.with_x(LOOK.x * side);
         }
-        let aim = pack(sim.players[0].look, Vec2::ZERO);
+        let aim = pack(sim.players[0].look);
         sim.step(|_| Intent { alt: true, aim, ..default() }, DT);
         sim
     }
@@ -776,8 +776,8 @@ mod tests {
                 assert!(c.local(p.pos).distance(seat.mirror(crate::car_entry::SEAT + model.cab() * METRE).truncate()) < 0.01);
             }
             // Пассажир не может поехать или поставить машину на ручник.
-            let gas = pack(LOOK, Vec2::Y);
-            sim.step(|s| Intent { aim: if s == 7 { gas } else { pack(LOOK, Vec2::ZERO) }, ..default() }, DT);
+            let aim = pack(LOOK);
+            sim.step(|s| Intent { aim, mv: if s == 7 { Vec2::Y } else { Vec2::ZERO }, ..default() }, DT);
             assert!(sim.cars[0].asleep());
             only(&mut sim, false, Vec2::Y);
             assert!(sim.cars[0].car.vel.length() > 0.);
@@ -878,7 +878,7 @@ mod tests {
         shooter.pos = target - Vec2::Y * 48.;
         shooter.arms.take(Weapon::Ak);
         (shooter.own, shooter.up) = (1, true);
-        let aim = pack(Vec2::new(std::f32::consts::FRAC_PI_2, 0.13), Vec2::ZERO);
+        let aim = pack(Vec2::new(std::f32::consts::FRAC_PI_2, 0.13));
         let fire = |slot| if slot == 1 { Intent { aim, action: true, action_held: true, ads: true, ..default() } } else { Intent::default() };
         assert!((0..120).any(|_| {
             sim.step(fire, DT);
@@ -905,7 +905,7 @@ mod tests {
             sim.players[i].arms.take(Weapon::Rifle);
             sim.players[i].own = 7;
             let press = |sim: &mut LobbySim, it: Intent| {
-                let it = Intent { aim: pack(sim.players[i].look, Vec2::ZERO), ..it };
+                let it = Intent { aim: pack(sim.players[i].look), ..it };
                 sim.step(|s| if s == slot { it } else { Intent::default() }, DT)
             };
             let wait = |sim: &mut LobbySim, it: Intent| (0..90).for_each(|_| drop(press(sim, it)));
@@ -1009,7 +1009,7 @@ mod tests {
             (sim.players[1].pos, sim.players[1].look, sim.players[1].cd) = (Vec2::new(plan::ARM.0 + 16., y), Vec2::new(std::f32::consts::PI, 0.), 0.);
             assert_eq!(sim.players[1].spot(), Some(Spot::Door), "{y}");
             let was = sim.players[1].ready;
-            let aim = pack(sim.players[1].look, Vec2::ZERO);
+            let aim = pack(sim.players[1].look);
             sim.step(|slot| Intent { alt: slot == 7, aim, ..default() }, DT);
             assert_ne!(sim.players[1].ready, was);
         }
@@ -1054,10 +1054,10 @@ mod tests {
             let p = &mut sim.players[0];
             p.pos = c.world(Vec2::new(0., side * 60.));
             p.held.add(Effect::Fast, 2.);
-            let aim = pack(Vec2::new(c.car.yaw - side * std::f32::consts::FRAC_PI_2, 0.), Vec2::Y);
+            let aim = pack(Vec2::new(c.car.yaw - side * std::f32::consts::FRAC_PI_2, 0.));
             for frame in 0..80 {
                 let start = frame == 13;
-                let it = Intent { aim, alt_held: true, jump: start && !slide, duck: start && slide, ..default() };
+                let it = Intent { aim, mv: Vec2::Y, alt_held: true, jump: start && !slide, duck: start && slide, ..default() };
                 sim.step(|s| if s == 3 { it } else { Intent::default() }, if start { dt } else { DT });
                 let p = &sim.players[0];
                 if start {
@@ -1078,7 +1078,7 @@ mod tests {
         sim.players[0].look = Vec2::new(wrap(c.car.yaw - std::f32::consts::FRAC_PI_2), 0.);
         let look = sim.players[0].look;
         for _ in 0..180 {
-            sim.step(|s| if s == 3 { Intent { aim: pack(look, Vec2::Y), ..default() } } else { Intent::default() }, DT);
+            sim.step(|s| if s == 3 { Intent { aim: pack(look), mv: Vec2::Y, ..default() } } else { Intent::default() }, DT);
         }
         assert!(c.local(sim.players[0].pos).abs().cmpge(BODY_HALF + ROUND - 0.5).any(), "вошёл в кузов");
         valet(&mut sim, 0);

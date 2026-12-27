@@ -884,6 +884,23 @@ impl Model {
         }
     }
 
+    /// При подкате и нырке держим голову и обе лапы со стволом по линии прицела.
+    pub fn level_aim(&self, pose: &mut Pose, [face, grip]: [Transform; 2]) {
+        for b in 0..BONES {
+            if pose.bones[2 * b] == Vec4::ZERO { continue; }
+            let turn = if b == self.gun || ARMS.iter().any(|&arm| b < self.bones.len() && self.under(b, arm)) {
+                grip
+            } else if b >= self.bones.len() || self.under(b, NECK) {
+                face
+            } else {
+                continue;
+            };
+            let q = Quat::from_vec4(pose.bones[b * 2]);
+            let at = pose.spot(b, Vec3::ZERO);
+            pose.set(b, turn.rotation * q, turn.transform_point(at));
+        }
+    }
+
     /// Сколько кадров прошло за `t` секунд (незамкнутое движение замирает в конце).
     pub fn frame(&self, clip: usize, t: f32) -> f32 {
         t * self.clips[clip].fps
@@ -1680,6 +1697,36 @@ impl Material2d for Clay {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS};
+
+    #[test]
+    fn common_target_covers_the_feet_and_keeps_the_face_above_ground() {
+        use crate::minigames::{hit::Target, moves::{compress, stance}};
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            for (clip, low) in [(AIM, 0.), (SIT, 1.)] {
+                let pose = m.pose(None, |_| Quat::IDENTITY, &[(clip, 0., 1.)], None);
+                let target = Target::runner(Vec2::ZERO, low);
+                for leg in ARMS.map(|arm| arm + 11) {
+                    let ankle = pose.spot(leg + 2, m.bones[leg + 2].rest);
+                    let x = ankle.x * pose.squash.x;
+                    let hit = target.intersect(Vec3::new(x, -30., 0.8), Vec3::Y);
+                    assert!(hit.is_some_and(|h| !h.head), "{}: стопа {x}, присед {low}", c.key);
+                }
+            }
+            for k in 0..3 {
+                let mut form = [0.; 4];
+                form[k] = 1.;
+                let (mut base, legs, level) = stance(form, 0.);
+                compress(&mut base, Vec3::ZERO, 0., form);
+                let mut pose = m.posed(None, |_| Quat::IDENTITY, &[(AIM, 0., 1.)], Some(((AIM, 0.), 0., Some(Weapon::Pistol))), (legs, 1., 0.), default());
+                m.level_aim(&mut pose, level);
+                for spot in [m.head(&pose), m.nose(&pose, Weapon::Pistol)] {
+                    let p = base.transform_point(spot);
+                    assert!(p.z > 0., "{}: поза {k}, {p:?}", c.key);
+                }
+            }
+        }
+    }
 
     #[test]
     fn glide_wings_follow_the_same_joints_in_both_views() {

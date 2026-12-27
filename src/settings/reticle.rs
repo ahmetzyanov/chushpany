@@ -6,6 +6,7 @@ use bevy::prelude::*;
 pub struct Reticles {
     pub cross: Handle<Image>,
     pub marks: [Handle<Image>; 2],
+    pub guard: Handle<Image>,
     last: String,
 }
 
@@ -54,6 +55,12 @@ pub fn refresh(s: Res<Settings>, mut assets: ResMut<Reticles>, mut images: ResMu
     }
     assets.last = code;
     assets.cross = images.add(image(|p| cross(&s, p)));
+    // Бирюзовый щит. Пуля дошла, но чужой в домике.
+    assets.guard = images.add(image(|p| {
+        let shield = |k: f32| p.x.abs() < 32. * k && p.y > -32. * k
+            && p.y < 39. * k - p.x.abs() * 0.8;
+        [92, 255, 200, if s.on(Opt::Mark) && shield(1.) && !shield(0.8) { 255 } else { 0 }]
+    }));
     for (i, (kind, color)) in [(Opt::Mark, Opt::HitColor), (Opt::Head, Opt::HeadColor)].into_iter().enumerate() {
         let [r, g, b] = RGB[s.val(color) as usize];
         assets.marks[i] = images.add(image(|p| {

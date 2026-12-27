@@ -44,3 +44,13 @@ fn browser(want: bool, hide: bool) -> bool {
     let Ok(f) = f.dyn_into::<js_sys::Function>() else { return false };
     f.call2(&JsValue::NULL, &want.into(), &hide.into()).ok().and_then(|v| v.as_bool()).unwrap_or(false)
 }
+
+/// Браузер может сам забрать Escape. Получаем запрос открыть паузу один раз.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn unlocked() -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else { return false };
+    let Ok(f) = js_sys::Reflect::get(&window, &"chushpanyPause".into()) else { return false };
+    let Ok(f) = f.dyn_into::<js_sys::Function>() else { return false };
+    f.call0(&JsValue::NULL).ok().and_then(|v| v.as_bool()).unwrap_or(false)
+}

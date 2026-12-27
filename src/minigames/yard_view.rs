@@ -111,6 +111,7 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Tag>();
     r.comp::<Face>();
     r.comp::<Skull>();
+    r.comp::<Recharge>();
     r.comp::<Painted>();
 }
 
@@ -235,6 +236,55 @@ impl Yard<'_, '_> {
     }
 }
 
+#[derive(Component, Clone)]
+struct Recharge(bool);
+
+/// Одна шкала у рывка во дворе и в плоских играх. Толчок показываем там, где у него своя кнопка.
+pub(super) fn cooldowns(app: &mut App) {
+    if app.get_sub_app(bevy::render::RenderApp).is_none() { return; }
+    for game in [Game::Luzha, Game::Taburetki, Game::Musorovoz, Game::Futbol, Game::Kucha, Game::Shelkovitsa, Game::Pochta, Game::Nozhichki] {
+        app.add_systems(OnEnter(game), move |mut commands: Commands, roster: Res<Roster>| {
+            if roster.me().is_none() { return; }
+            let row = Node { position_type: PositionType::Absolute, right: Val::Px(28.), bottom: Val::Px(82.), column_gap: Val::Px(9.), ..default() };
+            commands.spawn((row, DespawnOnExit(game), ZIndex(-1))).with_children(|parent| {
+                for dash in [false, true] {
+                    if dash && game == Game::Futbol { continue; }
+                    if !dash && !matches!(game, Game::Luzha | Game::Taburetki | Game::Musorovoz | Game::Futbol) { continue; }
+                    let tile = Node { width: Val::Px(48.), height: Val::Px(48.), border_radius: BorderRadius::all(Val::Px(12.)),
+                        justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+                    parent.spawn((tile, BackgroundColor(palette::INK.with_alpha(0.78)))).with_children(|c| {
+                        c.spawn(ico(if dash { Icon::Bolt } else { Icon::Push }, 26., palette::CREAM));
+                        let bar = Node { position_type: PositionType::Absolute, bottom: Val::Px(4.), height: Val::Px(3.),
+                            border_radius: BorderRadius::MAX, ..default() };
+                        c.spawn((Recharge(dash), bar, BackgroundColor(palette::CREAM)));
+                    });
+                }
+            });
+        });
+    }
+    app.add_systems(EachFrame, recharge.run_if(bevy::ecs::schedule::common_conditions::any_with_component::<Recharge>));
+}
+
+fn recharge(
+    roster: Res<Roster>, effects: Res<Effects>, clock: Res<RoundClock>,
+    bodies: Query<&super::kit::Body>, wet: Query<&super::luzha::Pl>,
+    mail: Query<&super::pochta::Pl>, knives: Option<Res<super::nozhichki::Arena>>, seats: Option<Res<super::taburetki::St>>,
+    mut bars: Query<(&Recharge, &mut Node, &mut BackgroundColor)>,
+) {
+    let Some(me) = roster.me() else { return };
+    let timers = bodies.iter().find(|b| b.i == me && !b.out).map(|b| (b.push_cd, b.cd))
+        .or_else(|| wet.iter().find_map(|p| p.cooldowns(me)))
+        .or_else(|| mail.iter().find_map(|p| p.dash_left(me)).map(|d| (0., d)))
+        .or_else(|| knives.as_ref()?.dash_left(me).map(|d| (0., d)));
+    let enabled = !effects.has(me, Effect::Stun) && !clock.time_up();
+    for (bar, mut node, mut color) in &mut bars {
+        let left = timers.map_or(1., |(push, dash)| if bar.0 { dash } else { push });
+        let ready = left <= 0. && enabled && seats.as_ref().is_none_or(|s| s.available(me, bar.0));
+        node.width = Val::Px(32. * (1. - left).clamp(0., 1.));
+        color.0 = if ready { Color::srgb(0.4, 1., 0.74) } else { palette::CREAM.with_alpha(0.6) };
+    }
+}
+
 /// Общие системы; свою картинку игра рисует `paint` — последней, когда камера и фигуры уже на местах.
 pub(super) fn plugin<A: Scene, M>(app: &mut App, paint: impl IntoSystem<(), (), M>) {
     app.add_systems(OnExit(A::GAME), (space::leave, cleanup::<A>))
@@ -332,20 +382,16 @@ fn take_aim<A: Scene>(
         return;
     }
     let raw = local.it.mv;
-    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it, time.delta_secs());
     if flying {
         // В полёте мышь отклоняет крылья, а направление камеры задаёт скорость.
         sight.steer = (sight.steer * (-6. * time.delta_secs()).exp() + Vec2::new(-turn.x, turn.y) * 3.).clamp_length_max(1.);
         local.it.mv = (local.it.mv + sight.steer).clamp_length_max(1.);
-        if local.it.mv != Vec2::ZERO {
-            local.moved = local.it.mv;
-        }
         return;
     }
     sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(TAU), (sight.look.y + turn.y).clamp(-0.9, 0.6));
     if raw != Vec2::ZERO {
         local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
-        local.moved = local.it.mv;
     }
     local.it.look = Intent::look(sight.look.x);
 }
@@ -403,7 +449,7 @@ fn camera<A: Scene>(
         let slide = arena.moves(me).and_then(|_| critters.iter().find(|c| c.0.player == me)).map_or(0., |c| (c.1.scale.z - 1.) * 100.);
         let eye = (p - flat * BACK).extend(arena.eye_height() + bob - sight.dip - slide) + arena.lift(me);
         let dir = flat.extend(sight.look.y.tan() + sight.dip * 0.028);
-        ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians().max(1.15)), 1.)
+        ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians()), 1.)
     } else if let Some(w) = winner {
         sight.spin += dt * 0.3;
         let from = if A::CRAMPED {

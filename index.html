@@ -328,12 +328,37 @@
     // вне игры. Запираем только из жеста пользователя, а в каждый кадр читаем реальный захват.
     (() => {
       let canvas, wanted = false, hidden = false, pending = null;
+      let captured = false, lost = false, suspended = false, resumeClick = false, releasing = false;
+      // Иногда браузер присылает и потерю захвата, и тот же Escape уже в следующем кадре.
+      // keyup разрешает новое нажатие сразу. Если его тоже забрал браузер, окно короткое.
+      let escapeUntil = 0;
+      window.addEventListener("keydown", e => {
+        if (e.key === "Escape" && (performance.now() < escapeUntil || e.repeat && resumeClick)) {
+          e.stopImmediatePropagation();
+        }
+      }, {capture: true});
+      window.addEventListener("keyup", e => {
+        if (e.key === "Escape") escapeUntil = 0;
+      }, {capture: true});
+      const active = () => !suspended && !document.hidden && document.hasFocus();
+      window.addEventListener("blur", () => { suspended = true; lost = false; });
+      window.addEventListener("focus", () => { suspended = false; });
+      document.addEventListener("visibilitychange", () => { if (document.hidden) lost = false; });
+      // Только переход из настоящего захвата. Отказ в запросе не открывает меню.
+      window.chushpanyPause = () => {
+        const pause = lost && wanted && active();
+        lost = false;
+        return pause;
+      };
       const locked = () => !!canvas && document.pointerLockElement === canvas;
       const paint = () => {
         if (canvas) canvas.style.cursor = hidden || locked() ? "none" : "";
       };
       const release = () => {
-        if (!wanted && locked()) document.exitPointerLock();
+        if (!wanted && locked() && !releasing) {
+          releasing = true;
+          document.exitPointerLock();
+        }
       };
       const request = () => {
         if (!wanted || !canvas || locked() || pending || !canvas.requestPointerLock) return;
@@ -349,6 +374,15 @@
       };
       document.addEventListener("pointerlockchange", () => {
         pending = null;
+        const now = locked();
+        if (captured && !now && wanted && !releasing) {
+          lost = active();
+          if (lost) escapeUntil = performance.now() + 80;
+          resumeClick = true;
+        }
+        if (!now) releasing = false;
+        captured = now;
+        if (now) { resumeClick = false; escapeUntil = 0; }
         // Запрос мог завершиться уже после открытия меню.
         release();
         paint();
@@ -358,11 +392,20 @@
         paint();
       });
       document.addEventListener("pointerdown", e => {
-        if (e.isTrusted && e.button === 0 && e.target === canvas) request();
+        if (!e.isTrusted || e.button !== 0 || e.target !== canvas || !wanted) return;
+        if (resumeClick && !locked()) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+        request();
       }, {capture: true});
       window.chushpanyCursor = (want, hide) => {
         const was = wanted;
         canvas = document.querySelector("canvas");
+        if (!want) {
+          lost = false;
+          if (locked()) resumeClick = true;
+        }
         wanted = want;
         hidden = hide;
         release();

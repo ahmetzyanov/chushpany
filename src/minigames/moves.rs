@@ -9,6 +9,89 @@ use crate::{common::*, net::proto::{R, W}};
 use bevy::prelude::*;
 use std::sync::Arc;
 
+/// Один цикл шага у всех скинов. Фаза в оборотах, таз повёрнут относительно взгляда.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Footwork {
+    pub phase: f32,
+    pub hip: f32,
+    pub strength: f32,
+}
+
+impl Footwork {
+    pub fn advance(&mut self, delta: Vec2, ahead: Vec2, low: f32, dt: f32) {
+        let speed = delta.length() / dt.max(0.001);
+        let angle = if speed > 4. { ahead.perp_dot(delta).atan2_x(ahead.dot(delta)) } else { 0. };
+        let backward = angle.abs() > 1.75;
+        let hip = if backward { angle - std::f32::consts::PI * angle.signum() } else { angle };
+        self.hip += (hip.clamp(-1., 1.) - self.hip) * (1. - (-11. * dt).exp_x());
+        self.strength += ((speed > 4.) as u8 as f32 - self.strength) * (1. - (-12. * dt).exp_x());
+        // Средняя длина цикла RUN и SNEAK с тем же замедлением, что у свободной анимации.
+        let rate = cadence(speed / (17. - 8. * low));
+        self.phase = (self.phase + if backward { -rate } else { rate } * dt).rem_euclid(1.);
+    }
+
+    pub fn save(self, w: &mut W) {
+        w.f32(self.phase).f32(self.hip).f32(self.strength);
+    }
+
+    pub fn load(r: &mut R) -> Option<Self> {
+        Some(Self { phase: r.f32()?, hip: r.f32()?, strength: r.f32()? })
+    }
+}
+
+/// После 1,2 оборота в секунду замедляем рост частоты, чтобы лапы не мельтешили.
+pub(crate) fn cadence(want: f32) -> f32 {
+    const CALM: f32 = 1.2;
+    want.min(CALM) + (want - CALM).max(0.) * 0.2
+}
+
+pub(crate) fn rotation(axis: Vec3, angle: f32) -> Quat {
+    let half = angle * 0.5;
+    let v = axis * half.sin_x();
+    Quat::from_xyzw(v.x, v.y, v.z, half.cos_x())
+}
+
+/// Высота таза стоящего.
+const HIP: f32 = 5.6;
+/// Тело целиком: наклон назад (плюс), высота таза и ноги — бедро и голень.
+/// Подкат: откинулся, правая нога вперёд, левая поджата; нырок рыбкой; на пузе; в прыжке ноги поджаты.
+const FORMS: [(f32, f32, [Vec2; 2]); 4] = [
+    (0.62, 2.7, [Vec2::new(1.05, 0.05), Vec2::new(1.5, -1.9)]),
+    (-1.25, 5., [Vec2::new(-0.35, -0.25), Vec2::new(0.1, -0.9)]),
+    (-1.42, 3.1, [Vec2::new(-0.1, -0.2), Vec2::new(-0.05, -1.3)]),
+    (0., HIP, [Vec2::new(0.95, -1.35), Vec2::new(0.45, -1.1)]),
+];
+
+/// Как стоит чушпан: насколько он в подкате, нырке, на пузе и в воздухе (0..1), наклон из-за угла.
+pub(crate) fn stance(form: [f32; 4], lean: f32) -> (Transform, [Vec2; 2], [Transform; 2]) {
+    let (mut pitch, mut hip, mut legs) = (0., HIP, [Vec2::ZERO; 2]);
+    for (w, f) in form.into_iter().zip(&FORMS) {
+        pitch += w * f.0;
+        hip += w * (f.1 - HIP);
+        (0..2).for_each(|k| legs[k] += f.2[k] * w);
+    }
+    let turn = rotation(Vec3::X, pitch);
+    let body = Transform::from_translation(Vec3::Z * hip - turn * (Vec3::Z * HIP)).with_rotation(turn);
+    // Корпус заваливается, а морда и хват смотрят вперёд. Поворот вокруг
+    // центра головы и линии плеч сохраняет высоту и не уводит ствол в пол.
+    let level = [13., 7.6].map(|z| {
+        let pivot = Vec3::Z * z;
+        let rotation = turn.conjugate();
+        // Лёжа опираемся на локти. Оставляем просвет до земли даже у коротколапых.
+        let lift = Vec3::Z * (0.9 * form[2]);
+        Transform::from_translation(pivot + rotation * (lift - pivot)).with_rotation(rotation)
+    });
+    (Transform::from_xyz(lean, 0., 0.).with_rotation(rotation(Vec3::Y, lean * 0.4)) * body, legs, level)
+}
+
+/// Одинаково сжимаем по высоте модель и общий скелет, в том числе лёжа поперёк местной оси Z.
+pub(crate) fn compress(base: &mut Transform, origin: Vec3, low: f32, [slide, dive, belly, _]: [f32; 4]) {
+    let cut = 0.34 * low + 0.28 * slide + 0.24 * dive + 0.14 * belly;
+    base.translation.z = origin.z + (base.translation.z - origin.z) * (1. - cut);
+    let up = base.rotation.inverse() * Vec3::Z;
+    base.scale *= Vec3::ONE - cut * up * up;
+}
+
 /// Высота глаз стоящего.
 pub(crate) const EYE: f32 = 14.5;
 /// Шаг, единиц в секунду, — один на подвал и все игры в объёме, где ходят ногами. Рост чушпана — 17,5.
@@ -81,6 +164,11 @@ pub(crate) struct Moves {
     /// Бег: насколько вскинут ствол, 0..`RAISE`.
     pub run: f32,
     pub duck: bool,
+    pub jump_buffer: f32,
+    pub slide_buffer: f32,
+    /// Доли подката, нырка, положения лёжа и прыжка для модели и попаданий.
+    pub form: [f32; 4],
+    pub gait: Footwork,
     pub rest: f32,
 }
 
@@ -144,18 +232,38 @@ impl Ground {
 }
 
 impl Moves {
+    /// После всех коллизий, в том числе с машинами в подвале.
+    pub fn stride(&mut self, delta: Vec2, ahead: Vec2, dt: f32) {
+        self.gait.advance(delta, ahead, self.low(), dt);
+    }
+
+    pub fn facing(&self, eye: Vec2) -> Vec2 {
+        if self.act == Act::Walk { return eye; }
+        let angle = eye.perp_dot(self.dir).atan2_x(eye.dot(self.dir)).clamp(-1.1, 1.1);
+        eye.rotate(Vec2::new(angle.cos_x(), angle.sin_x()))
+    }
+
     /// Снимок для новичка в подвале.
     pub fn save(&self, w: &mut W) {
         w.u8(self.act as u8).bool(self.ground).bool(self.duck);
-        for v in [self.t, self.dir.x, self.dir.y, self.drift.x, self.drift.y, self.z, self.vz, self.sink, self.lean, self.run, self.rest] {
+        for v in [self.t, self.dir.x, self.dir.y, self.drift.x, self.drift.y, self.z, self.vz, self.sink, self.lean, self.run, self.rest, self.jump_buffer, self.slide_buffer].into_iter().chain(self.form) {
             w.f32(v);
         }
+        self.gait.save(w);
     }
     pub fn load(r: &mut R) -> Option<Self> {
         let act = *[Act::Walk, Act::Slide, Act::Dive, Act::Belly].get(r.u8()? as usize)?;
         let (ground, duck) = (r.bool()?, r.bool()?);
         let mut f = || r.f32();
-        Some(Moves { act, ground, duck, t: f()?, dir: Vec2::new(f()?, f()?), drift: Vec2::new(f()?, f()?), z: f()?, vz: f()?, sink: f()?, lean: f()?, run: f()?, rest: f()? })
+        Some(Moves { act, ground, duck, t: f()?, dir: Vec2::new(f()?, f()?), drift: Vec2::new(f()?, f()?), z: f()?, vz: f()?, sink: f()?, lean: f()?, run: f()?, rest: f()?, jump_buffer: f()?, slide_buffer: f()?, form: [f()?, f()?, f()?, f()?], gait: Footwork::load(r)? })
+    }
+
+    /// На границе разбега сначала решаем, хватит ли скорости для подката.
+    pub fn sprint(&mut self, requested: bool, it: &Intent, dt: f32) {
+        let start = it.duck_press || it.duck && !self.duck;
+        if start && self.fast() { return; }
+        let sprint = requested && (!it.duck || start || self.slide_buffer > 0.) && self.act == Act::Walk;
+        self.run = (self.run + if sprint { dt } else { -dt }).clamp(0., RAISE);
     }
 
     /// Бежит ли в полную силу: можно в подкат и в нырок.
@@ -168,7 +276,7 @@ impl Moves {
         (self.sink / SINK[0]).min(1.)
     }
 
-    /// Рост: в него попадают.
+    /// Условный рост для экранных меток над игроком.
     pub fn tall(&self, full: f32) -> f32 {
         match self.act {
             Act::Walk => full - self.sink * 1.3,
@@ -196,12 +304,15 @@ impl Moves {
     /// Возвращает, где оказался и что случилось.
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, on: &Ground, p: Vec2, stride: Vec2, ahead: Vec2, it: &Intent, speed: f32, dt: f32) -> (Vec2, Option<Beat>) {
-        let (mut beat, press) = (None, it.duck && !self.duck);
+        let mut beat = None;
+        self.jump_buffer = if it.jump { ACTION_BUFFER } else { (self.jump_buffer - dt).max(0.) };
+        self.slide_buffer = if it.duck_press || it.duck && !self.duck { ACTION_BUFFER } else { (self.slide_buffer - dt).max(0.) };
         self.duck = it.duck;
-        self.t += dt;
         self.rest = (self.rest - dt).max(0.);
         let way = it.mv.normalize_or(ahead);
-        if it.jump && self.ground && matches!(self.act, Act::Walk | Act::Slide) {
+        if self.jump_buffer > 0. && self.ground && matches!(self.act, Act::Walk | Act::Slide) {
+            self.jump_buffer = 0.;
+            self.slide_buffer = 0.;
             let dive = self.fast();
             // из подката — прыжок с его скоростью
             self.drift = if self.act == Act::Slide { self.dir * speed * self.haste() * 0.75 } else { Vec2::ZERO };
@@ -209,14 +320,16 @@ impl Moves {
             self.turn(if dive { Act::Dive } else { Act::Walk }, way);
             self.ground = false;
             beat = Some(if dive { Beat::Dive } else { Beat::Jump });
-        } else if press && self.fast() && self.rest <= 0. {
+        } else if self.slide_buffer > 0. && self.fast() && self.rest <= 0. {
+            self.slide_buffer = 0.;
             self.turn(Act::Slide, way);
             beat = Some(Beat::Slide);
         }
         let delta = match self.act {
             Act::Walk => stride + self.drift * dt,
-            _ => self.dir * speed * self.haste() * dt,
+            _ => self.dir * speed * self.travel(dt),
         };
+        self.t += dt;
         // в нырке ноги подобраны: барьер пролетает животом
         let q = on.walk(p, delta, self.z, if self.act == Act::Dive { 5. } else { 1.5 });
         let stuck = (q - p).dot(self.dir) < speed * 0.25 * dt;
@@ -260,7 +373,28 @@ impl Moves {
         self.sink += (sink - self.sink).clamp(-SINK_V * dt, SINK_V * dt);
         let lean = if calm && self.run <= 0. { on.corner(q.extend(self.z + EYE - sink), ahead, self.lean) } else { 0. };
         self.lean += (lean - self.lean).clamp(-dt / LEAN_T, dt / LEAN_T);
+        let form = [self.act == Act::Slide, self.act == Act::Dive, self.act == Act::Belly, self.act == Act::Walk && !self.ground];
+        for (weight, active) in self.form.iter_mut().zip(form) {
+            *weight += (active as u8 as f32 - *weight) * (1. - (-18. * dt).exp_x());
+        }
         (q, beat)
+    }
+
+    /// Интеграл скорости до точного конца действия, включая первый неполный такт.
+    fn travel(&self, dt: f32) -> f32 {
+        let end = self.t + dt;
+        let integral = |t: f32| match self.act {
+            Act::Slide => {
+                let t = t.min(SLIDE_T);
+                SLIDE_V[0] * t + (SLIDE_V[1] - SLIDE_V[0]) * t * t * t / (3. * SLIDE_T * SLIDE_T)
+            }
+            Act::Belly => {
+                let t = t.min(BELLY_T);
+                DIVE_V * 0.7 * (t - t * t / (2. * BELLY_T))
+            }
+            _ => t * self.haste(),
+        };
+        integral(end) - integral(self.t)
     }
 
     fn turn(&mut self, act: Act, dir: Vec2) {
@@ -306,6 +440,57 @@ mod tests {
             beats.extend(beat);
         }
         beats
+    }
+
+    #[test]
+    fn walk_cycle_and_hip_do_not_depend_on_frame_rate_or_old_slide_direction() {
+        let mut reference = Footwork::default();
+        for hz in [30, 60, 120, 144] {
+            let dt = 1. / hz as f32;
+            let mut gait = Footwork::default();
+            for d in [Vec2::X, Vec2::Y, -Vec2::X] {
+                for _ in 0..hz / 2 {
+                    gait.advance(d * SPEED * dt, Vec2::X, 0., dt);
+                }
+                if d == Vec2::Y { assert!(gait.hip > 0.98); }
+            }
+            assert!(gait.strength > 0.99 && gait.hip.abs() < 0.01);
+            if hz == 30 { reference = gait; }
+            assert!((gait.phase - reference.phase).abs() < 0.0001);
+        }
+        let mut m = Moves { act: Act::Slide, dir: Vec2::Y, ..default() };
+        assert!(m.facing(Vec2::X).y > 0.8);
+        m.act = Act::Walk;
+        assert_eq!(m.facing(Vec2::X), Vec2::X);
+    }
+
+    #[test]
+    fn early_jump_and_single_slide_at_every_refresh_rate() {
+        let far = yard(Vec2::ONE, Vec2::new(0., 300.), 30.);
+        for hz in [30, 60, 120, 144] {
+            let dt = 1. / hz as f32;
+            let mut m = Moves { z: 0.01, vz: -5., ..default() };
+            let mut jumps = 0;
+            for frame in 0..hz {
+                let it = Intent { jump: frame == 0, ..default() };
+                let (_, beat) = m.step(&far, Vec2::ZERO, Vec2::ZERO, Vec2::X, &it, SPEED, dt);
+                jumps += (beat == Some(Beat::Jump)) as i32;
+            }
+            assert_eq!(jumps, 1, "{hz}");
+            let mut m = Moves { ground: true, run: 0.09, ..default() };
+            let mut slides = 0;
+            let mut p = Vec2::ZERO;
+            for frame in 0..3 * hz {
+                let it = Intent { mv: Vec2::X, duck: true, duck_press: frame == 0, ..default() };
+                m.sprint(true, &it, dt);
+                let (next, beat) = m.step(&far, p, Vec2::ZERO, Vec2::X, &it, SPEED, dt);
+                p = next;
+                slides += (beat == Some(Beat::Slide)) as i32;
+            }
+            assert_eq!(slides, 1, "{hz}");
+            let expected = SPEED * SLIDE_T * (SLIDE_V[0] + (SLIDE_V[1] - SLIDE_V[0]) / 3.);
+            assert!((p.x - expected).abs() < 0.002, "{hz} {p}");
+        }
     }
 
     #[test]

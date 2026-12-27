@@ -765,6 +765,7 @@ fn sight_on(s: &mut Shape, cam: &Transform, at: Vec3, t: f32) {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn paint(
+    prefs: Res<crate::settings::Settings>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     (roster, intents, effects): (Res<Roster>, Res<Intents>, Res<Effects>),
@@ -848,7 +849,7 @@ fn paint(
     show(s, &mut meshes, &canvases);
 
     let sway = cams.right() * (t * 71.).sin() + cams.up() * (t * 93.).cos();
-    cams.translation += sway * pop;
+    cams.translation += sway * prefs.shake() * pop;
 }
 
 /// Стрелки к тому, что за краем экрана.

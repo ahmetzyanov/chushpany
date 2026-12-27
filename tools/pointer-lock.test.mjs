@@ -24,6 +24,7 @@ function harness({ promise = false } = {}) {
   };
   const document = {
     pointerLockElement: null,
+    hasFocus: () => true,
     querySelector: () => canvas,
     addEventListener(type, f) {
       if (!listeners.has(type)) listeners.set(type, []);
@@ -36,10 +37,15 @@ function harness({ promise = false } = {}) {
     },
   };
   const navigator = { userActivation: { isActive: false } };
-  const window = {};
-  runInNewContext(source, { document, navigator, window });
+  const window = { addEventListener: document.addEventListener };
+  let time = 0;
+  runInNewContext(source, { document, navigator, window, performance: { now: () => time } });
   const sync = (want = true, hide = false) => window.chushpanyCursor(want, hide);
-  const click = (e = {}) => emit("pointerdown", { isTrusted: true, button: 0, target: canvas, ...e });
+  const click = (e = {}) => {
+    let consumed = false;
+    emit("pointerdown", { isTrusted: true, button: 0, target: canvas, stopImmediatePropagation() { consumed = true; }, preventDefault() {}, ...e });
+    return consumed;
+  };
   const grant = () => {
     document.pointerLockElement = canvas;
     emit("pointerlockchange");
@@ -48,7 +54,8 @@ function harness({ promise = false } = {}) {
     document.pointerLockElement = null;
     emit("pointerlockchange");
   };
-  return { canvas, document, navigator, sync, click, grant, escape,
+  return { canvas, document, navigator, sync, click, grant, escape, emit, pause: window.chushpanyPause,
+    advance: dt => time += dt,
     fail: () => emit("pointerlockerror"), reject: () => reject(new Error("denied")),
     requests: () => requests, exits: () => exits };
 }
@@ -142,4 +149,63 @@ test("вход в режим с действующей активацией пы
   assert.equal(h.requests(), 1);
   h.click();
   assert.equal(h.requests(), 2);
+});
+
+test("50 циклов Escape: одна пауза, первый клик только возвращает мышь", () => {
+  const h = harness();
+  h.sync(); h.click(); h.grant();
+  for (let n = 0; n < 50; n++) {
+    h.escape();
+    h.escape();
+    assert.equal(h.pause(), true);
+    assert.equal(h.pause(), false);
+    h.sync(false);
+    h.sync();
+    assert.equal(h.click(), true);
+    h.grant();
+    assert.equal(h.click(), false);
+  }
+});
+
+test("смена экрана, отказ, потеря фокуса и скрытая вкладка без лишней паузы", () => {
+  const h = harness();
+  h.sync(); h.click(); h.fail();
+  assert.equal(h.pause(), false);
+  h.click(); h.grant(); h.sync(false); h.sync();
+  assert.equal(h.pause(), false);
+  h.click(); h.grant(); h.emit("blur"); h.escape(); h.emit("focus");
+  assert.equal(h.pause(), false);
+  h.click(); h.grant(); h.document.hidden = true; h.escape(); h.document.hidden = false;
+  assert.equal(h.pause(), false);
+});
+
+test("Escape после снятия захвата не закрывает только что открытое меню", () => {
+  const h = harness();
+  let filtered = 0;
+  const esc = { key: "Escape", stopImmediatePropagation() { filtered++; } };
+  h.sync(); h.click(); h.grant(); h.escape();
+  assert.equal(h.pause(), true);
+  h.sync(false);
+  h.advance(30);
+  h.emit("keydown", esc);
+  assert.equal(filtered, 1);
+  h.emit("keyup", esc);
+  h.emit("keydown", esc);
+  assert.equal(filtered, 1, "следующее нажатие сразу работает");
+  h.sync(); h.click(); h.grant(); h.escape();
+  h.advance(100);
+  h.emit("keydown", esc);
+  assert.equal(filtered, 1, "браузер забрал keyup");
+});
+
+test("отложенный выход из блокировки после закрытия меню не открывает его снова", () => {
+  const h = harness();
+  h.sync(); h.click(); h.grant();
+  h.document.exitPointerLock = () => { h.document.pointerLockElement = null; };
+  h.sync(false); h.sync();
+  h.emit("pointerlockchange");
+  assert.equal(h.pause(), false);
+  assert.equal(h.click(), true);
+  h.grant(); h.escape();
+  assert.equal(h.pause(), true);
 });

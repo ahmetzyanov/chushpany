@@ -173,7 +173,7 @@ impl Member {
         let last = self.queue.back().map_or(self.input.seq, |q| q.seq);
         if i.seq == 0 {
             self.queue.clear();
-            self.input = NetInput { pressed: self.input.pressed | i.pressed, seq: self.input.seq, ..i };
+            self.input = NetInput { duck_press: self.input.duck_press || i.duck_press, pressed: self.input.pressed | i.pressed, seq: self.input.seq, ..i };
         } else if last == 0 || (1..0x8000).contains(&i.seq.wrapping_sub(last)) {
             self.queue.push_back(i);
         }
@@ -183,12 +183,12 @@ impl Member {
     fn next_input(&mut self) -> NetInput {
         let take = |m: &mut Member| {
             if let Some(n) = m.queue.pop_front() {
-                m.input = NetInput { pressed: m.input.pressed | n.pressed, ..n };
+                m.input = NetInput { duck_press: m.input.duck_press || n.duck_press, pressed: m.input.pressed | n.pressed, ..n };
             }
         };
         self.quiet = if self.queue.is_empty() { self.quiet.saturating_add(1) } else { 0 };
         if self.quiet > RELEASE {
-            self.input = NetInput { mx: 0, my: 0, held: 0, ..self.input };
+            self.input = NetInput { mx: 0, my: 0, held: 0, aim: [0; 2], ..self.input };
         }
         take(self);
         // запас держится секунду подряд или вырос после рывка — в этот такт берём ещё одно:
@@ -200,6 +200,7 @@ impl Member {
         }
         let i = self.input;
         self.input.pressed = 0;
+        self.input.duck_press = false;
         i
     }
 

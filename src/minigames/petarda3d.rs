@@ -535,8 +535,8 @@ fn people(roster: Res<Roster>, mut arena: ResMut<Arena>, mut intents: ResMut<Int
         let it = intents.get(i);
         let mut way = Vec2::ZERO;
         let f = &mut arena.players[i];
-        if let Some(seen) = unpack(it.aim) {
-            (f.look, way) = seen;
+        if let Some(look) = unpack(it.aim) {
+            (f.look, way) = (look, it.mv);
         }
         let ahead = dir(f.look.x);
         intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, look: 0, ..it });
@@ -665,7 +665,7 @@ fn logic(
         f.run = it.alt_held && !b.out && !f.tired && !face && it.mv.dot(b.face) > 0.3;
         f.stam = (f.stam + if f.run { -dt } else { dt * REST }).clamp(0., STAMINA);
     }
-    for (_, v) in pushes(&mut list, &mut effects, &paws, &[]) {
+    for (_, v) in pushes_facing(&mut list, &mut effects, &paws, &[]) {
         sfx.write(Sfx::Hit);
         // толкнули — выронил
         if a.s == S::Hand && a.who == Some(v) {

@@ -56,7 +56,7 @@ impl Flight {
         let forward = Vec3::new(-self.yaw * 0.44, 1., -DROP / GAP + (self.slope + DROP / GAP) * 0.48).normalize();
         if first {
             let eye = at + Vec3::Z * 2.;
-            (eye, eye + forward * 100., fov.max(1.15) + self.rush)
+            (eye, eye + forward * 100., fov + self.rush)
         } else {
             let eye = at - forward * 61. + Vec3::Z * 14.;
             (eye, eye + forward * 100., 1.02 + self.rush)

@@ -50,15 +50,23 @@ const PIGEON: f32 = 22.0;
 const SPLAT: f32 = 12.0;
 
 #[derive(Component, Clone)]
-struct Pl {
+pub(super) struct Pl {
     i: usize,
     vel: Vec2,
     dash: f32,
     dash_dir: Vec2,
+    queue: DashQueue,
+    dashed: bool,
     cd: f32,
     lock: f32,
     face: Vec2,
     spots: u32,
+}
+
+impl Pl {
+    pub(super) fn dash_left(&self, me: usize) -> Option<f32> {
+        (self.i == me).then_some(self.cd.max(self.lock) / COOLDOWN)
+    }
 }
 
 /// Подарок: тень растёт, потом шлёп.
@@ -139,7 +147,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut rng: Re
         let x = -110.0 + 220.0 * (col as f32 + 0.5) / cols as f32 + if row == 1 { 14.0 } else { 0.0 };
         let y = if n <= 3 { -10.0 } else if row == 0 { 14.0 } else { -36.0 };
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, y).round());
-        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: Vec2::X, cd: 0.5, lock: 0.0, face: Vec2::X, spots: 0 }, scope.clone()));
+        commands.entity(e).insert((Pl { i, vel: Vec2::ZERO, dash: 0.0, queue: default(), dash_dir: Vec2::X, dashed: false, cd: 0.5, lock: 0.0, face: Vec2::X, spots: 0 }, scope.clone()));
     }
     // голуби на газоне до начала: сидят и клюют
     for k in 0..3 {
@@ -430,34 +438,28 @@ fn logic(
     for (pl, tf, c) in list.iter_mut() {
         let it = intents.get(pl.i);
         pl.cd = (pl.cd - dt).max(0.0);
-        pl.lock = (pl.lock - dt).max(0.0);
         if it.mv.length() > 0.2 && pl.lock <= 0.0 {
             pl.face = it.mv.normalize();
         }
-        if it.action && pl.cd <= 0.0 && pl.dash <= 0.0 && pl.lock <= 0.0 {
-            let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
+        let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
+        let blocked = pl.dash > 0. || pl.lock > 0. || effects.has(pl.i, Effect::Stun);
+        let cd = pl.cd;
+        if let Some(dir) = pl.queue.take(it.action, dir, cd, blocked) {
             pl.dash = DASH_T;
             pl.dash_dir = dir;
             pl.cd = COOLDOWN;
             sfx.write(Sfx::Whoosh);
         }
-        let v = if pl.dash > 0.0 {
-            pl.dash -= dt;
-            if pl.dash <= 0.0 {
-                pl.vel = pl.dash_dir * SLIDE;
-                pl.lock = 0.3;
-            }
+        if pl.dash > 0. {
             if rng.chance(0.5) {
                 spawn_particle(&mut commands, tf.translation.truncate(), -pl.dash_dir * 15.0, palette::CURB, 0.3, 0.0, 9.0, 1.0);
             }
-            pl.dash_dir * DASH_V
-        } else {
-            let ctrl = if pl.lock > 0.0 { 0.25 } else { 1.0 };
-            it.mv * SPEED * ctrl + pl.vel
-        };
-        pl.vel *= (-FRICTION * dt).exp_x();
-        tf.translation.x += v.x * dt;
-        tf.translation.y += v.y * dt;
+        }
+        pl.dashed = pl.dash > 0.;
+        let p = &mut **pl;
+        let delta = skid(&mut p.dash, &mut p.lock, &mut p.vel, p.dash_dir, it.mv * SPEED, DASH_V, SLIDE, FRICTION, dt);
+        let v = delta / dt.max(1e-6);
+        tf.translation += delta.extend(0.);
         let stun = effects.of(pl.i).secs(Effect::Stun);
         c.anim = if stun > 0.12 {
             Anim::Fail
@@ -473,7 +475,7 @@ fn logic(
     // попадания рывком
     let n = list.len();
     for a in 0..n {
-        if list[a].0.dash <= 0.0 {
+        if !list[a].0.dashed {
             continue;
         }
         let pa = list[a].1.translation.truncate();
@@ -498,6 +500,7 @@ fn logic(
                 tb.vel = push * KNOCK;
                 tb.lock = 0.45;
                 tb.dash = 0.0;
+                tb.dashed = false;
             }
             {
                 let ta = &mut list[a].0;

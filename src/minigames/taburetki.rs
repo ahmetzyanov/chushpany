@@ -35,7 +35,7 @@ enum Phase {
 }
 
 #[derive(Resource, Clone)]
-struct St {
+pub(super) struct St {
     phase: Phase,
     /// Время в фазе и её длина.
     t: f32,
@@ -50,6 +50,10 @@ struct St {
 }
 
 impl St {
+    pub(super) fn available(&self, i: usize, dash: bool) -> bool {
+        self.phase != Phase::Rest && !self.end.over() && (!dash || self.seat.get(i).is_some_and(Option::is_none))
+    }
+
     fn alive(&self) -> Vec<usize> {
         (0..self.out_at.len()).filter(|&i| self.out_at[i].is_none()).collect()
     }
@@ -141,7 +145,9 @@ fn logic(
     }
     if st.phase != Phase::Rest {
         for (b, _, _) in list.iter_mut() {
-            if st.seat[b.i].is_none() && b.try_dash_alt(&intents) {
+            if !st.available(b.i, true) {
+                b.queue = default();
+            } else if b.try_dash_alt(&intents) {
                 sfx.write(Sfx::Whoosh);
             }
         }
@@ -216,6 +222,7 @@ fn logic(
                     if b.out {
                         continue;
                     }
+                    b.queue = default();
                     if let Some(k) = st.seat[b.i] {
                         c.anim = Anim::Win;
                         if let Some(b) = &mut bits {

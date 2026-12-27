@@ -8,7 +8,7 @@ use crate::{
     flow::AppState,
     minigames::{
         glide::view::Flight,
-        moves::{Act, Moves},
+        moves::{Act, Moves, cadence, stance},
         on_screen,
         paintball::view::Stride,
         tricks::Flair,
@@ -94,6 +94,10 @@ pub(crate) trait Stage: Resource {
     fn moves(&self, _i: usize) -> Option<&Moves> {
         None
     }
+    /// В режимах со стрельбой ноги модели следуют за тактом, на котором проверят выстрел.
+    fn gait(&self, i: usize) -> Option<Footwork> {
+        self.moves(i).filter(|_| matches!(Self::GAME, Game::Paintball | Game::None)).map(|m| m.gait)
+    }
     fn low(&self, _i: usize) -> bool {
         false
     }
@@ -150,6 +154,12 @@ impl Stage for Arena {
     }
     fn vel(&self, i: usize) -> Vec2 {
         self.players[i].vel
+    }
+    fn gait(&self, i: usize) -> Option<Footwork> {
+        (i != self.shooter).then(|| self.players[i].gait)
+    }
+    fn face(&self, i: usize) -> Vec2 {
+        self.players[i].facing.normalize_or(Vec2::Y)
     }
     fn low(&self, i: usize) -> bool {
         self.players[i].low
@@ -1216,11 +1226,17 @@ pub(super) fn setup(
 /// След пули и искра в точке попадания живут несколько кадров.
 const TRACE: f32 = 0.065;
 
-pub(crate) fn bullet(commands: &mut Commands, art: &Art, scope: impl Bundle, who: usize, hit: Vec3) {
+pub(crate) fn bullet(commands: &mut Commands, art: &Art, scope: impl Bundle, who: usize, trace: Trace) {
+    let hit = trace.to;
+    let (size, color) = if trace.blocked {
+        (8., Color::srgb(0.74, 0.81, 0.95))
+    } else {
+        (6., Color::srgb(1., 0.82, 0.45))
+    };
     commands.spawn((
-        Shot(who),
+        Shot(who), trace,
         Particle { vel: Vec2::ZERO, life: TRACE, gravity: 0. },
-        sprite(&art.soft_shadow, Vec2::splat(6.), Color::srgb(1., 0.82, 0.45)),
+        sprite(&art.soft_shadow, Vec2::splat(size), color),
         Transform::from_translation(hit),
         scope,
     )).with_child((Tracer, sprite(&art.soft_shadow, Vec2::ONE, Color::srgb(1., 0.88, 0.61)), Transform::default()));
@@ -1291,12 +1307,11 @@ fn take_aim(
     let roll: f32 = wheel.read().map(|w| w.y).sum();
     if run {
         let raw = local.it.mv;
-        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it.mv, time.delta_secs());
+        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut local.it, time.delta_secs());
         sight.look = Vec2::new((sight.look.x + turn.x).rem_euclid(2. * PI), (sight.look.y + turn.y).clamp(-0.8, 0.6));
         // W — туда, куда смотришь: по двору ходят, как и раньше, вдоль его осей
         if raw != Vec2::ZERO {
             local.it.mv = Vec2::from_angle(sight.look.x - FRAC_PI_2).rotate(local.it.mv);
-            local.moved = local.it.mv;
         }
         return;
     }
@@ -1326,7 +1341,6 @@ fn take_aim(
     if roll != 0. {
         sight.zoom = roll > 0.;
     }
-    local.moved = Vec2::ZERO;
     let it = &mut local.it;
     (it.mv, it.alt, it.aim) = (Vec2::ZERO, false, sight.aim);
     it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
@@ -1519,39 +1533,9 @@ pub(crate) fn dress<A: Stage>(
     }
 }
 
-/// Сколько кругов шага в секунду: `want` — чтобы лапы не скользили. Шаг у чушпана короткий, и на бегу их вышло бы под пять —
-/// мельтешат, как в ускоренной съёмке, — поэтому дальше `CALM` растёт еле-еле, а бёдра качаются шире (`WIDE`).
-fn cadence(want: f32) -> f32 {
-    want.min(CALM) + (want - CALM).max(0.) * 0.2
-}
-const CALM: f32 = 1.2;
 const WIDE: f32 = 1.4;
 /// За сколько оглушённый встаёт: управление у него уже есть, поэтому быстро.
 const RISE: f32 = 0.3;
-/// Высота таза стоящего.
-const HIP: f32 = 5.6;
-/// Тело целиком: наклон назад (плюс), высота таза и ноги — бедро и голень.
-/// Подкат: откинулся, правая нога вперёд, левая поджата; нырок рыбкой; на пузе; в прыжке ноги поджаты.
-const FORMS: [(f32, f32, [Vec2; 2]); 4] = [
-    (0.62, 2.7, [Vec2::new(1.05, 0.05), Vec2::new(1.5, -1.9)]),
-    (-1.25, 5., [Vec2::new(-0.35, -0.25), Vec2::new(0.1, -0.9)]),
-    (-1.42, 3.1, [Vec2::new(-0.1, -0.2), Vec2::new(-0.05, -1.3)]),
-    (0., HIP, [Vec2::new(0.95, -1.35), Vec2::new(0.45, -1.1)]),
-];
-
-/// Как стоит чушпан: насколько он в подкате, нырке, на пузе и в воздухе (0..1), наклон из-за угла.
-fn stance(form: [f32; 4], lean: f32) -> (Transform, [Vec2; 2]) {
-    let (mut pitch, mut hip, mut legs) = (0., HIP, [Vec2::ZERO; 2]);
-    for (w, f) in form.into_iter().zip(&FORMS) {
-        pitch += w * f.0;
-        hip += w * (f.1 - HIP);
-        (0..2).for_each(|k| legs[k] += f.2[k] * w);
-    }
-    let turn = Quat::from_rotation_x(pitch);
-    let body = Transform::from_translation(Vec3::Z * hip - turn * (Vec3::Z * HIP)).with_rotation(turn);
-    (Transform::from_xyz(lean, 0., 0.).with_rotation(Quat::from_rotation_y(lean * 0.4)) * body, legs)
-}
-
 /// Чушпан ниже этой доли экрана — сетка попроще: разницы уже не видно, а рисовать впятеро меньше.
 const FAR: f32 = 0.16;
 
@@ -1616,11 +1600,13 @@ pub(crate) fn act<A: Stage>(
         // выглянул и присел: своё — из предсказания, оно едет в растяжке
         let (lean, sink) = if moves.is_some() { ((tf.scale.y - 1.) * 100., (tf.scale.z - 1.) * 20.) } else { (0., arena.low(i) as u8 as f32) };
         let flying = moves.filter(|m| m.act != Act::Walk && aim.is_some());
+        let gait = arena.gait(i);
         let to = match c.shove {
+            _ if gait.is_some() && moves.is_none() && c.anim != Anim::Win => arena.face(i),
             // едет и летит вперёд ногами или носом, а целится куда угодно — насколько повернётся
             _ if flying.is_some() => {
-                let (way, aim) = (flying.map_or(Vec2::X, |m| m.dir), aim.unwrap_or_default().truncate());
-                Vec2::from_angle(aim.angle_to(way).clamp(-1.1, 1.1)).rotate(aim)
+                let eye = aim.unwrap_or_default().truncate();
+                flying.map_or(eye, |m| m.facing(eye))
             }
             _ if aim.is_some() => aim.unwrap_or_default().truncate(),
             Some((dir, _)) => dir,
@@ -1633,14 +1619,16 @@ pub(crate) fn act<A: Stage>(
         let now = g.yaw.unwrap_or(goal);
         let turn = (goal - now + PI).rem_euclid(2. * PI) - PI;
         let ease = |rate: f32| 1. - (-rate * dt).exp();
-        let yaw = now + turn * if mine { 1. } else { ease(14.) };
+        let yaw = now + turn * if mine || gait.is_some() { 1. } else { ease(14.) };
         g.yaw = Some(yaw);
-        g.go += ((c.anim == Anim::Run) as u8 as f32 - g.go) * ease(12.);
-        g.low += (sink.min(1.) - g.low) * ease(14.);
-        let form = moves.map_or([false; 4], |m| [m.act == Act::Slide, m.act == Act::Dive, m.act == Act::Belly, m.act == Act::Walk && !m.ground]);
-        for (f, on) in g.form.iter_mut().zip(form) {
-            *f += (on as u8 as f32 - *f) * ease(18.);
+        if let Some(gait) = gait {
+            (g.step, g.hip, g.go) = (gait.phase, gait.hip, gait.strength);
+        } else {
+            g.go += ((c.anim == Anim::Run) as u8 as f32 - g.go) * ease(12.);
         }
+        let combat = moves.is_some() || A::GAME == Game::Balkon;
+        g.low += (sink.min(1.) - g.low) * if combat { 1. } else { ease(14.) };
+        g.form = moves.map_or([0.; 4], |m| m.form);
         g.rest += dt;
         // толчок в игре мгновенный: замах пропускаем, сразу выпад
         g.push = match (c.shove, g.push) {
@@ -1730,15 +1718,17 @@ pub(crate) fn act<A: Stage>(
         // есть куда целиться — держит ствол перед собой
         let armed = look.2.is_some() && aim.is_some();
         let gun = look.2.unwrap_or_default();
-        // круг шага в игре длиннее, чем на самом деле: иначе лап не разглядеть
-        let round = m.stride[0] * 1.45 * (1. - g.low) + m.stride[1] * 2.1 * g.low;
-        // смотрит в одну сторону, а идёт в другую: таз — по ходу, а пятится — лапы идут назад
-        let go = arena.vel(i);
-        let off = if aim.is_some() && flying.is_none() && (go.length() > 4. || mine && c.anim == Anim::Run) { (go.to_angle() - FRAC_PI_2 - yaw + PI).rem_euclid(TAU) - PI } else { 0. };
-        let back = off.abs() > 1.75;
-        let hip = if back { off - PI * off.signum() } else { off };
-        g.hip += (hip.clamp(-1., 1.) - g.hip) * ease(11.);
-        g.step += cadence(way / round / dt.max(0.001)) * dt * if back { -1. } else { 1. };
+        if gait.is_none() {
+            // круг шага в игре длиннее, чем на самом деле: иначе лап не разглядеть
+            let round = m.stride[0] * 1.45 * (1. - g.low) + m.stride[1] * 2.1 * g.low;
+            // смотрит в одну сторону, а идёт в другую: таз — по ходу, а пятится — лапы идут назад
+            let go = arena.vel(i);
+            let off = if aim.is_some() && flying.is_none() && (go.length() > 4. || mine && c.anim == Anim::Run) { (go.to_angle() - FRAC_PI_2 - yaw + PI).rem_euclid(TAU) - PI } else { 0. };
+            let back = off.abs() > 1.75;
+            let hip = if back { off - PI * off.signum() } else { off };
+            g.hip += (hip.clamp(-1., 1.) - g.hip) * ease(11.);
+            g.step += cadence(way / round / dt.max(0.001)) * dt * if back { -1. } else { 1. };
+        }
         let rest = |clip| m.frame(clip, g.rest + i as f32 * 1.7);
         let push = g.push.map_or(0., |t| (t / 0.05).min((0.5 - t) / 0.18).clamp(0., 1.));
         let win = if c.anim == Anim::Win { (g.t * 8.).min(1.) } else { 0. };
@@ -1746,7 +1736,7 @@ pub(crate) fn act<A: Stage>(
         // в подкате, нырке и прыжке лапы не бегут и не приседают: ноги ставит `stance`
         let shaped = g.form.iter().sum::<f32>().min(1.);
         let (go, low) = (g.go * (1. - shaped), g.low * (1. - shaped));
-        let (stand, legs) = stance(g.form, lean);
+        let (stand, legs, level) = stance(g.form, lean);
         let mut mix = vec![];
         for (clip, at, w) in [
             (clay::IDLE, rest(clay::IDLE), calm * (1. - go) * (1. - low)),
@@ -1781,6 +1771,9 @@ pub(crate) fn act<A: Stage>(
             })
         };
         let mut pose = m.posed(worn, |side| g.sway.swing(cap, who, side), &mix, arms, (legs, 1. + (WIDE - 1.) * go, g.hip * go), trick);
+        if gait.is_some() && g.form[..3].iter().sum::<f32>() > 0.001 {
+            m.level_aim(&mut pose, level);
+        }
         pose.lid = clay::blink(g.rest + i as f32 * 1.7);
         // тяжело — сгорбился, под гипнозом качает головой, быстрый подался вперёд; со стволом грудь не трогаем: собьёт прицел
         let sign = |e: Effect| if hide == Some(i) || arena.masked() { 0. } else { glows[e].k() };
@@ -1795,6 +1788,9 @@ pub(crate) fn act<A: Stage>(
         // стрелок наклоняется вслед за стволом, бегун — вперёд
         let lean = aim.filter(|_| armed).map_or(0., |a| (a.z * 0.35).lerp(-0.12, run) + g.kick * 0.09) - 0.2 * fast;
         let mut base = Transform::from_translation(tf.translation + arena.lift(i)).with_rotation(Quat::from_rotation_z(yaw)) * stand * Transform::from_rotation(Quat::from_rotation_x(lean));
+        if combat && rail.is_none() {
+            crate::minigames::moves::compress(&mut base, tf.translation + arena.lift(i), low, g.form);
+        }
         g.nose = armed.then(|| {
             // какого бы роста ни был стрелок, ствол лежит на перилах
             let at = base.transform_point(m.nose(&pose, gun));
@@ -2038,8 +2034,8 @@ fn hold(
 
 fn hitboxes(mut wires: Wires, arena: Res<Arena>, bodies: Query<(&Body, &Transform)>) {
     let boxes = solids(&COVERS);
-    let live = bodies.iter().filter(|b| b.0.i != arena.shooter && !arena.players[b.0.i].done()).map(|b| (pos(b.1), Vec2::new(BODY.x, arena.players[b.0.i].tall())));
-    wires.draw(boxes, live, DespawnOnExit(G));
+    let live = bodies.iter().filter(|b| b.0.i != arena.shooter && !arena.players[b.0.i].done()).map(|b| arena.players[b.0.i].target(pos(b.1)));
+    wires.draw(boxes, live, Some(arena.shooter), DespawnOnExit(G));
 }
 
 /// Лазер стрелка. Пока он перезаряжается, луч тускнеет: можно бежать.

@@ -322,6 +322,7 @@ fn reach(walls: &[Wall], at: Vec2, far: f32) -> [Vec4; LOOKS / 4] {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn paint(
+    prefs: Res<crate::settings::Settings>,
     time: Res<Time>,
     clock: Res<RoundClock>,
     roster: Res<Roster>,
@@ -427,7 +428,7 @@ fn paint(
     let hit = if mine.zombie { (-5. * mine.sick).exp() * 1.6 } else { 0. };
     let pop = if now + EPS >= SCATTER { (-6. * (now - SCATTER)).exp() } else { 0. };
     let sway = cams.right() * (t * 71.).sin() + cams.up() * (t * 93.).cos();
-    cams.translation += sway * hit.max(pop);
+    cams.translation += sway * prefs.shake() * hit.max(pop);
 }
 
 /// Зелёнка на экране и капли под мордами.

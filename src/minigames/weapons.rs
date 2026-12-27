@@ -239,12 +239,26 @@ impl Arms {
         (m.loose + (m.tight - m.loose) * self.ads) * (shaky + self.heat)
     }
 
+    /// Куда ушла бы следующая пуля при нынешнем разбросе. Без расхода патрона.
+    pub fn next_offset(&self, shaky: f32) -> Vec2 {
+        self.offset(self.shots.wrapping_add(1), shaky)
+    }
+
+    fn offset(&self, shot: u32, shaky: f32) -> Vec2 {
+        let n = shot as f32;
+        Vec2::new((n * 2.4).cos_x(), (n * 2.4).sin_x()) * self.wide(shaky) * (n * 0.618_034).fract().sqrt()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.idle() && self.left() > 0 && self.cd <= 0.
+    }
+
     /// На сколько уводит этот выстрел: вбок и вверх, рад. Без жребия: у всех клиентов и в предсказании — одинаково.
     /// Звать после выстрела: он же и раскачивает ствол.
     pub fn spread(&mut self, shaky: f32) -> Vec2 {
-        let (r, n) = (self.wide(shaky), self.shots as f32);
+        let offset = self.offset(self.shots, shaky);
         self.heat = (self.heat + make(self.gun()).kick).min(HOT);
-        Vec2::new((n * 2.4).cos_x(), (n * 2.4).sin_x()) * r * (n * 0.618_034).fract().sqrt()
+        offset
     }
 }
 
@@ -351,6 +365,16 @@ mod tests {
         a.save(&mut w);
         let r = &mut R(&w.0);
         assert_eq!((a.shows, Arms::load(r).unwrap().shows, r.0.len()), (3, 3, 0));
+    }
+
+    #[test]
+    fn preview_is_the_actual_next_shot() {
+        let mut gun = Arms::new(Weapon::Ak);
+        for _ in 0..12 {
+            let preview = gun.next_offset(1.4);
+            gun.shots += 1;
+            assert_eq!(preview, gun.spread(1.4));
+        }
     }
 
     /// Длинная очередь разлетается шире короткой, пауза её успокаивает, в прицеле кучнее, снайперка в оптике бьёт точно.

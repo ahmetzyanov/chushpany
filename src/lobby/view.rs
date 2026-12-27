@@ -59,6 +59,8 @@ pub(super) struct Sight {
     drag: Vec2,
     mark: f32,
     hits: u32,
+    guarded_hits: u32,
+    guarded: bool,
     heads: u32,
     head: bool,
     /// Сколько уже ходит вокруг убитого.
@@ -166,7 +168,7 @@ pub(super) fn plugin(app: &mut App) {
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
             (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place, cars::rubber).chain(),
-            (flash, mirror, dim, sparks, smoke, fly, paint, screen, street::traffic, cars::hum, super::tags).chain(),
+            (flash, mirror, dim, sparks, smoke, fly, paint, hitboxes, screen, street::traffic, cars::hum, super::tags).chain(),
         ).chain().run_if(on));
 }
 
@@ -303,7 +305,7 @@ fn take_aim(
     let it = &mut local.it;
     if wardrobe.open {
         // переодевается — стоит лицом к камере, то есть спиной к зеркалу
-        it.aim = pack(Vec2::new(-FRAC_PI_2, 0.), Vec2::ZERO);
+        it.aim = pack(Vec2::new(-FRAC_PI_2, 0.));
     }
     if !on {
         return;
@@ -311,7 +313,7 @@ fn take_aim(
     if let Some((k, e)) = sim.ride(net.slot) {
         // за рулём мышь вертит головой, а ход — это руль и педали; стрелки тоже рулят
         let (p, armed) = (&sim.players[me], armed && e.seated());
-        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &default(), &pads, &mut Vec2::default(), time.delta_secs())
+        let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &default(), &pads, &mut Intent::default(), time.delta_secs())
             * sight.slow
             * prefs.zoom_speed(sight.ads, p.arms.gun() == Weapon::Rifle);
         // с оружием голова сама к дороге не возвращается: сбила бы прицел
@@ -339,6 +341,9 @@ fn take_aim(
         it.alt_held = gas && brake;
         if gas || brake {
             it.mv.y = if gas { 1. } else { -1. };
+            if it.digital && it.mv.x != 0. {
+                it.mv = Vec2::new(it.mv.x.signum(), it.mv.y).normalize();
+            }
         }
         // ручник едет вместо приседа: огонь — отдельная кнопка (`parking::ride`)
         it.duck = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
@@ -354,9 +359,8 @@ fn take_aim(
             let look = Vec2::new(way.y.atan2(way.x), way.z.clamp(-1., 1.).asin());
             sight.shot = converge(sim.muzzle(p, sight.ads), sight.cam.translation, look, |from, dir| sim.ray(me, from, dir).0);
         }
-        // ponytail: ход едет по сети восемью сторонами, как у пешего; аналоговому рулю на геймпаде нужно своё поле
-        (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
-        local.moved = Vec2::ZERO;
+
+        it.aim = pack(sight.shot);
         return;
     }
     sight.gaze = Vec2::ZERO;
@@ -364,7 +368,7 @@ fn take_aim(
     if armed {
         arms.assist(it, &prefs, sim.players[me].own, roll);
     }
-    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, time.delta_secs())
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, time.delta_secs())
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
     fire(it, &prefs, &keys, &mouse, &pads);
@@ -374,8 +378,7 @@ fn take_aim(
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-0.7, 0.7));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
-    (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
-    local.moved = Vec2::ZERO;
+    it.aim = pack(sight.shot);
 }
 
 fn fire(it: &mut Intent, prefs: &crate::settings::Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) {
@@ -740,6 +743,11 @@ fn paint(
     show(s, &mut meshes, &painted);
 }
 
+fn hitboxes(mut wires: space::Wires, sim: Res<LobbySim>, net: Res<Net>) {
+    let live = sim.players.iter().filter(|p| p.slot != net.slot && p.dead <= 0.).map(|p| sim.target(p, 0));
+    wires.draw(super::plan::ALL.iter().copied(), live, sim.players.iter().position(|p| p.slot == net.slot), LobbySim::scope());
+}
+
 /// Перекрестье, метка попадания, патроны и жизни.
 #[allow(clippy::type_complexity)]
 fn screen(
@@ -753,11 +761,16 @@ fn screen(
     mut ammo: Query<(&mut Text, &mut TextColor), With<Hud>>,
 ) {
     let Some((i, p)) = sim.players.iter().enumerate().find(|p| p.1.slot == net.slot) else { return };
-    sight.mark = if p.hits > sight.hits { 0.22 } else { sight.mark - time.delta_secs() };
-    if p.hits > sight.hits {
-        sight.head = p.heads > sight.heads;
+    let hit = p.hits > sight.hits;
+    let guarded = p.guarded_hits > sight.guarded_hits;
+    if hit || guarded {
+        sight.mark = 0.22;
+        sight.head = hit && p.heads > sight.heads;
+        sight.guarded = guarded && !hit;
+    } else {
+        sight.mark -= time.delta_secs();
     }
-    (sight.hits, sight.heads) = (p.hits, p.heads);
+    (sight.hits, sight.heads, sight.guarded_hits) = (p.hits, p.heads, p.guarded_hits);
     let armed = sim.armed(i);
     let (ride, gunner) = (sim.ride(p.slot).is_some(), sim.gunner(p.slot).is_some());
     let here = matches!(sight.how, Cam::Eyes | Cam::Back) && sight.move_t > 0.8 && !p.lying() && windows.is_empty();
@@ -772,7 +785,9 @@ fn screen(
         shaky: p.shaky(),
         // не бежит, но и не достаёт: ствол так же задран, и перекрестья нет
         run: p.m.run > 0. || !sim.reach(p),
-        on_foe: armed && playing && matches!(sim.ray(i, if gunner { sim.muzzle(p, sight.ads) } else { sight.eye }, look_dir(sight.shot)).1, super::Mark::Man(_)),
+        on_foe: armed && playing && p.arms.ready() && matches!(sim.ray(i, if gunner { sim.muzzle(p, sight.ads) } else { sight.eye },
+            look_dir(unpack(pack(sight.shot)).unwrap_or(sight.shot) + p.arms.next_offset(p.shaky()))).1, super::Mark::Man(_)),
+        guarded: sight.guarded,
         mark: sight.mark,
         head: sight.head,
         hp: p.hp,

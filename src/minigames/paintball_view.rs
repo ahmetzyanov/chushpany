@@ -507,7 +507,7 @@ fn take_aim(
         prefs.last_hand = arms.hand;
     }
     arms.assist(it, &prefs, 7, roll);
-    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, &mut it.mv, dt)
+    let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, dt)
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
     for pad in &pads {
@@ -531,10 +531,9 @@ fn take_aim(
         sight.look
     } else {
         let foes = bodies.iter().filter(|b| !b.0.out && arena.team[b.0.i] != arena.team[me]).map(|b| (b.0.i, pos(b.1)));
-        converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| arena.gaze(from, dir, foes).0)
+        converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| arena.gaze(from, dir, foes, 0).0)
     };
-    (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
-    local.moved = Vec2::ZERO;
+    it.aim = pack(sight.shot);
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -951,13 +950,10 @@ pub(crate) fn bits(
     }
 }
 
-fn hitboxes(mut wires: Wires, arena: Res<Arena>, troupe: Res<Troupe>, bodies: Query<(&Body, &Transform)>) {
-    // во что попадают на самом деле: выглянул — сдвинулось, присел — ниже; верхнее кольцо — голова
-    let live = bodies.iter().filter(|b| !b.0.out && troupe.hide != Some(b.0.i)).flat_map(|b| {
-        let (feet, tall) = arena.players[b.0.i].body(pos(b.1));
-        [HEAD, 1.].map(|k| (feet.truncate(), Vec2::new(BODY.x, feet.z + tall * k)))
-    });
-    wires.draw(arena.boxes.iter().copied(), live, DespawnOnExit(G));
+fn hitboxes(mut wires: Wires, roster: Res<Roster>, arena: Res<Arena>, troupe: Res<Troupe>, bodies: Query<(&Body, &Transform)>) {
+    let live = bodies.iter().filter(|b| !b.0.out && troupe.hide != Some(b.0.i))
+        .map(|b| arena.players[b.0.i].target_at(pos(b.1), 0));
+    wires.draw(arena.boxes.iter().copied(), live, roster.me(), DespawnOnExit(G));
 }
 
 /// Что показать на экране стрелка. Общее у «Стрелки» и подвала: там без ствола (`arms` — `None`) одна точка взгляда.
@@ -976,6 +972,7 @@ pub(crate) struct Aimer<'a> {
     /// Метка попадания: сколько ещё видна, в голову ли.
     pub mark: f32,
     pub head: bool,
+    pub guarded: bool,
     pub hp: u8,
     /// Ободок по краям экрана.
     pub rim: Color,
@@ -1035,7 +1032,10 @@ impl Aimer<'_> {
                 let spread = if options.on(Opt::Dynamic) && !blade { arms.wide(self.shaky) * 15. } else { 0. };
                 square(112. * (1. + spread));
                 let opacity = options.factor(Opt::Opacity) * if options.on(Opt::Hide) { 1. - self.ads } else { 1. };
-                if !playing || self.run || !arms.idle() { Color::NONE } else { Color::WHITE.with_alpha(opacity) }
+                if !playing || self.run || arms.swap > 0. { Color::NONE }
+                else if arms.loading().is_some() { Color::srgb(1., 0.72, 0.25).with_alpha(opacity * 0.65) }
+                else if arms.left() == 0 { palette::RED.with_alpha(opacity) }
+                else { Color::WHITE.with_alpha(opacity * if arms.ready() { 1. } else { 0.55 }) }
             }
             Hud::Dot if gun.is_none() => {
                 square(6.);
@@ -1050,10 +1050,11 @@ impl Aimer<'_> {
                 Color::srgb(1., 0.1, 0.05).with_alpha(if playing { ((irons - 0.8) * 5.).min(1. - lost).max(0.) } else { 0. })
             }
             Hud::Mark => {
+                let mark = if self.guarded { &reticles.guard } else { &reticles.marks[self.head as usize] };
                 if let Some(img) = img
-                    && img.image != reticles.marks[self.head as usize]
+                    && img.image != *mark
                 {
-                    img.image = reticles.marks[self.head as usize].clone();
+                    img.image = mark.clone();
                 }
                 square(if self.head { 88. } else { 62. });
                 Color::WHITE.with_alpha(if playing { (self.mark / 0.12).clamp(0., 1.) } else { 0. })
@@ -1136,7 +1137,9 @@ fn screen(
         kick: troupe.gait[i].kick,
         shaky: f.shaky(),
         run: f.m.run > 0.,
-        on_foe: playing && arena.gaze(head(tf, sight.soft.x), look_dir(sight.shot), foes).1.is_some(),
+        on_foe: playing && f.arms.ready() && arena.gaze(head(tf, sight.soft.x),
+            look_dir(unpack(pack(sight.shot)).unwrap_or(sight.shot) + f.arms.next_offset(f.shaky())), foes, 0).1.is_some(),
+        guarded: false,
         mark: sight.mark,
         head: sight.head,
         hp: f.hp,
@@ -1186,10 +1189,13 @@ fn bullet_meets_the_crosshair() {
         assert!((cam - eye_at(p)).dot(dir) < -20., "камера за спиной");
         for far in [24., 60., 200., 400.] {
             let mut hit = Vec3::ZERO;
-            let shot = look_dir(converge(eye_at(p), cam, look, |from, dir| {
+            let aim = converge(eye_at(p), cam, look, |from, dir| {
                 hit = from + dir * far;
                 far
-            }));
+            });
+            let shot = look_dir(unpack(pack(aim)).unwrap());
+            let direct = look_dir(unpack(pack(look)).unwrap());
+            assert!(direct.cross(dir).length() * far < 0.05, "из глаз {look} {far}");
             let miss = (hit - eye_at(p)).cross(shot).length();
             assert!(miss < 0.1 && shot.dot(dir) > 0.9, "{look} {far}: мимо на {miss}");
         }

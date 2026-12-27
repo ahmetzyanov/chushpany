@@ -1,7 +1,7 @@
 //! «Балкон». Один с винтовкой на балконе, остальные бегут к подъезду под ним от укрытия к укрытию.
 //! Правила считаются на асфальте (x, y — вглубь двора) плюс высота; объём — только картинка (`space`).
 use super::{Game, kit::*, playing};
-use super::{moves::SPEED, paintball::shove};
+use super::{moves::{SPEED, Footwork}, paintball::shove, hit::{History, Target, Trace}};
 use crate::{audio::Sfx, clay::doll::Blow, common::*, flow::MatchState};
 use bevy::prelude::*;
 
@@ -125,6 +125,9 @@ const COVERS: [(Prop, Vec2); 15] = [
 
 #[derive(Clone, Default)]
 struct Runner {
+    history: History,
+    facing: Vec2,
+    gait: Footwork,
     /// Когда выбыл: хватает одного попадания. И как его толкнуло.
     out: Option<f32>,
     blow: Blow,
@@ -140,6 +143,21 @@ struct Runner {
 }
 
 impl Runner {
+    fn target(&self, at: Vec2) -> Target {
+        Target::running(at, self.low as u8 as f32, self.facing.normalize_or(Vec2::Y), self.gait)
+    }
+
+    fn advance(&mut self, delta: Vec2, dt: f32) {
+        self.vel = delta / dt.max(0.001);
+        if self.vel.length() > 4. {
+            let goal = self.vel.normalize();
+            let now = self.facing.normalize_or(goal);
+            let turn = now.perp_dot(goal).atan2_x(now.dot(goal)) * (1. - (-14. * dt).exp_x());
+            self.facing = now.rotate(Vec2::new(turn.cos_x(), turn.sin_x()));
+        }
+        self.gait.advance(delta, self.vel.normalize_or(Vec2::Y), self.low as u8 as f32, dt);
+    }
+
     fn tall(&self) -> f32 {
         if self.low { LOW } else { BODY.y }
     }
@@ -234,12 +252,9 @@ pub(crate) fn pierce(from: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Opt
     (near > 0. && near < out).then_some((near, axis))
 }
 
-/// Путь луча до чушпана ростом `tall` с ногами в `p`.
-pub(crate) fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
-    let flat = dir.truncate();
-    let t = (p - from.truncate()).dot(flat) / flat.length_squared().max(1e-6);
-    let q = from + dir * t;
-    (t > -BODY.x && q.truncate().distance(p) < BODY.x && q.z > 0. && q.z < tall).then_some(t.max(0.))
+#[cfg(test)]
+fn touch(from: Vec3, dir: Vec3, p: Vec2, tall: f32) -> Option<f32> {
+    Target::runner(p, (tall == LOW) as u8 as f32).intersect(from, dir).map(|h| h.t)
 }
 
 /// Видно ли с балкона бегуна такого роста: по грудь.
@@ -442,8 +457,10 @@ fn logic(
         return;
     }
     let before: Vec<Vec2> = list.iter().map(|b| pos(&b.1)).collect();
-    for (b, ..) in &list {
-        arena.players[b.i].low = !b.out && intents.get(b.i).alt_held;
+    for (b, tf, _) in &list {
+        let r = &mut arena.players[b.i];
+        r.history.record(r.target(pos(tf)));
+        r.low = !b.out && intents.get(b.i).alt_held;
     }
     walk(&mut list, &effects, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| if arena.players[i].low { SNEAK } else { 1. });
     for ((b, t, c), from) in list.iter_mut().zip(before) {
@@ -457,7 +474,7 @@ fn logic(
         }
         let p = push_out(pos(t));
         t.translation = p.extend(0.);
-        r.vel = (p - from) / dt.max(0.001);
+        r.advance(p - from, dt);
         if p.y >= DEEP - 7.01 && p.x > DOOR.0 && p.x < DOOR.1 {
             b.out = true;
             r.home = Some((clock.elapsed, arena.homes));
@@ -482,23 +499,27 @@ fn logic(
         let dir = aim_dir(arena.aim);
         let (mut t, _) = ray(EYE, dir, 1500.);
         let mut victim = None;
-        for k in 0..list.len() {
-            if let (false, Some(d)) = (list[k].0.out, touch(EYE, dir, seen(&list, k, it.lag), arena.players[list[k].0.i].tall()))
-                && d <= t
-            {
-                (t, victim) = (d, Some(k));
+        let mut poses = vec![];
+        for (k, (b, tf, _)) in list.iter().enumerate() {
+            if b.out || b.i == s { continue; }
+            let r = &arena.players[b.i];
+            let target = r.history.seen(it.lag, r.target(pos(tf)));
+            poses.push((k, target));
+            if let Some(hit) = target.intersect(EYE, dir).filter(|h| h.t < t) {
+                (t, victim) = (hit.t, Some((k, hit.head)));
             }
         }
-        if let Some(k) = victim {
+        if let Some((k, head)) = victim {
             let (b, _, c) = &mut list[k];
             c.anim = Anim::Fail;
             let r = &mut arena.players[b.i];
             r.out = Some(clock.elapsed);
-            r.blow = Blow { push: dir * shove(Weapon::Rifle), head: EYE.z + dir.z * t > r.tall() * 0.7 };
+            r.blow = Blow { push: dir * shove(Weapon::Rifle), head };
             b.out = true;
             sfx.write(Sfx::Thud);
         }
-        view::bullet(&mut commands, &art, DespawnOnExit(G), s, EYE + dir * t);
+        let trace = Trace::new(EYE, EYE + dir * t, victim.is_none() && t < 1500., victim.map(|v| v.0), poses.into_iter());
+        view::bullet(&mut commands, &art, DespawnOnExit(G), s, trace);
         sfx.write(if roster.me() == Some(s) { Sfx::Shot(Weapon::Rifle) } else { Sfx::FarShot(Weapon::Rifle) });
     }
     let running = (0..arena.players.len()).any(|i| i != s && !arena.players[i].done());
@@ -530,6 +551,18 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_runner_keeps_the_last_facing_and_a_gap_between_feet() {
+        let mut runner = Runner::default();
+        let dt = 1. / 60.;
+        runner.advance(Vec2::X, dt);
+        for _ in 0..60 { runner.advance(Vec2::ZERO, dt); }
+        let target = runner.target(Vec2::ZERO);
+        let shot = |y| target.intersect(Vec3::new(-40., y, 1.), Vec3::X);
+        assert!(shot(0.).is_none());
+        for y in [-3., 3.] { assert!(!shot(y).unwrap().head); }
+    }
 
     #[test]
     fn aim_hits_what_it_points_at() {

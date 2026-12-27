@@ -83,6 +83,7 @@ struct Digger {
     face: Vec2,
     run: bool,
     dash: f32,
+    queue: crate::common::DashQueue,
     cd: f32,
     /// Клетки черты по порядку.
     tail: Vec<usize>,
@@ -102,7 +103,7 @@ enum Event {
 }
 
 #[derive(Resource, Clone)]
-struct Arena {
+pub(super) struct Arena {
     /// Полуоси круга.
     r: Vec2,
     /// Хозяин клетки + 1, ноль — за бордюром.
@@ -117,6 +118,10 @@ struct Arena {
 }
 
 impl Arena {
+    pub(super) fn dash_left(&self, me: usize) -> Option<f32> {
+        self.players.get(me).filter(|p| p.out.is_none() && !self.end.over()).map(|p| p.cd / DASH_CD)
+    }
+
     fn new(n: usize, rng: &mut GameRng) -> Self {
         // Площадь растёт с числом чушпанов: вдвоём не ищем друг друга, вдесятером не толкаемся.
         let rx = (480. * (n as f32 / 8.).sqrt()).clamp(300., 540.);
@@ -293,12 +298,12 @@ impl Arena {
                 p.face = it.mv.normalize();
             }
             p.cd -= dt;
-            if it.alt && p.cd <= 0. {
-                (p.dash, p.cd) = (DASH_T, DASH_CD);
+            if let Some(dir) = p.queue.take(it.alt, p.face, p.cd, p.dash > 0.) {
+                (p.face, p.dash, p.cd) = (dir, DASH_T, DASH_CD);
                 self.events.push(Event::Dash(i));
             }
-            let v = if p.dash > 0. { p.face * DASH_V } else { it.mv * SPEED };
-            p.dash -= dt;
+            let dash = crate::common::consume_time(&mut p.dash, dt);
+            let v = (p.face * (dash * DASH_V) + it.mv * (SPEED * (dt - dash))) / dt.max(1e-6);
             p.run = v.length() > 6.;
             // шаг не длиннее единицы: черта без дыр, сквозь чужую не проскочить
             let steps = (v.length() * dt).ceil().max(1.);

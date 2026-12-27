@@ -170,9 +170,7 @@ pub(crate) struct Pedals {
 
 impl From<Intent> for Pedals {
     fn from(it: Intent) -> Self {
-        // диагональ с клавиш приходит нормированной, а W+A — это полный газ и полный руль
-        let (x, y) = (it.mv.x.abs(), it.mv.y.abs());
-        let k = if x < 0.9 && x > 0.1 && (x - y).abs() < 0.02 { std::f32::consts::SQRT_2 } else { 1. };
+        let k = if it.digital && it.mv.x != 0. && it.mv.y != 0. { std::f32::consts::SQRT_2 } else { 1. };
         Pedals { wheel: (-it.mv.x * k).clamp(-1., 1.), gas: (it.mv.y * k).clamp(-1.3, 1.3), hand: it.action_held }
     }
 }
@@ -848,9 +846,13 @@ mod tests {
 
     #[test]
     fn keyboard_diagonal_is_full_gas_and_full_wheel() {
-        let u: Pedals = Intent { mv: Vec2::new(-1., 1.).normalize(), ..default() }.into();
+        let u: Pedals = Intent { mv: Vec2::new(-1., 1.).normalize(), digital: true, ..default() }.into();
         assert!(u.wheel > 0.99 && u.gas > 0.99);
         let u: Pedals = Intent { mv: Vec2::new(0.3, 1.), ..default() }.into();
         assert_eq!((u.wheel, u.gas), (-0.3, 1.));
+        for x in [0.47, 0.49, 0.5] {
+            let u: Pedals = Intent { mv: Vec2::new(x, 0.5), ..default() }.into();
+            assert_eq!((u.wheel, u.gas), (-x, 0.5));
+        }
     }
 }

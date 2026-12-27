@@ -109,11 +109,12 @@ impl Puddle {
 }
 
 #[derive(Component, Clone)]
-struct Pl {
+pub(super) struct Pl {
     i: usize,
     vel: Vec2,
     dash: f32,
     dash_dir: Vec2,
+    queue: DashQueue,
     cd: f32,
     /// Потеря управления после удара/промаха.
     lock: f32,
@@ -179,8 +180,12 @@ fn camp(center: Vec2, i: usize, n: usize) -> Vec2 {
 }
 
 impl Pl {
+    pub(super) fn cooldowns(&self, me: usize) -> Option<(f32, f32)> {
+        (self.i == me && !self.out).then_some((self.push_cd / PUSH_CD, self.cd.max(self.lock) / COOLDOWN))
+    }
+
     fn new(i: usize, face: Vec2) -> Self {
-        Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
+        Pl { i, vel: Vec2::ZERO, dash: 0.0, queue: default(), dash_dir: face, cd: 0.5, lock: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
     }
 }
 
@@ -266,38 +271,30 @@ fn logic(
         let (dazed, it) = (effects.has(pl.i, Effect::Stun), intents.get(pl.i));
         pl.cd = (pl.cd - dt).max(0.0);
         pl.push_cd = (pl.push_cd - dt).max(0.0);
-        pl.lock = (pl.lock - dt).max(0.0);
         if it.mv.length() > 0.2 && pl.lock <= 0.0 {
             pl.face = it.mv.normalize();
         }
         pl.face = it.facing().unwrap_or(pl.face);
         // рывок — Shift: только перемещение, в конце проскальзывает
-        if it.alt && pl.cd <= 0.0 && pl.dash <= 0.0 && pl.lock <= 0.0 {
-            let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
+        let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
+        let blocked = pl.dash > 0. || pl.lock > 0. || effects.has(pl.i, Effect::Stun);
+        let cd = pl.cd;
+        if let Some(dir) = pl.queue.take(it.alt, dir, cd, blocked) {
             pl.dash = DASH_T;
             pl.dash_dir = dir;
             c.shove(dir);
             pl.cd = COOLDOWN;
             sfx.write(Sfx::Whoosh);
         }
-        let v = if pl.dash > 0.0 {
-            pl.dash -= dt;
-            if pl.dash <= 0.0 {
-                // мокрый асфальт: после рывка проскальзываем
-                pl.vel = pl.dash_dir * SLIDE;
-                pl.lock = 0.3;
-            }
+        if pl.dash > 0. {
             if let Some(b) = &mut bits {
                 b.spray(tf.translation.truncate(), -pl.dash_dir);
             }
-            pl.dash_dir * DASH_V
-        } else {
-            let ctrl = if pl.lock > 0.0 { 0.25 } else { 1.0 };
-            it.mv * SPEED * ctrl + pl.vel
-        };
-        pl.vel *= (-FRICTION * dt).exp_x();
-        tf.translation.x += v.x * dt;
-        tf.translation.y += v.y * dt;
+        }
+        let p = &mut **pl;
+        let delta = skid(&mut p.dash, &mut p.lock, &mut p.vel, p.dash_dir, it.mv * SPEED, DASH_V, SLIDE, FRICTION, dt);
+        let v = delta / dt.max(1e-6);
+        tf.translation += delta.extend(0.);
         c.anim = if dazed { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
         if v.x.abs() > 4.0 && !dazed {
             c.facing_left = v.x < 0.0;

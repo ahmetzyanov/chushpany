@@ -151,7 +151,7 @@ fn logic(
     for (i, it) in push_in.0.iter_mut().enumerate() {
         it.action &= !holding.get(i).copied().unwrap_or(false);
     }
-    for (_, v) in pushes(&mut list, &mut effects, &push_in, &st.team) {
+    for (_, v) in pushes_facing(&mut list, &mut effects, &push_in, &st.team) {
         bits.stars(pos(&list[v].1));
         sfx.write(Sfx::Hit);
     }

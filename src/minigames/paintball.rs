@@ -3,7 +3,8 @@
 //! бьются о те же коробки, что нарисованы. Картинка — в `paintball_view.rs`.
 use super::{
     Game,
-    balkon::{BODY, Prop, pierce, touch},
+    balkon::{Prop, pierce},
+    hit::{History, Target, Trace},
     kit::*,
     moves::{Act, Beat, EYE, Ground, LOW_WALL, Moves, RAISE, SPEED, SPRINT},
     playing,
@@ -13,7 +14,7 @@ use super::{
 use crate::{audio::Sfx, clay::doll::Blow, common::*};
 use bevy::prelude::*;
 use std::{
-    f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI},
+    f32::consts::{FRAC_1_SQRT_2, PI},
     sync::Arc,
 };
 
@@ -25,8 +26,6 @@ const G: Game = Game::Paintball;
 const SORE: f32 = 0.3;
 /// Сколько лежит упавший на полигоне.
 const REST: f32 = 2.;
-/// Выше этой доли роста — голова.
-const HEAD: f32 = 0.74;
 /// За краем зоны минус жизнь раз в столько секунд.
 const BURN: f32 = 0.9;
 /// Докуда достаёт нож и насколько в сторону от взгляда.
@@ -47,6 +46,7 @@ const CORNERS: [Vec2; 4] = [Vec2::new(-1., 1.), Vec2::new(1., -1.), Vec2::new(1.
 
 #[derive(Clone, Default)]
 struct Fighter {
+    history: History,
     hp: u8,
     sore: f32,
     /// Сколько уже стоит за краем зоны.
@@ -85,9 +85,9 @@ impl Fighter {
     /// Вскинуть или опустить ствол: бегут только вперёд, а огонь и присед важнее бега.
     fn hurry(&mut self, it: Intent, dt: f32) {
         self.cue |= it.action && self.m.run > 0.;
-        let calm = !(it.action_held || self.cue || it.duck) && self.m.act == Act::Walk;
+        let calm = !(it.action || it.action_held || self.cue) && self.m.act == Act::Walk;
         let on = self.out.is_none() && it.alt_held && it.mv.dot(self.ahead()) > 0.3 && calm;
-        self.m.run = (self.m.run + if on { dt } else { -dt }).clamp(0., RAISE);
+        self.m.sprint(on, &it, dt);
     }
 
     /// Во сколько раз хуже летит: на ходу, на лету; сидя — кучнее.
@@ -143,10 +143,11 @@ impl Fighter {
         self.m.eye(p, self.look.x)
     }
 
-    /// Во что попадают: ноги (выглянул — тело сдвинуто) и рост.
-    fn body(&self, p: Vec2) -> (Vec3, f32) {
-        ((p + self.m.shift(self.look.x) * 4.5).extend(self.m.z), self.m.tall(BODY.y))
+    fn target_at(&self, p: Vec2, lag: u8) -> Target {
+        self.history.seen(lag, Target::player(p.extend(self.m.z), self.look, &self.m, Some(self.arms.gun())))
     }
+
+
 }
 
 #[derive(Resource, Clone)]
@@ -183,24 +184,13 @@ impl Arena {
         all.clone().filter(alive).find(|&i| self.team[i] == self.team[me]).or_else(|| all.clone().find(alive)).unwrap_or(me)
     }
 
-    /// Куда попадёт взгляд: путь и чужой, если он на пути. `foes` — кто где стоит.
-    fn gaze(&self, from: Vec3, dir: Vec3, foes: impl Iterator<Item = (usize, Vec2)>) -> (f32, Option<usize>) {
+    /// Один запрос для прицела, сведения камер и выстрела. Сначала ближайшая поверхность.
+    fn gaze(&self, from: Vec3, dir: Vec3, foes: impl Iterator<Item = (usize, Vec2)>, lag: u8) -> (f32, Option<(usize, bool)>) {
         let wall = strike(&self.boxes, from, dir, 1100.).map_or(1100., |h| h.0);
-        let hit = foes.filter_map(|(i, p)| self.touch(from, dir, i, p).map(|t| (t, i))).min_by(|a, b| a.0.total_cmp(&b.0));
-        hit.filter(|h| h.0 < wall).map_or((wall, None), |(t, i)| (t, Some(i)))
-    }
-
-    /// На высоте `z` у чушпана `i` уже голова.
-    fn head(&self, i: usize, z: f32) -> bool {
-        let (feet, tall) = self.players[i].body(Vec2::ZERO);
-        z - feet.z > tall * HEAD
-    }
-
-    /// Путь луча до чушпана `i`, стоящего в `p`.
-    /// ponytail: по сети назад отматывается только место (`Trail`), а высота и присед — нынешние; мешает — класть в `Trail` и их.
-    fn touch(&self, from: Vec3, dir: Vec3, i: usize, p: Vec2) -> Option<f32> {
-        let (feet, tall) = self.players[i].body(p);
-        touch(from - Vec3::Z * feet.z, dir, feet.truncate(), tall)
+        foes.filter_map(|(i, p)| {
+            let hit = self.players[i].target_at(p, lag).intersect(from, dir)?;
+            (hit.t < wall).then_some((hit.t, Some((i, hit.head))))
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((wall, None))
     }
 }
 
@@ -217,30 +207,14 @@ pub(crate) fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(2. * PI) - PI
 }
 
-/// Взгляд и ход одним числом: по сети у прицела и хода общие байты (`Intent::aim`), а в игре от первого лица
-/// нужно и то и другое. Поперёк — поворот, вдоль — наклон (177 ступеней) и один из девяти ходов.
-/// `way` — куда идти относительно взгляда: вправо и вперёд.
-/// ponytail: стик толкает только в полную силу и по восьми сторонам; для плавного хода нужны свои байты в протоколе.
-pub(crate) fn pack(look: Vec2, way: Vec2) -> Vec2 {
-    let step = if way.length() < 0.2 { 0. } else { (way.to_angle() / FRAC_PI_4).round().rem_euclid(8.) + 1. };
-    let (x, y) = ((wrap(look.x) / PI * 800.).round(), (look.y / PITCH * 88.).round().clamp(-88., 88.) * 9. + step - 4.);
-    // ноль занят: он значит «прицела нет»
-    Vec2::new(if x == 0. && y == 0. { 1. } else { x }, y) / 800.
+/// Одинаковое округление в одиночной игре и на проводе. Ноль зарезервирован для отсутствующего ввода.
+pub(crate) fn pack(look: Vec2) -> Vec2 {
+    let a = (Vec2::new(wrap(look.x) / PI, (look.y / PITCH).clamp(-1., 1.)) * 32767.).round();
+    if a == Vec2::ZERO { Vec2::X / 32767. } else { a / 32767. }
 }
 
-pub(crate) fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
-    if aim == Vec2::ZERO {
-        return None;
-    }
-    let (x, y) = ((aim.x * 800.).round(), (aim.y * 800.).round() as i32 + 4);
-    let way = match y.rem_euclid(9) {
-        0 => Vec2::ZERO,
-        k => {
-            let a = (k - 1) as f32 * FRAC_PI_4;
-            Vec2::new(a.cos_x(), a.sin_x())
-        }
-    };
-    Some((Vec2::new(x / 800. * PI, y.div_euclid(9) as f32 / 88. * PITCH), way))
+pub(crate) fn unpack(aim: Vec2) -> Option<Vec2> {
+    (aim != Vec2::ZERO).then_some(aim * Vec2::new(PI, PITCH))
 }
 
 fn bounds(t: f32) -> Vec2 {
@@ -429,7 +403,7 @@ fn target(walls: &[Wall], boxes: &[[Vec3; 2]], from: Vec2, rng: &mut GameRng) ->
             continue;
         }
         free = p;
-        if spot(boxes, eye_at(from), (p.extend(0.), BODY.y)).is_some() {
+        if spot(boxes, eye_at(from), Target::runner(p, 0.)).is_some() {
             break;
         }
     }
@@ -512,17 +486,13 @@ fn plan(walls: &[Wall], roads: &Roads, p: Vec2, dir: Vec2, enemy: Option<Vec2>, 
     steer(walls, EDGE, p, dir, goal)
 }
 
-/// Куда из `eye` целиться в того, чьи ноги в `at` и кто ростом `tall`: по поясу, а если он за низким укрытием — в голову.
-/// `None` — не видно.
-fn spot(boxes: &[[Vec3; 2]], eye: Vec3, (at, tall): (Vec3, f32)) -> Option<f32> {
-    let q = at.truncate();
-    if eye.truncate().distance(q) > SIGHT {
-        return None;
-    }
-    [0.5, 0.86].into_iter().map(|k| at.z + tall * k).find(|&z| {
-        let to = q.extend(z) - eye;
+/// Бот ищет открытую точку сначала на груди, затем на голове той же фигуры.
+fn spot(boxes: &[[Vec3; 2]], eye: Vec3, target: Target) -> Option<Vec3> {
+    let [(_, head), (_, torso), ..] = target.capsules();
+    [torso.b, head.a].into_iter().find(|&point| {
+        let to = point - eye;
         let far = to.length();
-        far < 1. || strike(boxes, eye, to / far, far).is_none()
+        to.truncate().length() <= SIGHT && (far < 1. || strike(boxes, eye, to / far, far).is_none())
     })
 }
 
@@ -543,8 +513,8 @@ fn people(roster: Res<Roster>, view: Option<Res<crate::space::Eyes>>, mut arena:
         let it = intents.get(i);
         let f = &mut arena.players[i];
         let mut way = Vec2::ZERO;
-        if let Some(it) = unpack(it.aim) {
-            (f.look, way) = it;
+        if let Some(look) = unpack(it.aim) {
+            (f.look, way) = (look, it.mv);
         }
         let ahead = f.ahead();
         intents.set(i, Intent { mv: ahead * way.y - ahead.perp() * way.x, alt: false, ..it });
@@ -567,9 +537,9 @@ fn bots(
     at.sort_by_key(|x| x.0);
     let zone = arena.zone(now + 3.);
     let Arena { walls, boxes, roads, players, team, range, .. } = &mut *arena;
-    let mut body = vec![(Vec3::ZERO, 0.); players.len()];
+    let mut body = vec![Target::default(); players.len()];
     for &(i, p) in &at {
-        body[i] = players[i].body(p);
+        body[i] = players[i].target_at(p, 0);
     }
     for &(i, p) in at.iter().filter(|x| roster.players[x.0].is_bot) {
         let f = &mut players[i];
@@ -599,8 +569,8 @@ fn bots(
         let hidden = f.m.sink > 0. && f.target.is_some_and(|j| spot(boxes, f.eye(p), body[j]).is_none());
         // перед трюком разбегается: смотрит, куда бежит
         let want = match foe.filter(|_| !dash) {
-            Some((q, z)) => {
-                let to = q.extend(z) - f.eye(p);
+            Some((_, point)) => {
+                let to = point - f.eye(p);
                 Vec2::new(to.y.atan2_x(to.x), to.z.atan2_x(to.truncate().length())) + f.miss
             }
             None => Vec2::new(f.dir.y.atan2_x(f.dir.x), 0.),
@@ -658,8 +628,13 @@ fn logic(
     let dt = time.delta_secs().min(0.1);
     let mut list = sorted(&mut q);
     let before: Vec<Vec2> = list.iter().map(|(_, t, _)| pos(t)).collect();
-    for (b, _, _) in &list {
-        arena.players[b.i].hurry(intents.get(b.i), dt);
+    for (b, tf, _) in &list {
+        let player = &mut arena.players[b.i];
+        if !b.out {
+            let pose = player.target_at(pos(tf), 0);
+            player.history.record(pose);
+        }
+        player.hurry(intents.get(b.i), dt);
     }
     walk(&mut list, &effects, &intents, dt, SPEED, -EDGE, EDGE, |i, _| {
         let m = &arena.players[i].m;
@@ -672,6 +647,7 @@ fn logic(
         }
         let (f, it) = (&mut players[b.i], intents.get(b.i));
         let (p, beat) = f.m.step(on, from, pos(t) - from, f.ahead(), &it, SPEED, dt);
+        f.m.stride(p - from, f.ahead(), dt);
         t.translation = p.extend(f.m.z);
         f.vel = (p - from) / dt.max(0.001);
         // присед и наклон едут в растяжке: предсказание возвращает экрану только `Transform`, а спрайта у чушпана тут нет
@@ -707,7 +683,7 @@ fn logic(
         let (gun, off) = (f.arms.gun(), f.arms.spread(f.shaky()));
         let (eye, dir) = (f.eye(p), look_dir(f.look + off));
         let (hurt, look) = (f.arms.hurt(), f.look);
-        let foes: Vec<_> = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, seen(&list, j, lag))).collect();
+        let foes: Vec<_> = (0..list.len()).filter(|&j| !list[j].0.out && arena.team[list[j].0.i] != arena.team[i]).map(|j| (list[j].0.i, pos(&list[j].1))).collect();
         // ножом прощаем промах вбок
         let knife = gun == Weapon::Knife;
         let fan = if knife { [0., ARC, -ARC].as_slice() } else { &[0.] };
@@ -715,13 +691,12 @@ fn logic(
             .iter()
             .map(|&a| {
                 let dir = look_dir(look + off + Vec2::new(a, 0.));
-                let (far, victim) = arena.gaze(eye, dir, foes.clone().into_iter());
-                (dir, far, victim.filter(|_| !knife || far < REACH))
+                let (far, victim) = arena.gaze(eye, dir, foes.iter().copied(), lag);
+                (dir, far, victim.filter(|&(j, _)| !knife || far < REACH && foes.iter().any(|&(id, p)| id == j && arena.players[j].target_at(p, lag).within(eye, REACH))))
             })
             .reduce(|a, b| if a.2.is_some() { a } else { b })
             .map_or((dir, 0., None), |h| h);
-        if let Some(j) = victim {
-            let head = arena.head(j, eye.z + dir.z * far);
+        if let Some((j, head)) = victim {
             hits[j].push((i, hurt + head as u8, head));
             arena.players[j].blow = Blow { push: dir * shove(gun), head };
         }
@@ -731,7 +706,9 @@ fn logic(
             }
             continue;
         }
-        super::balkon::view::bullet(&mut commands, &art, DespawnOnExit(G), i, eye + dir * far);
+        let trace = Trace::new(eye, eye + dir * far, victim.is_none() && far < 1100., victim.map(|v| v.0),
+            foes.into_iter().map(|(j, p)| (j, arena.players[j].target_at(p, lag))));
+        super::balkon::view::bullet(&mut commands, &art, DespawnOnExit(G), i, trace);
         sfx.write(if roster.me() == Some(i) { Sfx::Shot(gun) } else { Sfx::FarShot(gun) });
     }
     let safe = arena.zone(clock.elapsed);
@@ -816,9 +793,11 @@ mod tests {
             boxes: Arc::from([[Vec3::new(60., -5., 0.), Vec3::new(70., 5., 22.)]]),
             on: Ground::new(vec![], |_| 0., vec![], EDGE),
         };
-        let shoot = |foes: &[(usize, f32)]| a.gaze(eye_at(Vec2::ZERO), Vec3::X, foes.iter().map(|&(i, x)| (i, Vec2::X * x)));
+        let shoot = |foes: &[(usize, f32)]| a.gaze(eye_at(Vec2::ZERO), Vec3::X, foes.iter().map(|&(i, x)| (i, Vec2::X * x)), 0);
         assert_eq!(shoot(&[(1, 90.)]), (60., None));
-        assert_eq!(shoot(&[(1, 90.), (2, 40.), (3, 20.)]), (20., Some(3)));
+        let (t, hit) = shoot(&[(1, 90.), (2, 40.), (3, 20.)]);
+        assert_eq!(hit, Some((3, true)));
+        assert!((t - (20. - 18_f32.sqrt())).abs() < 0.001);
     }
 
     /// В голову — на жизнь больше: снайперка валит с одного, а в туловище с двух; присевшему голова ниже.
@@ -828,9 +807,14 @@ mod tests {
             weapon: Weapon::Rifle, walls: default(), things: default(), roads: Roads::new(&[]), players: vec![Fighter { hp: 3, ..default() }; 2], team: vec![], home: vec![], range: Range::Off, end: default(),
             boxes: default(), on: Ground::new(vec![], |_| 0., vec![], EDGE),
         };
-        assert!(a.head(1, BODY.y * 0.9) && !a.head(1, BODY.y * 0.6));
-        a.players[1].m.sink = 1.;
-        assert!(a.head(1, a.players[1].body(Vec2::ZERO).1 * 0.9) && a.players[1].body(Vec2::ZERO).1 < BODY.y);
+        let test = |a: &Arena, z, lag| a.gaze(Vec3::Z * z, Vec3::X, [(1, Vec2::X * 60.)].into_iter(), lag).1;
+        assert_eq!(test(&a, 14.5, 0), Some((1, true)));
+        assert_eq!(test(&a, 7., 0), Some((1, false)));
+        for _ in 0..7 { a.players[1].history.record(Target::runner(Vec2::X * 60., 0.)); }
+        a.players[1].m.sink = 5.;
+        assert_eq!(test(&a, 14.5, 0), None);
+        assert_eq!(test(&a, 14.5, 6), Some((1, true)));
+        assert_eq!(test(&a, 9., 0), Some((1, true)));
         let shots = |gun: Weapon, head: bool| {
             let mut f = Fighter { hp: 3, ..default() };
             (1..).find(|_| f.hurt(make(gun).hurt + head as u8, false, 0.1) && f.hp == 0).unwrap()
@@ -867,7 +851,7 @@ mod tests {
             for _ in 0..20 {
                 let p = target(&walls, &all, Vec2::ZERO, &mut r);
                 assert!(p.length() >= 50. && walls.iter().all(|w| !w.rect.inflate(HALF_BODY).contains(p)), "{p}");
-                assert!(spot(&all, eye_at(Vec2::ZERO), (p.extend(0.), BODY.y)).is_some(), "{p}");
+                assert!(spot(&all, eye_at(Vec2::ZERO), Target::runner(p, 0.)).is_some(), "{p}");
             }
         }
     }
@@ -899,20 +883,14 @@ mod tests {
         assert!(f.m.run == 0. && f.cue);
     }
 
-    /// Взгляд и ход доезжают вместе, ноль не выходит никогда: он значит «прицела нет».
     #[test]
-    fn look_and_way_share_the_aim() {
+    fn full_precision_aim() {
         assert!(unpack(Vec2::ZERO).is_none());
         for a in -20..=20 {
             for b in -7..=7 {
-                for way in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::NEG_Y, Vec2::new(-FRAC_1_SQRT_2, FRAC_1_SQRT_2)] {
-                    let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * PITCH);
-                    let aim = pack(look, way);
-                    assert!(aim != Vec2::ZERO && aim.abs().max_element() <= 1.);
-                    // сеть возит восьмисотые
-                    let (l, w) = unpack((aim * 800.).round() / 800.).unwrap();
-                    assert!(wrap(l.x - look.x).abs() < 0.005 && (l.y - look.y).abs() < 0.005 && w.distance(way) < 0.001, "{look} {way} → {l} {w}");
-                }
+                let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * PITCH);
+                let l = unpack(pack(look)).unwrap();
+                assert!(wrap(l.x - look.x).abs() < 0.0001 && (l.y - look.y).abs() < 0.000012);
             }
         }
     }
@@ -925,7 +903,7 @@ mod tests {
             for t in &things {
                 for [lo, hi] in t.boxes() {
                     // козырьки и свесы крыш выше головы
-                    let slack = if lo.z > BODY.y { 13. } else { 1. };
+                    let slack = if lo.z > super::super::balkon::BODY.y { 13. } else { 1. };
                     let foot = Rect::from_corners(lo.truncate(), hi.truncate());
                     assert!(walls.iter().any(|w| w.rect.inflate(slack).contains(foot.min) && w.rect.inflate(slack).contains(foot.max)), "{t:?}");
                 }

@@ -228,6 +228,7 @@ trunk serve --release --features dvoyniki-bench
 | `server/` | сервер подвалов |
 
 Документы: [MINIGAMES.md](docs/MINIGAMES.md) — как написать новую мини-игру,
+[GAMEFEEL.html](docs/GAMEFEEL.html) — сравнить толчок на развороте и в конце рывка по тактам,
 [NETCODE.md](docs/NETCODE.md) — сеть, [SERVER.md](docs/SERVER.md) — деплой сервера,
 [DESIGN.md](DESIGN.md) — визуальный стиль, [HANDOFF.md](docs/HANDOFF.md) — состояние и планы.
 CI — `.github/workflows/build.yml`: веб, сервер и тесты на каждый пуш; пуш в `main` ещё собирает игру для macOS и Windows,

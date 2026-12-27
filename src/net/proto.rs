@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 8;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -19,6 +19,10 @@ pub const CODE_LEN: usize = 4;
 pub struct NetInput {
     pub mx: i8,
     pub my: i8,
+    /// Каждая ось прицела занимает своё знаковое слово.
+    pub aim: [i16; 2],
+    pub digital: bool,
+    pub duck_press: bool,
     pub held: u8,
     /// Нажато с прошлого такта (сервер копит, пока не разошлёт кадр).
     pub pressed: u8,
@@ -215,11 +219,13 @@ impl<'a> R<'a> {
 }
 
 fn w_input(w: &mut W, i: &NetInput) {
-    w.i8(i.mx).i8(i.my).u8(i.held).u8(i.pressed).u16(i.seq).u8(i.view);
+    w.i8(i.mx).i8(i.my).u16(i.aim[0] as u16).u16(i.aim[1] as u16)
+        .u8(i.digital as u8 | (i.duck_press as u8) << 1).u8(i.held).u8(i.pressed).u16(i.seq).u8(i.view);
 }
 
 fn r_input(r: &mut R) -> Option<NetInput> {
-    Some(NetInput { mx: r.i8()?, my: r.i8()?, held: r.u8()?, pressed: r.u8()?, seq: r.u16()?, view: r.u8()? })
+    let (mx, my, aim, flags) = (r.i8()?, r.i8()?, [r.u16()? as i16, r.u16()? as i16], r.u8()?);
+    Some(NetInput { mx, my, aim, digital: flags & 1 != 0, duck_press: flags & 2 != 0, held: r.u8()?, pressed: r.u8()?, seq: r.u16()?, view: r.u8()? })
 }
 
 fn w_cmd(w: &mut W, c: &Cmd) {
@@ -479,7 +485,7 @@ mod tests {
     fn round_trip() {
         let f = Frame {
             tick: 77,
-            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535, view: 9 }), (5, NetInput::default())],
+            inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }), (5, NetInput::default())],
             cmds: vec![(0, Cmd::Ready), (1, Cmd::View { pick: 1 }), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
@@ -498,7 +504,7 @@ mod tests {
         for m in [
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: Some("1234".into()) },
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: None },
-            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7, view: 9 }),
+            ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }),
             ToServer::Checksum { tick: 120, hash: 42 },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));

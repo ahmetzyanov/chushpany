@@ -205,13 +205,12 @@ fn logic(
             *m = Moves { duck: it.duck, ..afoot() };
         } else {
             let runs = it.alt_held && it.mv.length() > 0.3 && m.act == Act::Walk;
-            m.run = (m.run + if runs { dt } else { -dt }).clamp(0.0, RAISE);
-            // без разбега Ctrl ничего не делает: приседать на поле незачем
-            let slide = it.duck && !m.duck && m.fast() && m.rest <= 0.0;
-            let (to, beat) = m.step(on, from, Vec2::ZERO, b.face, &Intent { mv: it.mv, duck: slide, ..default() }, SPEED, dt);
-            // нажал чуть раньше разбега — покатится, как разгонится; одно нажатие — один подкат
-            m.duck = it.duck && (m.duck || beat == Some(Beat::Slide));
-            let mv = if m.act == Act::Walk { it.mv * (1.0 + (SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
+            m.sprint(runs, &it, dt);
+            let sliding = m.act == Act::Slide;
+            let (to, beat) = m.step(on, from, Vec2::ZERO, b.face, &Intent { mv: it.mv, duck: it.duck, duck_press: it.duck_press, ..default() }, SPEED, dt);
+            // На поле Ctrl только для подката.
+            m.sink = 0.;
+            let mv = if m.act == Act::Walk && !sliding { it.mv * (1.0 + (SPRINT - 1.0) * m.run / RAISE) } else { (to - from) / (SPEED * dt.max(0.001)) };
             feet.set(b.i, Intent { mv, ..it });
             if beat == Some(Beat::Slide) {
                 felled[b.i] = 0;
@@ -238,7 +237,7 @@ fn logic(
     let mut push_in = intents.clone();
     if let Some(h) = kicker {
         let (it, slide) = (intents.get(h), slides(&st, h));
-        let dir = slide.or(it.facing()).unwrap_or(if it.mv.length() > 0.2 { it.mv.normalize() } else { list[h].0.face });
+        let dir = slide.unwrap_or_else(|| it.direction(list[h].0.face));
         let mouth = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| Vec2::new(-side(st.team[h]) * HALF.x, k * (GOAL_H - 5.0)));
         ball.vel = aim(dir, p, &mouth) * KICK_V;
         ball.last = Some(h);

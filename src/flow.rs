@@ -259,6 +259,7 @@ pub(crate) fn read_input(
             Vec2::ZERO
         };
         if v != Vec2::ZERO {
+            it.digital = d.length() > 0.1;
             it.mv = v.clamp_length_max(1.0);
             stick = v;
         }
@@ -283,6 +284,7 @@ pub(crate) fn read_input(
             it.reload |= matches!(game, Game::Surf | Game::Glide) && pad.just_pressed(GamepadButton::West);
         }
         if pad.just_pressed(GamepadButton::East) {
+            it.duck_press |= matches!(game, Game::Paintball | Game::Futbol);
             pad_back = true;
         }
         pad_pause |= pad.just_pressed(GamepadButton::Start);
@@ -294,6 +296,7 @@ pub(crate) fn read_input(
             it.alt_held = crate::settings::hold(&mut toggles[0], it.alt_held, settings.on(Opt::Sprint)) ^ settings.on(Opt::AutoRun);
         }
         if matches!(game, Game::Paintball | Game::Futbol) {
+            if settings.on(Opt::Crouch) { it.duck_press = false; }
             it.duck = crate::settings::hold(&mut toggles[1], it.duck, settings.on(Opt::Crouch));
         } else if game == Game::Balkon {
             it.alt_held = crate::settings::hold(&mut toggles[1], it.alt_held, settings.on(Opt::Crouch));
@@ -313,6 +316,11 @@ pub(crate) fn read_input(
     m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm;
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
     m.pause |= kj(Bind::Pause) || kjc(KeyCode::Escape) || pad_pause;
+    // Не переключаем уже открытую паузу, если keydown пришёл кадром раньше.
+    #[cfg(target_arch = "wasm32")]
+    if crate::cursor::unlocked() && !paused.0 && !sui.open && !board.open && !wardrobe.open {
+        m.pause = true;
+    }
     m.quit |= kjc(KeyCode::KeyQ);
     m.take |= take;
     // в подвале нажатие «второго» — взять; бегут, пока оно зажато
@@ -354,11 +362,9 @@ pub(crate) fn read_input(
     device.set_if_neq(now);
     // открыто окно поверх игры — чушпан стоит
     if board.open || wardrobe.open || sui.open || paused.0 {
-        it = Intent::default();
-    }
-    local.it = it.after(local.it);
-    if it.mv != Vec2::ZERO {
-        local.moved = it.mv;
+        *local = LocalInput::default();
+    } else {
+        local.it = it.after(local.it);
     }
 }
 
@@ -390,10 +396,11 @@ pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInpu
     }
     // подкат
     let duck = matches!(game, Game::Paintball | Game::Futbol) && k(Bind::Duck);
+    let duck_press = matches!(game, Game::Paintball | Game::Futbol) && kj(Bind::Duck);
     if game == Game::Paintball {
         // стреляют мышью, а пробел — прыжок
         return Intent {
-            mv: mv.clamp_length_max(1.0),
+            mv: mv.clamp_length_max(1.0), digital: true, duck_press,
             alt: kj(Bind::Alt),
             alt_held: k(Bind::Alt),
             jump: kj(Bind::Action),
@@ -408,7 +415,7 @@ pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInpu
         };
     }
     Intent {
-        mv: mv.clamp_length_max(1.0),
+        mv: mv.clamp_length_max(1.0), digital: true, duck_press,
         action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
         action_held: k(Bind::Action),
         alt: kj(Bind::Alt),
