@@ -326,10 +326,10 @@ pub(super) fn fixed() -> [Shape; 2] {
     chest(s, sofa[2], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
     chest(s, sofa[3], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
     // Корпус без передней стенки. Дверца на петле — в moving.
-    let [lo, hi] = SOLIDS[SHELL + 5];
-    chest(s, [lo.with_y(7.), hi], whole(leaf::ENAMEL), None, 0.68);
-    for x in [lo.x, hi.x - 0.85] {
-        chest(s, [Vec3::new(x, 0., 0.), Vec3::new(x + 0.85, 7., hi.z)], whole(leaf::ENAMEL), None, 1.05);
+    let [from, to] = SOLIDS[SHELL + 5];
+    chest(s, [from.with_y(7.), to], whole(leaf::ENAMEL), None, 0.68);
+    for x in [from.x, to.x - 0.85] {
+        chest(s, [Vec3::new(x, 0., 0.), Vec3::new(x + 0.85, 7., to.z)], whole(leaf::ENAMEL), None, 1.05);
     }
     for z in [0., 4.7, 9.7, 15.3, 22.8] {
         let h = if z == 22.8 { 1.2 } else { 0.34 };
@@ -378,12 +378,43 @@ pub(super) fn fixed() -> [Shape; 2] {
         }
     }
     laundry(s);
-    // место лестницы свободно
-    let mut glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && p.x <= EXIT.0 - 4.);
-    // паркинга в отражении нет: проём там тёмный
-    let dark = [(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x + 1., 2. * hi.y - y, z));
-    glass.skin(dark, [WHITE; 4], Vec3::X, Vec3::splat(0.012), mark::ROOM);
+    // место лестницы свободно; из стены с зеркалом ничего не берём, а пол под ней нужен
+    let tone = Vec3::new(0.80, 0.92, 0.92);
+    let mut glass = s.glass(hi.y, tone, |p| p.y > lo.y - 0.5 && (p.y < hi.y - 0.05 || p.z <= 0.) && p.x <= EXIT.0 - 4.);
+    // за дырой стоит двор, поэтому отражение закрыто со всех сторон. У лестницы — кирпич, как на той стене, что за ней
+    let (near, back) = (BEHIND.min.y, BEHIND.max.y);
+    let side = Slab { o: Vec3::new(BEHIND.max.x, back, CEIL), u: -Vec3::Y * (back - near), v: -Vec3::Z * CEIL, out: -Vec3::X, cut: leaf::BRICKS, tile: brick, tone, holes: &[] };
+    side.lay(&mut glass, |p, n| glow(p.with_y(2. * hi.y - p.y), n));
+    // паркинга и тира в отражении нет: проёмы там тёмные
+    let mut dark = |v: [Vec3; 4], out| glass.skin(v, [WHITE; 4], out, Vec3::splat(0.012), mark::ROOM);
+    dark([(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x + 1., 2. * hi.y - y, z)), Vec3::X);
+    dark([(-GATE.x, GATE.y), (GATE.x, GATE.y), (GATE.x, 0.), (-GATE.x, 0.)].map(|(x, z)| Vec3::new(x, back + 0.3, z)), -Vec3::Y);
     [shape, glass]
+}
+
+/// Где стоит отражение подвала: по ту сторону стены с зеркалом, до лестницы. Больше там ничего быть не должно — видно в зеркале.
+pub(super) const BEHIND: Rect = Rect { min: Vec2::new(CELLAR.min.x, CELLAR.max.y), max: Vec2::new(55., 2. * CELLAR.max.y - CELLAR.min.y) };
+
+#[cfg(test)]
+#[test]
+fn only_the_room_is_behind_the_mirror() {
+    use bevy::mesh::VertexAttributeValues::Float32x3;
+    let triangles = |s: Shape| {
+        let mesh = s.mesh();
+        let Some(Float32x3(at)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        let of: Vec<_> = mesh.indices().unwrap().iter().collect();
+        of.chunks(3).map(|t| t.iter().map(|&i| Vec3::from(at[i])).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))).collect::<Vec<_>>()
+    };
+    // отражена вся комната, от зеркала до стены с тиром
+    let [_, glass] = fixed();
+    let glass = triangles(glass);
+    let far = glass.iter().map(|t| t.1.y).fold(f32::MIN, f32::max);
+    let near = glass.iter().map(|t| t.0.y).fold(f32::MAX, f32::min);
+    assert!((near - BEHIND.min.y).abs() < 1. && (far - BEHIND.max.y).abs() < 1., "{near} {far}");
+    // и двор в неё не залез
+    let (lo, hi) = (BEHIND.min.extend(0.), BEHIND.max.extend(CEIL));
+    let inside = triangles(super::street::fixed()).into_iter().filter(|t| (0..3).all(|k| t.0[k] < hi[k] && t.1[k] > lo[k])).count();
+    assert_eq!(inside, 0);
 }
 
 /// Рамы, балки, полки, трубы.
