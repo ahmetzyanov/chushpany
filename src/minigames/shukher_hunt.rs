@@ -433,6 +433,34 @@ mod tests {
     }
 
     #[test]
+    fn bots_need_a_clue_and_the_noise_stays_put() {
+        let mut w = round();
+        w.visitors[2].role.hunter = true;
+        Arc::make_mut(&mut w.map).streets();
+        let from = w.visitors[0].at;
+        let spot = w.visitors[1].at;
+        assert!(!w.bot(0).alt);
+        w.visitors[1].role.moving = true;
+        assert!(w.bot(0).alt);
+        w.visitors[1].role.moving = false;
+        w.pulse = Some((w.time, vec![spot]));
+        w.visitors[1].at += Vec3::X * 80.;
+        assert_eq!(w.last_signal(from, 3.), Some(spot));
+        assert!(w.bot(0).alt);
+        assert_eq!(w.play(0, hit()), Some(Sfx::Whoosh));
+        w.time += 8.;
+        assert_eq!(w.last_signal(from, 7.), None);
+    }
+
+    #[test]
+    fn players_sharing_a_hideout_share_first_place() {
+        let mut w = round();
+        w.visitors[2].at = w.visitors[1].at;
+        w.time = 72.;
+        assert_eq!(w.result().places, [2, 0, 0]);
+    }
+
+    #[test]
     fn one_decoy_takes_one_hit() {
         let mut w = round();
         let drop = Intent { reload: true, ..default() };
