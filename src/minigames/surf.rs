@@ -17,6 +17,7 @@ const UNIT: f32 = 0.25;
 const GRAVITY: f32 = 800. * UNIT;
 const BANK: f32 = 1.25;
 const RIDGE_EPS: f32 = 0.001;
+const EDGE_TOLERANCE: f32 = 1.;
 const STEP: f32 = 1. / 120.;
 const COUNT: usize = 15;
 /// Во сколько раз шире разрывы после второй рампы. Растёт и перепад высоты, иначе до следующей не долететь.
@@ -53,6 +54,21 @@ impl Face {
         let at = p + step * t;
         let u = self.side * (at.x - self.ridge.x);
         (u >= -RIDGE_EPS && u <= self.width && at.y >= self.ridge.y - 0.001 && at.y <= self.end + 0.001).then_some(t)
+    }
+
+    /// Доля шага до касания и подъём ног на полотно при зацепе за переднюю кромку.
+    fn landing(self, p: Vec3, step: Vec3, start: f32) -> Option<(f32, f32)> {
+        let entering = self.ridge.y == start && p.y < start && p.y + step.y >= start;
+        if entering && step.z < 0. && step.dot(self.normal()) < 0. {
+            let t = ((start - p.y) / step.y).min(1.);
+            let at = p + step * t;
+            let u = self.side * (at.x - self.ridge.x);
+            let lift = self.ridge.z - BANK * u - at.z;
+            if (0. ..=self.width).contains(&u) && (0. ..=EDGE_TOLERANCE).contains(&lift) {
+                return Some((t, lift));
+            }
+        }
+        self.hit(p, step).map(|t| (t, 0.))
     }
 }
 
@@ -167,16 +183,17 @@ impl Rider {
                     continue;
                 }
                 for face in &ramp.faces {
-                    if let Some(t) = face.hit(self.pos, delta)
+                    if let Some((t, lift)) = face.landing(self.pos, delta, ramp.start.y)
                         && t <= first
                     {
                         first = t;
-                        hit = Some((k, *face));
+                        hit = Some((k, *face, lift));
                     }
                 }
             }
             self.pos += delta * first;
-            let Some((k, face)) = hit else { break };
+            let Some((k, face, lift)) = hit else { break };
+            self.pos.z += lift;
             self.slide(face, i);
             left *= 1. - first;
             self.checkpoint = self.checkpoint.max(k);
@@ -184,12 +201,14 @@ impl Rider {
         }
         self.vel.z -= GRAVITY * STEP * 0.5;
         let end = ramps.last().unwrap().end;
-        let r = &ramps[self.checkpoint];
+        // При перелёте через рампу граница падения следует за трассой.
+        // Точка возврата при этом меняется только после касания.
+        let section = ramps.partition_point(|r| r.start.y <= self.pos.y).saturating_sub(1);
         // Финиш — вся плоскость арки: выше, ниже и сбоку от неё тоже.
         if self.pos.y >= end.y {
             self.finish = Some(now);
             self.vel = Vec3::ZERO;
-        } else if self.pos.z < r.end.z - 365. || self.pos.y < r.start.y - 15. || self.pos.x.abs() > 365. {
+        } else if self.pos.z < ramps[section].end.z - 365. || self.pos.y < ramps[self.checkpoint].start.y - 15. || self.pos.x.abs() > 365. {
             self.reset(ramps, i);
         }
     }
@@ -355,6 +374,63 @@ mod tests {
             assert!(f.hit(p + down, -down * 2.).is_none());
             assert!(f.hit(f.point(f.width + 1., 50.) + Vec3::Z, down).is_none());
             assert!(f.normal().z < 0.7);
+        }
+    }
+
+    // На «Волне» жмём A со старта, затем переключаемся на D без поворота камеры.
+    fn wave_run(ramps: &[Ramp], switch: usize, steps: usize) -> Rider {
+        let mut r = Rider::default();
+        r.launch(ramps, 0);
+        for tick in 0..steps {
+            let mv = if tick < switch { -Vec2::X } else { Vec2::X };
+            r.step(ramps, 0, mv, tick as f32 * STEP);
+            assert_eq!(r.resets, 0, "шаг {tick}");
+        }
+        r
+    }
+
+    #[test]
+    fn skipping_a_ramp_does_not_reset_before_landing() {
+        let ramps = course(0);
+        // С третьей рампы перелетаем через развилку на пятую.
+        let mut r = wave_run(&ramps, 198, 857);
+        assert!(r.pos.y > ramps[4].start.y && r.pos.z < ramps[2].end.z - 365.);
+        assert_eq!(r.checkpoint, 2);
+        for tick in 857..880 {
+            r.step(&ramps, 0, Vec2::X, tick as f32 * STEP);
+        }
+        assert_eq!(r.resets, 0);
+        assert_eq!(r.checkpoint, 4);
+    }
+
+    #[test]
+    fn near_miss_at_front_edge_lands_on_the_bank() {
+        let ramps = course(0);
+        // В первом заезде ноги на входе на 0.108 ниже полотна, во втором — на 0.037 выше.
+        for switch in [132, 134] {
+            let r = wave_run(&ramps, switch, 260);
+            assert_eq!(r.checkpoint, 1, "смена на шаге {switch}");
+            let f = ramps[1].faces[1];
+            assert!((r.pos - f.ridge).dot(f.normal()) >= -0.002);
+        }
+    }
+
+    #[test]
+    fn edge_assist_preserves_underpasses_and_misses() {
+        let ramps = course(0);
+        let f = ramps[1].faces[1];
+        for (u, y, depth, vz) in [
+            (30., 0., 2., -60.),                 // ниже кромки
+            (30., 0., 0.1, 60.),                 // летим снизу вверх
+            (f.width + 1., 0., 0.1, -60.),       // за боковым краем
+            (30., f.end - f.ridge.y, 0.1, -40.), // под стыком граней
+        ] {
+            let incoming = Vec3::new(0., 200., vz);
+            let pos = f.point(u, y) - Vec3::Z * depth - incoming * (STEP * 0.5);
+            let vel = incoming + Vec3::Z * (GRAVITY * STEP * 0.5);
+            let mut r = Rider { pos, vel, ..default() };
+            r.step(&ramps, 0, Vec2::ZERO, 0.);
+            assert_eq!((r.checkpoint, r.resets), (0, 0), "u={u}, y={y}, depth={depth}, vz={vz}");
         }
     }
 
