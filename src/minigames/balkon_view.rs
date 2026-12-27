@@ -71,6 +71,9 @@ pub(crate) trait Stage: Resource {
     fn light(&self) -> Light {
         Light::default()
     }
+    fn rally_driver(&self) -> bool {
+        false
+    }
     fn armed(&self, i: usize) -> bool;
     fn weapon(&self, i: usize) -> Option<Weapon> {
         self.armed(i).then_some(Weapon::Rifle)
@@ -481,7 +484,7 @@ fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>,
     let mesh = meshes.add(mesh);
     // последний — полупрозрачный: таким чушпан бывает в «Жигулях»
     for (ink, open, veil) in [(false, false, 1.), (true, false, 1.), (false, true, 1.), (false, false, 0.75)] {
-        let skin = clays.add(Clay { buffers: None, tint: LinearRgba::WHITE.with_alpha(veil), light: default(), pose: pose.clone(), ink, open });
+        let skin = clays.add(Clay { buffers: None, tint: LinearRgba::WHITE.with_alpha(veil), light: default(), pose: pose.clone(), ink, open, rally_driver: false });
         commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(skin), NoFrustumCulling, scope.clone()));
     }
 }
@@ -1581,7 +1584,9 @@ pub(crate) fn dress<A: Stage>(
             commands.entity(e).despawn();
         }
         let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)], None);
-        g.skins = Clay::figure(device.as_deref(), pose, arena.light()).pair(&mut clays);
+        let mut figure = Clay::figure(device.as_deref(), pose, arena.light());
+        figure.rally_driver = arena.rally_driver();
+        g.skins = figure.pair(&mut clays);
         for (layer, skin) in g.skins.iter().enumerate() {
             commands.spawn((Skin(i, layer == 1), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, arena.scope()));
         }

@@ -105,6 +105,12 @@ fn four(p: vec3<f32>, h: f32, i: i32) -> vec4<f32> {
 }
 
 // В паркинге на каждом ярусе свой ряд ламп.
+@if(RALLY)
+fn height_above_deck(z: f32) -> f32 {
+    return z;
+}
+
+@if(!RALLY)
 fn height_above_deck(z: f32) -> f32 {
     let step = light.decks.w;
     return z - floor((z + 0.5) / max(step, 1.0)) * step;
@@ -145,6 +151,12 @@ fn cone(p: vec3<f32>, beam: vec4<f32>, base: f32) -> f32 {
     return smoothstep(0.04, 0.09, w) * 0.4 + smoothstep(0.4, 0.45, w) * 0.35 + smoothstep(0.72, 0.77, w) * 0.25;
 }
 
+@if(RALLY)
+fn beams(p: vec3<f32>) -> f32 {
+    return cone(p, light.beam[0], 0.0);
+}
+
+@if(!RALLY)
 fn beams(p: vec3<f32>) -> f32 {
     return max(cone(p, light.beam[0], light.decks[0]), max(cone(p, light.beam[1], light.decks[1]), cone(p, light.beam[2], light.decks[2])));
 }
@@ -205,6 +217,12 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
 
 // «Зелёнка»: светло только там, куда достаёт взгляд из `veil`, — тремя ступенями, как под фонарём; за стеной тень,
 // дальше синяя темень. Соседние дома чуть светлее: по ним видно, где забор.
+@if(RALLY)
+fn veiled(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    return c;
+}
+
+@if(!RALLY)
 fn veiled(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     if light.veil.z == 0.0 {
         return c;
@@ -318,7 +336,7 @@ fn sieve(at: vec2<f32>, seen: f32) {
     }
 }
 
-@if(!CLAY && !WATER && !DEPTH && !REAL)
+@if(!CLAY && !WATER && !DEPTH && !REAL && !CAR_DEPTH)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
@@ -903,37 +921,51 @@ struct Lit {
     spark: vec3<f32>,
 }
 
+// На трассе 18 фонарей (Track::lamps), одна пара фар и нет помещений.
+// Пять групп с постоянными индексами дают GPU загрузить свет без цикла.
+// В последней группе пустые места выключены радиусом, как в остальных играх.
+@if(REAL)
+fn lit_four(lx: vec4<f32>, ly: vec4<f32>, radius: vec4<f32>, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, nv: f32, a2: f32) -> vec2<f32> {
+    let x = lx - p.x;
+    let y = ly - p.y;
+    let z = POLE - height_above_deck(p.z);
+    let d2 = x * x + y * y + z * z;
+    // дальше полутора радиусов пятна фонарь не достаёт; не достаёт вся пачка — она из другой комнаты
+    let q = d2 * radius * radius * 0.4;
+    if all(q >= vec4<f32>(1.0)) {
+        return vec2<f32>(0.0);
+    }
+    let reach = clamp(1.0 - q * q, vec4<f32>(0.0), vec4<f32>(1.0));
+    let inv = inverseSqrt(d2);
+    let nl = (x * n.x + y * n.y + z * n.z) * inv;
+    let e = reach * reach * 2000.0 / (d2 + 300.0) * clamp(nl, vec4<f32>(0.0), vec4<f32>(1.0));
+    let nh = (nl + nv) * inverseSqrt(max(2.0 + 2.0 * (x * v.x + y * v.y + z * v.z) * inv, vec4<f32>(0.01)));
+    let k = nh * nh * (a2 - 1.0) + 1.0;
+    return vec2<f32>(dot(e, vec4<f32>(1.0)), dot(e * a2 / (k * k), vec4<f32>(1.0)));
+}
+
 @if(REAL)
 fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
     let a = max(rough * rough, 0.03);
     let a2 = a * a;
     let nv = max(dot(n, v), 0.0);
-    var wide = 0.0;
-    var spark = 0.0;
-    for (var i = 0; i < 6; i++) {
-        // фонари лежат подряд, дальше пусто
-        if light.r[i].x > 1.0 {
-            break;
-        }
-        let x = light.x[i] - p.x;
-        let y = light.y[i] - p.y;
-        let z = POLE - height_above_deck(p.z);
-        let d2 = x * x + y * y + z * z;
-        // дальше полутора радиусов пятна фонарь не достаёт; не достаёт вся пачка — она из другой комнаты
-        let q = d2 * light.r[i] * light.r[i] * 0.4;
-        if all(q >= vec4<f32>(1.0)) {
-            continue;
-        }
-        let reach = clamp(1.0 - q * q, vec4<f32>(0.0), vec4<f32>(1.0));
-        let inv = inverseSqrt(d2);
-        let nl = (x * n.x + y * n.y + z * n.z) * inv;
-        let e = reach * reach * 2000.0 / (d2 + 300.0) * clamp(nl, vec4<f32>(0.0), vec4<f32>(1.0));
-        let nh = (nl + nv) * inverseSqrt(max(2.0 + 2.0 * (x * v.x + y * v.y + z * v.z) * inv, vec4<f32>(0.01)));
-        let k = nh * nh * (a2 - 1.0) + 1.0;
-        wide += dot(e, vec4<f32>(1.0));
-        spark += dot(e * a2 / (k * k), vec4<f32>(1.0));
+    var lit = vec2<f32>(0.0);
+    @if(RALLY) {
+        lit = lit_four(light.x[0], light.y[0], light.r[0], p, n, v, nv, a2)
+            + lit_four(light.x[1], light.y[1], light.r[1], p, n, v, nv, a2)
+            + lit_four(light.x[2], light.y[2], light.r[2], p, n, v, nv, a2)
+            + lit_four(light.x[3], light.y[3], light.r[3], p, n, v, nv, a2)
+            + lit_four(light.x[4], light.y[4], light.r[4], p, n, v, nv, a2);
     }
-    return Lit(SODIUM * wide * 1.7, SODIUM * min(spark * 0.4, 6.0));
+    @else {
+        for (var i = 0; i < 6; i++) {
+            if light.r[i].x > 1.0 {
+                break;
+            }
+            lit += lit_four(light.x[i], light.y[i], light.r[i], p, n, v, nv, a2);
+        }
+    }
+    return Lit(SODIUM * lit.x * 1.7, SODIUM * min(lit.y * 0.4, 6.0));
 }
 
 // Фонарик у камеры: белый, с горячей серединой; ствол и лапы перед самым носом не выжигает.
@@ -974,23 +1006,37 @@ fn surface(base: vec3<f32>, n: vec3<f32>, p: vec3<f32>, away: vec3<f32>, rough: 
 
 // Воздух: даль тает в цвет неба у горизонта, вокруг фонарей светится сырость.
 @if(REAL)
+fn halo_four(lx: vec4<f32>, ly: vec4<f32>, radius: vec4<f32>, dir: vec3<f32>, far: f32) -> f32 {
+    let x = lx - view.world_position.x;
+    let y = ly - view.world_position.y;
+    let z = POLE - height_above_deck(view.world_position.z);
+    let b = x * dir.x + y * dir.y + z * dir.z;
+    let inv = inverseSqrt(max(x * x + y * y + z * z - b * b, vec4<f32>(9.0)));
+    // вместо арктангенса — похожее без него
+    let s = (far - b) * inv;
+    let t = b * inv;
+    return dot((s * inverseSqrt(1.0 + s * s) + t * inverseSqrt(1.0 + t * t)) * 1.5 * inv * step(radius, vec4<f32>(1.0)), vec4<f32>(1.0));
+}
+
+@if(REAL)
 fn air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let far = length(away);
     let dir = away / far;
     var halo = 0.0;
-    for (var i = 0; i < 6; i++) {
-        if light.r[i].x > 1.0 {
-            break;
+    @if(RALLY) {
+        halo = halo_four(light.x[0], light.y[0], light.r[0], dir, far)
+            + halo_four(light.x[1], light.y[1], light.r[1], dir, far)
+            + halo_four(light.x[2], light.y[2], light.r[2], dir, far)
+            + halo_four(light.x[3], light.y[3], light.r[3], dir, far)
+            + halo_four(light.x[4], light.y[4], light.r[4], dir, far);
+    }
+    @else {
+        for (var i = 0; i < 6; i++) {
+            if light.r[i].x > 1.0 {
+                break;
+            }
+            halo += halo_four(light.x[i], light.y[i], light.r[i], dir, far);
         }
-        let x = light.x[i] - view.world_position.x;
-        let y = light.y[i] - view.world_position.y;
-        let z = POLE - height_above_deck(view.world_position.z);
-        let b = x * dir.x + y * dir.y + z * dir.z;
-        let inv = inverseSqrt(max(x * x + y * y + z * z - b * b, vec4<f32>(9.0)));
-        // вместо арктангенса — похожее без него
-        let s = (far - b) * inv;
-        let t = b * inv;
-        halo += dot((s * inverseSqrt(1.0 + s * s) + t * inverseSqrt(1.0 + t * t)) * 1.5 * inv * step(light.r[i], vec4<f32>(1.0)), vec4<f32>(1.0));
     }
     let haze = heaven(normalize(vec3<f32>(dir.xy, 0.1))) * 0.38;
     return veiled(mix(c, haze, 1.0 - exp(-far * 1.1 / light.fog.y)) + SODIUM * halo * 0.07, away + view.world_position);
@@ -1075,7 +1121,36 @@ fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>,
     return base * baked * 2.3 * bump + bare * b.wide + beam + (a.spark * open + b.spark + baked * 0.5) * fres;
 }
 
-@if(!CLAY && !WATER && !DEPTH && REAL)
+@if(!CLAY && !WATER)
+fn coverage(alpha: f32, edge: f32, car: bool, plain: bool) -> f32 {
+    return select(clamp((alpha - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0), 1.0, plain);
+}
+
+@if(!CLAY && !WATER)
+fn pane_coverage(green: f32, glass: f32) -> f32 {
+    // Тонировка закрывает три точки сглаживания из четырёх.
+    let film = select(0.0, 0.75, green < 0.5);
+    return floor(max(select(0.25, 0.5, glass > 0.1), film) * tint.a * 4.0 + 0.5) * 0.25;
+}
+
+// Для каждой точки MSAA оставляем глубину ближайшей детали. Наклейки, тонировка
+// и прозрачность на старте должны закрывать ровно те же точки, что в цветном проходе.
+@if(CAR_DEPTH)
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let mark = in.color.a;
+    let car = mark > 0.96 && mark < 0.97;
+    let plain = (mark > 0.99 && mark < 0.9995) || (mark > 0.93 && mark < 0.94);
+    let t = paint(in.uv);
+    let cover = coverage(t.a, fwidth(t.a), car, plain);
+    if mark < 0.9 || cover < 0.1 {
+        discard;
+    }
+    let alpha = select(cover * tint.a, pane_coverage(in.color.g, t.g), car && mark > 0.966);
+    return vec4<f32>(0.0, 0.0, 0.0, alpha);
+}
+
+@if(!CLAY && !WATER && !DEPTH && REAL && !CAR_DEPTH)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
@@ -1092,7 +1167,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             discard;
         }
     }
-    let flood = light.fog.w > 0.0;
+    @if(RALLY) let flood = false;
+    @if(!RALLY) let flood = light.fog.w > 0.0;
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
     let moulded = mark > 0.97 && mark < 0.974;
@@ -1105,11 +1181,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var t = paint(in.uv);
     let soft = textureSampleBias(sheet, sheet_sampler, in.uv, 3.5).rgb;
     let edge = fwidth(t.a);
-    let cover = select(clamp((t.a - select(0.5, 0.12, car)) / max(edge, 0.002) + 0.5, 0.0, 1.0), 1.0, plain);
+    let cover = coverage(t.a, edge, car, plain);
 
     // тушь на рисунке — то, что намного темнее своего окружения: закрашиваем окружением
     let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
-    let room = mark > 0.97 && mark < 0.978;
+    @if(RALLY) let room = false;
+    @if(!RALLY) let room = mark > 0.97 && mark < 0.978;
     // трещины в асфальте и швы кирпича — тоже тушь, но они к месту
     // а наклейки на машине (низ листа, `tools/zhiguli.html`, левее них — колесо) — напечатаны, их не трогаем
     let ink = smoothstep(0.6, 0.2, bright(t.rgb) / max(bright(soft), 0.001)) * select(1.0, 0.25, ground || room) * select(1.0, 0.0, car && in.uv.y > select(0.556, 0.656, in.uv.x < 0.117));
@@ -1225,10 +1302,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         let bare = select(base, in.color.rgb / max(bright(in.color.rgb), 0.001) * min(in.uv.x, 1.0), moulded);
         return vec4<f32>(air(indoors(base, bare, fine, wet_floor, bumped, in.color.rgb, n, p, away), away), cover * tint.a);
     }
-    // тонировка закрывает три точки сглаживания из четырёх
-    let film = select(0.0, 0.75, in.color.g < 0.5);
     if car && mark > 0.966 {
-        return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), floor(max(select(0.25, 0.5, t.g > 0.1), film) * tint.a * 4.0 + 0.5) * 0.25);
+        return vec4<f32>(air(surface(base * 0.3, n, p, away, 0.06, 0.08, 1.0), away), pane_coverage(in.color.g, t.g));
     }
     n = select(n, bumped, bump);
     return vec4<f32>(air((surface(base, n, p, away, rough, f0, ao) + glow) * tone, away), seen * tint.a);

@@ -579,7 +579,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     let Some(guns) = cast.models.get("guns").cloned() else { return cast.want("guns", &mut ld) };
     let (_, pose) = clay::blank();
     for ink in [false, true] {
-        scene.rack.push(clays.add(Clay { buffers: None, tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
+        scene.rack.push(clays.add(Clay { buffers: None, tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink, rally_driver: false }));
     }
     for (spot, at) in SPOTS {
         let Spot::Gun(gun) = spot else { continue };

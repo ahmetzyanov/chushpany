@@ -95,18 +95,25 @@ pub enum Lay {
     Whole,
     /// …и всё остальное в нём: края, кроны, контур.
     Edge,
+    /// Глубина машины с тем же покрытием точек MSAA, что у кузова и стекла.
+    CarDepth,
 }
 
-impl From<&Sheet3d> for Lay {
-    fn from(s: &Sheet3d) -> Lay {
-        s.lay
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SheetKey(Lay, bool);
+
+impl From<&Sheet3d> for SheetKey {
+    fn from(s: &Sheet3d) -> Self {
+        Self(s.lay, s.rally)
     }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-#[bind_group_data(Lay)]
+#[bind_group_data(SheetKey)]
 pub struct Sheet3d {
     pub lay: Lay,
+    /// Освещение трассы ралли без комнат, этажей и отражённых объектов.
+    pub rally: bool,
     #[texture(0)]
     #[sampler(1)]
     pub image: Handle<Image>,
@@ -122,7 +129,7 @@ pub struct Sheet3d {
 
 impl Sheet3d {
     pub fn new(image: Handle<Image>) -> Self {
-        Sheet3d { lay: Lay::Cut, image, tint: LinearRgba::WHITE, light: Light::default(), noise: NOISE }
+        Sheet3d { lay: Lay::Cut, rally: false, image, tint: LinearRgba::WHITE, light: Light::default(), noise: NOISE }
     }
 }
 
@@ -160,17 +167,25 @@ impl Material2d for Sheet3d {
     }
     /// Пишет глубину: чушпан за гаражом закрыт гаражом.
     fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Mask(0.5)
+        if self.lay == Lay::CarDepth { AlphaMode2d::Opaque } else { AlphaMode2d::Mask(0.5) }
     }
     /// Прозрачность — долей точек сглаживания: глубина пишется как обычно, поэтому сортировать прозрачное не нужно,
     /// и сквозь борт машины не видно её нутра. Заодно края вырезок без лесенки.
     fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let lay = key.bind_group_data;
-        let holes = matches!(lay, Lay::Cut | Lay::Edge);
+        let SheetKey(lay, rally) = key.bind_group_data;
+        if rally && let Some(f) = &mut d.fragment {
+            f.shader_defs.push("RALLY".into());
+        }
+        let holes = matches!(lay, Lay::Cut | Lay::Edge | Lay::CarDepth);
         d.multisample.alpha_to_coverage_enabled = d.multisample.count > 1 && holes;
         let single = d.multisample.count == 1;
-        let def = if holes { "EDGE" } else { "SOLID" };
-        if lay != Lay::Cut && let Some(f) = &mut d.fragment {
+        let def = match lay {
+            Lay::CarDepth => Some("CAR_DEPTH"),
+            Lay::Whole | Lay::Solid => Some("SOLID"),
+            Lay::Edge => Some("EDGE"),
+            Lay::Cut => None,
+        };
+        if let (Some(def), Some(f)) = (def, &mut d.fragment) {
             f.shader_defs.push(def.into());
         }
         if single && let Some(f) = &mut d.fragment {
@@ -180,7 +195,7 @@ impl Material2d for Sheet3d {
             (z.depth_write_enabled, z.depth_compare) = (Some(false), Some(CompareFunction::Equal));
         }
         for t in d.fragment.iter_mut().flat_map(|f| f.targets.iter_mut().flatten()) {
-            t.write_mask = ColorWrites::COLOR;
+            t.write_mask = if lay == Lay::CarDepth { ColorWrites::empty() } else { ColorWrites::COLOR };
         }
         Ok(())
     }

@@ -482,8 +482,8 @@ impl Race {
         if game == Game::Rally {
             return rally::grid(n, rounds, rng);
         }
-        let mut kits: Vec<_> = (0..n).map(|_| rng.int(0, 1 << 16) as u16).collect();
-        CarBody::distribute(&mut kits);
+        // Кузов у всех один, а тюнинг разыгрываем для каждого гонщика отдельно.
+        let kits: Vec<_> = (0..n).map(|_| CarBody::Zhiguli.with_seed(rng.int(0, 1 << 16) as u16)).collect();
         let mut race = Race::new(kits.iter().copied(), rounds * LAPS, None);
         race.paints = crate::zhiguli_car::deal(&kits, || rng.range(0., 1.));
         race
@@ -704,6 +704,27 @@ mod tests {
             assert!(t.iter().all(|&t| (35. ..72.).contains(&(t / rounds as f32))), "{n}: {t:?}");
             assert!(t[n - 1] < t[0], "{n}: {t:?}");
         }
+    }
+
+    #[test]
+    fn city_grid_only_uses_zhiguli_with_individual_tuning() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut host = GameRng(StdRng::seed_from_u64(2026));
+        let mut client = host.clone();
+        let mut varied = false;
+        for n in (2..=crate::net::proto::MAX_PLAYERS).cycle().take(60) {
+            let race = Race::grid(Game::Zhiguli, n, 2, &mut host);
+            let other = Race::grid(Game::Zhiguli, n, 2, &mut client);
+            assert!(race.rally.is_none());
+            assert_eq!(race.laps, 2 * LAPS);
+            assert_eq!(race.cars.len(), n);
+            assert!(race.cars.iter().all(|car| car.body() == CarBody::Zhiguli));
+            varied |= race.cars.iter().any(|car| car.kit != race.cars[0].kit);
+            assert_eq!(race.cars, other.cars);
+            assert_eq!(race.paints, other.paints);
+        }
+        assert!(varied);
     }
 
     #[test]

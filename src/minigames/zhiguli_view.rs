@@ -47,6 +47,9 @@ impl Stage for Race {
     fn light(&self) -> Light {
         self.road.light()
     }
+    fn rally_driver(&self) -> bool {
+        self.road.rally()
+    }
     fn armed(&self, _: usize) -> bool {
         false
     }
@@ -544,6 +547,7 @@ pub(super) fn setup(
     let n = roster.len();
     let me = eyes(&roster);
     let light = race.light();
+    let rally = race.road.rally();
     commands.insert_resource(Troupe::new(n));
     if troupe.is_none() {
         commands.insert_resource(Cast::default());
@@ -558,10 +562,10 @@ pub(super) fn setup(
     }
     ground.sky();
     for shape in yard {
-        let (yard, _) = space::under(&mut commands, (&mut depths, &mut sheets), meshes.add(shape.mesh()), Sheet3d { light, ..Sheet3d::new(props.clone()) }, scope.clone());
+        let (yard, _) = space::under(&mut commands, (&mut depths, &mut sheets), meshes.add(shape.mesh()), Sheet3d { light, rally, ..Sheet3d::new(props.clone()) }, scope.clone());
         commands.entity(yard).insert(Lit);
     }
-    let sheet = sheets.add(Sheet3d { lay: Lay::Solid, light, ..Sheet3d::new(asphalt) });
+    let sheet = sheets.add(Sheet3d { lay: Lay::Solid, light, rally, ..Sheet3d::new(asphalt) });
     commands.spawn((Lit, Mesh2d(meshes.add(ground.mesh())), MeshMaterial2d(sheet), NoFrustumCulling, scope.clone()));
     let dot = stamp(&mut images, 64, 64, 255, |p| (1. - p.length()).max(0.).powf(0.7));
     // лист с прожилкой
@@ -572,7 +576,7 @@ pub(super) fn setup(
 
     // следы шин: пустые сетки, полосы дописываются на ходу
     let ink = vec![vec![[0f32; 3]; STRIPS * 4]; CHUNKS];
-    let rubber = sheets.add(Sheet3d { tint: LinearRgba::WHITE.with_alpha(0.75), light, ..Sheet3d::new(art.soft_shadow.clone()) });
+    let rubber = sheets.add(Sheet3d { tint: LinearRgba::WHITE.with_alpha(0.75), light, rally, ..Sheet3d::new(art.soft_shadow.clone()) });
     for k in 0..CHUNKS {
         let mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, ink[k].clone())
@@ -598,10 +602,16 @@ pub(super) fn setup(
             (body, glass, meshes.add(zhiguli_tune::wheel(kit).mesh()))
         });
         let color = enamel(race.paints[i]);
-        let paint = sheets.add(Sheet3d { tint: color.into(), light, ..Sheet3d::new(car.clone()) });
+        let material = Sheet3d { tint: color.into(), light, rally, ..Sheet3d::new(car.clone()) };
+        // В плотной группе детали нескольких машин попадают на одни и те же точки.
+        // Рисуем глубину раньше дорогого света, на тех же сетках и с теми же позами.
+        let depth = rally.then(|| sheets.add(Sheet3d { lay: Lay::CarDepth, ..material.clone() }));
+        let paint = sheets.add(material);
         let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
         let mut solid = |what: What, mesh: &Handle<Mesh>| {
-            commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(paint.clone()), NoFrustumCulling, hidden()));
+            for sheet in depth.iter().chain([&paint]) {
+                commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
+            }
         };
         for (what, mesh) in [(What::Shell, &*body), (What::Glass, &*glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh)] {
             solid(what, mesh);
@@ -941,6 +951,8 @@ impl Show {
 #[allow(clippy::type_complexity)]
 fn dress(
     roster: Res<Roster>,
+    race: Res<Race>,
+    (look, settings): (Res<crate::look::Look>, Res<crate::settings::Settings>),
     show: Res<Show>,
     cams: Query<&Transform, With<Camera2d>>,
     mut sheets: ResMut<Assets<Sheet3d>>,
@@ -952,8 +964,14 @@ fn dress(
     let Ok(cam) = cams.single() else { return };
     let me = eyes(&roster);
     let face = space::face(cam, 1.);
+    let prepass = race.road.rally() && look.real(&settings);
     for (Bit(i, what), mut tf, mut vis, sprite, paint) in &mut bits {
         let Some(c) = show.cars.get(*i) else { continue };
+        let layer = paint.and_then(|m| sheets.get(&m.0)).map(|s| s.lay);
+        if layer == Some(Lay::CarDepth) && !prepass {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let nose = (c.rot * Vec3::X).truncate().normalize_or(Vec2::X);
         let flat = Quat::from_rotation_z(nose.to_angle());
         // со старта все стоят в одной точке: чужие на волос меньше, поэтому видна своя, а не рябь
@@ -976,11 +994,14 @@ fn dress(
         match what {
             What::Shell => {
                 *tf = body;
+                // Кузов, стёкла, салон и колёса делят один материал на каждый проход.
+                let lay = if layer == Some(Lay::CarDepth) { Lay::CarDepth } else if prepass { Lay::Whole } else { Lay::Cut };
                 if let Some(m) = paint
-                    && sheets.get(&m.0).is_some_and(|s| s.tint.alpha != veil)
+                    && sheets.get(&m.0).is_some_and(|s| s.tint.alpha != veil || s.lay != lay)
                     && let Some(mut s) = sheets.get_mut(&m.0)
                 {
                     s.tint.alpha = veil;
+                    s.lay = lay;
                 }
             }
             What::Glass | What::Cabin => *tf = body,
@@ -1639,6 +1660,35 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rally_shader_covers_every_lamp_and_surface() {
+        use bevy::mesh::VertexAttributeValues;
+
+        // Вариант RALLY в space.wesl берёт пять четвёрок фонарей и не рисует комнаты.
+        let road = rally::course();
+        assert!(road.lamps().count() <= 5 * 4);
+        let check = |shape: Shape, car: bool| {
+            let mesh = shape.mesh();
+            let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!() };
+            for &[_, _, _, m] in colors {
+                assert!(!(m > 0.97 && m < 0.978), "поверхность помещения {m}");
+                if car {
+                    // Для этих материалов глубина повторяет покрытие цветного прохода.
+                    assert!([0.7, mark::CAR, mark::PANE, mark::PLAIN, mark::SOLID, mark::GLOSS].contains(&m), "материал машины {m}");
+                }
+            }
+        };
+        for part in yard(road).0 {
+            check(part, false);
+        }
+        for model in [Body::Niva, Body::Gazelle, Body::Bukhanka] {
+            let kit = Kit::rally(model);
+            for shape in shell(None, &kit).into_iter().chain([cabin(None, model), helm(model), zhiguli_tune::wheel(&kit), pine()]) {
+                check(shape, true);
+            }
+        }
+    }
 
     /// Радар повёрнут по своей машине: кто слева — слева, кто впереди — сверху, где бы ни был север.
     #[test]

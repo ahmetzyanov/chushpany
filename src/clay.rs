@@ -1656,21 +1656,36 @@ pub struct Clay {
     pub pose: Pose,
     pub buffers: Option<Arc<SkinBuffers>>,
     pub ink: bool,
+    /// Рисовать после прохода глубины кузова, когда видны только части водителя в окнах.
+    pub rally_driver: bool,
     /// Смотрят вплотную: видно и с изнанки (на своё тело — сверху, сквозь ворот), и стекло коллиматора.
     pub open: bool,
 }
 
 /// Контур; вплотную; целиком непрозрачный — без вырезок и долей, тогда закрытое видеокарта отбрасывает (`space::Lay`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ink(bool, bool, bool, bool);
+pub struct Ink {
+    ink: bool,
+    open: bool,
+    whole: bool,
+    mirrored: bool,
+    rally: bool,
+}
 impl Ink {
     fn new(ink: bool, open: bool, tint: LinearRgba, view_scale: Vec2) -> Self {
-        Ink(ink, open, !ink && !open && tint.alpha >= 1., view_scale.x < 0.)
+        Self { ink, open, whole: !ink && !open && tint.alpha >= 1., mirrored: view_scale.x < 0., rally: false }
     }
 }
-impl From<&Clay> for Ink {
-    fn from(c: &Clay) -> Self {
-        Self::new(c.ink, c.open, c.tint, c.pose.view_scale)
+impl Clay {
+    fn pipeline(&self, open: bool, tint: LinearRgba, scale: Vec2) -> Ink {
+        // В ралли водитель мигает вместе с машиной. Оставляем покрытие MSAA
+        // и при полной видимости, чтобы не собирать новый шейдер посреди заезда.
+        let mut key = Ink::new(self.ink, open, tint, scale);
+        if self.rally_driver {
+            key.whole = false;
+            key.rally = true;
+        }
+        key
     }
 }
 
@@ -1699,7 +1714,7 @@ impl Clay {
     pub(crate) fn figure(device: Option<&RenderDevice>, pose: Pose, light: Light) -> Self {
         let tint = LinearRgba::WHITE;
         let buffers = device.map(|d| Arc::new(SkinBuffers::new(d, &pose, tint, &light)));
-        Self { buffers, tint, light, pose, ink: false, open: false }
+        Self { buffers, tint, light, pose, ink: false, open: false, rally_driver: false }
     }
 
     pub(crate) fn pair(self, clays: &mut Assets<Self>) -> [Handle<Self>; 2] {
@@ -1718,7 +1733,7 @@ impl Clay {
         if c.tint != tint {
             gpu.shade_changed.store(true, Ordering::Relaxed);
         }
-        let data = if Ink::from(&*c) == Ink::new(c.ink, open, tint, pose.view_scale) {
+        let data = if c.pipeline(c.open, c.tint, c.pose.view_scale) == c.pipeline(open, tint, pose.view_scale) {
             c.bypass_change_detection()
         } else {
             &mut *c
@@ -1788,7 +1803,7 @@ impl AsBindGroup for Clay {
     type Param = ();
 
     fn label() -> &'static str { "Clay" }
-    fn bind_group_data(&self) -> Ink { self.into() }
+    fn bind_group_data(&self) -> Ink { self.pipeline(self.open, self.tint, self.pose.view_scale) }
 
     fn bind_group_layout_entries(_: &RenderDevice, _: bool) -> Vec<BindGroupLayoutEntry> {
         BindGroupLayoutEntries::with_indices(ShaderStages::VERTEX_FRAGMENT, (
@@ -1822,10 +1837,13 @@ impl Material2d for Clay {
         ShaderRef::Path(bevy::asset::AssetPath::from_path_buf(embedded_path!("space.wesl")).with_source("embedded"))
     }
     fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Opaque
+        if self.rally_driver { AlphaMode2d::Mask(0.5) } else { AlphaMode2d::Opaque }
     }
     fn specialize(_: &Material2dPipeline, d: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: Material2dKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let Ink(ink, open, whole, mirrored) = key.bind_group_data;
+        let Ink { ink, open, whole, mirrored, rally } = key.bind_group_data;
+        if rally && let Some(f) = &mut d.fragment {
+            f.shader_defs.push("RALLY".into());
+        }
         d.vertex.buffers = vec![layout.0.get_layout(&[
             POS.at_shader_location(0),
             NOR.at_shader_location(1),
@@ -1974,6 +1992,22 @@ mod tests {
             let c = clays.get(handle).unwrap();
             assert_eq!((c.ink, c.open, c.pose.lid, c.tint), (i == 1, i == 0, 0.5, tint));
             assert!(c.light == light);
+        }
+    }
+
+    #[test]
+    fn rally_blink_reuses_the_starting_pipeline() {
+        let (_, pose) = blank();
+        let mut driver = Clay::figure(None, pose, Light::default());
+        driver.rally_driver = true;
+        for ink in [false, true] {
+            driver.ink = ink;
+            driver.tint.alpha = 0.5;
+            let first = driver.bind_group_data();
+            for alpha in [0., 0.25, 0.75, 1.] {
+                driver.tint.alpha = alpha;
+                assert!(first == driver.bind_group_data());
+            }
         }
     }
 
