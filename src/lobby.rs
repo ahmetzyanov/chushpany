@@ -1020,8 +1020,8 @@ fn pose(sim: &mut LobbySim) {
                 let kit = v.get(5).map_or(k as u16, |&s| s as u16);
                 let palette = crate::zhiguli_car::Body::of(kit).palette();
                 let paint = if palette.contains(&(v[3] as u8)) { v[3] as u8 } else { palette[0] };
-                let car = crate::minigames::zhiguli::Car::put(Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]);
-                parking::Ride { paint, kit, car, driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost(kit)), ..default() }
+                let car = crate::minigames::zhiguli::Car::put(kit, Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]);
+                parking::Ride { paint, car, driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost(kit)), ..default() }
             })
             .collect();
     }
@@ -1046,7 +1046,7 @@ fn pose(sim: &mut LobbySim) {
     // первый за рулём — я, на своём месте; остальные соседи — в своих машинах впереди, гуськом
     for k in 0..(get(7) as usize).min(sim.players.len()) {
         let way = Vec2::from_angle(look.x);
-        sim.cars[k].car = crate::minigames::zhiguli::Car::put((at + way * (k as f32 * 130.0) + way.perp() * (k as f32 * 24.0)) / crate::car_entry::METRE, look.x);
+        sim.cars[k].car.reposition((at + way * (k as f32 * 130.0) + way.perp() * (k as f32 * 24.0)) / crate::car_entry::METRE, look.x);
         sim.cars[k].driver = Some((sim.players[k].slot, crate::car_entry::Entry { time: crate::car_entry::DURATION, ..crate::car_entry::Entry::new(Vec2::new(-7.0, 28.0), sim.cars[k].body()) }));
     }
     if let Some(&gun) = (get(4) as usize).checked_sub(1).and_then(|k| Weapon::ALL.get(k)) {
