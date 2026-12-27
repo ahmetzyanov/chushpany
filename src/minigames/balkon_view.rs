@@ -126,9 +126,13 @@ pub(crate) trait Stage: Resource {
     fn held<'a>(&'a self, i: usize, effects: &'a Effects) -> &'a Held {
         effects.of(i)
     }
-    /// Все под одной маской: на теле видно, только что лежит и что засекли.
-    fn masked(&self) -> bool {
-        false
+    /// Прикинулся вещью: какого она размера. Рисует её игра.
+    fn thing(&self, _i: usize) -> Option<Vec3> {
+        None
+    }
+    /// Не отличить от соседей: на нём видно, только что лежит и что засекли.
+    fn masked(&self, i: usize) -> bool {
+        self.thing(i).is_some()
     }
     /// Насколько вскинул ствол на бегу, 0..1.
     fn run(&self, _i: usize) -> f32 {
@@ -1594,13 +1598,16 @@ pub(crate) fn act<A: Stage>(
         let Some(g) = troupe.gait.get_mut(i) else { continue };
         let held = arena.held(i, &effects);
         let out = effects_view::out(c, held);
-        if arena.masked() {
-            g.glows.masked(held.has(Effect::Marked) && !out, c.anim == Anim::Fail || held.has(Effect::Stun), dt);
+        let (thing, masked) = (arena.thing(i), arena.masked(i));
+        if masked {
+            // звёзды над кастрюлей выдали бы, что она живая
+            let down = thing.is_none() && (c.anim == Anim::Fail || held.has(Effect::Stun));
+            g.glows.masked(held.has(Effect::Marked) && !out, down, dt);
         } else {
             g.glows.step(if out { &NONE } else { held }, dt);
         }
-        g.hook = None;
         let (glows, knock) = (g.glows, held.knock);
+        g.hook = thing.filter(|size| hide != Some(i) && cam.translation.distance(tf.translation) > size.z + 6.).map(|size| Hook::thing(*tf, size, knock));
         // своими глазами — грудью туда, куда смотрит, а не куда бежит: иначе на повороте плечо лезет в кадр
         let mine = hide == Some(i) && grip.is_some();
         let aim = arena.aim(i).or(mine.then(|| *cam.forward()));
@@ -1710,7 +1717,7 @@ pub(crate) fn act<A: Stage>(
                 let mut pose = doll.pose(m, worn, |side| g.sway.swing(cap, who, side));
                 if dazed {
                     // мёртвый закрыл глаза, а этот ещё моргает
-                    let left = if arena.masked() || !held.has(Effect::Stun) { 1e3 } else { held.secs(Effect::Stun) };
+                    let left = if masked || !held.has(Effect::Stun) { 1e3 } else { held.secs(Effect::Stun) };
                     pose.lid = lids(doll.age(), left);
                 }
                 g.sway.step(m.head(&pose), 0., 0., dt);
@@ -1783,7 +1790,7 @@ pub(crate) fn act<A: Stage>(
         let mut pose = m.posed(worn, |side| g.sway.swing(cap, who, side), &mix, arms, (legs, 1. + (WIDE - 1.) * go, g.hip * go), trick);
         pose.lid = clay::blink(g.rest + i as f32 * 1.7);
         // тяжело — сгорбился, под гипнозом качает головой, быстрый подался вперёд; со стволом грудь не трогаем: собьёт прицел
-        let sign = |e: Effect| if hide == Some(i) || arena.masked() { 0. } else { glows[e].k() };
+        let sign = |e: Effect| if hide == Some(i) || masked { 0. } else { glows[e].k() };
         let (slow, swap, fast) = (sign(Effect::Slow), sign(Effect::Swap), sign(Effect::Fast) * g.go * !armed as u8 as f32);
         if slow > 0. && !armed {
             m.bend(&mut pose, 1, Quat::from_rotation_x(-0.22 * slow));

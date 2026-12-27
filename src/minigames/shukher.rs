@@ -13,6 +13,7 @@ use super::{
 use crate::{
     audio::Sfx,
     common::*,
+    effects::{Effect, Effects},
     flow::{HudLine, MatchState},
     space::{Lay, Light, Shape, Sheet3d, mark},
 };
@@ -143,8 +144,8 @@ impl Visitor {
 
     fn step(&mut self, map: &Market, mv: Vec2) {
         let size = self.size();
-        let shift = mv.clamp_length_max(1.) * STEP * if self.mask.is_some() { 68. } else { 92. };
-        // На шаг приходится меньше единицы пути. На углу скользим вдоль свободной оси.
+        let shift = mv * STEP * if self.mask.is_some() { 68. } else { 92. };
+        // На шаг приходится меньше единицы пути, даже когда он быстрый. На углу скользим вдоль свободной оси.
         for k in 0..2 {
             if shift[k] == 0. {
                 continue;
@@ -260,7 +261,7 @@ fn setup(mut y: Yard, clock: Res<RoundClock>, series: Res<MatchState>) {
     let (_, road) = y.build(G, road, &leaves.1, light, Lay::Solid);
     let shadows = walk.map.blocks[..walk.map.parked.0].iter().filter(|b| b.lo.z < 1.).map(|b| ((b.lo + b.hi).truncate() * 0.5, b.hi - b.lo));
     y.shade(G, [-EDGE, EDGE], shadows, &[]);
-    let sheet = y.paint(G, goods, light);
+    let sheet = y.clay(G, goods, light, Lay::Solid);
     y.commands.spawn((Van, Mesh2d(y.meshes.add(van.mesh())), MeshMaterial2d(sheet.clone()), bevy::camera::visibility::NoFrustumCulling, DespawnOnExit(G)));
     walk.sheets = [city, road, sheet];
     for (i, v) in walk.visitors.iter().enumerate() {
@@ -270,10 +271,10 @@ fn setup(mut y: Yard, clock: Res<RoundClock>, series: Res<MatchState>) {
     y.commands.insert_resource(walk);
 }
 
-fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, mut input: ResMut<Intents>) {
+fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, effects: Res<Effects>, mut input: ResMut<Intents>) {
     for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
         if !walk.practice {
-            input.set(i, walk.bot(i));
+            input.set(i, walk.bot(i, &effects));
             continue;
         }
         let v = &walk.visitors[i];
@@ -291,7 +292,7 @@ fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, mut input: ResMut<Intents>)
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    input: Res<Intents>,
+    (input, mut effects): (Res<Intents>, ResMut<Effects>),
     mut walk: ResMut<Walk>,
     mut actors: Query<(&mut Critter, &mut Transform)>,
     mut hud: ResMut<HudLine>,
@@ -311,7 +312,7 @@ fn logic(
         let mut it = input.get(i);
         if v.role.hunter {
             it.alt = false;
-            it.action &= walk.time >= walk.hide && walk.time >= v.role.stun;
+            it.action &= walk.time >= walk.hide;
         }
         v.input(&walk.map, it);
     }
@@ -319,14 +320,14 @@ fn logic(
     while walk.remainder >= STEP {
         walk.remainder -= STEP;
         for (i, v) in walk.visitors.iter_mut().enumerate() {
-            let held = v.role.hunter && (walk.time < walk.hide || walk.time < v.role.stun);
+            let held = v.role.hunter && walk.time < walk.hide;
             v.step(&walk.map, if held { Vec2::ZERO } else { input.get(i).mv });
         }
     }
     if !walk.practice {
         walk.clear_lane();
         for i in 0..walk.visitors.len() {
-            if let Some(s) = walk.play(i, input.get(i)) {
+            if let Some(s) = walk.play(i, input.get(i), &mut effects) {
                 sound.write(s);
             }
         }
@@ -340,7 +341,7 @@ fn logic(
         tf.translation = v.at;
         c.anim = if v.mask.is_some() {
             Anim::Hidden
-        } else if v.role.stun > walk.time {
+        } else if effects.has(c.player, Effect::Stun) {
             Anim::Fail
         } else if input.get(c.player).mv != Vec2::ZERO && (!v.role.hunter || walk.time >= walk.hide) {
             Anim::Run

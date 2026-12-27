@@ -45,6 +45,7 @@ impl Stage for Race {
 
 impl Scene for Race {
     const FREE_LOOK: bool = true;
+    const GHOSTS: bool = true;
     fn over(&self) -> bool {
         self.sent
     }

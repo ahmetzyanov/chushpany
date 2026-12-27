@@ -140,6 +140,12 @@ pub struct Hook {
     pub step: f32,
     pub knock: f32,
 }
+impl Hook {
+    /// Не чушпан, а вещь, которой он прикинулся: знак висит над ней.
+    pub fn thing(base: Transform, size: Vec3, knock: f32) -> Self {
+        Hook { base, head: base.translation + Vec3::Z * size.z, turn: base.rotation, toe: base.translation, girth: 0., eye: 0., run: 0., step: 0., knock }
+    }
+}
 
 // гуще, чем на экране: плёнка их разбелит
 const GOLD: Vec3 = Vec3::new(1., 0.42, 0.);

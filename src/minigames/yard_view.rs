@@ -42,6 +42,10 @@ pub(super) trait Scene: Stage {
     const CRAMPED: bool = false;
     /// На трассе мышь рулит и за спиной, а камера следует за высотой ног.
     const FREE_LOOK: bool = false;
+    /// Соседи проезжают сквозь нас: тех, кто вплотную к камере, прячем.
+    const GHOSTS: bool = false;
+    /// Левая кнопка мыши — второе действие, даже когда мышь крутит камеру за спиной.
+    const CLICK: bool = false;
     fn waiting(&self) -> bool { false }
     fn eye_height(&self) -> f32 { EYE }
     fn chase(&self, _at: Vec3, _look: Vec2) -> Option<(Vec3, Vec3, f32)> {
@@ -179,10 +183,11 @@ impl Yard<'_, '_> {
 
     /// Лепное без рисунков: `fixed` стоит, остальное игра рисует каждый кадр в `Painted`.
     pub fn paint(&mut self, game: Game, fixed: Shape, light: Light) -> Handle<Sheet3d> {
+        self.clay(game, fixed, light, Lay::Cut)
+    }
+    /// То же; `Lay::Solid` — если дыр в лепном нет: видеокарта отбросит закрытое до расчёта света.
+    pub fn clay(&mut self, game: Game, fixed: Shape, light: Light, lay: Lay) -> Handle<Sheet3d> {
         let white = self.images.add(Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD));
-        // На рынке все лепные вещи сплошные. Без discard и alpha-to-coverage
-        // видеокарта может отбросить закрытые полки и товар до расчёта света.
-        let lay = if game == Game::Shukher { Lay::Solid } else { Lay::Cut };
         let (_, sheet) = self.build(game, fixed, &white, light, lay);
         let mesh = self.meshes.add(canvas().mesh());
         self.commands.spawn((Painted, Mesh2d(mesh), MeshMaterial2d(sheet.clone()), NoFrustumCulling, DespawnOnExit(game)));
@@ -321,7 +326,7 @@ fn take_aim<A: Scene>(
             *filter = Vec2::ZERO;
         }
     }
-    if live && A::GAME == Game::Shukher {
+    if live && A::CLICK {
         local.it.alt |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
     }
     if live && !A::FREE_LOOK && !flying {
@@ -383,7 +388,7 @@ fn camera<A: Scene>(
     troupe.hide = sight.eyes;
     let winner = arena.best().filter(|_| arena.over()).and_then(|w| at(w).map(|p| p.truncate().extend(0.) + arena.lift(w)));
     let flight = arena.flight(me).filter(|_| !arena.out(me));
-    troupe.follow = (A::FREE_LOOK || flight.is_some()).then_some((me, if peek { 36. } else { 104. }));
+    troupe.follow = (A::GHOSTS || flight.is_some()).then_some((me, if peek { 36. } else { 104. }));
     troupe.pilot = flight.filter(|_| !peek).map(|_| feet);
     let (goal, k) = if let Some(flight) = flight {
         (flight.camera(feet, peek, view.fov.to_radians()), 1.)

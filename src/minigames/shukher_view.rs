@@ -30,6 +30,9 @@ impl Stage for Walk {
     fn tint(&self, _: usize) -> LinearRgba {
         LinearRgba::WHITE
     }
+    fn thing(&self, i: usize) -> Option<Vec3> {
+        self.visitors[i].mask.map(Prop::size)
+    }
     fn boxes(&self) -> impl Iterator<Item = [Vec3; 2]> {
         self.map.blocks.iter().map(|b| [b.lo, b.hi])
     }
@@ -37,6 +40,7 @@ impl Stage for Walk {
 
 impl Scene for Walk {
     const FREE_LOOK: bool = true;
+    const CLICK: bool = true;
     fn waiting(&self) -> bool {
         self.visitors[self.local].role.hunter && self.time < self.hide
     }
@@ -122,9 +126,6 @@ pub(super) fn paint(
         }
         if let Some((at, prop)) = v.role.copy {
             prop.draw(&mut s, at);
-        }
-        if v.role.revealed > walk.time && me.role.hunter {
-            signal(&mut s, v.at + Vec3::Z * (v.size().z + 3.), models::RED * 3.);
         }
         if let Some(prop) = v.mask
             && troupe.hide != Some(i)
