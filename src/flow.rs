@@ -1959,6 +1959,7 @@ fn enter_intro(
         mstate.sub_places.clear();
     }
     apply_round_pranks(&mut mstate, &mut pending, &mut effects, n, &mut rng, info.limit);
+    crate::minigames::balkon::view::repaint(&rng);
     let scope = DespawnOnExit(AppState::Intro);
     let first = mstate.sub == 0 && info.limit.is_finite();
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {

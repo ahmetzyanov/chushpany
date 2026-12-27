@@ -364,9 +364,10 @@ mod tests {
     /// Свой таймер эффекта в мини-игре — это ещё одни звёзды, ещё одно «сколько осталось» и пояс, который не спас.
     #[test]
     fn minigames_use_effect_registry() {
-        const ROOTS: [&str; 7] = ["stun", "froz", "immun", "invul", "exposed", "down_until", "trip"];
-        // толпа «Двойников» — не игроки; «Шухер» написан до реестра; остальные игры плоские — ждут переноса
-        const OLD: [&str; 4] = ["dvoyniki.rs down_until", "shashlyk.rs immune", "shukher_hunt.rs stun", "stometrovka.rs trip"];
+        const ROOTS: [&str; 8] = ["stun", "froz", "immun", "invul", "exposed", "reveal", "down_until", "trip"];
+        // Список только сокращается: тест упал — переводи игру на `Effects`, а не дописывай её сюда.
+        // Толпа «Двойников» — не игроки; остальные игры плоские и ждут переноса.
+        const OLD: [&str; 3] = ["dvoyniki.rs down_until", "shashlyk.rs immune", "stometrovka.rs trip"];
         let mut own = vec![];
         for e in std::fs::read_dir("src/minigames").unwrap() {
             let p = e.unwrap().path();
@@ -384,6 +385,6 @@ mod tests {
             }
         }
         own.sort();
-        assert_eq!(own, OLD, "своих таймеров эффектов не заводим: effects.add(i, Effect::Stun, secs), список — src/effects.rs");
+        assert_eq!(own, OLD, "своих таймеров эффектов не заводим: effects.add(i, Effect::Stun, secs), список — src/effects.rs; в OLD не дописывать");
     }
 }

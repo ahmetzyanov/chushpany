@@ -101,7 +101,7 @@ impl Stage for Yard {
     fn figure(&self, id: usize) -> usize {
         id.checked_sub(CROWD_ID).unwrap_or(id)
     }
-    fn masked(&self) -> bool {
+    fn masked(&self, _: usize) -> bool {
         true
     }
     fn guise(&self, i: usize, roster: &Roster) -> Option<(usize, usize)> {

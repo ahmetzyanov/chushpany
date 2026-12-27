@@ -4,10 +4,10 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Role {
     pub hunter: bool,
-    pub stun: f32,
     pub swing: f32,
+    /// Когда снова можно бить.
+    ready: f32,
     pub beam: f32,
-    pub revealed: f32,
     pub copy: Option<(Vec3, Prop)>,
     spent: bool,
     caught: f32,
@@ -99,7 +99,7 @@ impl Walk {
         }
     }
 
-    pub(super) fn play(&mut self, i: usize, it: Intent) -> Option<Sfx> {
+    pub(super) fn play(&mut self, i: usize, it: Intent, effects: &mut Effects) -> Option<Sfx> {
         let v = &mut self.visitors[i];
         let now = self.time;
         v.role.moving = it.mv != Vec2::ZERO || !v.grounded;
@@ -115,7 +115,7 @@ impl Walk {
             }
             return None;
         }
-        if now < self.hide || now < v.role.stun {
+        if now < self.hide || effects.has(i, Effect::Stun) {
             return None;
         }
         let flash = it.reload && (v.role.beam == 0. || now >= v.role.beam + 6.);
@@ -124,14 +124,14 @@ impl Walk {
         }
         if v.role.beam > now {
             let eye = v.clone();
-            for other in &mut self.visitors {
+            for (j, other) in self.visitors.iter().enumerate() {
                 if !other.role.hunter && eye.reaches(other.at, 105., 0.87) && self.map.sees(eye.at, other.at, other.size().z) {
-                    other.role.revealed = now + 2.;
+                    effects.add(j, Effect::Marked, 2.);
                 }
             }
         }
         let me = &self.visitors[i];
-        if !it.alt || me.role.swing > now {
+        if !it.alt || me.role.ready > now {
             return flash.then_some(Sfx::Click);
         }
 
@@ -153,10 +153,17 @@ impl Walk {
             }
         }
         self.visitors[i].role.swing = now + 0.4;
-        if let Some((j, false)) = hit {
+        self.visitors[i].role.ready = now + 0.4;
+        if let Some((j, false)) = hit
+            && !effects.guard(j)
+        {
             self.visitors[i].role.captures += 1;
             let target = &mut self.visitors[j];
-            target.role = Role { hunter: true, caught: now, stun: now + 1., ..default() };
+            target.role = Role { hunter: true, caught: now, ready: now + 1., ..default() };
+            if let Some(h) = effects.of_mut(j) {
+                h.clear(Effect::Marked);
+                h.add(Effect::Stun, 1.);
+            }
             target.mask = None;
             // Вставать в полный рост в лазу нельзя. Там возвращаем к входу.
             if !self.map.free(target.at, BODY) {
@@ -165,11 +172,16 @@ impl Walk {
             }
             Some(Sfx::Hit)
         } else {
-            if let Some((j, _)) = hit {
+            let fooled = hit.filter(|h| h.1);
+            if let Some((j, _)) = fooled {
                 self.visitors[j].role.copy = None;
             }
-            self.visitors[i].role.stun = now + if hit.is_some() { 1.8 } else { 0.85 };
-            Some(if hit.is_some() { Sfx::Splat } else { Sfx::Whoosh })
+            let secs = if fooled.is_some() { 1.8 } else { 0.85 };
+            // стан не взялся (только что лежал или в домике) — промах всё равно стоит времени
+            if !effects.add(i, Effect::Stun, secs) {
+                self.visitors[i].role.ready = now + secs;
+            }
+            Some(if fooled.is_some() { Sfx::Splat } else { Sfx::Whoosh })
         }
     }
 
@@ -187,8 +199,8 @@ impl Walk {
             if t < self.hide {
                 return format!("Ты ищешь через {} с", (self.hide - t).ceil());
             }
-            let hint = if r.stun > t {
-                if r.caught + 1. > t { "Поймали! Теперь ты ищешь".into() } else { "Промах!".into() }
+            let hint = if self.local != self.first && r.caught + 1. > t {
+                "Поймали! Теперь ты ищешь".into()
             } else if let Some(p) = self.last_signal(v.at, 3.) {
                 format!("Шум · {}", market::area(p))
             } else if r.beam > t {
@@ -201,7 +213,6 @@ impl Walk {
             return format!("Ищи ещё {} · {hint}", self.remaining());
         }
         let label = match v.mask {
-            Some(_) if r.revealed > t => "Тебя засекли!",
             Some(p) => p.name(),
             None => {
                 let p = self.map.nearest(v.at);
@@ -292,10 +303,10 @@ impl Market {
 }
 
 impl Walk {
-    pub(super) fn bot(&mut self, i: usize) -> Intent {
+    pub(super) fn bot(&mut self, i: usize, effects: &Effects) -> Intent {
         let v = &self.visitors[i];
         let t = self.time;
-        if v.role.hunter && (t < self.hide || t < v.role.stun) {
+        if v.role.hunter && t < self.hide {
             return default();
         }
         let at = v.at.truncate();
@@ -305,7 +316,9 @@ impl Walk {
             let seen = self
                 .visitors
                 .iter()
-                .filter(|p| !p.role.hunter && (p.mask.is_none() || p.role.revealed > t || p.role.moving))
+                .enumerate()
+                .filter(|(j, p)| !p.role.hunter && (p.mask.is_none() || effects.has(*j, Effect::Marked) || p.role.moving))
+                .map(|(_, p)| p)
                 .filter(|p| v.reaches(p.at, 145., -0.15) && self.map.sees(v.at, p.at, p.size().z))
                 .min_by(|a, b| a.at.distance_squared(v.at).total_cmp(&b.at.distance_squared(v.at)));
             it.reload = t > self.hide + 1.5 && (v.role.beam == 0. || t > v.role.beam + 6.);
@@ -323,7 +336,7 @@ impl Walk {
             }
         } else {
             let threat = self.visitors.iter().find(|p| p.role.hunter && p.at.distance_squared(v.at) < 57. * 57. && self.map.sees(v.at, p.at, BODY.z));
-            let escape = t >= self.hide && (v.role.revealed > t || v.mask.is_none());
+            let escape = t >= self.hide && (effects.has(i, Effect::Marked) || v.mask.is_none());
             if escape && let Some(p) = threat {
                 direct = true;
                 it.reload = v.mask.is_some();
@@ -386,50 +399,82 @@ mod tests {
         }
     }
 
+    /// Прошло время: эффекты тают вместе с часами раунда.
+    fn until(w: &mut Walk, fx: &mut Effects, t: f32) {
+        fx.step(&mut Intents::default(), t, t - w.time);
+        w.time = t;
+    }
+
     fn hit() -> Intent {
         Intent { alt: true, ..default() }
     }
 
     #[test]
     fn hunter_waits_and_miss_locks_attacks() {
-        let mut w = round();
+        let (mut w, mut fx) = (round(), Effects::new(3));
         w.time = 11.;
         assert!(w.waiting());
-        assert_eq!(w.play(0, hit()), None);
+        assert_eq!(w.play(0, hit(), &mut fx), None);
         w.time = 12.;
         w.visitors[0].face = -Vec2::Y;
-        assert_eq!(w.play(0, hit()), Some(Sfx::Whoosh));
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
+        assert!(fx.has(0, Effect::Stun));
         w.visitors[0].face = Vec2::Y;
-        w.time = 12.55;
-        assert_eq!(w.play(0, hit()), None);
-        w.time = 13.;
-        assert_eq!(w.play(0, hit()), Some(Sfx::Hit));
+        until(&mut w, &mut fx, 12.55);
+        assert_eq!(w.play(0, hit(), &mut fx), None);
+        until(&mut w, &mut fx, 13.);
+        fx.add(1, Effect::Marked, 2.);
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Hit));
         assert!(w.visitors[1].role.hunter && w.visitors[1].mask.is_none());
+        assert!(fx.has(1, Effect::Stun) && !fx.has(1, Effect::Marked));
         assert_eq!(w.remaining(), 1);
         assert_eq!(w.result().places[2], 0);
-        w.time = 15.;
+        until(&mut w, &mut fx, 15.);
         w.visitors[2].at = w.visitors[1].at + Vec3::Y * 15.;
-        assert_eq!(w.play(1, hit()), Some(Sfx::Hit));
+        assert_eq!(w.play(1, hit(), &mut fx), Some(Sfx::Hit));
         assert_eq!(w.remaining(), 0);
         assert_eq!(w.result().places[0], 0);
     }
 
     #[test]
+    fn miss_costs_time_even_without_stun() {
+        let (mut w, mut fx) = (round(), Effects::new(3));
+        fx.add(0, Effect::Safe, 5.);
+        w.visitors[0].face = -Vec2::Y;
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
+        let t = w.time;
+        until(&mut w, &mut fx, t + 0.5);
+        assert!(!fx.has(0, Effect::Stun));
+        assert_eq!(w.play(0, hit(), &mut fx), None);
+        until(&mut w, &mut fx, t + 0.9);
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
+    }
+
+    #[test]
+    fn belt_saves_the_hider() {
+        let (mut w, mut fx) = (round(), Effects::new(3));
+        fx.add(1, Effect::Safe, 5.);
+        w.play(0, Intent { reload: true, ..hit() }, &mut fx);
+        assert!(!w.visitors[1].role.hunter && w.visitors[1].mask.is_some() && !fx.has(1, Effect::Marked));
+        assert!(fx.of(1).knock > 0. && fx.has(0, Effect::Stun));
+    }
+
+    #[test]
     fn flashlight_and_hits_respect_walls() {
-        let mut w = round();
+        let (mut w, mut fx) = (round(), Effects::new(3));
         let flash = Intent { reload: true, ..default() };
         let a = w.visitors[0].at;
         Arc::make_mut(&mut w.map).blocks.push(Block { lo: a + Vec3::new(-10., 8., 0.), hi: a + Vec3::new(10., 9., 30.) });
-        w.play(0, flash);
-        assert_eq!(w.visitors[1].role.revealed, 0.);
-        assert_eq!(w.play(0, hit()), Some(Sfx::Whoosh));
+        w.play(0, flash, &mut fx);
+        assert!(!fx.has(1, Effect::Marked));
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
         Arc::make_mut(&mut w.map).blocks[0].lo.z = 10.;
-        w.time = 14.;
-        w.play(0, default());
-        assert!(w.visitors[1].role.revealed > w.time);
-        assert_eq!(w.play(0, hit()), Some(Sfx::Hit));
-        w.time = 15.;
-        assert_eq!(w.play(0, flash), None);
+        until(&mut w, &mut fx, 14.);
+        w.play(0, default(), &mut fx);
+        assert!(fx.has(1, Effect::Marked));
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Hit));
+        until(&mut w, &mut fx, 15.);
+        assert_eq!(w.play(0, flash, &mut fx), None);
     }
 
     #[test]
@@ -437,17 +482,21 @@ mod tests {
         let mut w = round();
         w.visitors[2].role.hunter = true;
         Arc::make_mut(&mut w.map).streets();
+        let mut fx = Effects::new(3);
         let from = w.visitors[0].at;
         let spot = w.visitors[1].at;
-        assert!(!w.bot(0).alt);
+        assert!(!w.bot(0, &fx).alt);
         w.visitors[1].role.moving = true;
-        assert!(w.bot(0).alt);
+        assert!(w.bot(0, &fx).alt);
         w.visitors[1].role.moving = false;
+        fx.add(1, Effect::Marked, 2.);
+        assert!(w.bot(0, &fx).alt);
+        fx = Effects::new(3);
         w.pulse = Some((w.time, vec![spot]));
         w.visitors[1].at += Vec3::X * 80.;
         assert_eq!(w.last_signal(from, 3.), Some(spot));
-        assert!(w.bot(0).alt);
-        assert_eq!(w.play(0, hit()), Some(Sfx::Whoosh));
+        assert!(w.bot(0, &fx).alt);
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
         w.time += 8.;
         assert_eq!(w.last_signal(from, 7.), None);
     }
@@ -462,13 +511,13 @@ mod tests {
 
     #[test]
     fn one_decoy_takes_one_hit() {
-        let mut w = round();
+        let (mut w, mut fx) = (round(), Effects::new(3));
         let drop = Intent { reload: true, ..default() };
-        assert_eq!(w.play(1, drop), Some(Sfx::Click));
-        assert_eq!(w.play(0, hit()), Some(Sfx::Splat));
-        assert_eq!(w.play(1, drop), None);
+        assert_eq!(w.play(1, drop, &mut fx), Some(Sfx::Click));
+        assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Splat));
+        assert_eq!(w.play(1, drop, &mut fx), None);
         assert_eq!(w.remaining(), 2);
-        assert!(w.visitors[0].role.stun > w.time + 1.);
+        assert!(fx.of(0).secs(Effect::Stun) > 1.);
     }
 
     #[test]

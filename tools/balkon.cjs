@@ -42,6 +42,20 @@ const LETTERS = {
   П: [[[0, 1], [0, 0], [0.85, 0], [0.85, 1]]],
   Н: [[[0, 0], [0, 1]], [[0.85, 0], [0.85, 1]], [[0, 0.5], [0.85, 0.5]]],
   С: [[[0.85, 0.15], [0.55, 0], [0.15, 0.15], [0, 0.5], [0.15, 0.86], [0.55, 1], [0.85, 0.85]]],
+  Б: [[[0.8, 0], [0, 0], [0, 1], [0.65, 0.97], [0.85, 0.73], [0.65, 0.47], [0, 0.47]]],
+  Д: [[[0.12, 0.88], [0.3, 0], [0.78, 0], [0.78, 0.88]], [[0, 1.12], [0, 0.88], [0.95, 0.88], [0.95, 1.12]]],
+  З: [[[0.05, 0.1], [0.5, 0], [0.8, 0.22], [0.4, 0.47], [0.85, 0.72], [0.5, 1], [0, 0.9]]],
+  М: [[[0, 1], [0, 0], [0.45, 0.6], [0.9, 0], [0.9, 1]]],
+  У: [[[0, 0], [0.45, 0.55]], [[0.9, 0], [0.3, 1]]],
+  Х: [[[0, 0], [0.85, 1]], [[0.85, 0], [0, 1]]],
+  Ч: [[[0, 0], [0, 0.4], [0.2, 0.55], [0.85, 0.5]], [[0.85, 0], [0.85, 1]]],
+  Ш: [[[0, 0], [0, 1], [0.95, 1], [0.95, 0]], [[0.48, 0], [0.48, 1]]],
+  Щ: [[[0, 0], [0, 0.88], [0.9, 0.88], [0.9, 0]], [[0.45, 0], [0.45, 0.88]], [[0.9, 0.88], [1.06, 0.88], [1.06, 1.12]]],
+  Ы: [[[0, 0], [0, 1], [0.45, 0.95], [0.6, 0.72], [0.45, 0.5], [0, 0.5]], [[0.95, 0], [0.95, 1]]],
+  Ь: [[[0, 0], [0, 1], [0.6, 0.97], [0.8, 0.73], [0.6, 0.48], [0, 0.48]]],
+  Э: [[[0.05, 0.12], [0.4, 0], [0.8, 0.2], [0.88, 0.5], [0.8, 0.82], [0.4, 1], [0.05, 0.88]], [[0.35, 0.5], [0.88, 0.5]]],
+  Ю: [[[0, 0], [0, 1]], [[0, 0.5], [0.3, 0.5]], [[0.5, 0], [0.8, 0], [0.98, 0.3], [0.98, 0.7], [0.8, 1], [0.5, 1], [0.32, 0.7], [0.32, 0.3], [0.5, 0]]],
+  Я: [[[0.85, 1], [0.85, 0], [0.2, 0.05], [0.05, 0.28], [0.2, 0.5], [0.85, 0.52]], [[0.35, 0.52], [0, 1]]],
   1: [[[0.15, 0.25], [0.5, 0], [0.5, 1]]], 2: [[[0.05, 0.2], [0.4, 0], [0.75, 0.2], [0.6, 0.5], [0, 1], [0.85, 1]]],
   3: [[[0.05, 0.08], [0.6, 0], [0.75, 0.25], [0.35, 0.48], [0.8, 0.7], [0.55, 1], [0, 0.92]]],
   4: [[[0.7, 1], [0.7, 0], [0, 0.65], [0.95, 0.65]]], 5: [[[0.75, 0], [0.12, 0], [0.05, 0.45], [0.6, 0.42], [0.8, 0.7], [0.5, 1], [0, 0.92]]],
@@ -200,6 +214,30 @@ class Pen {
 
 const items = [];
 const item = (name, w, h, draw, k = K) => items.push({ name, w: Math.round(w * k), h: Math.round(h * k), draw });
+/**
+ * Надписи на стене `host`: каждая — тот же кусок стены, только исписанный, в игре она ложится накладкой поверх чистой.
+ * Надпись — строки `[текст, x, y, высота, цвет]` в точках стены.
+ */
+const said = {};
+function say(host, name, list) {
+  const wall = items.find(i => i.name === host);
+  said[name] = list.map((lines, i) => {
+    const [a, b] = [Math.min(...lines.map(l => l[1])) - 9, Math.min(...lines.map(l => l[2] - (/[ЙЁ]/.test(l[0]) ? l[3] * 0.2 : 0))) - 9];
+    const c = Math.max(...lines.map(l => l[1] + ([...l[0]].length * 0.86 - 0.16) * l[3])) + 9;
+    const d = Math.max(...lines.map(l => l[2] + l[3] * (/[ЦЩД]/.test(l[0]) ? 1.12 : 1))) + 9;
+    const [x, y, x1, y1] = [Math.max(0, a), Math.max(0, b), Math.min(wall.w, c), Math.min(wall.h, d)].map(Math.round);
+    const draw = g => {
+      wall.draw(g, wall.w, wall.h);
+      for (const [s, x, y, h, c] of lines) {
+        g.text(s, x + 1, y + 2, h, h * 0.25, INK, { step: 0.86 });
+        g.text(s, x, y, h, h * 0.135, c, { step: 0.86 });
+      }
+    };
+    const it = { name: `${name}_${i}`, host, ox: x, oy: y, w: x1 - x, h: y1 - y, draw };
+    items.push(it);
+    return it;
+  });
+}
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
 
 // ---------------------------------------------------------------- дом
@@ -349,7 +387,7 @@ for (const [name, lit] of [['DOOR_DARK', false], ['DOOR_LIT', true]]) item(name,
   g.oval(130, 164, 4, 4, INK, 0);
 });
 
-item('GROUND_NET', 40, 48.75, (g, W, H) => { ground(g, W, H); win(g, 92, 76, 138, 118, 'net'); graffiti(g); });
+item('GROUND_NET', 40, 48.75, (g, W, H) => { ground(g, W, H); win(g, 92, 76, 138, 118, 'net'); });
 item('GROUND_LIT', 40, 48.75, (g, W, H) => {
   ground(g, W, H);
   win(g, 92, 76, 138, 118, 'lit');
@@ -373,12 +411,19 @@ function grassTuft(g, x, y, h) {
     g.shape([[x - 3.4, y], t, [x + 3.4, y]], a > 0 ? C.greenD : C.green, 1.6);
   }
 }
-function graffiti(g) {
-  g.text('ЦОЙ', 20, 248, 34, 8.5, INK, { step: 0.86 });
-  g.text('ЦОЙ', 19, 246, 34, 4.4, C.cream, { step: 0.86 });
-  g.text('ЖИВ', 128, 256, 34, 8.5, INK, { step: 0.86 });
-  g.text('ЖИВ', 127, 254, 34, 4.4, C.red, { step: 0.86 });
-}
+// всем известное — наоборот
+say('GROUND_NET', 'SAYINGS', [
+  [['ЦОЙ', 20, 250, 34, C.cream], ['МЁРТВ', 128, 258, 34, C.red]],
+  [['ПАЦАНЫ', 20, 232, 34, C.cream], ['ИЗВИНЯЮТСЯ', 18, 280, 33, C.lit]],
+  [['СЛОВО', 26, 234, 36, C.lit], ['ЧУШПАНА', 74, 280, 36, C.cream]],
+  [['ЕРАЛАША', 18, 234, 35, C.cream], ['ЗАБУДЕМ', 72, 280, 35, C.red]],
+  [['ВАСИ ТУТ', 22, 234, 32, C.blueL], ['НЕ БЫЛО', 70, 280, 34, C.blueL]],
+  [['ПАНКИ', 34, 244, 40, C.lit], ['ОЙ', 224, 250, 40, C.red]],
+  [['УЛИЦА', 22, 234, 36, C.cream], ['ПРОЩАЕТ', 76, 278, 36, C.greenL]],
+  [['СПАРТАК', 20, 234, 34, C.red], ['СТАРАЛСЯ', 48, 280, 34, C.cream]],
+  [['РЭП ЭТО', 22, 234, 34, C.cream], ['НОРМ', 150, 278, 38, C.greenL]],
+  [['НА СТЕНАХ', 18, 234, 32, C.cream], ['НЕ ПИСАТЬ', 38, 280, 32, C.cream]],
+]);
 
 item('ENTRY', 40, 48.75, (g, W, H) => {
   ground(g, W, H);
@@ -505,9 +550,6 @@ item('BOX_SIDE', 62, 23.5, (g, W, H) => {
     g.ink([[x + 24, 14], [x + 24, H - 14]], 2.2, { taper: 0.8 });
   }
   g.fill([[0, H * 0.72], [W * 0.25, H * 0.79], [W * 0.5, H * 0.74], [W * 0.8, H * 0.8], [W, H * 0.7], [W, H], [0, H]], INK, { op: 0.22, amp: 2 });
-  // белая надпись по трафарету и ржавчина
-  g.text('СПОРТ', 150, 52, 62, 15, INK, { step: 0.72, taper: 1 });
-  g.text('СПОРТ', 150, 52, 62, 10, C.cream, { step: 0.72, taper: 1 });
   for (const [x, y, a, b] of [[60, 26, 34, 12], [430, 150, 40, 18], [100, 168, 46, 12], [352, 24, 26, 9]]) {
     g.spot(x, y, a, b, C.rust, { edge: true });
     g.spot(x - 4, y - 2, a * 0.5, b * 0.45, C.rustD);
@@ -515,6 +557,7 @@ item('BOX_SIDE', 62, 23.5, (g, W, H) => {
   }
   frame(g, W, H, C.blueD);
 });
+say('BOX_SIDE', 'BOX_SAYINGS', [[['СПОРТ', 132, 62, 58, C.cream]], [['ОТДЫХ', 132, 62, 58, C.cream]]]);
 function frame(g, W, H, c, t = 13) {
   g.box(-6, -6, W + 12, t + 6, c, 3);
   g.box(-6, H - t, W + 12, t + 6, c, 3);
@@ -1152,13 +1195,10 @@ item('BOOTH', 60, 34, (g, W, H) => {
     g.shape([[cx, cy - 26], [cx + 28, cy + 20], [cx - 28, cy + 20]], C.lit, 4);
     g.shape([[cx + 4, cy - 14], [cx - 9, cy + 4], [cx, cy + 4], [cx - 4, cy + 16], [cx + 10, cy - 3], [cx + 1, cy - 3]], INK, 0);
   }
-  g.text('КИНО', 296, 112, 52, 14, INK, { step: 0.84 });
-  g.text('КИНО', 294, 109, 52, 8, C.red, { step: 0.84 });
-  g.ink([[292, 178], [380, 172], [462, 180]], 9);
-  g.ink([[293, 176], [380, 170], [461, 178]], 4.4, { c: C.red });
   g.crack(440, 6, 120, 1.6);
   g.rim(rect(1.5, 1.5, W - 3, H - 3), 3.6);
 });
+say('BOOTH', 'BOOTH_SAYINGS', [[['КИНО', 292, 116, 50, C.red]], [['КИНА', 290, 92, 40, C.red], ['НЕ', 338, 142, 34, C.red], ['БУДЕТ', 290, 190, 38, C.red]]]);
 item('BOILER', 62, 32, (g, W, H) => {
   g.fill(rect(-8, -8, W + 16, H + 16), '#b0573c', { amp: 0 });
   for (let j = 0; j < 16; j++) for (let i = 0; i < 14; i++) {
@@ -1444,20 +1484,28 @@ item('INSIDE', 46, 27, (g, W, H) => {
 
 // ---------------------------------------------------------------- сборка
 
+/** Высота листа. Больше ему не вырасти: это память видеокарты и время загрузки. */
+const TALL = 2688;
+/** Крупные вперёд, каждую — в самую тесную из дырок, куда она влезает. */
 function pack() {
-  const shelves = [];
-  let y = 0;
-  for (const it of [...items].sort((a, b) => b.h - a.h)) {
+  let free = [[0, 0, WIDE, TALL]];
+  const inside = (r, q) => q[0] <= r[0] && q[1] <= r[1] && q[2] >= r[2] && q[3] >= r[3];
+  // фонарь — первым, в угол: точка (0, 0) листа прозрачная, её берут контуры тушью (`Shape::hull`)
+  const big = i => i.name === 'LAMP' ? Infinity : Math.max(i.w, i.h);
+  for (const it of [...items].sort((a, b) => big(b) - big(a))) {
     const [w, h] = [it.w + PAD * 2, it.h + PAD * 2];
-    let shelf = shelves.find(s => s.x + w <= WIDE);
-    if (!shelf) {
-      shelves.push(shelf = { x: 0, y });
-      y += h;
-    }
-    [it.x, it.y] = [shelf.x + PAD, shelf.y + PAD];
-    shelf.x += w;
+    const area = r => (r[2] - r[0]) * (r[3] - r[1]);
+    const [spot] = free.filter(r => r[2] - r[0] >= w && r[3] - r[1] >= h).sort((a, b) => area(a) - area(b));
+    if (!spot) throw new Error(`${it.name} не влезает в лист ${WIDE}×${TALL}`);
+    const [x, y] = spot;
+    [it.x, it.y] = [x + PAD, y + PAD];
+    const left = free.flatMap(r => {
+      const [a, b, c, d] = r;
+      if (a >= x + w || c <= x || b >= y + h || d <= y) return [r];
+      return [[a, b, x, d], [x + w, b, c, d], [a, b, c, y], [a, y + h, c, d]].filter(q => q[2] > q[0] && q[3] > q[1]);
+    });
+    free = left.filter((r, i) => !left.some((q, k) => k !== i && inside(r, q) && (k < i || !inside(q, r))));
   }
-  return Math.ceil(y / 64) * 64;
 }
 
 async function bake(svg, glow, w, h, grain, file) {
@@ -1474,13 +1522,14 @@ async function bake(svg, glow, w, h, grain, file) {
 }
 
 (async () => {
-  const H = pack();
+  pack();
+  const H = TALL;
   let [a, b] = ['', ''];
   for (const it of items) {
-    const g = new Pen(it.name);
+    const g = new Pen(it.host ?? it.name);
     g.first = clips;
     it.draw(g, it.w, it.h);
-    const wrap = s => `<svg x="${it.x - PAD}" y="${it.y - PAD}" width="${it.w + PAD * 2}" height="${it.h + PAD * 2}" viewBox="${-PAD} ${-PAD} ${it.w + PAD * 2} ${it.h + PAD * 2}" overflow="hidden">${s}</svg>`;
+    const wrap = s => `<svg x="${it.x - PAD}" y="${it.y - PAD}" width="${it.w + PAD * 2}" height="${it.h + PAD * 2}" viewBox="${(it.ox ?? 0) - PAD} ${(it.oy ?? 0) - PAD} ${it.w + PAD * 2} ${it.h + PAD * 2}" overflow="hidden">${s}</svg>`;
     a += wrap(g.paint);
     b += wrap(g.glow);
   }
@@ -1496,7 +1545,12 @@ async function bake(svg, glow, w, h, grain, file) {
   for (let i = 0; i < 9; i++) g.crack(g.r(60, W2 - 60), g.r(60, H2 - 60), g.r(90, 200), g.r(0, 6.28));
   await bake(`<svg xmlns="http://www.w3.org/2000/svg" width="${W2}" height="${H2}">${g.paint}</svg>`, null, W2, H2, 0.05, path.join(root, 'assets/art/balkon-asphalt.webp'));
 
-  const cuts = items.map(i => `pub const ${i.name}: Cut = [${[i.x, i.y, i.x + i.w, i.y + i.h].map(v => v.toFixed(1)).join(', ')}];`);
+  const cut = (x, y, i) => `[${[x, y, x + i.w, y + i.h].map(v => v.toFixed(1)).join(', ')}]`;
+  const cuts = items.filter(i => !i.host).map(i => `pub const ${i.name}: Cut = ${cut(i.x, i.y, i)};`);
+  for (const [name, list] of Object.entries(said)) {
+    cuts.push(`/// Надписи на \`${list[0].host}\`: вырезка и её место на стене, в точках от левого верха.`);
+    cuts.push(`pub const ${name}: [(Cut, Cut); ${list.length}] = [\n${list.map(i => `    (${cut(i.x, i.y, i)}, ${cut(i.ox, i.oy, i)}),`).join('\n')}\n];`);
+  }
   fs.writeFileSync(path.join(root, 'src/minigames/balkon_art.rs'), `//! Вырезки листа balkon.webp. Пишет tools/balkon.cjs — руками не править.
 use crate::space::Cut;
 use bevy::math::Vec2;
