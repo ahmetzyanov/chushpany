@@ -125,18 +125,17 @@ fn logic(
     let mut list = sorted(&mut pickers);
     // Под деревом движение только по горизонтали, включая направление рывка.
     let mut horizontal = Intents::default();
-    for (b, _, c) in &mut list {
+    for (b, _, _) in &mut list {
         let mut it = intents.get(b.i);
         it.mv.y = 0.0;
         horizontal.set(b.i, it);
-        c.anim = if effects.stunned(b.i) { Anim::Fail } else { Anim::Idle };
         if b.try_dash(&horizontal) {
             sfx.write(Sfx::Whoosh);
         }
     }
-    walk(&mut list, &horizontal, dt, SPEED, Vec2::new(-X_MAX, GROUND), Vec2::new(X_MAX, GROUND), |_, _| 1.0);
+    walk(&mut list, &effects, &horizontal, dt, SPEED, Vec2::new(-X_MAX, GROUND), Vec2::new(X_MAX, GROUND), |_, _| 1.0);
     for (_, victim) in shoves(&mut list) {
-        effects.stun(victim, 0.25);
+        effects.add(victim, Effect::Stun, 0.25);
         sfx.write(Sfx::Hit);
     }
     let mut fl: Vec<_> = falls.iter_mut().collect();
@@ -148,11 +147,11 @@ fn logic(
         tf.translation.y += f.vy * dt;
         let (x, y) = (tf.translation.x, tf.translation.y);
         // поймал головой: первый по номеру среди тех, под кем прошло
-        let catcher = list.iter().filter(|(p, ptf, _)| (ptf.translation.x - x).abs() < CATCH_X && !effects.stunned(p.i) && y <= GROUND + HEAD.1 && y0 >= GROUND + HEAD.0).map(|(p, _, _)| p.i).next();
+        let catcher = list.iter().filter(|(p, ptf, _)| (ptf.translation.x - x).abs() < CATCH_X && !effects.has(p.i, Effect::Stun) && y <= GROUND + HEAD.1 && y0 >= GROUND + HEAD.0).map(|(p, _, _)| p.i).next();
         if let Some(i) = catcher {
             commands.entity(*e).despawn();
             if f.kind == 2 {
-                effects.stun(i, STUN);
+                effects.add(i, Effect::Stun, STUN);
                 sfx.write(Sfx::Hit);
             } else {
                 st.score[i] += POINTS[f.kind as usize];

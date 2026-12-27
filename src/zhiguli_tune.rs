@@ -1,9 +1,9 @@
-//! Тюнинг «Жигулей» в духе JDM: что навешано на машину, решает одно число — по сети едет только оно.
+//! Тюнинг машин в духе JDM: что навешано на машину, решает одно число — по сети едет только оно.
 //! Новая деталь — строка в `Part` и `PARTS` и её геометрия ниже. Наклейки нарисованы в `tools/zhiguli.html`.
 //! Посмотреть нужное: `CHUSHPANY_KIT="wing3 rims2;roof4 tint3"` — машины берут наборы отсюда по кругу.
 use crate::{
     space::{Shape, mark},
-    zhiguli_car::{self, BARE, CAR_LEAF, Doors, HINGE_X, NOSE, POST, RIM, TAIL, U, at, wide},
+    zhiguli_car::{self, BARE, Body, CAR_LEAF, Doors, HINGE_X, NOSE, POST, RIM, TAIL, U, at, wide},
 };
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -87,12 +87,15 @@ const PARTS: [(&str, u8, u32); Back as usize + 1] = [
 
 /// Вид каждой детали; 0 — её нет.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Kit([u8; PARTS.len()]);
+pub struct Kit {
+    pub body: Body,
+    parts: [u8; PARTS.len()],
+}
 
 impl std::ops::Index<Part> for Kit {
     type Output = u8;
     fn index(&self, p: Part) -> &u8 {
-        &self.0[p as usize]
+        &self.parts[p as usize]
     }
 }
 
@@ -101,7 +104,7 @@ impl Kit {
     pub fn roll(seed: u16) -> Kit {
         if let Ok(s) = std::env::var("CHUSHPANY_KIT") {
             let all: Vec<&str> = s.split(';').collect();
-            return Kit::parse(all[seed as usize % all.len()]).official();
+            return Kit { body: Body::of(seed), ..Kit::parse(all[seed as usize % all.len()]) }.official();
         }
         let mut x = (seed as u32 + 1).wrapping_mul(0x9E37_79B9);
         let mut next = |n: u32| {
@@ -112,18 +115,18 @@ impl Kit {
         };
         // азарт хозяина: от почти заводской до «всё и сразу»
         let zeal = [40, 80, 110, 150][next(4) as usize];
-        Kit(PARTS.map(|(_, kinds, odds)| {
+        let parts = PARTS.map(|(_, kinds, odds)| {
             let (on, kind) = (next(100) * 100 < odds * zeal, next(kinds as u32) as u8 + 1);
             if on { kind } else { 0 }
-        }))
-        .official()
+        });
+        Kit { body: Body::of(seed), parts }.official()
     }
 
     /// Под мигалкой машина служебная: наклеек на ней нет, а кузов белый — `zhiguli_car::deal`.
     fn official(mut self) -> Kit {
         if self.beacon(1.).is_some() {
             for p in [Banner, Number, Ads, Away, Back] {
-                self.0[p as usize] = 0;
+                self.parts[p as usize] = 0;
             }
         }
         self
@@ -135,7 +138,7 @@ impl Kit {
         for word in s.split_whitespace() {
             let (name, kind) = word.split_at(word.trim_end_matches(|c: char| c.is_ascii_digit()).len());
             match PARTS.iter().position(|p| p.0 == name) {
-                Some(k) => kit.0[k] = kind.parse().unwrap_or(1).min(PARTS[k].1),
+                Some(k) => kit.parts[k] = kind.parse().unwrap_or(1).min(PARTS[k].1),
                 None => eprintln!("CHUSHPANY_KIT: нет детали {name:?}"),
             }
         }
@@ -157,15 +160,24 @@ impl Kit {
     pub fn beacon(&self, side: f32) -> Option<([f32; 3], Color)> {
         // ярче единицы: середина добела, цвет — в ореоле
         let (red, blue) = (Color::srgb(2.6, 0.5, 0.3), Color::srgb(0.6, 1., 2.6));
+        let h = self.body.roof() + 0.105;
         match self[Roof] {
-            4 => Some(([-0.3, 1.53, side * 0.33], if side > 0. { blue } else { red })),
-            5 if side > 0. => Some(([-0.32, 1.53, 0.3], blue)),
+            4 => Some(([-0.3, h, side * 0.33], if side > 0. { blue } else { red })),
+            5 if side > 0. => Some(([-0.32, h, 0.3], blue)),
             _ => None,
         }
     }
 
+    fn strobe_height(&self) -> f32 {
+        match self.body {
+            Body::Zhiguli => 0.6,
+            Body::Bukhanka => 0.83,
+            Body::Gazelle | Body::Niva => 0.68,
+        }
+    }
+
     pub fn strobe(&self, side: f32) -> Option<([f32; 3], Color)> {
-        self.has(Fso).then(|| ([2.05, 0.6, side * 0.22], if side > 0. { Color::srgb(0.2, 0.4, 1.) } else { Color::srgb(1., 0.12, 0.08) }))
+        self.has(Fso).then(|| ([2.05, self.strobe_height(), side * 0.22], if side > 0. { Color::srgb(0.2, 0.4, 1.) } else { Color::srgb(1., 0.12, 0.08) }))
     }
 
     pub fn neon(&self) -> Option<Color> {
@@ -196,7 +208,7 @@ const fn matte(r: f32, g: f32, b: f32) -> Stuff {
 pub const fn shiny(r: f32, g: f32, b: f32) -> Stuff {
     Stuff(BARE, Vec3::new(r, g, b), mark::CAR)
 }
-const BODY: Stuff = paint(1.);
+pub const BODY: Stuff = paint(1.);
 pub const RUBBER: Stuff = matte(0.018, 0.019, 0.021);
 const BLACK: Stuff = shiny(0.02, 0.021, 0.024);
 pub const STEEL: Stuff = shiny(0.55, 0.56, 0.58);
@@ -295,9 +307,14 @@ pub fn tinted(glass: &mut Shape, kit: &Kit) {
     let (dark, violet) = (Vec3::new(0.5, 0.35, 0.4), Vec3::new(9., 0.45, 3.4));
     glass.dye(|p| {
         let p = p / U;
-        let front = p.x > 0.72 - (p.z - 0.955) * 1.4;
+        let front = if kit.body == Body::Zhiguli {
+            p.x > 0.72 - (p.z - 0.955) * 1.4
+        } else {
+            let f = kit.body.profile();
+            p.x > f.pane(true, (p.z - f.belt) / (f.rail - f.belt), 0.)[0] - 0.04
+        };
         match kit[Tint] {
-            1 if p.x < -0.35 => dark,
+            1 if p.x < kit.body.cab().x - 0.35 => dark,
             2 if !front => dark,
             3 => violet,
             _ => Vec3::ONE,
@@ -310,12 +327,18 @@ pub fn dress(s: &mut Shape, mut doors: Option<&mut Doors>, kit: &Kit) {
     front(s, kit);
     sides(s, kit);
     rear(s, kit);
+    let rack = s.len();
     match kit[Roof] {
         0 => {}
         4 | 5 => siren(s, kit[Roof] == 5),
         k => luggage(s, k),
     }
 
+    if kit.body != Body::Zhiguli {
+        s.turn(rack, Vec3::Z * (kit.body.roof() - Body::Zhiguli.roof()) * U, 0.);
+        utility_trim(s, doors, kit);
+        return;
+    }
     let ad = |i: usize| sponsor((kit[Brand] as usize + i * 5) % 12);
     for k in [1., -1.] {
         let mut put = |x: f32, h: f32, w: f32, cell: Cell| {
@@ -367,6 +390,93 @@ pub fn dress(s: &mut Shape, mut doors: Option<&mut Doors>, kit: &Kit) {
     }
 }
 
+fn banner(kit: &Kit) -> Cell {
+    [[300., 1986., 4., 4.], [0., 1984., 1024., 64.], [1024., 1984., 1024., 64.], RIDE][kit[Banner] as usize - 1]
+}
+
+/// Короткий капот и высокий пояс: свои точки крепления у оптики, воздухозаборника и наклеек.
+fn utility_trim(s: &mut Shape, mut doors: Option<&mut Doors>, kit: &Kit) {
+    let f = kit.body.profile();
+    let cab = kit.body.cab().x;
+    let ad = |i: usize| sponsor((kit[Brand] as usize + i * 5) % 12);
+    for k in [1., -1.] {
+        if kit.has(Lashes) {
+            let (h, z) = kit.body.headlight();
+            let w = if kit.body == Body::Gazelle { 0.18 } else { 0.134 };
+            let face = |x| [[x, h + 0.134, (z - w) * k], [x, h + 0.134, (z + w) * k], [x, h + 0.086, (z + w) * k], [x, h + 0.014, (z - w) * k]];
+            hexa(s, face(NOSE), face(NOSE + 0.079), BODY);
+        }
+        if kit.has(Fso) {
+            let h = kit.strobe_height();
+            brick(s, [2.03, 2.058], [h - 0.026, h + 0.026], [k * 0.16, k * 0.28], if k > 0. { shiny(0.04, 0.12, 0.7) } else { RED });
+        }
+        let put = |s: &mut Shape, x, h, width: f32, cell: Cell| {
+            let (w, r) = (width * k * 0.5, width * cell[3] / cell[2] * 0.5);
+            let to = |d, y| [x + d, h + y, k * 0.814];
+            sticker(s, [to(w, r), to(-w, r), to(-w, -r), to(w, -r)], Vec3::Y * k, cell);
+        };
+        if kit.has(Ads) {
+            put(s, -1.12, f.belt - 0.21, 0.42, ad(0));
+            if kit[Ads] > 1 {
+                for (i, h) in [0.68, 0.565, 0.45].into_iter().enumerate() {
+                    put(s, -0.596, h, 0.29, ad(4 + i));
+                }
+            }
+        }
+        let door = doors.as_deref_mut().map_or(&mut *s, |d| &mut d[(k < 0.) as usize].panel);
+        let h = (f.belt + f.sill) * 0.5;
+        if kit.has(Number) {
+            put(door, cab + 0.14, h, 0.34, badge(kit[Number] as usize - 1));
+        }
+        if kit.has(Ads) {
+            put(door, cab + 0.49, h + 0.087, 0.264, ad(1));
+            if kit[Ads] > 1 {
+                put(door, cab + 0.49, h - 0.009, 0.264, ad(2));
+                put(door, cab + 0.49, h - 0.105, 0.264, ad(3));
+            }
+        }
+        if kit.has(Away) {
+            let to = |d, t| f.side(cab + 0.018 + k * d, t, k);
+            sticker(door, [to(0.246, 0.31), to(-0.246, 0.31), to(-0.246, 0.17), to(0.246, 0.17)], Vec3::Y * k, AWAY);
+        }
+    }
+    if kit.has(Hood) {
+        // У бескапотного УАЗа карбоновая панель и забор воздуха над лобовым.
+        let hood = |t: f32, z: f32| if kit.body == Body::Bukhanka { [1.61 - 0.54 * t, kit.body.roof(), z] } else { f.hood_at(0.05 + 0.88 * t, z) };
+        if kit[Hood] != 2 {
+            sticker(s, [hood(1., -0.578), hood(1., 0.578), hood(0., 0.578), hood(0., -0.578)], Vec3::Z, CARBON);
+        }
+        if kit[Hood] > 1 {
+            let v = |t, z, raise| {
+                let [x, h, z] = hood(t, z);
+                [x, h + raise, z]
+            };
+            let cut = |t, w: f32, h| [v(t, -w, 0.), v(t, w, 0.), v(t, w * 0.88, h), v(t, -w * 0.88, h)];
+            hexa(s, cut(0.24, 0.214, 0.093), cut(0.86, 0.24, 0.016), BODY);
+            let [x, h, _] = hood(0.24, 0.);
+            brick(s, [x, x + 0.012], [h + 0.016, h + 0.074], [-0.168, 0.168], RUBBER);
+        }
+    }
+    let glass = |front, high, low, left, right| [f.pane(front, high, left), f.pane(front, high, right), f.pane(front, low, right), f.pane(front, low, left)];
+    if kit.has(Banner) {
+        let w = f.width - 0.072;
+        sticker(s, glass(true, 0.895, 0.722, -w, w), Vec3::X, banner(kit));
+    }
+    if kit.has(Louvers) {
+        for i in 0..6 {
+            let [x, h, _] = f.pane(false, 0.15 + 0.137 * i as f32, 0.);
+            let w = f.width - 0.04;
+            beam(s, [[x + 0.006, h], [x, h + 0.026], [x - 0.095, h + 0.01], [x - 0.09, h - 0.009]], [-w, w], RUBBER);
+        }
+    } else if kit.has(Back) {
+        for (bit, cell, lo, hi, w) in [(1, GAVE, 0.675, 0.835, 0.52), (2, DOLBIT, 0.2, 0.54, 0.285)] {
+            if kit[Back] & bit != 0 {
+                sticker(s, glass(false, hi, lo, w, -w), Vec3::NEG_X, cell);
+            }
+        }
+    }
+}
+
 fn front(s: &mut Shape, kit: &Kit) {
     if kit.has(Lip) {
         // юбка бампера лентой вокруг носа, под ней — полка
@@ -389,6 +499,7 @@ fn front(s: &mut Shape, kit: &Kit) {
             rod(s, [2.0, 0.37, 0.56 * k], [2.17, 0.16, 0.6 * k], 0.007, STEEL);
         }
     }
+    if kit.body != Body::Zhiguli { return; }
     if kit.has(Lashes) {
         for k in [1., -1.] {
             let face = |x: f32| [[x, 0.812, 0.3 * k], [x, 0.812, 0.775 * k], [x, 0.742, 0.775 * k], [x, 0.688, 0.3 * k]];
@@ -430,12 +541,13 @@ fn front(s: &mut Shape, kit: &Kit) {
         let (low, high) = (1.243, 1.325);
         let v = [pane(high, -1.), pane(high, 1.), pane(low, 1.), pane(low, -1.)];
         // без надписи — пустое место полосы
-        let cell = [[300., 1986., 4., 4.], [0., 1984., 1024., 64.], [1024., 1984., 1024., 64.], RIDE][kit[Banner] as usize - 1];
+        let cell = banner(kit);
         sticker(s, v, Vec3::new(0.58, 0., 0.81), cell);
     }
 }
 
 fn sides(s: &mut Shape, kit: &Kit) {
+    let width = |h: f32| if kit.body == Body::Zhiguli { wide(h.max(0.22)) } else { 0.808 };
     for k in [1., -1.] {
         if kit.has(Skirt) {
             // всё ниже двери: ей открываться
@@ -455,7 +567,7 @@ fn sides(s: &mut Shape, kit: &Kit) {
                 let a = (-9. + 198. * i as f32 / n as f32).to_radians();
                 [(0.478, 0.), (0.462, 0.045), (0.418, 0.088), (0.392, 0.09), (0.383, 0.)].map(|(r, out)| {
                     let h = RIM + r * a.sin();
-                    at([x + r * a.cos(), h, k * (wide(h.max(0.22)) - 0.004 + out)])
+                    at([x + r * a.cos(), h, k * (width(h) - 0.004 + out)])
                 })
             };
             for i in 0..n {
@@ -470,7 +582,7 @@ fn sides(s: &mut Shape, kit: &Kit) {
             for i in 0..5 {
                 let a = (18. + 36. * i as f32).to_radians();
                 let h = RIM + 0.447 * a.sin();
-                ball(s, [x + 0.447 * a.cos(), h, k * (wide(h) + 0.056)], 0.011, STEEL, 0.);
+                ball(s, [x + 0.447 * a.cos(), h, k * (width(h) + 0.056)], 0.011, STEEL, 0.);
             }
         }
     }
@@ -478,6 +590,7 @@ fn sides(s: &mut Shape, kit: &Kit) {
 
 fn rear(s: &mut Shape, kit: &Kit) {
     let z = [-0.74, 0.74];
+    let wing = s.len();
     match kit[Wing] {
         1 => beam(s, [[-1.76, 0.93], [-1.92, 0.955], [-2.08, 1.02], [-2.03, 0.87]], z, BODY),
         2 => {
@@ -503,7 +616,11 @@ fn rear(s: &mut Shape, kit: &Kit) {
         }
         _ => {}
     }
-    if kit.has(Louvers) {
+    if kit.body != Body::Zhiguli {
+        // На хетчбэке и автобусах опоры стоят на задней кромке крыши.
+        let f = kit.body.profile();
+        s.turn(wing, at([f.rear[1] + 2.02, kit.body.roof() - 0.93, 0.]), 0.);
+    } else if kit.has(Louvers) {
         let glass = |t: f32| [f32::lerp(-1.42, -0.96, t), f32::lerp(0.955, 1.37, t)];
         for i in 0..6 {
             let t = 0.16 + i as f32 * 0.135;
@@ -546,7 +663,8 @@ fn rear(s: &mut Shape, kit: &Kit) {
             for z in [-0.42, -0.54] {
                 rod(s, [-1.8, 0.24, z], [-2.24, 0.27, z], 0.03, STEEL);
                 ball(s, [-2.24, 0.27, z], 0.031, STEEL, 0.1);
-                tip(s, [-2.24, 0.27, z], [-2.52, if z > -0.5 { 1.62 } else { 1.46 }, z], 0.03);
+                let top = kit.body.roof() + if z > -0.5 { 0.195 } else { 0.035 };
+                tip(s, [-2.24, 0.27, z], [-2.52, top, z], 0.03);
             }
         }
         _ => {}
@@ -706,12 +824,19 @@ mod tests {
     /// Каждая деталь бывает во всех видах, но не на каждой машине; одно число — одна и та же машина.
     #[test]
     fn zhiguli_kits_cover_every_part() {
-        let kits: Vec<Kit> = (0..4000).map(Kit::roll).collect();
+        for model in Body::ALL {
+            check_parts(model);
+        }
+    }
+
+    fn check_parts(model: Body) {
+        let kits: Vec<Kit> = (0..4000).map(|n| Kit::roll(model.with_seed(n))).collect();
+        assert!(kits.iter().all(|kit| kit.body == model));
         for (i, (name, kinds, _)) in PARTS.iter().enumerate() {
             for kind in 1..=*kinds {
-                assert!(kits.iter().any(|k| k.0[i] == kind), "{name}{kind} не выпадает");
+                assert!(kits.iter().any(|k| k.parts[i] == kind), "{name}{kind} не выпадает");
             }
-            assert!(*name == "brand" || kits.iter().any(|k| k.0[i] == 0), "{name} — на каждой машине");
+            assert!(*name == "brand" || kits.iter().any(|k| k.parts[i] == 0), "{name} — на каждой машине");
         }
         assert_eq!(Kit::roll(777), Kit::roll(777));
         // с мигалкой — без наклеек
@@ -720,10 +845,40 @@ mod tests {
         assert_eq!([full[Wing], full[Roof], full[Lip], full[Rims]], [4, 5, 1, 0]);
     }
 
+    #[test]
+    fn zhiguli_shell_with_every_attachment_fits_each_body() {
+        for body in Body::ALL {
+            let mut kit = Kit { body, ..Kit::default() };
+            for (i, &(_, kinds, _)) in PARTS.iter().enumerate() {
+                kit.parts[i] = kinds;
+            }
+            for roof in 0..=5 {
+                kit.parts[Roof as usize] = roof;
+                let mut doors = zhiguli_car::Door::pair();
+                let [shell, glass] = zhiguli_car::shell(Some(&mut doors), &kit.official());
+                let cabin = zhiguli_car::cabin(Some(&mut doors), body);
+                let [left, right] = doors;
+                for shape in [shell, glass, cabin, left.panel, left.glass, right.panel, right.glass] {
+                    assert!(shape.len() > 0);
+                    assert!(shape.faces().flatten().all(|p| p.is_finite() && p.z > 0. && p.z < (body.roof() + 0.65) * U), "{body:?}, roof {roof}");
+                }
+                if let Some(([_, h, _], _)) = kit.beacon(1.) {
+                    assert!(h > body.roof() && h < body.roof() + 0.17);
+                }
+            }
+        }
+    }
+
     /// С водительской двери ничего не остаётся на кузове: иначе наклейка повисла бы в проёме.
     #[test]
     fn zhiguli_door_takes_its_stickers() {
-        let kit = Kit::parse("number1 ads2 skirt flares away back3");
+        for model in Body::ALL {
+            let kit = Kit { body: model, ..Kit::parse("number1 ads2 skirt flares away back3") };
+            check_doors(kit);
+        }
+    }
+
+    fn check_doors(kit: Kit) {
         let (mut whole, mut body, mut door) = (Shape::new(CAR_LEAF), Shape::new(CAR_LEAF), zhiguli_car::Door::pair());
         dress(&mut whole, None, &kit);
         dress(&mut body, Some(&mut door), &kit);

@@ -103,72 +103,158 @@ pub const SOLIDS: [[Vec3; 2]; 31] = [
 
 /// Проём из подвала в паркинг, на левой стене: от и до по y, высота. Чушпан проходит, машина — нет.
 pub const DOOR: (f32, f32, f32) = (-30.5, -1.5, 29.);
-/// Паркинг: места у обеих длинных стен и двумя рядами посередине, вокруг — проезд кольцом.
-pub const PARK: Rect = Rect { min: Vec2::new(-802., -484.), max: Vec2::new(-98., 148.) };
-/// Ширина и глубина места, сколько их в ряду, ширина проезда.
-pub const BAY: Vec2 = Vec2::new(57., 96.);
-pub const BAYS: usize = 8;
-pub const LANE: f32 = 124.;
-/// Середины рядов по y.
-pub const ROWS: [f32; 4] = [PARK.max.y - BAY.y * 0.5, PARK.max.y - LANE - BAY.y * 1.5, PARK.min.y + LANE + BAY.y * 1.5, PARK.min.y + BAY.y * 0.5];
-/// Выезд на левой стене, против проёма: от и до по y, высота. За ним — подъём на улицу, но проезд закрыт шлагбаумом.
-pub const RAMP: (f32, f32, f32) = (-44., 24., 38.);
-/// Стрела шлагбаума: где стоит по x, низ и верх. Ниже чушпан не пролезет, выше не перепрыгнет.
+/// Два крытых яруса и открытая крыша. На торцах по 280 единиц для разворота.
+pub const PARK: Rect = Rect { min: Vec2::new(-1318., -690.), max: Vec2::new(-98., 362.) };
+pub const DECK: f32 = 86.;
+pub const CLEAR: f32 = DECK - WALL;
+pub const LEVELS: [f32; 3] = [0., DECK, DECK * 2.];
+pub const BAY: Vec2 = Vec2::new(66., 96.);
+pub const BAYS: usize = 10;
+pub const ROWS: [f32; 4] = [108., -116., -212., -436.];
+pub const RAMP: (f32, f32, f32) = (-62., 42., 52.);
 pub const ARM: (f32, f32, f32) = (PARK.min.x + 7., 15., 19.5);
 
-/// Середина места `k` в ряду `row`.
 pub fn bay(row: usize, k: usize) -> Vec2 {
-    Vec2::new(PARK.max.x - LANE - BAY.x * (k as f32 + 0.5), ROWS[row])
+    Vec2::new(PARK.center().x + BAY.x * (BAYS as f32 * 0.5 - k as f32 - 0.5), ROWS[row])
 }
 
-/// Столбы: у стен и посередине, через место.
+pub const PILLAR: f32 = 6.;
 pub fn pillars() -> impl Iterator<Item = Vec2> {
-    let mid = (PARK.min.y + PARK.max.y) * 0.5;
-    [PARK.max.y - 5., mid, PARK.min.y + 5.].into_iter().flat_map(|y| (0..=BAYS / 2).map(move |k| Vec2::new(PARK.max.x - LANE - BAY.x * 2. * k as f32, y)))
+    (0..=BAYS / 2).map(|k| Vec2::new(bay(0, 2 * k).x + BAY.x * 0.5, PARK.center().y))
 }
-pub const PILLAR: f32 = 5.;
 
-/// Сколько первых коробок `PARKING` — стены и потолок.
-pub const HULL: usize = 9;
-pub static PARKING: LazyLock<Vec<[Vec3; 2]>> = LazyLock::new(|| {
-    let (lo, hi, tall) = (PARK.min, PARK.max, (0., CEIL));
-    let (left, right) = ((lo.x - WALL, lo.x), (hi.x, hi.x + WALL));
-    let mut v = vec![
-        // к подвалу: по бокам проёма и над ним
-        b(right, (lo.y - WALL, RANGE.max.y), tall),
-        b(right, (DOOR.1, hi.y + WALL), tall),
-        b(right, (DOOR.0, DOOR.1), (DOOR.2, CEIL)),
-        b((lo.x - WALL, hi.x), (hi.y, hi.y + WALL), tall),
-        b((lo.x - WALL, hi.x), (lo.y - WALL, lo.y), tall),
-        // к выезду
-        b(left, (lo.y, RAMP.0), tall),
-        b(left, (RAMP.1, hi.y), tall),
-        b(left, (RAMP.0, RAMP.1), (RAMP.2, CEIL)),
-        b((lo.x, hi.x), (lo.y, hi.y), (CEIL, CEIL + WALL)),
-        // шлагбаум: тумба, стрела, упор
-        b((ARM.0 - 4., ARM.0 + 4.), (RAMP.1 + 3., RAMP.1 + 11.), (0., 22.)),
-        b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 3., RAMP.1 + 3.), (ARM.1, ARM.2)),
-        b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 6., RAMP.0 - 3.), (0., ARM.2)),
-    ];
-    v.extend(pillars().map(|p| b((p.x - PILLAR, p.x + PILLAR), (p.y - PILLAR, p.y + PILLAR), tall)));
-    v
-});
+/// Первый подъём идёт вдоль южной стены на запад, второй вдоль северной на восток.
+#[derive(Clone, Copy)]
+pub struct Slope {
+    pub lane: Rect,
+    pub bottom: f32,
+    pub sign: f32,
+    pub divider: f32,
+}
+pub const SLOPES: [Slope; 2] = [
+    Slope { lane: Rect { min: Vec2::new(-1038., PARK.min.y), max: Vec2::new(-378., -490.) }, bottom: 0., sign: -1., divider: -490. },
+    Slope { lane: Rect { min: Vec2::new(-1038., 162.), max: Vec2::new(-378., PARK.max.y) }, bottom: DECK, sign: 1., divider: 162. },
+];
 
-/// Все коробки: о них бьются пули, взгляд и камера.
-pub static ALL: LazyLock<Vec<[Vec3; 2]>> = LazyLock::new(|| SOLIDS.iter().chain(PARKING.iter()).copied().collect());
-
-/// Стены для ходьбы: всё, что стоит на полу, и стрела шлагбаума.
-pub static GROUND: LazyLock<Ground> = LazyLock::new(|| {
-    let on_floor = |b: &&[Vec3; 2]| b[0].z < 2. || b[0].z == ARM.1;
-    let mut walls: Vec<Wall> = vec![];
-    let mut tops = vec![];
-    let tyre = Rect::from_center_half_size(TYRE.0, Vec2::splat(TYRE.1 * 0.8));
-    for (rect, top) in ALL.iter().filter(on_floor).map(|b| (Rect { min: b[0].truncate(), max: b[1].truncate() }, b[1].z)).chain([(tyre, TYRE.2)]) {
-        walls.push(Wall { rect, sprite: rect, cell: tops.len(), vertical: false });
-        tops.push(top);
+impl Slope {
+    pub fn height(self, x: f32) -> f32 {
+        let t = (0.5 + self.sign * (x - self.lane.center().x) / self.lane.width()).clamp(0., 1.);
+        self.bottom + DECK * t * t * (3. - 2. * t)
     }
-    Ground::new(walls, |w| tops[w.cell], ALL.clone(), Vec2::splat(900.))
+    pub fn joins(self, z: f32) -> bool {
+        (self.bottom..=self.bottom + DECK).contains(&z)
+    }
+    pub fn end(self, top: bool) -> f32 {
+        if top == (self.sign > 0.) { self.lane.max.x } else { self.lane.min.x }
+    }
+}
+
+pub fn level(z: f32) -> usize {
+    (z / DECK).round().clamp(0., 2.) as usize
+}
+
+/// Под колёсами и под ногами. Высота с прошлого шага отличает пандус от проезда над ним или под ним.
+pub fn road(p: Vec2, z: f32) -> f32 {
+    let floor = LEVELS[level(z)];
+    SLOPES.iter().find(|s| s.joins(floor) && s.lane.contains(p)).map_or(floor, |s| s.height(p.x))
+}
+
+pub fn tilt(p: Vec2, z: f32) -> f32 {
+    let Some(s) = SLOPES.iter().find(|s| s.joins(LEVELS[level(z)]) && s.lane.contains(p)) else { return 0. };
+    (s.height(p.x + 20.) - s.height(p.x - 20.)) / 40.
+}
+
+pub const BARRIER: [[Vec3; 2]; 3] = [
+    b((ARM.0 - 4., ARM.0 + 4.), (RAMP.1 + 3., RAMP.1 + 11.), (0., 22.)),
+    b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 3., RAMP.1 + 3.), (ARM.1, ARM.2)),
+    b((ARM.0 - 1.4, ARM.0 + 1.4), (RAMP.0 - 6., RAMP.0 - 3.), (0., ARM.2)),
+];
+
+/// Стены и ограждения каждого этажа, без перекрытий. У пандуса доступен только свой конец.
+pub static PARKING: LazyLock<[Vec<[Vec3; 2]>; 3]> = LazyLock::new(|| LEVELS.map(|z| {
+    let (lo, hi) = (PARK.min, PARK.max);
+    let (left, right) = ((lo.x - WALL, lo.x), (hi.x, hi.x + WALL));
+    let rail = (z, z + 21.);
+    let mut v = vec![
+        b((lo.x - WALL, hi.x + WALL), (hi.y, hi.y + WALL), rail),
+        b((lo.x - WALL, hi.x + WALL), (lo.y - WALL, lo.y), rail),
+    ];
+    if z == 0. {
+        v.extend([
+            b(right, (lo.y, DOOR.0), (0., CLEAR)),
+            b(right, (DOOR.1, hi.y), (0., CLEAR)),
+            b(right, (DOOR.0, DOOR.1), (DOOR.2, CLEAR)),
+            b(left, (lo.y, RAMP.0), rail),
+            b(left, (RAMP.0 - 10., RAMP.0), (rail.1, CLEAR)),
+            b(left, (RAMP.1, RAMP.1 + 10.), (rail.1, CLEAR)),
+            b(left, (RAMP.1, hi.y), rail),
+            b(left, (RAMP.0, RAMP.1), (RAMP.2, CLEAR)),
+        ]);
+        v.extend(BARRIER);
+    } else {
+        v.extend([b(left, (lo.y, hi.y), rail), b(right, (lo.y, hi.y), rail)]);
+    }
+    if z < LEVELS[2] {
+        for edge in [left, right] {
+            if edge == right && z == 0. { continue; }
+            for y in [-542., -302., -62., 178., 348.] {
+                if edge == left && z == 0. && y == RAMP.0 { continue; }
+                v.push(b(edge, (y - 9., y), (rail.1, z + CLEAR)));
+            }
+        }
+        v.extend(pillars().map(|p| b((p.x - PILLAR, p.x + PILLAR), (p.y - PILLAR, p.y + PILLAR), (z, z + CLEAR))));
+    }
+    for s in SLOPES.into_iter().filter(|s| s.joins(z)) {
+        let (a, bnd) = (s.lane.min, s.lane.max);
+        let end = s.end(z == s.bottom);
+        v.push(b((a.x, bnd.x), (s.divider - 4., s.divider + 4.), (z, z + if z == s.bottom { DECK } else { 22. })));
+        v.push(b((end - 4., end + 4.), (a.y, bnd.y), (z, z + if z == s.bottom { CLEAR } else { 22. })));
+    }
+    v
+}));
+
+/// Проёмы в перекрытиях точно над подъёмами. Для лучей наклонную плиту разбиваем на короткие ступени.
+pub static ALL: LazyLock<Vec<[Vec3; 2]>> = LazyLock::new(|| {
+    let mut all: Vec<_> = SOLIDS.iter().chain(PARKING.iter().flatten()).copied().collect();
+    for s in SLOPES {
+        let (a, d) = (s.lane.min, s.lane.max);
+        let slab = (s.bottom + CLEAR, s.bottom + DECK);
+        all.extend([
+            b((PARK.min.x, a.x), (PARK.min.y, PARK.max.y), slab),
+            b((d.x, PARK.max.x), (PARK.min.y, PARK.max.y), slab),
+            b((a.x, d.x), if s.sign < 0. { (d.y, PARK.max.y) } else { (PARK.min.y, a.y) }, slab),
+        ]);
+        for k in 0..40 {
+            let x = a.x + k as f32 * s.lane.width() / 40.;
+            let next = x + s.lane.width() / 40.;
+            let z = s.height((x + next) * 0.5);
+            all.push(b((x, next), (a.y, d.y), (z - WALL, z)));
+        }
+    }
+    all
 });
+
+pub static GROUND: LazyLock<[Ground; 3]> = LazyLock::new(|| LEVELS.map(|z| {
+    let mut walls = vec![];
+    let mut tops = vec![];
+    let mut boxes = PARKING[level(z)].clone();
+    for pair in &mut boxes {
+        for p in pair { p.z -= z; }
+    }
+    if z == 0. {
+        boxes.extend(SOLIDS);
+        let tyre = Rect::from_center_half_size(TYRE.0, Vec2::splat(TYRE.1 * 0.8));
+        boxes.push([tyre.min.extend(0.), tyre.max.extend(TYRE.2)]);
+    }
+    for [lo, hi] in &boxes {
+        if lo.z < 2. || lo.z == ARM.1 {
+            let rect = Rect { min: lo.truncate(), max: hi.truncate() };
+            walls.push(Wall { rect, sprite: rect, cell: tops.len(), vertical: false });
+            tops.push(hi.z);
+        }
+    }
+    Ground::new(walls, |w| tops[w.cell], boxes, Vec2::splat(1500.))
+}));
 
 /// Где бродят боты: сам подвал и тир до прилавка.
 pub const STROLL: [Rect; 2] = [Rect { min: Vec2::new(-83., -103.), max: Vec2::new(83., 3.) }, Rect { min: Vec2::new(-55., -163.), max: Vec2::new(55., -129.) }];
@@ -221,7 +307,7 @@ const BAR: [Vec3; 3] = {
 pub fn spot(eye: Vec3, dir: Vec3) -> Option<Spot> {
     let near = |at: Vec3| {
         let d = at - eye;
-        (d.truncate().length() < REACH).then(|| d.normalize_or_zero().dot(dir)).filter(|&k| k > NEAR)
+        (d.truncate().length() < REACH && d.z.abs() < REACH).then(|| d.normalize_or_zero().dot(dir)).filter(|&k| k > NEAR)
     };
     SPOTS.into_iter().chain(BAR.map(|at| (Spot::Door, at))).filter_map(|(s, at)| Some((s, near(at)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
 }

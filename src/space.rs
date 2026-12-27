@@ -45,6 +45,8 @@ pub struct Light {
     r: [Vec4; 6],
     /// Фары до трёх машин: откуда (x, y) и куда светят; нулевое направление — нет.
     pub beam: [Vec4; 3],
+    /// Паркинг: высота дороги у каждой пары фар и шаг между этажами (0 на плоских картах).
+    pub decks: Vec4,
     /// Дымка: где начинается, где густая; дальше — высота воды и её часы (ноль — воды нет), см. `water`.
     pub fog: Vec4,
     /// Видно только вокруг одного чушпана («Зелёнка»): где он, докуда достаёт взгляд (ноль — видно всё, меньше — погас весь двор, кроме пятен) и насколько свет зелёный.
@@ -58,7 +60,7 @@ impl Light {
     /// `lamps` — место и радиус пятна, не больше 24; `fog` — где дымка начинается и где густая.
     pub fn new(lamps: impl IntoIterator<Item = Vec3>, fog: Vec2) -> Self {
         // фонаря нет — радиус почти нулевой
-        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: [Vec4::ZERO; 3], fog: fog.extend(0.).extend(0.), veil: Vec4::ZERO, reach: [Vec4::ZERO; LOOKS / 4] };
+        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: [Vec4::ZERO; 3], decks: Vec4::ZERO, fog: fog.extend(0.).extend(0.), veil: Vec4::ZERO, reach: [Vec4::ZERO; LOOKS / 4] };
         for (i, p) in lamps.into_iter().enumerate() {
             (l.x[i / 4][i % 4], l.y[i / 4][i % 4], l.r[i / 4][i % 4]) = (p.x, p.y, 1. / p.z);
         }
@@ -422,6 +424,7 @@ impl Plugin for SpacePlugin {
         app.add_systems(OnExit(AppState::View), face_as_voted).add_systems(EachFrame, peek.run_if(|g: Res<State<Game>>| g.two_views()));
         app.add_plugins((Material2dPlugin::<Sheet3d>::default(), Material2dPlugin::<Depth3d>::default(), Material2dPlugin::<Ghost3d>::default(), Material2dPlugin::<crate::clay::Clay>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(bevy::render::ExtractSchedule, crate::clay::upload_poses);
             render.add_systems(Render, sort_by_distance.after(RenderSystems::Queue).before(RenderSystems::PhaseSort));
         }
     }
@@ -522,6 +525,8 @@ pub mod mark {
     pub const PANE: f32 = 0.9675;
     /// Вещь в руках: ночь её не гасит.
     pub const HELD: f32 = 0.98;
+    /// Знак эффекта над чушпаном: свет ламп его не красит.
+    pub const SIGN: f32 = 0.986;
     /// Комната: свет ламп и тени уже запечены в цвет вершины (`lobby/room.rs`); ярче единицы — светится само.
     pub const ROOM: f32 = 0.975;
     /// То же без рисунка; в `uv.x` — насколько светла сама вещь, без ламп.

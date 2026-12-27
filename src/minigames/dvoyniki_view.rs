@@ -8,7 +8,7 @@ use crate::{
     minigames::{
         balkon::{
             Prop as Cover,
-            view::{Skin, Stage, Troupe, chance, cover, eyes, flip, hedge, house, lay, leaf, smooth, stamp, tree},
+            view::{Skin, Stage, Troupe, chance, cover, eyes, flip, hedge, house, lay, leaf, smooth, tree},
         },
         on_screen,
         yard::{self, Bits, CREAM, GOLD, INK, Painted, STEEL, Scene, Sight, Yard as Set, canvas, decal, fence, here, lawn, pin, rgb, show},
@@ -101,6 +101,9 @@ impl Stage for Yard {
     fn figure(&self, id: usize) -> usize {
         id.checked_sub(CROWD_ID).unwrap_or(id)
     }
+    fn masked(&self) -> bool {
+        true
+    }
     fn guise(&self, i: usize, roster: &Roster) -> Option<(usize, usize)> {
         Some(match i.checked_sub(self.dolls.len()) {
             None => self.mask,
@@ -148,14 +151,10 @@ struct Look {
 /// Стрелка у края экрана: 0 — колокольчик, дальше — раскрытые.
 #[derive(Component, Clone)]
 struct Pointer(usize);
-/// Красная кайма: раскрыли меня.
-#[derive(Component, Clone)]
-struct Rim;
 
 pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Look>();
     r.comp::<Pointer>();
-    r.comp::<Rim>();
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -708,8 +707,6 @@ pub(super) fn setup(mut y: Set, yard: Res<Yard>) {
     y.faces(G);
 
     let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() };
-    let rim = stamp(&mut y.images, 320, 180, 255, |p| ((p / Vec2::new(16. / 9., 1.)).length() - 0.6).max(0.).powf(1.5) * 1.2);
-    y.commands.spawn((Rim, ImageNode::new(rim).with_color(Color::NONE), full(), ZIndex(-2), DespawnOnExit(G)));
     y.commands.spawn((full(), ZIndex(-1), DespawnOnExit(G))).with_children(|c| {
         for k in 0..6 {
             let node = Node { position_type: PositionType::Absolute, width: Val::Px(0.), height: Val::Px(0.), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
@@ -728,14 +725,6 @@ fn hoop(s: &mut Shape, at: Vec2, r: f32, wide: f32, color: Vec3, kind: f32, z: f
         let q = [a * (r + wide * 0.5), b * (r + wide * 0.5), b * (r - wide * 0.5), a * (r - wide * 0.5)].map(|p| (at + p).extend(z));
         s.skin(q, [Vec2::ZERO; 4], Vec3::Z, color, kind);
     }
-}
-
-/// «!» над раскрытым: выскочил и дышит.
-fn alarm(s: &mut Shape, at: Vec3, t: f32) {
-    let k = smooth(t / 0.16) * (1. + 0.45 * (-7. * t).exp()) * (1. + 0.07 * (t * 9.).sin());
-    let tf = Transform::from_translation(at + Vec3::Z * (29. + (t * 4.).sin() * 0.8)).with_scale(Vec3::splat(k.max(0.01) * 1.15));
-    s.lathe(&tf, &[Vec2::new(0., 0.), Vec2::new(1.4, 0.7), Vec2::new(1.7, 1.6), Vec2::new(1.4, 2.6), Vec2::new(0., 3.2)], 10, ALARM, mark::HELD, 0.55);
-    s.lathe(&tf, &[Vec2::new(0., 4.4), Vec2::new(1., 4.5), Vec2::new(2.3, 11.6), Vec2::new(1.4, 12.8), Vec2::new(0., 13.)], 10, ALARM, mark::HELD, 0.55);
 }
 
 /// Колокольчик над площадкой: `t` секунд как зазвенел. По земле от него бегут круги.
@@ -778,7 +767,7 @@ fn sight_on(s: &mut Shape, cam: &Transform, at: Vec3, t: f32) {
 fn paint(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    (roster, intents): (Res<Roster>, Res<Intents>),
+    (roster, intents, effects): (Res<Roster>, Res<Intents>, Res<Effects>),
     (yard, sight, troupe): (Res<Yard>, Res<Sight>, Res<Troupe>),
     (mut look, mut bits): (ResMut<Look>, ResMut<Bits>),
     (mut meshes, mut sheets, mut clays): (ResMut<Assets<Mesh>>, ResMut<Assets<Sheet3d>>, ResMut<Assets<Clay>>),
@@ -786,6 +775,8 @@ fn paint(
     mut cams: Single<&mut Transform, With<Camera2d>>,
     canvases: Query<&Mesh2d, With<Painted>>,
 ) {
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let _timer = bench::Timer::new("scenery");
     let (dt, now, t) = (time.delta_secs(), clock.elapsed, time.elapsed_secs());
     let me = eyes(&roster);
     let over = yard.end.over();
@@ -830,7 +821,6 @@ fn paint(
     for (d, was) in yard.dolls.iter().zip(&mut look.down) {
         let down = now < d.down_until;
         if down && !*was {
-            bits.stars(d.pos);
             bits.dust(d.pos, 10);
         }
         *was = down;
@@ -839,17 +829,8 @@ fn paint(
 
     for i in yard.left().filter(|_| !over) {
         let p = at(i);
-        if yard.exposed(i, now) {
-            // из своих глаз «!» над головой не видно: на экране горит кайма
-            let since = if now >= FINAL { now - FINAL } else { now - yard.reals[i].exposed + EXPOSED };
-            if sight.eyes != Some(i) {
-                alarm(&mut s, p, since);
-            }
-            let u = (t * 1.3 + i as f32 * 0.3).fract();
-            hoop(&mut s, p.truncate(), 8. + 9. * u, 2. * (1. - u), ALARM, mark::HELD, 0.6, 28, |_| true);
-        }
         // призрак видит, кто настоящий
-        if ghost && !yard.exposed(i, now) {
+        if ghost && !effects.has(i, Effect::Marked) {
             let color = rgb(roster.players[i].color);
             pin(&mut s, p + Vec3::Z * 27., 1., color, t + i as f32);
             hoop(&mut s, p.truncate(), 9., 1.6, color, mark::HELD, 0.6, 28, |_| true);
@@ -870,20 +851,19 @@ fn paint(
     cams.translation += sway * pop;
 }
 
-/// Стрелки к тому, что за краем экрана, и кайма, когда раскрыт я.
+/// Стрелки к тому, что за краем экрана.
 #[allow(clippy::type_complexity)]
 fn screen(
     (time, clock): (Res<Time>, Res<RoundClock>),
-    roster: Res<Roster>,
+    (roster, effects): (Res<Roster>, Res<Effects>),
     yard: Res<Yard>,
     cam: Single<(&Camera, &GlobalTransform)>,
-    mut rim: Query<&mut ImageNode, With<Rim>>,
     mut pointers: Query<(&Pointer, &mut Node, &mut UiTransform, &mut Visibility)>,
 ) {
     let (me, now, over) = (eyes(&roster), clock.elapsed, yard.end.over());
     let (cam, from) = *cam;
     let mut to = vec![yard.bell(now).map(|(_, lot)| yard.town.lots[lot].rect().center().extend(40.))];
-    to.extend(yard.left().filter(|&i| i != me && yard.exposed(i, now)).map(|i| Some(yard.dolls[i].pos.extend(20.))));
+    to.extend(yard.left().filter(|&i| i != me && effects.has(i, Effect::Marked)).map(|i| Some(yard.dolls[i].pos.extend(20.))));
     for (&Pointer(k), mut node, mut turn, mut vis) in &mut pointers {
         let far = to.get(k).copied().flatten().filter(|&p| !over && cam.world_to_ndc(from, p).is_none_or(|n| n.x.abs() > 0.95 || n.y.abs() > 0.95 || !(0. ..=1.).contains(&n.z)));
         vis.set_if_neq(if far.is_some() { Visibility::Inherited } else { Visibility::Hidden });
@@ -894,10 +874,6 @@ fn screen(
         // сверху ниже лиц, снизу выше подсказок
         (node.left, node.top) = (Val::Percent(50. + 45. * a.sin()), Val::Percent(54. - a.cos() * if a.cos() > 0. { 31. } else { 32. }));
         *turn = UiTransform { rotation: Rot2::radians(a), scale: Vec2::splat(1. + 0.12 * (time.elapsed_secs() * 7.).sin()), ..default() };
-    }
-    let shown = !over && yard.exposed(me, now) && now < FINAL;
-    for mut img in &mut rim {
-        img.color = palette::RED.with_alpha(if shown { 0.62 + 0.2 * (time.elapsed_secs() * 7.).sin() } else { 0. });
     }
 }
 

@@ -1,5 +1,5 @@
-//! «Жигули». Гонка на заднеприводных «шестёрках» вокруг двора. Физика — в метрах, секундах и килограммах;
-//! объём — только картинка (`view`): место машины в мире — метры, умноженные на `U`.
+//! «Жигули». Гонка вокруг двора. У всех кузовов общая физика заднеприводной «шестёрки».
+//! Физика в метрах, секундах и килограммах. Для отрисовки (`view`) умножаем метры на `U`.
 use super::{Game, kit::*, on_screen, playing};
 use crate::{audio::Sfx, zhiguli_car::U, common::*, flow::{HudLine, MatchState}, net::proto::{R, W}, space::Wires};
 use bevy::prelude::*;
@@ -604,6 +604,7 @@ pub fn plugin(app: &mut App) {
 fn setup(mut commands: Commands, roster: Res<Roster>, mstate: Res<MatchState>, mut rng: ResMut<GameRng>, mut hud: ResMut<HudLine>) {
     let mut race = Race::new(roster.len(), mstate.repeats.max(1) as i32 * LAPS);
     race.kits = roster.ids().map(|_| rng.int(0, 1 << 16) as u16).collect();
+    crate::zhiguli_car::Body::distribute(&mut race.kits);
     race.paints = crate::zhiguli_car::deal(&race.kits, || rng.range(0., 1.));
     for i in roster.ids() {
         let p = &roster.players[i];
@@ -621,10 +622,11 @@ fn stand(c: &Car) -> Transform {
 
 /// Отладка: кузова, какими они сталкиваются, — там, где они в правилах, а не на экране.
 fn hitboxes(mut wires: Wires, race: Res<Race>) {
-    let edges = race.cars.iter().flat_map(|c| {
+    let edges = race.cars.iter().zip(&race.kits).flat_map(|(c, &seed)| {
+        let roof = crate::zhiguli_car::Body::of(seed).roof();
         let q = c.corners().map(|v| v * U);
         (0..4).flat_map(move |i| {
-            let [low, top] = [0.5, (1.425 - crate::zhiguli_tune::DROP) * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
+            let [low, top] = [0.5, (roof - crate::zhiguli_tune::DROP) * U].map(|z| [q[i].extend(z), q[(i + 1) % 4].extend(z)]);
             [low, top, [low[0], top[0]]]
         })
     });

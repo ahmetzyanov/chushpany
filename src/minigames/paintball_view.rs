@@ -484,7 +484,7 @@ fn take_aim(
         }
     }
     // под гипнозом кнопки мыши меняются местами: стреляет правая — она же второе действие, целится левая
-    let swap = effects.0.get(me).is_some_and(|e| e.swap > 0.);
+    let swap = effects.has(me, Effect::Swap);
     let roll = wheel.read().map(|m| m.y).sum::<f32>();
     let aiming = on;
     if !aiming {
@@ -1218,7 +1218,9 @@ fn right_button_aims() {
         w.insert_resource(Time::<Real>::default());
         w.insert_resource(Inside(true));
         w.init_resource::<Troupe>();
-        w.insert_resource(Effects(vec![PlayerEffects { swap, ..default() }]));
+        let mut effects = Effects::new(1);
+        effects.add(0, Effect::Swap, swap);
+        w.insert_resource(effects);
         w.insert_resource(Sight { slow: 1., ..default() });
         w.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
         w.init_resource::<crate::settings::Settings>();

@@ -69,6 +69,8 @@ pub struct Config {
     pub autoplay: bool,
     /// Отдельная тестовая локация вместо подвала, без старта ночи.
     pub parking: bool,
+    /// Стенд эффектов: семь чушпанов в ряд, на каждом свой. С `only_game` — эффекты по кругу прямо в мини-игре.
+    pub effects: bool,
     /// Играть только эту мини-игру.
     pub only_game: Option<Game>,
     pub rounds: Option<usize>,
@@ -277,6 +279,7 @@ pub(crate) fn read_input(
             it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
             it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
             it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
+            it.reload |= game == Game::Shukher && pad.just_pressed(GamepadButton::LeftTrigger);
             it.reload |= matches!(game, Game::Surf | Game::Glide) && pad.just_pressed(GamepadButton::West);
         }
         if pad.just_pressed(GamepadButton::East) {
@@ -415,8 +418,8 @@ pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInpu
             _ => k(Bind::Alt),
         },
         duck,
-        // «Сёрф» и «На крыльях»: вернуться на трассу
-        reload: matches!(game, Game::Surf | Game::Glide) && kj(Bind::Reload),
+        // Вернуться на трассу или применить способность в «Шухере»
+        reload: matches!(game, Game::Surf | Game::Glide | Game::Shukher) && kj(Bind::Reload),
         ..default()
     }
 }
@@ -540,7 +543,7 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
-            .add_systems(Update, (hud_keys, effect_badges).after(GameSet::Logic).before(GameSet::Visual).run_if(in_state(AppState::MiniGame)))
+            .add_systems(Update, hud_keys.after(GameSet::Logic).before(GameSet::Visual).run_if(in_state(AppState::MiniGame)))
             .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby)).or_else(in_state(AppState::Vote)).or_else(in_state(AppState::View))))
             // окно настроек после экранов: нажатие, что его закрыло, экран под ним уже не увидит
             .add_systems(Update, settings_update.after(menu_update).after(pause_update).before(GameSet::Visual))
@@ -606,7 +609,7 @@ fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
         "none" | "raid" | "surf" | "glide" => "roof",
-        "paintball" | "dvoyniki" | "balkon" => "zelenka",
+        "paintball" | "dvoyniki" | "balkon" | "shukher" => "zelenka",
         k => k,
     }
 }
@@ -631,7 +634,7 @@ fn enter_boot(mut commands: Commands, art: Res<Art>) {
 /// Сколько загружено из нужного после заставки: меню хватает своих картинок, всему остальному (приглашение,
 /// запуск для проверок) — ещё и чушпанов с реквизитом.
 fn boot_part(ld: &crate::art::ArtLoader, cfg: &Config) -> f32 {
-    let menu = !cfg.parking && cfg.podium.is_none() && !cfg.net_create && cfg.net_join.is_none() && !cfg.autoplay && cfg.only_game.is_none() && crate::net::ws::invite_code().is_none();
+    let menu = !cfg.parking && !cfg.effects && cfg.podium.is_none() && !cfg.net_create && cfg.net_join.is_none() && !cfg.autoplay && cfg.only_game.is_none() && crate::net::ws::invite_code().is_none();
     if menu { ld.menu_part() } else { ld.part() }
 }
 
@@ -703,6 +706,9 @@ fn boot(
         next.set(AppState::Net);
     } else if cfg.parking {
         commands.insert_resource(crate::lobby::solo_parking(&lobby, &settings));
+        next.set(AppState::Lobby);
+    } else if cfg.effects && cfg.only_game.is_none() {
+        commands.insert_resource(crate::lobby::solo_effects(&lobby, &settings));
         next.set(AppState::Lobby);
     } else if cfg.autoplay || cfg.only_game.is_some() {
         // ponytail: `--game` для проверок — сразу в игру, без меню
@@ -1130,7 +1136,7 @@ impl StartMatch<'_> {
         };
         self.skill.skill = (0..n).map(|_| (base + self.rng.range(-0.1, 0.1)).clamp(0.1, 1.0)).collect();
         self.roster.players = players;
-        self.effects.0 = vec![PlayerEffects::default(); n];
+        *self.effects = Effects::new(n);
         self.intents.0 = vec![Intent::default(); n];
         self.pranks.0.clear();
         // часы прошлой ночи (у пришедшего позже их нет) входят в сверку по сети: обнуляем у всех
@@ -1191,7 +1197,7 @@ fn admit_late(
         };
         let i = if roster.len() < crate::net::proto::MAX_PLAYERS {
             roster.players.push(info);
-            effects.0.push(PlayerEffects::default());
+            effects.join();
             roster.len() - 1
         } else if let Some(i) = roster.ids().filter(|&i| roster.players[i].slot.is_none()).min_by_key(|&i| roster.players[i].caps) {
             (info.caps, info.mess) = (roster.players[i].caps, roster.players[i].mess);
@@ -1901,16 +1907,14 @@ fn paint_cards(
 
 // ================================================================= карточка перед раундом
 
-fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, rng: &mut GameRng, limit: f32) {
+fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effects: &mut Effects, players: usize, rng: &mut GameRng, limit: f32) {
     if mstate.sub == 0 {
         mstate.pranks = std::mem::take(&mut pending.0);
         mstate.bets = mstate.pranks.iter().filter(|x| x.1 == ShopItem::Bet).map(|x| x.0).collect();
     } else {
         mstate.pranks.clear();
     }
-    for e in effects.0.iter_mut() {
-        *e = PlayerEffects::default();
-    }
+    *effects = Effects::new(players);
     shop::activate(&mstate.pranks, effects, rng, limit);
 }
 
@@ -1946,7 +1950,7 @@ fn enter_intro(
         mstate.points = vec![0; n];
         mstate.sub_places.clear();
     }
-    apply_round_pranks(&mut mstate, &mut pending, &mut effects, &mut rng, info.limit);
+    apply_round_pranks(&mut mstate, &mut pending, &mut effects, n, &mut rng, info.limit);
     let scope = DespawnOnExit(AppState::Intro);
     let first = mstate.sub == 0 && info.limit.is_finite();
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {
@@ -2035,7 +2039,7 @@ fn intro_update(
     }
     let loading = loader.is_some_and(|ld| !ld.idle());
     // При быстром старте двор и модели могут ещё грузиться. В сети отсчёт у всех общий.
-    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych)
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher)
         && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
     {
         t.0 = t.0.max(1.);
@@ -2170,19 +2174,25 @@ fn hud_keys(
     game: Res<State<Game>>,
     (board, mouse, pads): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Query<&Gamepad>),
     mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
-    mut cues: Query<&mut Cue>,
+    mut cues: Query<(&mut Cue, &mut UiTransform), Without<HudKey>>,
     mut aim: Local<Vec2>,
 ) {
     let me = roster.me();
-    let e = me.and_then(|i| effects.0.get(i));
-    let (flip, swap) = e.map_or((false, false), |e| (e.bucket > 0.0, e.swap > 0.0));
+    let held = effects.of(me.unwrap_or(usize::MAX));
+    let (flip, swap) = (held.has(Effect::Flip), held.has(Effect::Swap));
     let it = me.and_then(|i| intents.0.get(i)).copied().unwrap_or_default();
     let dt = time.delta_secs();
     for (mut k, mut tf, kids) in &mut keys {
         let (press, odd) = pranked(k.press, flip, swap, *game.get() == Game::Raid);
         for &c in kids {
-            if let Ok(mut q) = cues.get_mut(c) {
+            if let Ok((mut q, mut turn)) = cues.get_mut(c) {
                 q.set_if_neq(Cue { press, odd, ..*q });
+                // ведро на голове: клавиши бега стоят вверх ногами
+                let over = (flip && odd) as u8 as f32 * std::f32::consts::PI;
+                let now = turn.rotation.as_radians().abs();
+                if (over - now).abs() > 0.001 {
+                    turn.rotation = Rot2::radians(now + (over - now) * (dt * 14.0).min(1.0));
+                }
             }
         }
         let on = match k.press {
@@ -2211,166 +2221,6 @@ fn hud_keys(
         }
     }
     *aim = it.aim;
-}
-
-/// Подлянка над чушпаном в игре: значок полукругом у головы, вокруг кольцо из точек — сколько осталось.
-#[derive(Component, Clone)]
-struct FxBadge {
-    player: usize,
-    item: ShopItem,
-}
-#[derive(Component, Clone)]
-struct FxDot(usize);
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum FxState {
-    /// Действует, осталось столько (доля).
-    Active(f32),
-    /// Польза: кольцо мятное.
-    Good(f32),
-    /// Польза на весь раунд: без кольца.
-    Steady,
-    /// Ждёт своего момента: бледная, кольцо пунктиром.
-    Waiting,
-    /// Только что сработала: вспышка до этой секунды раунда.
-    Boom(f32),
-}
-
-const FX_DOTS: usize = 12;
-const FX_BOOM: f32 = 0.7;
-/// Места у головы по кругу (градусы от «вправо» против часовой). Верх оставлен стрелке «это ты».
-const FX_SLOTS: [f32; 6] = [10.0, 170.0, 48.0, 132.0, -28.0, 208.0];
-
-fn fx_state(item: ShopItem, e: &PlayerEffects, elapsed: f32) -> Option<FxState> {
-    use ShopItem::*;
-    let left = |v: f32, full: f32| (v > 0.0).then(|| v / full.max(0.001));
-    match item {
-        Banana => e.banana_at.is_some().then_some(FxState::Waiting),
-        Laces => e.laces.then_some(FxState::Waiting),
-        Firecracker => e.hits.iter().any(|h| h.1 == 1.0).then_some(FxState::Waiting),
-        Slipper => e.hits.iter().any(|h| h.1 == 1.5).then_some(FxState::Waiting),
-        Bucket => left(e.bucket, e.duration(3.0)).map(FxState::Active),
-        Brick => left(e.slow, e.duration(5.0)).map(FxState::Active),
-        Hypnosis => left(e.swap, e.duration(5.0)).map(FxState::Active),
-        Police => (elapsed < 1.0).then_some(FxState::Active(1.0 - elapsed)),
-        Belt => left(e.belt, 5.0).map(FxState::Good),
-        Energy | Seeds => Some(FxState::Steady),
-        _ => None,
-    }
-}
-
-/// Что сейчас висит на каждом: по подлянкам раунда и тому, что от них осталось в `Effects`.
-/// Ждавшая и пропавшая подлянка — значит, сработала: `FX_BOOM` секунд вспышка.
-fn fx_wanted(pranks: &[(usize, ShopItem, usize)], effects: &Effects, elapsed: f32, booms: &mut Vec<(usize, ShopItem, f32)>, prev: &mut Vec<(usize, ShopItem)>) -> Vec<(usize, ShopItem, FxState)> {
-    let mut want: Vec<(usize, ShopItem, FxState)> = vec![];
-    for &(_, item, p) in pranks {
-        if want.iter().any(|w| w.0 == p && w.1 == item) {
-            continue;
-        }
-        if let Some(st) = effects.0.get(p).and_then(|e| fx_state(item, e, elapsed)) {
-            want.push((p, item, st));
-        }
-    }
-    for &(p, item) in prev.iter() {
-        if !want.iter().any(|w| w.0 == p && w.1 == item) {
-            booms.push((p, item, elapsed + FX_BOOM));
-        }
-    }
-    *prev = want.iter().filter(|w| w.2 == FxState::Waiting).map(|w| (w.0, w.1)).collect();
-    booms.retain(|b| b.2 > elapsed);
-    for &(p, item, until) in booms.iter() {
-        if !want.iter().any(|w| w.0 == p && w.1 == item) {
-            want.push((p, item, FxState::Boom(until)));
-        }
-    }
-    want
-}
-
-#[allow(clippy::too_many_arguments)]
-fn effect_badges(
-    mut commands: Commands,
-    art: Res<Art>,
-    clock: Res<RoundClock>,
-    mstate: Res<MatchState>,
-    effects: Res<Effects>,
-    critters: Query<(Entity, &Critter), Without<Disguised>>,
-    mut badges: Query<(Entity, &FxBadge, &mut Transform, &mut Sprite, &Children)>,
-    mut dots: Query<(&FxDot, &mut Visibility, &mut Sprite), Without<FxBadge>>,
-    mut memo: Local<(f32, Vec<(usize, ShopItem, f32)>, Vec<(usize, ShopItem)>)>,
-) {
-    let (last, booms, prev) = &mut *memo;
-    let elapsed = clock.elapsed;
-    // новый раунд — старые вспышки и ожидания не тащим
-    if elapsed < *last {
-        booms.clear();
-        prev.clear();
-    }
-    *last = elapsed;
-    let want = fx_wanted(&mstate.pranks, &effects, elapsed, booms, prev);
-    let mut have: Vec<(usize, ShopItem)> = vec![];
-    for (e, b, ..) in &badges {
-        if want.iter().any(|w| w.0 == b.player && w.1 == b.item) {
-            have.push((b.player, b.item));
-        } else {
-            commands.entity(e).despawn();
-        }
-    }
-    for &(p, item, _) in &want {
-        if have.contains(&(p, item)) {
-            continue;
-        }
-        let Some((ce, _)) = critters.iter().find(|(_, c)| c.player == p) else { continue };
-        let sprite = Sprite {
-            image: art.badges.clone(),
-            texture_atlas: Some(TextureAtlas { layout: art.badges_grid.clone(), index: item as usize }),
-            custom_size: Some(Vec2::splat(10.0)),
-            ..default()
-        };
-        commands.entity(ce).with_children(|c| {
-            c.spawn((FxBadge { player: p, item }, sprite, Transform::from_xyz(0.0, 0.0, 0.6))).with_children(|c| {
-                for k in 0..FX_DOTS {
-                    let a = std::f32::consts::TAU * (0.25 - k as f32 / FX_DOTS as f32);
-                    c.spawn((FxDot(k), Sprite::from_color(Color::WHITE, Vec2::splat(1.4)), Transform::from_xyz(a.cos() * 6.5, a.sin() * 6.5, -0.01)));
-                }
-            });
-        });
-    }
-    let head = crate::art::CELL * 0.6;
-    let radius = crate::art::CELL * 0.45;
-    for (_, b, mut tf, mut sprite, kids) in &mut badges {
-        let Some(&(_, _, st)) = want.iter().find(|w| w.0 == b.player && w.1 == b.item) else { continue };
-        let slot = want.iter().filter(|w| w.0 == b.player).position(|w| w.1 == b.item).unwrap_or(0);
-        let a = FX_SLOTS[slot % FX_SLOTS.len()].to_radians();
-        let r = radius + (slot / FX_SLOTS.len()) as f32 * 5.0;
-        tf.translation.x = a.cos() * r;
-        tf.translation.y = head + a.sin() * r;
-        let (scale, color) = match st {
-            FxState::Boom(until) => {
-                let k = 1.0 - (until - elapsed) / FX_BOOM;
-                (1.0 + 0.7 * (k * std::f32::consts::PI).sin(), Color::srgb(1.0, 0.75, 0.45))
-            }
-            FxState::Waiting => (1.0, Color::WHITE.with_alpha(0.55)),
-            _ => (1.0, Color::WHITE),
-        };
-        tf.scale = Vec3::splat(scale);
-        if sprite.color != color {
-            sprite.color = color;
-        }
-        for kid in kids.iter() {
-            let Ok((d, mut vis, mut ds)) = dots.get_mut(kid) else { continue };
-            let (on, c) = match st {
-                FxState::Active(f) => (d.0 < (f * FX_DOTS as f32).ceil() as usize, T_RED),
-                FxState::Good(f) => (d.0 < (f * FX_DOTS as f32).ceil() as usize, T_MINT),
-                FxState::Waiting => (d.0 % 2 == 0, Color::WHITE.with_alpha(0.6)),
-                FxState::Boom(_) | FxState::Steady => (false, Color::NONE),
-            };
-            let v = if on { Visibility::Inherited } else { Visibility::Hidden };
-            vis.set_if_neq(v);
-            if ds.color != c {
-                ds.color = c;
-            }
-        }
-    }
 }
 
 // ================================================================= идёт раунд: HUD
@@ -3829,7 +3679,7 @@ mod tests {
         for (code, back) in [(KeyCode::KeyR, true), (KeyCode::Space, false)] {
             let mut keys = ButtonInput::default();
             keys.press(code);
-            assert_eq!([Game::Surf, Game::Glide].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 2], "{code:?}");
+            assert_eq!([Game::Surf, Game::Glide, Game::Shukher].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 3], "{code:?}");
         }
     }
 
@@ -3892,20 +3742,16 @@ mod tests {
     fn shop_effects_and_icons_only_last_one_round() {
         let mut state = MatchState::default();
         let mut pending = PendingPranks(vec![(0, ShopItem::Bucket, 1), (0, ShopItem::Banana, 1), (0, ShopItem::Energy, 0)]);
-        let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+        let mut effects = Effects::new(2);
         let mut rng = GameRng(StdRng::seed_from_u64(7));
-        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.0);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.0);
         assert_eq!(state.pranks.len(), 3);
         assert!(pending.0.is_empty());
-        assert_eq!(effects.0[1].bucket, 3.0);
-        assert!(effects.0[1].banana_at.is_some());
-        assert_eq!(effects.0[0].speed, 1.25);
+        assert!(effects.has(1, Effect::Flip) && effects.of(1).waiting(Effect::Stun) && effects.has(0, Effect::Fast));
         state.sub = 1;
-        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.0);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.0);
         assert!(state.pranks.is_empty());
-        assert_eq!(effects.0[1].bucket, 0.0);
-        assert!(effects.0[1].banana_at.is_none());
-        assert_eq!(effects.0[0].speed, PlayerEffects::default().speed);
+        assert!((0..2).all(|i| *effects.of(i) == default()));
     }
 
     #[test]
@@ -3974,9 +3820,9 @@ mod tests {
         for (protection, expected) in [(Energy, [0., 1.]), (Seeds, [0., 0.5]), (Mirror, [1., 0.]), (Belt, [0., 0.]), (Cap, [0., 0.])] {
             let mut pending = PendingPranks(vec![(0, Police, 0), (1, protection, 1)]);
             shop::settle(&mut pending, &mut roster, &mut rng);
-            let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+            let mut effects = Effects::new(2);
             shop::activate(&pending.0, &mut effects, &mut rng, 30.);
-            assert_eq!([effects.0[0].stun, effects.0[1].stun], expected);
+            assert_eq!([0, 1].map(|i| effects.of(i).secs(Effect::Stun)), expected);
         }
     }
 
@@ -4032,12 +3878,12 @@ mod tests {
         let mut w = shop_world();
         let mut state = MatchState { total: 1, repeats: 2, ..default() };
         let mut pending = PendingPranks(vec![(0, ShopItem::Bet, 0)]);
-        let mut effects = Effects(vec![PlayerEffects::default(); 2]);
+        let mut effects = Effects::new(2);
         let mut rng = GameRng(StdRng::seed_from_u64(3));
-        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.);
         state.sub = 1;
         state.points = vec![1, 0];
-        apply_round_pranks(&mut state, &mut pending, &mut effects, &mut rng, 30.);
+        apply_round_pranks(&mut state, &mut pending, &mut effects, 2, &mut rng, 30.);
         w.insert_resource(state);
         w.insert_resource(rng);
         w.init_resource::<RoundClock>();
@@ -4186,21 +4032,6 @@ mod tests {
     }
 
     #[test]
-    fn badges_wait_then_flash_then_vanish() {
-        use ShopItem::*;
-        let pranks = [(0, Banana, 1), (1, Hypnosis, 0), (1, Cap, 1)];
-        let mut fx = Effects(vec![PlayerEffects { swap: 2.5, ..default() }, PlayerEffects { banana_at: Some(4.0), ..default() }]);
-        let (mut booms, mut prev) = (vec![], vec![]);
-        let w = fx_wanted(&pranks, &fx, 1.0, &mut booms, &mut prev);
-        assert_eq!(w, [(1, Banana, FxState::Waiting), (0, Hypnosis, FxState::Active(0.5))], "кепка в игре не видна");
-        fx.0[1].banana_at = None;
-        fx.0[0].swap = 0.0;
-        let w = fx_wanted(&pranks, &fx, 4.1, &mut booms, &mut prev);
-        assert_eq!(w, [(1, Banana, FxState::Boom(4.1 + FX_BOOM))], "сработала — вспышка; гипноз просто кончился");
-        assert!(fx_wanted(&pranks, &fx, 5.0, &mut booms, &mut prev).is_empty());
-    }
-
-    #[test]
     fn settle_reports_who_did_what() {
         use ShopItem::*;
         let mut roster = shop_world().remove_resource::<Roster>().unwrap();
@@ -4232,7 +4063,7 @@ mod tests {
             let mut net = Net::default();
             net.slot = 3;
             w.insert_resource(sim);
-            w.insert_resource(Effects(vec![PlayerEffects::default(); players.len()]));
+            w.insert_resource(Effects::new(players.len()));
             w.insert_resource(Roster { players });
             w.insert_resource(net);
             w.insert_resource(Config::default());
@@ -4246,7 +4077,7 @@ mod tests {
         let r = w.resource::<Roster>();
         assert_eq!(r.len(), 3);
         assert_eq!((r.players[2].slot, r.players[2].caps, r.players[2].is_bot, r.players[2].you), (Some(3), 2, false, true));
-        assert_eq!(w.resource::<Effects>().0.len(), 3);
+        assert!(w.resource_mut::<Effects>().of_mut(2).is_some());
         w.run_system_once(admit_late).unwrap();
         assert_eq!(w.resource::<Roster>().len(), 3, "второй раз не добавляет");
         // между раундами одной серии — ждёт
@@ -4395,8 +4226,6 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<ShopLogEntry>();
     r.comp::<ShopModal>();
     r.comp::<HudKey>();
-    r.comp::<FxBadge>();
-    r.comp::<FxDot>();
     r.res::<Config>();
     r.res::<LobbySettings>();
     r.res::<MatchState>();

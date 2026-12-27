@@ -389,7 +389,7 @@ fn drops(
                     if let Some(h) = st.hits.get_mut(i) {
                         *h += 1;
                     }
-                    effects.stun(i, STUN);
+                    effects.add(i, Effect::Stun, STUN);
                     pl.dash = 0.0;
                     pl.vel *= 0.3;
                     sfx.write(Sfx::Splat);
@@ -458,7 +458,7 @@ fn logic(
         pl.vel *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
-        let stun = effects.0.get(pl.i).map(|e| e.stun).unwrap_or(0.0);
+        let stun = effects.of(pl.i).secs(Effect::Stun);
         c.anim = if stun > 0.12 {
             Anim::Fail
         } else if v.length() > 6.0 {

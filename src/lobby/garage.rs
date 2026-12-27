@@ -1,229 +1,313 @@
-//! Подземный паркинг в объёме: бетон под крашеными стенами, столбы, разметка, редкие лампы и шлагбаум на выезде.
-//! Свет запечён в вершины один раз, как в подвале, только клетка крупнее: тут далеко видно и мало мелочей.
+//! Два яруса под бетоном, между ними два открытых с торцов подъёма, наверху — крыша.
+//! Границы плит, ограждения и высота асфальта общие с физикой в plan.
 use bevy::prelude::*;
 
-use super::{
-    leaf,
-    plan::*,
-    room::{Slab, WHITE, beam},
-};
+use super::{leaf, plan::*, room::{WHITE, beam}};
 use crate::{
-    minigames::{
-        balkon::{pierce, view::part},
-        yard::{CREAM, INK, STEEL},
-    },
+    minigames::{balkon::view::part, yard::{CREAM, INK, STEEL}},
     space::{Light, Shape, mark},
 };
 
-/// Лампы над проездами. Мало и тускло: между ними темно, и фары видно.
-const LAMPS: [Vec2; 8] = [
-    Vec2::new(-160., -10.),
-    Vec2::new(-448., -10.),
-    Vec2::new(-740., -60.),
-    Vec2::new(-740., -326.),
-    Vec2::new(-448., -326.),
-    Vec2::new(-160., -326.),
-    Vec2::new(-160., -168.),
-    Vec2::new(-300., -168.),
-];
-const HANG: f32 = 41.;
 const COLOR: Vec3 = Vec3::new(1.15, 0.80, 0.44);
-const REACH: f32 = 215.;
-const CELL: f32 = 11.;
-const OIL: Vec3 = Vec3::new(0.10, 0.25, 0.21);
 const LIME: Vec3 = Vec3::new(0.50, 0.49, 0.44);
 const STRIPE: Vec3 = Vec3::new(0.80, 0.50, 0.04);
-/// Лист пола зеленоват, а тут — серый бетон.
 const GREY: Vec3 = Vec3::new(1.5, 0.95, 1.02);
 const RED: Vec3 = Vec3::new(0.66, 0.05, 0.03);
+const BANDS: [Vec3; 3] = [Vec3::new(0.06, 0.42, 0.38), Vec3::new(0.92, 0.22, 0.04), Vec3::new(0.12, 0.44, 0.94)];
+const HANG: f32 = CLEAR - 10.;
 
-/// Сколько света приходит в точку `p`, что смотрит по `n`.
-fn gloom(p: Vec3, n: Vec3) -> Vec3 {
-    let ao = [9., 26.].iter().fold(1., |k, &far| {
-        let q = p + n * far;
-        let gap = PARKING.iter().map(|[lo, hi]| q.distance(q.clamp(*lo, *hi))).fold(if n.z > 0.5 { far } else { q.z }, f32::min);
-        k * (1. - 0.45 * (1. - gap / far).clamp(0., 1.))
-    });
-    let mut c = Vec3::new(0.085, 0.10, 0.13) * (0.8 + 0.2 * n.z) * ao;
-    let from = p + n * 0.6;
-    let open = |to: Vec3| {
-        let (d, far) = ((to - from).normalize(), to.distance(from));
-        !PARKING[HULL..].iter().any(|[lo, hi]| pierce(from, d, *lo, *hi, far).is_some())
-    };
-    for at in LAMPS {
-        let to = at.extend(HANG) - p;
-        let (far, cos) = (to.length(), n.dot(to.normalize_or_zero()));
-        if far > REACH || cos <= 0. {
-            continue;
-        }
-        let fade = (1. - (far / REACH).powi(2)).powi(2) / (1. + (far / 62.).powi(2));
-        // лампа длинная: край тени мягкий
-        let seen = [-9., -3., 3., 9.].iter().filter(|x| open((at + Vec2::X * **x).extend(HANG))).count() as f32 / 4.;
-        c += COLOR * (0.25 + 0.75 * cos) * fade * seen * ao.sqrt();
-    }
-    // тёплый свет из подвала и холодный с улицы
-    let mid = |d: (f32, f32, f32)| (d.0 + d.1) * 0.5;
-    for (at, color, size) in [(Vec3::new(PARK.max.x, mid(DOOR), 14.), Vec3::new(1.2, 0.72, 0.3), 44.), (Vec3::new(PARK.min.x, mid(RAMP), 16.), Vec3::new(0.34, 0.42, 0.62), 80.)] {
-        let to = at - p;
-        c += color * (0.35 + 0.65 * n.dot(to.normalize_or_zero()).max(0.)) * (-(to.length() / size).powi(2)).exp() * ao;
-    }
-    c * 0.56
+fn lamps() -> impl Iterator<Item = Vec2> {
+    [-246., -554., -862., -1170.].into_iter().flat_map(|x| {
+        [-590., -326., -8., 262.].map(move |y| Vec2::new(x, y))
+    })
 }
 
-/// Свет для машин и чушпанов на паркинге; фары — отдельно, в `beam`.
 pub(super) fn light() -> Light {
-    let mut l = Light::new(LAMPS.map(|p| p.extend(105.)), Vec2::new(1100., 2600.));
+    let mut l = Light::new(lamps().map(|p| p.extend(162.)), Vec2::new(1150., 2800.));
     l.veil.w = 1.;
+    l.decks.w = DECK;
     l
 }
 
-/// Крашеная плоскость: цвет вместо рисунка.
-fn coat(s: &mut Shape, o: Vec3, u: Vec3, v: Vec3, out: Vec3, color: Vec3) {
-    let from = s.len();
-    Slab { o, u, v, out, cut: leaf::WHITE, tile: Vec2::splat(20.), tone: color, holes: &[] }.lay_by(CELL, s, gloom);
-    s.enamel(from, color);
-}
-
-/// Разметка: полоса на полу от `a` до `b`.
-fn line(s: &mut Shape, a: Vec2, b: Vec2, w: f32) {
-    let side = (b - a).perp().normalize() * w * 0.5;
-    coat(s, (a + side).extend(0.22), (b - a).extend(0.), (-side * 2.).extend(0.), Vec3::Z, CREAM * 0.85);
-}
-
-/// Стена паркинга от `a` до `b` слева направо, если смотреть на неё: понизу масляная краска, выше побелка. `gap` — проём: от, до, высота.
-fn wall(s: &mut Shape, a: Vec2, b: Vec2, gap: Option<(f32, f32, f32)>) {
-    let u = (b - a).extend(0.);
-    let out = u.cross(Vec3::Z).normalize();
-    for (top, low, color) in [(CEIL, 17.5, LIME), (17.5, 16.3, STRIPE * 0.5), (16.3, 0., OIL)] {
-        let hole = gap.map(|(from, to, tall)| Rect::new(from, top - tall, to, top - low + 1.)).filter(|h| h.max.y > h.min.y);
-        let holes = hole.as_slice();
-        let cut = part(leaf::FLOOR, (0.3, 0.6), (0.5, 1.));
-        // побелка — по бетону: видно пятна; краска глянцевая и ровная
-        let (cut, tile) = if low > 17. { (cut, Vec2::new(135., 60.)) } else { (leaf::WHITE, Vec2::splat(20.)) };
-        let tone = if low > 17. { color * GREY * 1.9 } else { color };
-        let from = s.len();
-        Slab { o: a.extend(top), u, v: -Vec3::Z * (top - low), out, cut, tile, tone, holes }.lay_by(CELL, s, gloom);
-        if low < 17. {
-            s.enamel(from, color);
+/// Свет ламп и холодное небо за открытыми пролётами. Запекается в сетку один раз.
+fn gloom(p: Vec3, n: Vec3, k: usize) -> Vec3 {
+    let edge = (p.truncate() - PARK.min).min(PARK.max - p.truncate()).min_element().max(0.);
+    let sky = if k == 2 { 1. } else { (1. - edge / 175.).max(0.).powi(2) };
+    let mut c = Vec3::new(0.062, 0.083, 0.12) + Vec3::new(0.14, 0.20, 0.32) * sky;
+    let high = LEVELS[k] + HANG - p.z;
+    for at in lamps() {
+        let to = (at - p.truncate()).extend(high);
+        let d = to.length_squared();
+        if d < 260. * 260. {
+            let cos = n.dot(to.normalize_or_zero()).max(0.);
+            c += COLOR * (0.15 + 0.85 * cos) * (1. - d / (260. * 260.)).powi(2) / (1. + d / 4800.);
         }
+    }
+    if k == 0 {
+        c += COLOR * (1. - p.distance(Vec3::new(PARK.max.x, -16., 16.)) / 65.).max(0.);
+    }
+    if n.z > 0.5 && k < 2 {
+        let d = (p.y - PARK.center().y).abs();
+        if d < 30. {
+            let x = (p.x - bay(0, 0).x - BAY.x * 0.5).abs();
+            let near = (x - (x / (2. * BAY.x)).round().min(5.) * 2. * BAY.x).abs();
+            c *= 0.44 + 0.56 * (near.max(d) / 30.).min(1.);
+        }
+    }
+    c * 0.65
+}
+
+fn cast(s: &mut Shape, a: Vec3, b: Vec3, color: Vec3) {
+    s.bar(&Transform::from_translation(a.midpoint(b)), b - a, color, mark::CAST, 0.);
+}
+
+/// Бетонные плиты. Чередование плитки сохраняет рисунок по обе стороны каждого шва.
+fn pavement(s: &mut Shape, k: usize, ceiling: bool, slope: Option<Slope>) {
+    use super::room::Slab;
+    let floor = part(leaf::FLOOR, (0.3, 0.6), (0.5, 1.));
+    let z = LEVELS[k];
+    let area = slope.map_or(PARK, |r| r.lane);
+    let holes: Vec<_> = SLOPES.iter().filter(|r| slope.is_none() && if ceiling { r.bottom == z } else { r.joins(z) })
+        .map(|r| Rect::new(r.lane.min.x - PARK.min.x, PARK.max.y - r.lane.max.y, r.lane.max.x - PARK.min.x, PARK.max.y - r.lane.min.y)).collect();
+    let from = s.len();
+    Slab {
+        o: Vec3::new(area.min.x, area.max.y, z + if ceiling { CLEAR } else { 0. }),
+        u: Vec3::X * area.width(), v: -Vec3::Y * area.height(),
+        out: if ceiling { -Vec3::Z } else { Vec3::Z }, cut: floor, tile: Vec2::new(150., 68.),
+        tone: GREY * if ceiling { 0.62 } else { 1. }, holes: &holes,
+    }.lay_by(22., s, |p, n| gloom(p, n, k));
+    if let Some(r) = slope {
+        s.warp(from, |p| p.with_z(r.height(p.x)));
+    }
+}
+
+/// Разметка следует изгибу пандуса.
+fn line(s: &mut Shape, a: Vec2, b: Vec2, w: f32, k: usize, color: Vec3) {
+    let side = (b - a).perp().normalize() * w * 0.5;
+    let count = (a.distance(b) / 18.).ceil() as usize;
+    let at = |i| a.lerp(b, i as f32 / count as f32);
+    for i in 0..count {
+        let q = [at(i) + side, at(i + 1) + side, at(i + 1) - side, at(i) - side]
+            .map(|p| p.extend(road(p, LEVELS[k]) + 0.32));
+        s.lit(q, [WHITE; 4], Vec3::Z, q.map(|p| gloom(p.with_z(LEVELS[k]), Vec3::Z, k) * color), mark::ROOM);
+    }
+}
+
+fn arrow(s: &mut Shape, p: Vec2, dir: Vec2, k: usize, color: Vec3) {
+    line(s, p - dir * 26., p + dir * 18., 5., k, color);
+    for side in [-1., 1.] {
+        line(s, p + dir.perp() * side * 14., p + dir * 21., 5., k, color);
+    }
+}
+
+/// Цифра на опорах и у въезда читается с обоих направлений.
+fn number(s: &mut Shape, at: Vec3, right: Vec3, k: usize) {
+    let p = |x, z| at + right * x + Vec3::Z * z;
+    let ink = CREAM * 1.6;
+    let bar = |s: &mut Shape, a, b| s.rod(a, b, (1.25, 1.25), 6, ink, mark::CAST, 0.);
+    if k == 0 {
+        bar(s, p(0., -8.), p(0., 8.));
+        bar(s, p(0., 8.), p(-4., 4.));
+    } else {
+        for z in [-8., 0., 8.] { bar(s, p(-4., z), p(4., z)); }
+        bar(s, p(4., 8.), p(4., 0.));
+        let x = if k == 1 { -4. } else { 4. };
+        bar(s, p(x, 0.), p(x, -8.));
+    }
+}
+
+fn storey(s: &mut Shape, k: usize) {
+    let (z, band, lo, hi) = (LEVELS[k], BANDS[k], PARK.min, PARK.max);
+    let roof = k == 2;
+    pavement(s, k, false, None);
+    if !roof { pavement(s, k, true, None); }
+
+    // Те же коробки, что в симуляции. Полосы на столбах, цвет яруса на отбойниках.
+    let from = s.len();
+    for &[a, b] in &PARKING[k] {
+        if k == 0 && BARRIER.contains(&[a, b]) { continue; }
+        let pillar = b.x - a.x == PILLAR * 2. && b.y - a.y == PILLAR * 2.;
+        if pillar {
+            for i in 0..5 {
+                beam(s, a.with_z(z + i as f32 * 4.), b.with_z(z + (i + 1) as f32 * 4.), if i % 2 == 0 { INK } else { STRIPE });
+            }
+            beam(s, a.with_z(z + 20.), b.with_z(z + 45.), band);
+            beam(s, a.with_z(z + 45.), b, LIME);
+            for side in [-1., 1.] {
+                number(s, a.midpoint(b).with_z(z + 32.) + Vec3::Y * side * (PILLAR + 0.9), -Vec3::X * side, k);
+            }
+        } else {
+            // За этой стеной подвал: кирпич, откосы и притолоку проёма рисует он. Во всю толщину легли бы
+            // в те же плоскости и мерцали, поэтому здесь только сторона паркинга.
+            let b = if k == 0 && a.x == hi.x { b.with_x(a.x + 0.1) } else { b };
+            // На длинных стенках свет меняется по длине.
+            let n = ((b - a).truncate().max_element() / 52.).ceil() as usize;
+            let axis = (b.y - a.y > b.x - a.x) as usize;
+            for i in 0..n {
+                let (mut a, mut b) = (a, b);
+                let step = (b[axis] - a[axis]) / n as f32;
+                b[axis] = a[axis] + (i + 1) as f32 * step;
+                a[axis] += i as f32 * step;
+                if a.z == z {
+                    beam(s, a, b.with_z(z + 11.), LIME * 0.55);
+                    beam(s, a.with_z(z + 11.), b.with_z(z + 18.), band);
+                    a.z = z + 18.;
+                }
+                beam(s, a, b, LIME);
+            }
+        }
+    }
+    if !roof {
+        for p in pillars() {
+            // Балки оканчиваются у шахты, через которую поднимается машина.
+            let r = SLOPES[k];
+            let (start, end) = if k == 0 { (r.divider, hi.y) } else { (lo.y, r.divider) };
+            beam(s, Vec3::new(p.x - 4., start, z + CLEAR - 5.), Vec3::new(p.x + 4., end, z + CLEAR), LIME);
+        }
+        for y in [-65., -71., -262.] {
+            let point = |x| Vec3::new(x, y, z + CLEAR - 7.);
+            s.rod(point(lo.x), point(hi.x), (1.55, 1.55), 8, if y == -65. { RED } else { STEEL }, mark::GLOSS, 0.);
+        }
+    }
+    if k == 0 {
+        barrier(s);
+        for y in [DOOR.0 - 1., DOOR.1 + 1.] {
+            beam(s, Vec3::new(hi.x - 1.2, y - 1., 0.), Vec3::new(hi.x, y + 1., DOOR.2), STRIPE);
+        }
+        cast(s, Vec3::new(hi.x - 1., DOOR.0, DOOR.2), Vec3::new(hi.x, DOOR.1, DOOR.2 + 2.), COLOR);
+    }
+    s.bake(from, |p, n| gloom(p, n, k) / 0.645);
+
+    // Торцы плит между потолком и следующим ярусом, в том числе над въездом на пандус.
+    if !roof {
+        for x in [lo.x - 8., hi.x] {
+            cast(s, Vec3::new(x, lo.y, z + CLEAR), Vec3::new(x + 8., hi.y, z + DECK), LIME * 0.25);
+        }
+        for y in [lo.y - 8., hi.y] {
+            let r = SLOPES[k];
+            let spans = if (y - PARK.center().y).signum() == r.sign {
+                [(lo.x, r.lane.min.x), (r.lane.max.x, hi.x)]
+            } else {
+                [(lo.x, PARK.center().x), (PARK.center().x, hi.x)]
+            };
+            for (a, b) in spans {
+                cast(s, Vec3::new(a, y, z + CLEAR), Vec3::new(b, y + 8., z + DECK), LIME * 0.25);
+            }
+        }
+    }
+    // По наружному краю — стойки в створе отбойника, наверху на них прожекторы.
+    for side in [-1., 1.] {
+        for i in 0..=8 {
+            let x = lo.x + i as f32 * PARK.width() / 8.;
+            let y = PARK.center().y + side * (PARK.height() * 0.5 + 4.);
+            let at = Vec2::new(x, y);
+            let top = at.extend(z + if roof { 78. } else { DECK });
+            cast(s, at.extend(z + 21.) - Vec3::new(4., 4., 0.), top + Vec3::new(4., 4., 0.), LIME * 0.18);
+            if roof && i % 2 == 0 {
+                cast(s, top - Vec3::new(10., 5., 4.), top + Vec3::new(10., 5., 0.), Vec3::new(1., 1.35, 2.));
+            }
+        }
+    }
+    if !roof {
+        for p in lamps() {
+            if SLOPES[k].lane.contains(p) { continue; }
+            let at = p.extend(z + HANG);
+            cast(s, at + Vec3::new(-18., -3., 1.), at + Vec3::new(18., 3., 2.), STEEL * 0.35);
+            for y in [-1.4, 1.4] {
+                cast(s, at + Vec3::new(-16., y - 0.6, 0.), at + Vec3::new(16., y + 0.6, 1.), COLOR * 2.);
+            }
+            for x in [-15., 15.] {
+                s.rod(at + Vec3::new(x, 0., 2.), at.with_z(z + CLEAR) + Vec3::X * x, (0.2, 0.2), 5, INK, mark::SOLID, 0.);
+            }
+        }
+    }
+    for y in ROWS {
+        for i in 0..=BAYS {
+            let p = bay(0, i).with_y(y) + Vec2::X * BAY.x * 0.5;
+            line(s, p - Vec2::Y * 44., p + Vec2::Y * 44., 2., k, CREAM);
+        }
+    }
+    let mid = PARK.center();
+    line(s, mid - Vec2::X * 330., mid + Vec2::X * 330., 2., k, CREAM);
+    for x in [-1158., -258.] {
+        for y in [-360., 30.] {
+            let dir = if x < mid.x { Vec2::Y } else { -Vec2::Y };
+            let color = if k < 2 && (x < mid.x) == (k == 1) { BANDS[k + 1] * 2. } else { CREAM };
+            arrow(s, Vec2::new(x, y), dir, k, color);
+        }
+    }
+    if k == 0 {
+        for x in [-550., -855.] { arrow(s, Vec2::new(x, -6.), -Vec2::X, k, CREAM); }
+    }
+}
+
+fn climb(s: &mut Shape, r: Slope) {
+    let k = level(r.bottom);
+    pavement(s, k, false, Some(r));
+    let mid = r.lane.center();
+    for side in [-1., 1.] {
+        let y = mid.y + side * 90.;
+        line(s, Vec2::new(r.lane.min.x, y), Vec2::new(r.lane.max.x, y), 3., k, STRIPE);
+        for i in 0..24 {
+            let x = |j| r.lane.min.x + j as f32 * r.lane.width() / 24.;
+            let p = |j| Vec3::new(x(j), y + side * 7., r.height(x(j)) + 12.);
+            s.rod(p(i), p(i + 1), (1.4, 1.4), 6, if i % 2 == 0 { BANDS[k + 1] } else { CREAM * 0.6 }, mark::CAST, 0.);
+            s.rod(p(i), p(i) - Vec3::Z * 12., (0.8, 0.8), 5, STEEL, mark::SOLID, 0.);
+        }
+    }
+    for i in -4..=4 {
+        let p = mid + Vec2::X * i as f32 * 72.;
+        line(s, p - Vec2::X * 18., p + Vec2::X * 18., 2., k, CREAM);
+    }
+    for (up, dir) in [(true, r.sign), (false, -r.sign)] {
+        let target = if up { k + 1 } else { k };
+        let p = Vec2::new(r.end(!up), mid.y);
+        for offset in [-78., 96., 330.] {
+            arrow(s, p + Vec2::new(offset * dir, -dir * 43.), Vec2::X * dir, if offset < 0. { level(r.height(p.x)) } else { k }, CREAM * 1.4);
+        }
+        let at = p.extend(r.height(p.x) + 62.);
+        // Стойки вынесены за габарит проезда, табличка видна и со стороны подъёма.
+        for side in [-1., 1.] {
+            let post = at + Vec3::Y * side * 99.;
+            cast(s, post - Vec3::new(2.5, 2.5, 42.), post + Vec3::new(2.5, 2.5, 3.), STEEL * 0.45);
+        }
+        cast(s, at - Vec3::new(2., 100., 3.), at + Vec3::new(2., 100., 3.), BANDS[target] * 0.8);
+        let sign = at + Vec3::Y * (r.divider - p.y).signum() * 72.;
+        cast(s, sign - Vec3::new(3., 14., 12.), sign + Vec3::new(3., 14., 12.), BANDS[target]);
+        number(s, sign - Vec3::X * dir * 4., -Vec3::Y * dir, target);
+        number(s, sign + Vec3::X * dir * 4., Vec3::Y * dir, level(r.height(p.x)));
     }
 }
 
 pub(super) fn fixed() -> Shape {
     let mut shape = Shape::new(leaf::LEAF);
-    let s = &mut shape;
-    let (lo, hi) = (PARK.min, PARK.max);
-    let floor = part(leaf::FLOOR, (0.3, 0.6), (0.5, 1.));
-    for (z, out, tone) in [(0., Vec3::Z, 0.95), (CEIL, -Vec3::Z, 0.6)] {
-        Slab { o: Vec3::new(lo.x, hi.y, z), u: Vec3::X * PARK.width(), v: -Vec3::Y * PARK.height(), out, cut: floor, tile: Vec2::new(117.4, 52.7), tone: GREY * tone, holes: &[] }.lay_by(CELL, s, gloom);
-    }
-    wall(s, Vec2::new(lo.x, hi.y), hi, None);
-    wall(s, Vec2::new(hi.x, lo.y), lo, None);
-    wall(s, hi, Vec2::new(hi.x, lo.y), Some((hi.y - DOOR.1, hi.y - DOOR.0, DOOR.2)));
-    wall(s, lo, Vec2::new(lo.x, hi.y), Some((RAMP.0 - lo.y, RAMP.1 - lo.y, RAMP.2)));
-
-    // ---- столбы: понизу полосы, чтобы не боднуть
-    for p in pillars() {
-        for (k, turn) in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].into_iter().enumerate() {
-            let left = p + turn * PILLAR - turn.perp() * PILLAR;
-            let u = (turn.perp() * PILLAR * 2.).extend(0.);
-            for (j, (top, low)) in [(CEIL, 20.), (20., 16.), (16., 12.), (12., 8.), (8., 4.), (4., 0.)].into_iter().enumerate() {
-                let color = if j == 0 { LIME * 0.9 } else if j % 2 == 1 { STRIPE } else { INK * 1.5 + 0.02 };
-                coat(s, left.extend(top), u, -Vec3::Z * (top - low), turn.extend(0.), color * [1., 0.94, 0.88, 0.94][k]);
-            }
-        }
-    }
-    // ---- разметка
-    for y in ROWS {
-        for k in 0..=BAYS {
-            let x = bay(0, 0).x + BAY.x * (0.5 - k as f32);
-            line(s, Vec2::new(x, y - BAY.y * 0.5 + 3.), Vec2::new(x, y + BAY.y * 0.5 - 3.), 2.4);
-        }
-    }
-    let mid = (ROWS[1] + ROWS[2]) * 0.5;
-    line(s, Vec2::new(bay(0, BAYS).x + BAY.x * 0.5, mid), Vec2::new(bay(0, 0).x + BAY.x * 0.5, mid), 2.4);
-    // стрелки к выезду
-    let (near, far) = (ROWS[0] - (BAY.y + LANE) * 0.5, ROWS[3] + (BAY.y + LANE) * 0.5);
-    for (at, dir) in [(Vec2::new(-330., near), -Vec2::X), (Vec2::new(-600., near), -Vec2::X), (Vec2::new(-330., far), -Vec2::X), (Vec2::new(-600., far), -Vec2::X), (Vec2::new(-740., -170.), Vec2::Y)] {
-        line(s, at - dir * 17., at + dir * 6., 4.);
-        let (tip, side) = (at + dir * 20., dir.perp() * 7.);
-        let q = [at + dir * 5. + side, tip, tip, at + dir * 5. - side].map(|p| p.extend(0.22));
-        s.lit(q, [WHITE; 4], Vec3::Z, q.map(|p| gloom(p, Vec3::Z) * CREAM * 0.85), mark::ROOM);
-    }
-
-    // ---- лепное: балки, трубы, шлагбаум
-    let clay = s.len();
-    for k in 0..=BAYS / 2 {
-        let x = bay(0, 0).x + BAY.x * (0.5 - 2. * k as f32);
-        // балка кусками: свет запечён только в углах
-        for j in 0..12 {
-            let y = |j: usize| f32::lerp(lo.y, hi.y, j as f32 / 12.);
-            beam(s, Vec3::new(x - 3.5, y(j), CEIL - 4.5), Vec3::new(x + 3.5, y(j + 1), CEIL), LIME * 0.8);
-        }
-    }
-    for (y, r, color) in [(-79., 2.2, STEEL * 0.8), (-85., 1.3, RED), (-257., 2.2, STEEL * 0.8)] {
-        for j in 0..24 {
-            let x = |j: usize| f32::lerp(lo.x, hi.x, j as f32 / 24.);
-            s.rod(Vec3::new(x(j), y, CEIL - 7.), Vec3::new(x(j + 1), y, CEIL - 7.), (r, r), 8, color, mark::GLOSS, 0.);
-        }
-    }
-    barrier(s);
-    let y = |k: f32| f32::lerp(DOOR.0, DOOR.1, k);
-    for (a, b, z) in [(-0.07, 0., (0., DOOR.2 + 2.)), (1., 1.07, (0., DOOR.2 + 2.)), (0., 1., (DOOR.2, DOOR.2 + 2.))] {
-        beam(s, Vec3::new(hi.x - 1.2, y(a), z.0), Vec3::new(hi.x, y(b), z.1), STRIPE * 0.7);
-    }
-    s.bake(clay, |p, n| gloom(p, n) / 0.645);
-
-    // ---- лампы: длинные трубки под жестяным козырьком
-    for at in LAMPS {
-        let at = at.extend(HANG);
-        beam(s, at + Vec3::new(-14., -2.4, 0.9), at + Vec3::new(14., 2.4, 1.9), STEEL * 0.35);
-        s.rod(at - Vec3::X * 12.5, at + Vec3::X * 12.5, (0.75, 0.75), 8, COLOR * 1.9, mark::CAST, 0.);
-        for x in [-11., 11.] {
-            s.rod(at + Vec3::new(x, 0., 1.9), Vec3::new(at.x + x, at.y, CEIL), (0.2, 0.2), 5, INK, mark::SOLID, 0.);
-        }
-    }
-    // огонёк над дверью в подвал
-    s.orb(Vec3::new(hi.x - 1.8, y(0.5), DOOR.2 + 6.), Vec3::new(1.4, 2.2, 1.4), 8, Vec3::new(1.9, 1.2, 0.5), mark::CAST, 0.25);
-    ramp(s, floor);
+    for k in 0..LEVELS.len() { storey(&mut shape, k); }
+    for r in SLOPES { climb(&mut shape, r); }
     shape
 }
 
 /// Шлагбаум опущен: полосатая стрела на тумбе, посередине — «кирпич».
 fn barrier(s: &mut Shape) {
-    let [lo, hi] = PARKING[HULL];
+    let [lo, hi] = BARRIER[0];
     beam(s, lo, hi, STRIPE);
     beam(s, lo + Vec3::new(-0.3, -0.3, 6.), Vec3::new(hi.x + 0.3, hi.y + 0.3, 9.), INK);
-    let [lo, hi] = PARKING[HULL + 1];
+    let [lo, hi] = BARRIER[1];
     let n = 11;
     for k in 0..n {
         let y = |k: usize| f32::lerp(lo.y, hi.y, k as f32 / n as f32);
         beam(s, Vec3::new(lo.x, y(k), lo.z), Vec3::new(hi.x, y(k + 1), hi.z), if k % 2 == 0 { RED } else { CREAM });
     }
-    let [lo, hi] = PARKING[HULL + 2];
+    let [lo, hi] = BARRIER[2];
     beam(s, lo, Vec3::new(hi.x, hi.y, ARM.1), STEEL * 0.6);
+    // Отметка остановки перед шлагбаумом и стойки фотоэлементов.
+    for y in [RAMP.0 - 5., RAMP.1 + 5.] {
+        let at = Vec3::new(PARK.min.x, y, 37.);
+        cast(s, at - Vec3::new(0.4, 1., 10.), at + Vec3::new(0.8, 1., 10.), COLOR * 1.6);
+    }
+    line(s, Vec2::new(ARM.0 + 20., RAMP.0), Vec2::new(ARM.0 + 20., RAMP.1), 4., 0, CREAM);
     // «въезд запрещён»
     let at = Vec3::new(ARM.0 + 1.6, (RAMP.0 + RAMP.1) * 0.5, (ARM.1 + ARM.2) * 0.5);
     let tf = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
     s.lathe(&tf, &[Vec2::ZERO, Vec2::new(6.6, 0.), Vec2::new(6.6, 0.6), Vec2::new(0., 0.6)], 28, RED, mark::GLOSS, 0.25);
     beam(s, at + Vec3::new(0.6, -4.4, -1.1), at + Vec3::new(0.9, 4.4, 1.1), CREAM);
-}
-
-/// Подъём на улицу за шлагбаумом: наверху — вечернее небо и свет фонаря.
-fn ramp(s: &mut Shape, floor: crate::space::Cut) {
-    const LONG: f32 = 170.;
-    const RISE: f32 = 52.;
-    let (x, wide) = (PARK.min.x, RAMP.1 - RAMP.0);
-    // чем выше, тем светлее: там фонарь
-    let lit = |p: Vec3, n: Vec3| Vec3::new(1.5, 0.95, 0.45) * (0.05 + 0.75 * ((x - p.x) / LONG).clamp(0., 1.).powi(2)) * (0.75 + 0.25 * n.z);
-    let slab = |o: Vec3, u: Vec3, v: Vec3, out: Vec3, cut, tile| Slab { o, u, v, out, cut, tile, tone: Vec3::ONE, holes: &[] };
-    let up = Vec3::new(-LONG, 0., RISE);
-    slab(Vec3::new(x, RAMP.0, 0.), Vec3::Y * wide, up, Vec3::Z, floor, Vec2::new(90., 40.)).lay_by(CELL, s, lit);
-    let tall = RISE + 60.;
-    let brick = Vec2::new(44., 27.5);
-    slab(Vec3::new(x, RAMP.0, tall), -Vec3::X * LONG, -Vec3::Z * tall, Vec3::Y, leaf::BRICKS, brick).lay_by(CELL, s, lit);
-    slab(Vec3::new(x - LONG, RAMP.1, tall), Vec3::X * LONG, -Vec3::Z * tall, -Vec3::Y, leaf::BRICKS, brick).lay_by(CELL, s, lit);
-    let sky = |p: Vec3, _: Vec3| Vec3::new(0.30, 0.17, 0.10).lerp(Vec3::new(0.02, 0.05, 0.10), ((p.z - RISE) / 60.).clamp(0., 1.));
-    slab(Vec3::new(x - LONG, RAMP.0, tall), Vec3::Y * wide, -Vec3::Z * (tall - RISE), Vec3::X, leaf::WHITE, Vec2::splat(20.)).lay_by(CELL, s, sky);
-    slab(Vec3::new(x - LONG, RAMP.1, tall), Vec3::X * (LONG + 8.), -Vec3::Y * wide, -Vec3::Z, leaf::WHITE, Vec2::splat(20.)).lay_by(CELL, s, sky);
 }

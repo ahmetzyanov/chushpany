@@ -81,8 +81,7 @@ pub fn plugin(app: &mut App) {
             }
         })
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
     view::plugin(app);
 }
 
@@ -128,7 +127,7 @@ fn place_stools(k: usize, corpses: &[Vec2], rng: &mut GameRng) -> Vec<Vec2> {
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
     mut sfx: MessageWriter<Sfx>,
@@ -146,7 +145,7 @@ fn logic(
                 sfx.write(Sfx::Whoosh);
             }
         }
-        for (attacker, victim) in pushes(&mut list, &intents) {
+        for (attacker, victim) in pushes(&mut list, &mut effects, &intents, &[]) {
             // согнали с табуретки: место толкнувшему, если он сам ещё не сидит
             if let Some(k) = st.seat[victim].take() {
                 let free = st.seat[attacker].is_none();
@@ -160,7 +159,7 @@ fn logic(
             }
             sfx.write(Sfx::Hit);
         }
-        walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if st.seat[i].is_some() { 0.0 } else { 1.0 });
+        walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |i, _| if st.seat[i].is_some() { 0.0 } else { 1.0 });
     }
     // сидящие приклеены к табуреткам
     for (b, tf, c) in list.iter_mut() {

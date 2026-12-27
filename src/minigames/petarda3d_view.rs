@@ -157,7 +157,6 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup.run_if(on))
         .add_systems(OnExit(G), (space::leave, cleanup).run_if(on))
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on_screen(G)).run_if(on))
-        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)).run_if(on))
         .add_systems(EachFrame, (camera, stand, dress::<Arena>, act::<Arena>, bomb, screen, noise).chain().run_if(on_screen(G)).run_if(on));
 }
 
@@ -266,7 +265,6 @@ pub(super) fn setup(
         let e = spawn_critter(&mut commands, &art, &roster, i, at);
         commands.entity(e).queue(flat_off);
         commands.entity(e).remove::<YSort>().insert((Body::new(i), Transform::from_translation(at.extend(0.)), scope.clone()));
-        add_stun_stars(&mut commands, &art, e);
         commands.spawn((Tag(Some(i), false), shadow(), hidden()));
         commands.spawn((Tag(Some(i), true), sprite(&art.ring_hd, Vec2::splat(15.), roster.players[i].color), hidden()));
     }

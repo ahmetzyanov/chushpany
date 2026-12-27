@@ -629,7 +629,7 @@ fn drop_sausage(commands: &mut Commands, sh: &mut Sh, art: &Art, pos: Vec2) {
 }
 
 fn pick_target(sh: &Sh, effects: &Effects) -> Option<usize> {
-    let ok = |i: usize| -> bool { sh.ps.get(i).map(|p| p.immune <= 0.0 && !p.dragged).unwrap_or(false) && !effects.stunned(i) };
+    let ok = |i: usize| -> bool { sh.ps.get(i).map(|p| p.immune <= 0.0 && !p.dragged).unwrap_or(false) && !effects.has(i, Effect::Stun) };
     if let Some(t) = sh.dog.teaser {
         if sh.t < sh.dog.tease_until && ok(t) {
             return Some(t);
@@ -752,7 +752,7 @@ fn logic(
             p.tease_cd -= dt;
             p.immune -= dt;
         }
-        if sh.ps[i].dragged || effects.stunned(i) {
+        if sh.ps[i].dragged || effects.has(i, Effect::Stun) {
             sh.ps[i].moving = false;
             sh.ps[i].steal_t = 0.0;
             continue;
@@ -910,7 +910,7 @@ fn dog_update(commands: &mut Commands, sh: &mut Sh, art: &Art, effects: &mut Eff
                 // укус!
                 sfx.write(Sfx::Hit);
                 sfx.write(Sfx::Fail);
-                effects.stun(v, 1.8);
+                effects.add(v, Effect::Stun, 1.8);
                 let vp = sh.ps[v].pos;
                 if sh.ps[v].carrying {
                     sh.ps[v].carrying = false;
@@ -1039,7 +1039,7 @@ fn sync(
             } else {
                 Anim::Idle
             }
-        } else if st.dragged || effects.stunned(p.0) {
+        } else if st.dragged || effects.has(p.0, Effect::Stun) {
             Anim::Fail
         } else if st.carrying {
             Anim::Carry

@@ -3,7 +3,6 @@
 //! CHUSHPANY_LOOK=toon|bodycam — сразу с ней (снимки, автоигра).
 //!
 //! Свет и материалы — ветка `REAL` в `space.wesl`, камера (отражения, линза, экспозиция, зерно) — `look.wesl`.
-//! WebGL 2 не даёт читать глубину с MSAA. На сайте этот проход доступен в сборке WebGPU.
 use bevy::{
     camera::{CameraProjection, Hdr, primitives::Frustum, visibility::VisibilitySystems},
     core_pipeline::{Core2d, Core2dSystems, FullscreenShader, core_2d::{CORE_2D_DEPTH_FORMAT, prepare_core_2d_depth_textures}},
@@ -45,26 +44,28 @@ pub struct Look {
     pub grain: f32,
     /// Где свет приглушён: на сколько ступеней темнее обычного (ставит само место).
     pub dim: f32,
+    /// Оглушён, смотрим его глазами: насколько двоится, 0..1.
+    // ponytail: у «мультика» прохода плёнки нет — там не двоится
+    pub twin: f32,
 }
-
-pub const SUPPORTED: bool = cfg!(any(not(target_arch = "wasm32"), feature = "webgpu"));
 
 impl Default for Look {
     fn default() -> Self {
         let kind = match std::env::var("CHUSHPANY_LOOK").as_deref() {
             Ok("toon") => Kind::Toon,
             Ok("bodycam") => Kind::Bodycam,
-            // в WebGL этой картинки нет (см. выше)
-            _ if !SUPPORTED => Kind::Toon,
             _ => Kind::Real,
         };
-        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0. }
+        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0. }
     }
 }
 
 impl Look {
     fn on(&self) -> bool {
         self.kind != Kind::Toon
+    }
+    pub(crate) fn real(&self, settings: &Settings) -> bool {
+        self.on() && settings.on(Opt::Msaa)
     }
     /// Во сколько раз шире снята сцена: линза сжимает края, а середина остаётся в своём размере — прицел не врёт.
     fn wide(&self) -> f32 {
@@ -90,9 +91,6 @@ pub struct LookPlugin;
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Look>().add_systems(Update, switch);
-        if !SUPPORTED {
-            return;
-        }
         bevy::asset::embedded_asset!(app, "look.wesl");
         app.add_systems(PostUpdate, open_wide.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
@@ -118,7 +116,7 @@ fn switch(
 ) {
     let yard = yard.get_or_insert_with(|| bevy::asset::load_embedded_asset!(&*server, "space.wesl"));
     let detail = settings.val(Opt::Detail);
-    let real = look.on() && SUPPORTED && settings.on(Opt::Msaa);
+    let real = look.real(&settings);
     let want: Vec<ShaderDefVal> =
         [("REAL", real), ("TORCH", real && look.torch), ("MEDIUM_DETAIL", detail == 1), ("LOW_DETAIL", detail == 0)].into_iter().filter(|d| d.1).map(|d| d.0.into()).collect();
     if shaders.get(&*yard).is_some_and(|s| s.shader_defs != want) && let Some(mut s) = shaders.get_mut(&*yard) {
@@ -158,6 +156,21 @@ struct Knobs {
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
 const FAR: TextureFormat = TextureFormat::R32Float;
 
+/// Точки спирали засветки одинаковы у каждого пикселя и в каждом кадре.
+/// Масштаб по сторонам экрана остаётся в шейдере и меняется при resize.
+fn spiral() -> [Vec4; 256] {
+    std::array::from_fn(|i| {
+        let k = (i as f32 + 0.5) / 256.;
+        let (sin, cos) = (i as f32 * 2.399963).sin_cos();
+        Vec4::new(cos, sin, k, 1.25 - k)
+    })
+}
+
+struct Paper {
+    views: [TextureViewId; 6],
+    groups: [BindGroup; 4],
+}
+
 #[derive(Resource)]
 struct Film {
     on: bool,
@@ -166,7 +179,9 @@ struct Film {
     look: Look,
     part: f32,
     time: f32,
-    knobs: Knobs,
+    knobs: UniformBuffer<Knobs>,
+    spiral: UniformBuffer<[Vec4; 256]>,
+    paper: [Option<Paper>; 2],
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
     /// Мелкая глубина, двор, маленькая копия, засветка, плёнка. Собираются, когда впервые понадобились.
@@ -180,10 +195,11 @@ impl FromWorld for Film {
             "look",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::VERTEX_FRAGMENT,
-                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float(), texture_2d(TextureSampleType::Float { filterable: false })),
+                (float(), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), uniform_buffer::<Knobs>(false), float(), float(), float(), texture_2d(TextureSampleType::Float { filterable: false }), uniform_buffer::<[Vec4; 256]>(false)),
             ),
         );
-        Film { on: false, fresh: false, look: default(), part: 1., time: 0., knobs: default(), shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
+        Film { on: false, fresh: false, look: default(), part: 1., time: 0., knobs: default(), spiral: UniformBuffer::from(spiral()), paper: default(),
+            shader: bevy::asset::load_embedded_asset!(world.resource::<AssetServer>(), "look.wesl"), layout, passes: None }
     }
 }
 
@@ -196,6 +212,9 @@ fn extract(
     cams: Extract<Query<&Projection, With<Camera2d>>>,
 ) {
     let on = settings.on(Opt::Msaa) && look.on() && cams.iter().any(deep);
+    if !on {
+        film.paper = default();
+    }
     film.fresh = on && !film.on;
     (film.on, film.look, film.part, film.time) = (on, **look, sharp.part, time.elapsed_secs_wrapped());
 }
@@ -210,16 +229,17 @@ fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, With<Extract
         let k = look.wide().recip();
         view.clip_from_view = Mat4::from_scale(Vec3::new(k, k, 1.)) * view.clip_from_view;
         let clip_from_world = view.clip_from_view * view.world_from_view.to_matrix().inverse();
-        let was = if film.fresh { clip_from_world } else { film.knobs.clip_from_world };
+        let was = if film.fresh { clip_from_world } else { film.knobs.get().clip_from_world };
         let bodycam = look.kind == Kind::Bodycam;
-        film.knobs = Knobs {
+        let eye = view.world_from_view.translation().extend(film.time);
+        film.knobs.set(Knobs {
             clip_from_world,
             world_from_clip: clip_from_world.inverse(),
             was,
-            eye: view.world_from_view.translation().extend(film.time),
+            eye,
             part: Vec4::new(part, part, view.clip_from_view.w_axis.z, bodycam as u8 as f32),
-            knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, 0.),
-        };
+            knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, look.twin),
+        });
     }
 }
 
@@ -247,6 +267,7 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
     if !film.on || msaa.samples() == 1 || target.main_texture_format() != HDR {
         return;
     }
+    let film = &mut *film;
     let Some((passes, smooth)) = &film.passes else {
         let pass = |vertex: VertexState, entry: &'static str, format: TextureFormat| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -266,6 +287,7 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
         let flat = |entry| pass(full.to_vertex_state(), entry, HDR);
         let passes = [pass(full.to_vertex_state(), "far_small", FAR), flat("yard"), flat("glow"), flat("spread"), pass(meter, "film_fragment", HDR)];
         let smooth = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
+        film.spiral.write_buffer(&device, &queue);
         film.passes = Some((passes, smooth));
         return;
     };
@@ -283,13 +305,35 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
         view_formats: &[],
     }) };
     let (far, half, small, halo) = (paper("look_far", 2, FAR), paper("look_yard", 2, HDR), paper("look_glow", 8, HDR), paper("look_halo", 8, HDR));
-    let mut knobs = UniformBuffer::from(film.knobs);
-    knobs.write_buffer(&device, &queue);
-    let Some(knobs) = knobs.binding() else { return };
-    let deep = depth.texture().create_view(&default());
-    let layout = cache.get_bind_group_layout(&film.layout);
-    let mut draw = |pipeline: &RenderPipeline, from: &TextureView, [glow, yard, halo, far]: [&TextureView; 4], to: &TextureView| {
-        let bind = device.create_bind_group("look", &layout, &BindGroupEntries::sequential((from, smooth, &deep, knobs.clone(), glow, yard, halo, far)));
+    film.knobs.write_buffer(&device, &queue);
+    let deep = &depth.attachment.texture.default_view;
+    let post = target.post_process_write();
+    let src = post.source;
+    let [far, half, small, halo] = [&far, &half, &small, &halo].map(|t| &t.default_view);
+    // TextureCache может заменить любую из целей, даже без изменения размеров окна.
+    let views = [src, deep, far, half, small, halo].map(TextureView::id);
+    // Камера чередует две исходные текстуры. Храним оба набора,
+    // при замене целей вытесняем тот, которым пользовались раньше.
+    if film.paper[0].as_ref().is_none_or(|p| p.views != views) {
+        film.paper.swap(0, 1);
+    }
+    if film.paper[0].as_ref().is_none_or(|p| p.views != views) {
+        let layout = cache.get_bind_group_layout(&film.layout);
+        let knobs = film.knobs.binding().unwrap();
+        let spiral = film.spiral.binding().unwrap();
+        let bind = |glow: &TextureView, yard: &TextureView, halo: &TextureView, far: &TextureView| {
+            device.create_bind_group("look", &layout, &BindGroupEntries::sequential((
+                src, smooth, deep, knobs.clone(), glow, yard, halo, far, spiral.clone(),
+            )))
+        };
+        film.paper[0] = Some(Paper { views, groups: [
+            bind(src, src, src, src),
+            bind(src, src, src, far),
+            bind(small, src, src, src),
+            bind(small, half, halo, far),
+        ] });
+    }
+    let mut draw = |pipeline: &RenderPipeline, bind: &BindGroup, to: &TextureView| {
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("look"),
             color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -299,20 +343,31 @@ fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut fi
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     };
-    let post = target.post_process_write();
-    draw(far_small, post.source, [post.source; 4], &far.default_view);
-    draw(yard, post.source, [post.source, post.source, post.source, &far.default_view], &half.default_view);
-    draw(glow, post.source, [post.source; 4], &small.default_view);
-    draw(spread, post.source, [&small.default_view, post.source, post.source, post.source], &halo.default_view);
-    draw(last, post.source, [&small.default_view, &half.default_view, &halo.default_view, &far.default_view], post.destination);
+    let [source, lit, blur, image] = &film.paper[0].as_ref().unwrap().groups;
+    draw(far_small, source, far);
+    draw(glow, source, small);
+    draw(yard, lit, half);
+    draw(spread, blur, halo);
+    draw(last, image, post.destination);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_keeps_all_taps_and_their_weights() {
+        let taps = spiral();
+        assert_eq!(taps.iter().map(|v| v.w).sum::<f32>(), 192.);
+        for (i, v) in taps.iter().enumerate() {
+            assert!((v.truncate().truncate().length() - 1.).abs() < 1e-6);
+            assert_eq!(v.z, (i as f32 + 0.5) / 256.);
+            assert_eq!(v.w, 1.25 - v.z);
+        }
+    }
 
     #[test]
     fn marks_follow_the_lens() {

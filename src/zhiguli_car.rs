@@ -1,7 +1,12 @@
-//! Модель «шестёрки» для гонки и парковки. Размеры в метрах, геометрия в единицах двора. Что на неё навешано — `zhiguli_tune.rs`.
+//! Машины для гонки и парковки. Размеры в метрах, геометрия в единицах двора. Что на них навешано — `zhiguli_tune.rs`.
 use crate::{art, minigames::balkon::view::stamp, space::{Shape, mark}, zhiguli_tune::{self, DROP, Kit, flash}};
 use bevy::prelude::*;
 use std::f32::consts::PI;
+
+mod body;
+mod interior;
+mod utility;
+pub use body::Body;
 
 pub const U: f32 = 12.;
 const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
@@ -11,7 +16,7 @@ pub const RIM: f32 = 0.315;
 
 /// Краски. Их не меньше, чем машин на паркинге; белая — первая, с мигалкой бывает только она.
 #[rustfmt::skip]
-const PAINT: [u32; 14] = [
+const PAINT: [u32; 20] = [
     0xf4f2ec, // белый
     0x8b929a, // серый
     0x131418, // чёрный
@@ -26,6 +31,12 @@ const PAINT: [u32; 14] = [
     0x98d420, // лаймовый
     0x0cae9c, // бирюзовый
     0x3b4048, // мокрый асфальт
+    0x596245, // защитный
+    0xcaba92, // песочный
+    0x83a6af, // серо-голубой
+    0xc0c5c6, // светло-серый
+    0xefad25, // жёлтый маршрутки
+    0x274a73, // тёмно-синий
 ];
 pub const PAINTS: u8 = PAINT.len() as u8;
 
@@ -36,9 +47,30 @@ pub fn enamel(paint: u8) -> Color {
 
 /// Раздать краски без повторов; `dice` — от 0 до 1. С мигалкой — белая, и тогда у остальных белой нет.
 pub fn deal(kits: &[u16], mut dice: impl FnMut() -> f32) -> Vec<u8> {
-    let sirens: Vec<bool> = kits.iter().map(|k| Kit::roll(*k).beacon(1.).is_some()).collect();
-    let mut deck: Vec<u8> = (sirens.contains(&true) as u8..PAINTS).collect();
-    sirens.iter().map(|&s| if s { 0 } else { deck.swap_remove((dice() * deck.len() as f32) as usize) }).collect()
+    let mut paints = vec![0; kits.len()];
+    let mut used = [false; PAINT.len()];
+    let mut order = vec![];
+    for (i, &seed) in kits.iter().enumerate() {
+        if Kit::roll(seed).beacon(1.).is_some() {
+            used[0] = true;
+        } else {
+            order.push(i);
+        }
+    }
+    // Сначала узкие палитры. Даже без белой хватит разных красок
+    // для четырёх Буханок и четырёх Газелей.
+    order.sort_by_key(|&i| Body::of(kits[i]).palette().len());
+    for i in order {
+        let palette = Body::of(kits[i]).palette();
+        let mut deck = palette.iter().copied().filter(|&p| !used[p as usize]);
+        let n = deck.clone().count();
+        let draw = dice();
+        let paint = deck.nth((draw * n as f32) as usize)
+            .unwrap_or_else(|| palette[1 + (draw * (palette.len() - 1) as f32) as usize]);
+        used[paint as usize] = true;
+        paints[i] = paint;
+    }
+    paints
 }
 
 /// Огни машины: фара и задний фонарь (с какой стороны), красный отсвет на асфальте за кормой и клин света перед носом;
@@ -108,11 +140,13 @@ impl Fire {
         };
         match self {
             Fire::Lamp(side) => {
-                let (tf, open) = dot([2.06, 0.68, side * 0.52], 1., 1.);
+                let (h, z) = kit.body.headlight();
+                let (tf, open) = dot([2.06, h, side * z], 1., 1.);
                 (tf, open * 0.7)
             }
             Fire::Tail(side) => {
-                let (tf, open) = dot([-2.1, 0.7, side * 0.58], -3., if stop { 1.5 } else { 0.8 });
+                let (h, z) = kit.body.taillight();
+                let (tf, open) = dot([-2.1, h, side * z], -3., if stop { 1.5 } else { 0.8 });
                 (tf, open * if stop { 1. } else { 0.6 })
             }
             Fire::Glow => (flat(-2.9 * U, 0.56), if stop { 0.4 } else { 0.09 }),
@@ -249,7 +283,10 @@ fn panels(s: &mut Shape, door: Option<&mut Door>, a: f32, b: f32, draw: impl Fn(
 }
 
 /// Общая геометрия кузова, дверей и окон для стрельбы и отрисовки.
-fn frame(mut doors: Option<&mut Doors>, outline: bool) -> [Shape; 2] {
+fn frame(mut doors: Option<&mut Doors>, outline: bool, model: Body) -> [Shape; 2] {
+    if model != Body::Zhiguli {
+        return utility::frame(doors, model, outline);
+    }
     let mut s = Shape::new(CAR_LEAF);
     let face = |s: &mut Shape, side: Side, v: [[f32; 3]; 4]| {
         let w = v.map(at);
@@ -330,16 +367,16 @@ fn frame(mut doors: Option<&mut Doors>, outline: bool) -> [Shape; 2] {
 }
 
 /// Без стёкол, контура, наклеек и тюнинга. Двери проверяются отдельно вокруг своих петель.
-pub fn metal() -> [Vec<[Vec3; 3]>; 3] {
+pub fn metal(model: Body) -> [Vec<[Vec3; 3]>; 3] {
     let mut doors = Door::pair();
-    let [body, _] = frame(Some(&mut doors), false);
+    let [body, _] = frame(Some(&mut doors), false, model);
     let [left, right] = doors;
     [body, left.panel, right.panel].map(|s| s.faces().collect())
 }
 
 /// Кузов со всем, что на него навешано, и отдельно его стёкла.
 pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
-    let [mut s, mut glass] = frame(doors.as_deref_mut(), true);
+    let [mut s, mut glass] = frame(doors.as_deref_mut(), true, kit.body);
     // колёсные ниши и днище с вырезами под колёса
     let black = |k: f32| Vec3::new(0.012, 0.015, 0.014) * k;
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
@@ -355,6 +392,7 @@ pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
                 s.skin([p(i, 0.42), p(i + 1, 0.42), hub, hub], bare, Vec3::Y * k, black(1.), mark::CAR);
             }
         }
+        if kit.body != Body::Zhiguli { continue; }
         // зеркала
         let z = |a: f32, b: f32| if k > 0. { [a, b] } else { [-b, -a] };
         let mirror = doors.as_deref_mut().map_or(&mut s, |pair| &mut pair[(k < 0.) as usize].panel);
@@ -364,23 +402,11 @@ pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
     for (a, b, w) in [(TAIL, NOSE, 0.42), (TAIL, -1.6, 0.76), (-0.82, 0.82, 0.76), (1.6, NOSE, 0.76)] {
         s.skin([at([a, 0.225, w]), at([b, 0.225, w]), at([b, 0.225, -w]), at([a, 0.225, -w])], bare, -Vec3::Z, black(0.8), mark::CAR);
     }
-    // бамперы с резиной и клыками
-    let chrome = Vec3::new(0.6, 0.6, 0.58);
-    for (x, k) in [(NOSE, 1.), (TAIL, -1.)] {
-        let to = |a: f32, b: f32| if k > 0. { [x + a, x + b] } else { [x - b, x - a] };
-        brick(&mut s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome, mark::CAR);
-        brick(&mut s, to(0.1, 0.115), [0.41, 0.445], [-0.8, 0.8], black(1.), mark::CAR);
-        for z in [[0.42, 0.47], [-0.47, -0.42]] {
-            brick(&mut s, to(0.09, 0.135), [0.345, 0.51], z, chrome, mark::CAR);
-        }
-        // заходит на борта
-        for z in [[0.79, 0.835], [-0.835, -0.79]] {
-            brick(&mut s, to(-0.24, 0.02), [0.385, 0.47], z, chrome, mark::CAR);
-        }
+    if kit.body == Body::Zhiguli {
+        bumpers(&mut s, doors.is_none());
+    } else {
+        utility::fittings(&mut s, doors.as_deref_mut(), kit.body);
     }
-    fittings(&mut s, doors.is_none());
-    let plate = [[0.49, -0.27], [0.49, 0.27], [0.365, 0.27], [0.365, -0.27]].map(|[h, z]| at([NOSE + 0.12, h, z]));
-    s.skin(plate, [Vec2::new(300., 1088.), Vec2::new(473., 1088.), Vec2::new(473., 1128.), Vec2::new(300., 1128.)], Vec3::X, Vec3::ONE, mark::CAR);
     brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14), mark::CAR);
     zhiguli_tune::dress(&mut s, doors.as_deref_mut(), kit);
     zhiguli_tune::tinted(&mut glass, kit);
@@ -388,6 +414,27 @@ pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
         zhiguli_tune::tinted(&mut d.glass, kit);
     }
     [s, glass]
+}
+
+fn bumpers(s: &mut Shape, handle: bool) {
+    let black = |k: f32| Vec3::new(0.012, 0.015, 0.014) * k;
+    // бамперы с резиной и клыками
+    let chrome = Vec3::new(0.6, 0.6, 0.58);
+    for (x, k) in [(NOSE, 1.), (TAIL, -1.)] {
+        let to = |a: f32, b: f32| if k > 0. { [x + a, x + b] } else { [x - b, x - a] };
+        brick(s, to(0., 0.1), [0.37, 0.485], [-0.83, 0.83], chrome, mark::CAR);
+        brick(s, to(0.1, 0.115), [0.41, 0.445], [-0.8, 0.8], black(1.), mark::CAR);
+        for z in [[0.42, 0.47], [-0.47, -0.42]] {
+            brick(s, to(0.09, 0.135), [0.345, 0.51], z, chrome, mark::CAR);
+        }
+        // заходит на борта
+        for z in [[0.79, 0.835], [-0.835, -0.79]] {
+            brick(s, to(-0.24, 0.02), [0.385, 0.47], z, chrome, mark::CAR);
+        }
+    }
+    fittings(s, handle);
+    let plate = [[0.49, -0.27], [0.49, 0.27], [0.365, 0.27], [0.365, -0.27]].map(|[h, z]| at([NOSE + 0.12, h, z]));
+    s.skin(plate, [Vec2::new(300., 1088.), Vec2::new(473., 1088.), Vec2::new(473., 1128.), Vec2::new(300., 1128.)], Vec3::X, Vec3::ONE, mark::CAR);
 }
 
 /// Навесное, что на развёртке только нарисовано: фары, рамка решётки, фонари, ручки, дворники. `handle` — и ручка
@@ -426,10 +473,23 @@ fn fittings(s: &mut Shape, handle: bool) {
 pub const HELM: [f32; 3] = [0.27, 0.9, 0.36];
 pub const RING: f32 = 0.165;
 const RAKE: f32 = 0.45;
-pub const EYE: [f32; 3] = [-0.24, 1.15, 0.36];
 pub const SEAT: f32 = -0.1;
 /// Приборы: где середина, радиус. Первый — спидометр, второй — тахометр, дальше бензин и вода.
-pub const DIALS: [([f32; 3], f32); 4] = [([0.452, 0.935, 0.433], 0.062), ([0.452, 0.935, 0.287], 0.062), ([0.452, 0.9, 0.1], 0.034), ([0.452, 0.9, 0.01], 0.034)];
+pub const DIALS: [([f32; 3], f32); 4] = [([0.445, 0.935, 0.433], 0.062), ([0.445, 0.935, 0.287], 0.062), ([0.443, 0.9, -0.087], 0.034), ([0.443, 0.9, -0.177], 0.034)];
+
+impl Body {
+    pub fn eye(self) -> Vec3 {
+        at([-0.24, if self.van() { 1.205 } else { 1.15 }, 0.36])
+    }
+
+    pub fn dial(self, i: usize) -> [f32; 3] {
+        if self == Self::Bukhanka {
+            [0.431, 0.92, [0.36, -0.104, -0.236, -0.338][i]]
+        } else {
+            DIALS[i].0
+        }
+    }
+}
 
 /// Подушка: скруглённый кирпич, `turn` — завал назад; середина светлее, как чехол.
 fn pad(s: &mut Shape, mid: [f32; 3], half: [f32; 3], turn: f32, c: Vec3) {
@@ -450,51 +510,62 @@ fn pad(s: &mut Shape, mid: [f32; 3], half: [f32; 3], turn: f32, c: Vec3) {
 }
 
 /// Салон: обшивка, торпеда, сиденья.
-pub fn cabin(mut doors: Option<&mut Doors>) -> Shape {
+pub fn cabin(mut doors: Option<&mut Doors>, model: Body) -> Shape {
     let mut s = Shape::new(CAR_LEAF);
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
-    let (vinyl, soot, cloth, wood) = (Vec3::new(0.10, 0.062, 0.045), Vec3::new(0.022, 0.024, 0.026), Vec3::new(0.23, 0.045, 0.04), Vec3::new(0.30, 0.13, 0.05));
+    let soot = Vec3::new(0.022, 0.024, 0.026);
+    let (vinyl, cloth, wood) = match model {
+        Body::Zhiguli => (Vec3::new(0.10, 0.062, 0.045), Vec3::new(0.23, 0.045, 0.04), Vec3::new(0.30, 0.13, 0.05)),
+        Body::Bukhanka => (Vec3::new(0.13, 0.16, 0.10), Vec3::new(0.11, 0.12, 0.08), Vec3::new(0.28, 0.31, 0.20)),
+        Body::Gazelle => (Vec3::new(0.09, 0.11, 0.15), Vec3::new(0.06, 0.135, 0.26), Vec3::new(0.2, 0.21, 0.22)),
+        Body::Niva => (Vec3::new(0.085, 0.079, 0.063), Vec3::new(0.275, 0.172, 0.088), Vec3::new(0.125, 0.12, 0.11)),
+    };
+    let offset = model.cab() * U;
+    let back = if model == Body::Zhiguli { -1.36 } else { -1.935 - model.cab().x };
+    let ceiling = model.roof() - model.cab().z - 0.015;
+    let bottom = if model.van() { model.profile().sill - model.cab().z } else { 0.3 };
     for k in [1., -1.] {
         let mut door = doors.as_deref_mut().map(|pair| &mut pair[(k < 0.) as usize]);
+        let start = door.as_ref().map_or(0, |d| d.panel.len());
         let z = 0.715 * k;
-        panels(&mut s, door.as_deref_mut(), -1.36, 0.8, |s, x, y| {
+        panels(&mut s, door.as_deref_mut(), back, 0.8, |s, x, y| {
             let out = Vec3::Y * -k;
-            for (a, b, c) in [(0.3, 0.72, vinyl), (0.72, 0.8, cloth), (0.8, 0.955, vinyl * 1.5)] {
+            for (a, b, c) in [(bottom, 0.72, vinyl), (0.72, 0.8, cloth), (0.8, 0.955, vinyl * 1.5)] {
                 s.skin([[x, b, z], [y, b, z], [y, a, z], [x, a, z]].map(at), bare, out, c * tone(out), mark::PLAIN);
             }
+            let w = if model == Body::Zhiguli { 0.75 } else { 0.81 };
+            s.skin([[x, 0.957, z], [y, 0.957, z], [y, 0.957, w * k], [x, 0.957, w * k]].map(at), bare, Vec3::Z, soot, mark::PLAIN);
         });
-        panels(&mut s, door.as_deref_mut(), -1.42, 0.8, |s, x, y| {
-            s.skin([[x, 0.957, z], [y, 0.957, z], [y, 0.957, 0.75 * k], [x, 0.957, 0.75 * k]].map(at), bare, Vec3::Z, soot * tone(Vec3::Z), mark::PLAIN);
-        });
-    }
-    if let Some(pair) = doors.as_deref_mut() {
-        // Из открытой двери видны торец торпеды и пространство над педалями.
-        brick(&mut s, [0.77, 0.8], [0.3, 0.955], [-0.715, 0.715], soot, mark::PLAIN);
-        for (d, k) in pair.iter_mut().zip([1., -1.]) {
-            let side = |a: f32, b: f32| if k > 0. { [a, b] } else { [-b, -a] };
+        if let Some(d) = door.as_deref_mut() {
+            let side = |a: f32, b: f32| [a * k, b * k];
             brick(&mut s, [0.495, 0.79], [0.65, 0.94], side(0.695, 0.71), soot, mark::PLAIN);
             // Торцы полотна и проёма между краской и обшивкой.
+            let width = |h| if model == Body::Zhiguli { wide(h) } else { 0.808 };
             for x in [POST, HINGE_X] {
-                for (a, b) in [(0.3, 0.5), (0.5, 0.66), (0.66, 0.94)] {
-                    let edge = [[x, b, 0.715], [x, b, wide(b)], [x, a, wide(a)], [x, a, 0.715]].map(|[x, h, z]| at([x, h, z * k]));
+                for (a, b) in [(bottom, 0.53), (0.53, 0.66), (0.66, 0.94)] {
+                    let edge = [[x, b, 0.715], [x, b, width(b)], [x, a, width(a)], [x, a, 0.715]].map(|[x, h, z]| at([x, h, z * k]));
                     d.panel.plain(edge, vinyl);
                     s.plain(edge, soot);
                 }
             }
-            brick(&mut s, [POST, HINGE_X], [0.22, 0.299], side(0.715, 0.768), soot, mark::PLAIN);
-            for ([x, h, z], c) in [(HANDLE, Vec3::splat(0.62)), (PULL, soot)] {
-                brick(&mut d.panel, [x - 0.083, x + 0.083], [h - 0.017, h + 0.017], side(z - 0.02, z + 0.02), c, mark::PLAIN);
-                for end in [x - 0.07, x + 0.07] {
-                    brick(&mut d.panel, [end - 0.012, end + 0.012], [h - 0.017, h + 0.017], side(z.min(0.754), z.max(0.754)), c, mark::PLAIN);
-                }
-            }
+            brick(&mut s, [POST, HINGE_X], [0.22, bottom - 0.001], side(0.715, 0.768), soot, mark::PLAIN);
+        }
+        let separate = door.is_some();
+        let moving = door.as_deref_mut().map_or(&mut s, |d| &mut d.panel);
+        interior::door(moving, k, model, vinyl, soot, separate);
+        if let Some(d) = door {
+            d.panel.turn(start, offset, 0.);
         }
     }
+    brick(&mut s, [0.77, 0.8], [0.3, 0.955], [-0.715, 0.715], soot, mark::PLAIN);
     let mut wall = |v: [[f32; 3]; 4], out: Vec3, c: Vec3| s.skin(v.map(at), bare, out, c * tone(out), mark::PLAIN);
-    wall([[-1.36, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [-1.36, 0.3, 0.72]], Vec3::Z, soot);
-    wall([[-1.36, 0.955, -0.72], [-1.36, 0.955, 0.72], [-1.36, 0.3, 0.72], [-1.36, 0.3, -0.72]], Vec3::X, soot);
-    wall([[-1.42, 0.955, -0.73], [-1.1, 0.955, -0.73], [-1.1, 0.955, 0.73], [-1.42, 0.955, 0.73]], Vec3::Z, soot * 1.6);
-    wall([[-0.84, 1.41, -0.5], [0.1, 1.41, -0.5], [0.1, 1.41, 0.5], [-0.84, 1.41, 0.5]], -Vec3::Z, Vec3::splat(0.5));
+    wall([[back, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [back, 0.3, 0.72]], Vec3::Z, soot);
+    wall([[back, 0.955, -0.72], [back, 0.955, 0.72], [back, 0.3, 0.72], [back, 0.3, -0.72]], Vec3::X, soot);
+    if !model.van() {
+        wall([[back, 0.955, -0.73], [-1.1, 0.955, -0.73], [-1.1, 0.955, 0.73], [back, 0.955, 0.73]], Vec3::Z, soot * 1.6);
+    }
+    let length = if model.van() { back + 0.18 } else if model == Body::Niva { -1.46 } else { -0.84 };
+    wall([[length, ceiling, -0.5], [0.1, ceiling, -0.5], [0.1, ceiling, 0.5], [length, ceiling, 0.5]], -Vec3::Z, Vec3::splat(0.5));
     // торпеда: верх, козырёк, доска «под дерево», низ
     let from = s.len();
     let shape = [(0.8, 0.945), (0.5, 0.96), (0.455, 0.94), (0.47, 0.86), (0.475, 0.78), (0.56, 0.64), (0.8, 0.64)];
@@ -505,30 +576,18 @@ pub fn cabin(mut doors: Option<&mut Doors>) -> Shape {
     }
     s.outline(from, 0.14);
     let p = mark::PLAIN;
-    // щиток приборов с козырьком, рулевая колонка
-    brick(&mut s, [0.46, 0.62], [0.86, 1.005], [0.21, 0.51], soot * 1.4, p);
-    brick(&mut s, [0.425, 0.62], [1.0, 1.016], [0.2, 0.52], soot * 2., p);
-    brick(&mut s, [0.29, 0.5], [0.83, 0.88], [0.335, 0.385], soot * 1.5, p);
-    // приёмник, решётки печки, бардачок
-    brick(&mut s, [0.462, 0.5], [0.79, 0.85], [-0.045, 0.155], soot * 1.4, p);
-    brick(&mut s, [0.459, 0.47], [0.815, 0.838], [-0.015, 0.125], Vec3::new(1.9, 0.8, 0.16), p);
-    for z in [-0.12, -0.24] {
-        brick(&mut s, [0.452, 0.48], [0.875, 0.925], [z - 0.05, z + 0.05], soot, p);
-        for h in [0.888, 0.903] {
-            brick(&mut s, [0.449, 0.46], [h, h + 0.005], [z - 0.045, z + 0.045], Vec3::splat(0.16), p);
-        }
-    }
-    brick(&mut s, [0.468, 0.48], [0.79, 0.855], [-0.62, -0.2], wood * 0.7, p);
-    brick(&mut s, [0.458, 0.47], [0.835, 0.845], [-0.45, -0.37], Vec3::splat(0.5), p);
+    interior::dashboard(&mut s, model, wood, soot);
     // зеркало: в нём закат
     brick(&mut s, [0.2, 0.22], [1.245, 1.325], [-0.12, 0.12], soot, p);
     for (x, z, low, wide, tall) in [(0.199, 0., 1.253, 0.112, 0.064), (0.557, 0.875, 0.997, 0.066, 0.076), (0.557, -0.875, 0.997, 0.066, 0.076)] {
+        if z != 0. && model != Body::Zhiguli { continue; }
         let mirror = doors.as_deref_mut().filter(|_| z != 0.).map_or(&mut s, |pair| &mut pair[(z < 0.) as usize].panel);
         for (a, b, c) in [(0., 0.35, Vec3::new(0.06, 0.08, 0.09)), (0.35, 0.5, Vec3::new(0.5, 0.24, 0.1)), (0.5, 1., Vec3::new(0.13, 0.22, 0.28))] {
             let v = |h: f32, z: f32| at([x, low + h * tall, z]);
             mirror.skin([v(b, z - wide), v(b, z + wide), v(a, z + wide), v(a, z - wide)], bare, -Vec3::X, c, p);
         }
     }
+    interior::details(&mut s, model, ceiling, cloth, soot);
     // передние сиденья и диван сзади
     for z in [0.36, -0.36] {
         pad(&mut s, [-0.12, 0.5, z], [0.25, 0.09, 0.24], 0., cloth);
@@ -536,14 +595,20 @@ pub fn cabin(mut doors: Option<&mut Doors>) -> Shape {
     }
     pad(&mut s, [-0.95, 0.5, 0.], [0.24, 0.1, 0.66], 0., cloth);
     pad(&mut s, [-1.2, 0.74, 0.], [0.08, 0.22, 0.66], 0.25, cloth);
+    s.turn(0, offset, 0.);
     s
 }
 
 /// Руль: ступица в нуле, ось вдоль x, водитель — со стороны минуса.
-pub fn helm() -> Shape {
+pub fn helm(model: Body) -> Shape {
     let mut s = Shape::new(CAR_LEAF);
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
-    let (n, m, fat) = (32, 8, 0.0165);
+    let (n, m) = (32, 8);
+    let fat = match model {
+        Body::Bukhanka => 0.0125,
+        Body::Gazelle => 0.019,
+        _ => 0.0165,
+    };
     let p = |i: usize, j: usize| {
         let ((sin, cos), (y, x)) = ((i as f32 / n as f32 * 2. * PI).sin_cos(), (j as f32 / m as f32 * 2. * PI).sin_cos());
         (at([x * fat, (RING + y * fat) * cos, (RING + y * fat) * sin]), Vec3::new(x, y * sin, y * cos))
@@ -556,16 +621,34 @@ pub fn helm() -> Shape {
         s.skin(v.map(|v| v.0), bare, out, c * tone(out), mark::PLAIN);
     }
     s.outline(0, 0.09);
-    // две спицы вниз наискось и ступица с ладьёй
     let (steel, soot) = (Vec3::splat(0.32), Vec3::new(0.045, 0.045, 0.048));
-    for k in [1., -1.] {
-        let (from, a): (usize, f32) = (s.len(), 1.95 * k);
+    let (angles, w, color): (&[f32], f32, Vec3) = match model {
+        Body::Zhiguli => (&[1.95, -1.95], 0.017, steel),
+        Body::Bukhanka => (&[1.62, -1.62], 0.012, soot),
+        Body::Gazelle => (&[1.67, -1.67, 2.53, -2.53], 0.028, soot * 1.4),
+        Body::Niva => (&[1.76, -1.76, PI], 0.022, steel),
+    };
+    for &a in angles {
+        let from = s.len();
         let along = |r: f32, w: f32| at([0.004, r * a.cos() - w * a.sin(), r * a.sin() + w * a.cos()]);
-        s.skin([along(0.02, 0.017), along(RING, 0.012), along(RING, -0.012), along(0.02, -0.017)], bare, -Vec3::X, steel, mark::PLAIN);
+        s.skin([along(0.02, w), along(RING, w * 0.7), along(RING, -w * 0.7), along(0.02, -w)], bare, -Vec3::X, color, mark::PLAIN);
         s.outline(from, 0.08);
+        if model == Body::Niva {
+            for r in [0.067, 0.099, 0.131] {
+                let (h, z) = (r * a.cos(), r * a.sin());
+                zhiguli_tune::turned(&mut s, [0.003, h, z], [-1., h, z], &[[0.009, 0.], [0., 0.]], 8, zhiguli_tune::RUBBER, 0.);
+            }
+        }
     }
-    pad(&mut s, [0., -0.006, 0.], [0.022, 0.036, 0.066], 0., soot);
-    brick(&mut s, [-0.0245, -0.02], [-0.016, 0.006], [-0.02, 0.02], Vec3::splat(0.6), mark::PLAIN);
+    if matches!(model, Body::Bukhanka | Body::Niva) {
+        use zhiguli_tune::{RUBBER, STEEL, turned};
+        turned(&mut s, [0.014, 0., 0.], [-1., 0., 0.], &[[0.045, 0.], [0.045, 0.027], [0.036, 0.034], [0., 0.034]], 20, STEEL, 0.05);
+        turned(&mut s, [-0.02, 0., 0.], [-1., 0., 0.], &[[0.033, 0.], [0.03, 0.007], [0., 0.009]], 20, RUBBER, 0.05);
+    } else {
+        let size = if model == Body::Gazelle { [0.022, 0.056, 0.081] } else { [0.022, 0.036, 0.066] };
+        pad(&mut s, [0., -0.006, 0.], size, 0., soot);
+        brick(&mut s, [-0.0245, -0.02], [-0.016, 0.006], [-0.02, 0.02], Vec3::splat(0.6), mark::PLAIN);
+    }
     s
 }
 
@@ -640,12 +723,20 @@ mod tests {
     #[test]
     fn zhiguli_paints_do_not_repeat() {
         for from in 0..300u16 {
-            let kits: Vec<u16> = (0..14).map(|i| from * 14 + i).collect();
+            let mut kits: Vec<u16> = (0..14).map(|i| (from * 14 + i).wrapping_mul(40503)).collect();
+            Body::distribute(&mut kits);
+            for group in kits.chunks_exact(4) {
+                assert!(Body::ALL.iter().all(|b| group.iter().any(|&seed| Body::of(seed) == *b)));
+            }
             let mut x = from as f32 * 0.37;
             let paints = deal(&kits, || {
                 x = (x * 7.13 + 0.219).fract();
                 x
             });
+            for (&seed, &paint) in kits.iter().zip(&paints) {
+                assert!(Body::of(seed).palette().contains(&paint));
+                assert_eq!(Body::of(seed), Kit::roll(seed).body);
+            }
             let siren = |i: usize| Kit::roll(kits[i]).beacon(1.).is_some();
             let mut plain: Vec<u8> = (0..14).filter(|&i| !siren(i)).map(|i| paints[i]).collect();
             assert!((0..14).all(|i| !siren(i) || paints[i] == 0 && !plain.contains(&0)));
@@ -656,23 +747,31 @@ mod tests {
 
     #[test]
     fn parking_only_the_moving_door_covers_the_opening() {
+        for model in Body::ALL {
+            check_door(model);
+        }
+    }
+
+    fn check_door(model: Body) {
+        let offset = model.cab();
         // Проверяем поперечное сечение у середины двери. В нём не должно оставаться
         // неподвижного металла, обивки или стекла на месте подвижной детали.
         let covers = |shape: Shape, height: f32| {
+            let height = height + offset.z;
             let mesh = shape.mesh();
             let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
             pos.chunks_exact(4).any(|q| {
                 q.iter().all(|p| p[1].abs() > 0.56 * U && p[1].signum() == q[0][1].signum())
-                    && q.iter().any(|p| p[0] < 0.) && q.iter().any(|p| p[0] > 0.)
+                    && q.iter().any(|p| p[0] < offset.x * U) && q.iter().any(|p| p[0] > offset.x * U)
                     && q.iter().any(|p| p[2] < height * U) && q.iter().any(|p| p[2] > height * U)
             })
         };
-        let kit = Kit::roll(1);
+        let kit = Kit::roll(model.with_seed(1));
         let [body, glass] = shell(None, &kit);
-        assert!(covers(body, 0.6) && covers(glass, 1.15) && covers(cabin(None), 0.6));
+        assert!(covers(body, 0.6) && covers(glass, 1.15) && covers(cabin(None, kit.body), 0.6));
         let mut door = Door::pair();
         let [body, glass] = shell(Some(&mut door), &kit);
-        let trim = cabin(Some(&mut door));
+        let trim = cabin(Some(&mut door), kit.body);
         assert!(!covers(body, 0.6) && !covers(glass, 1.15) && !covers(trim, 0.6));
         for d in door {
             assert!(covers(d.panel, 0.6) && covers(d.glass, 1.15));

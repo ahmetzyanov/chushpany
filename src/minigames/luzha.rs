@@ -2,7 +2,7 @@
 //! Кто ногами в воде — выбыл. Последний сухой — первый. Картинка — `view`.
 use bevy::prelude::*;
 
-use super::kit::{StunStars, STUN};
+use super::kit::STUN;
 use super::moves::SPEED;
 use super::yard::Bits;
 use super::{on_screen, playing, Game};
@@ -117,8 +117,6 @@ struct Pl {
     cd: f32,
     /// Потеря управления после удара/промаха.
     lock: f32,
-    /// Оглушён толчком: стоит, пока не пройдёт.
-    stun: f32,
     push_cd: f32,
     face: Vec2,
     out: bool,
@@ -145,7 +143,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), (setup, view::setup).chain())
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (puddle_step, logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (waves, stars).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, waves.in_set(GameSet::Visual).run_if(on_screen(G)));
     view::plugin(app);
 }
 
@@ -182,7 +180,7 @@ fn camp(center: Vec2, i: usize, n: usize) -> Vec2 {
 
 impl Pl {
     fn new(i: usize, face: Vec2) -> Self {
-        Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, stun: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
+        Pl { i, vel: Vec2::ZERO, dash: 0.0, dash_dir: face, cd: 0.5, lock: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
     }
 }
 
@@ -241,7 +239,7 @@ fn puddle_step(time: Res<Time>, clock: Res<RoundClock>, mut pud: ResMut<Puddle>,
 fn logic(
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     mut pud: ResMut<Puddle>,
     mut sfx: MessageWriter<Sfx>,
     mut bits: Option<ResMut<Bits>>,
@@ -265,9 +263,7 @@ fn logic(
         if pl.out {
             continue;
         }
-        let dazed = pl.stun > 0.0;
-        let it = if dazed { Intent::default() } else { intents.get(pl.i) };
-        pl.stun = (pl.stun - dt).max(0.0);
+        let (dazed, it) = (effects.has(pl.i, Effect::Stun), intents.get(pl.i));
         pl.cd = (pl.cd - dt).max(0.0);
         pl.push_cd = (pl.push_cd - dt).max(0.0);
         pl.lock = (pl.lock - dt).max(0.0);
@@ -302,7 +298,7 @@ fn logic(
         pl.vel *= (-FRICTION * dt).exp_x();
         tf.translation.x += v.x * dt;
         tf.translation.y += v.y * dt;
-        c.anim = if pl.stun > 0.0 { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
+        c.anim = if dazed { Anim::Fail } else if v.length() > 6.0 { Anim::Run } else { Anim::Idle };
         if v.x.abs() > 4.0 && !dazed {
             c.facing_left = v.x < 0.0;
         }
@@ -311,7 +307,7 @@ fn logic(
     let n = list.len();
     for a in 0..n {
         let pl = &list[a].0;
-        if pl.out || pl.stun > 0.0 || pl.push_cd > 0.0 || !intents.get(pl.i).action {
+        if pl.out || effects.has(pl.i, Effect::Stun) || pl.push_cd > 0.0 || !intents.get(pl.i).action {
             continue;
         }
         let (pa, face, lag) = (list[a].1.translation.truncate(), pl.face, intents.get(pl.i).lag);
@@ -322,10 +318,12 @@ fn logic(
             .min_by(|x, y| x.1.length().total_cmp(&y.1.length()));
         list[a].0.push_cd = PUSH_CD;
         list[a].2.shove(face);
-        if let Some((b, d)) = hit {
+        if let Some((b, d)) = hit
+            && !effects.guard(list[b].0.i)
+        {
             let tb = &mut list[b].0;
             tb.vel = d.normalize_or(face) * KNOCK;
-            tb.stun = STUN;
+            effects.add(tb.i, Effect::Stun, STUN);
             tb.dash = 0.0;
             sfx.write(Sfx::Hit);
             if let Some(b) = &mut bits {
@@ -564,18 +562,6 @@ fn bots(
         }
         b.last_mv = mv;
         intents.set(i, Intent { mv, action, action_held: action, alt, alt_held: alt, ..default() });
-    }
-}
-
-/// Звёздочки над оглушённым толчком.
-fn stars(time: Res<Time>, q: Query<(&Pl, &Children)>, mut stars: Query<(&mut Transform, &mut Visibility), With<StunStars>>) {
-    for (pl, kids) in &q {
-        for &k in kids {
-            if let Ok((mut tf, mut vis)) = stars.get_mut(k) {
-                *vis = if pl.stun > 0.0 && !pl.out { Visibility::Inherited } else { Visibility::Hidden };
-                tf.rotation = Quat::from_rotation_z(time.elapsed_secs() * 8.0);
-            }
-        }
     }
 }
 

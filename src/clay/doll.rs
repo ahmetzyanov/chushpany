@@ -301,6 +301,10 @@ impl Doll {
     pub fn calm(&self) -> bool {
         self.still > 0.4
     }
+    /// Сколько лежит.
+    pub fn age(&self) -> f32 {
+        self.t
+    }
     /// Отлежал своё: его больше не видно.
     pub fn gone(&self) -> bool {
         self.t > LIE

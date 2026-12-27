@@ -8,8 +8,8 @@ use rand::{Rng, SeedableRng};
 
 use crate::art::{carry_pose, cell_point, frame, hat_pose, Art, Sheet, CELL, FOOT};
 use bevy::sprite::Anchor;
-use crate::audio::Sfx;
 use crate::palette;
+pub use crate::effects::{Effect, Effects};
 
 /// Размер «экрана» игры в мировых единицах (пикселях).
 pub const W: f32 = 320.0;
@@ -260,88 +260,7 @@ impl Intents {
     }
 }
 
-// ---------------------------------------------------------------- эффекты подлянок
-
-/// Подлянки из ларька, действуют на следующий раунд.
-#[derive(Clone, Debug, Default)]
-pub struct PlayerEffects {
-    /// Оглушён (подскользнулся) ещё столько секунд: движение и действия выключены.
-    pub stun: f32,
-    /// Ведро на голове ещё столько секунд: управление перевёрнуто.
-    pub bucket: f32,
-    /// Множитель скорости на весь раунд (энергетик).
-    pub speed: f32,
-    /// Банановая кожура сработает в этот момент раунда (секунды от старта).
-    pub banana_at: Option<f32>,
-    pub hits: Vec<(f32, f32)>, // момент и длительность оглушения
-    pub slow: f32,
-    pub swap: f32,
-    pub belt: f32,
-    pub seeds: bool,
-    pub laces: bool,
-}
-
-impl PlayerEffects {
-    pub fn duration(&self, secs: f32) -> f32 {
-        if self.seeds { secs * 0.5 } else { secs }
-    }
-
-    pub fn hit(&mut self, secs: f32) {
-        if self.belt <= 0.0 {
-            self.stun = self.stun.max(self.duration(secs));
-        }
-    }
-
-    fn apply(&mut self, it: &mut Intent, elapsed: f32, dt: f32) -> bool {
-        let mut hit = 0.0_f32;
-        if self.banana_at.is_some_and(|at| elapsed >= at) {
-            self.banana_at = None;
-            hit = 2.0;
-        }
-        self.hits.retain(|&(at, secs)| {
-            if elapsed < at { return true; }
-            hit = hit.max(secs);
-            false
-        });
-        if self.laces && self.stun <= 0.0 && it.mv != Vec2::ZERO {
-            self.laces = false;
-            hit = hit.max(1.0);
-        }
-        let slipped = hit > 0.0 && self.belt <= 0.0;
-        if slipped { self.hit(hit); }
-        if self.stun > 0.0 {
-            self.stun = if self.stun <= dt + 1e-6 { 0.0 } else { self.stun - dt };
-            *it = Intent::default();
-        } else {
-            if self.bucket > 0.0 { (it.mv, it.aim) = (-it.mv, -it.aim); }
-            if self.speed > 0.0 { it.mv *= self.speed; }
-            if self.slow > 0.0 { it.mv *= 0.7; }
-            if self.swap > 0.0 {
-                std::mem::swap(&mut it.action, &mut it.alt);
-                std::mem::swap(&mut it.action_held, &mut it.alt_held);
-            }
-        }
-        for timer in [&mut self.bucket, &mut self.slow, &mut self.swap, &mut self.belt] {
-            *timer = (*timer - dt).max(0.0);
-        }
-        slipped
-    }
-}
-
-#[derive(Resource, Default, Clone)]
-pub struct Effects(pub Vec<PlayerEffects>);
-
-impl Effects {
-    pub fn stunned(&self, i: usize) -> bool {
-        self.0.get(i).map(|e| e.stun > 0.0).unwrap_or(false)
-    }
-    /// Оглушить игрока из мини-игры (удар, падение).
-    pub fn stun(&mut self, i: usize, secs: f32) {
-        if let Some(e) = self.0.get_mut(i) {
-            e.hit(secs);
-        }
-    }
-}
+// ---------------------------------------------------------------- подлянки
 
 /// Купленные в ларьке подлянки, ждущие следующего раунда.
 #[derive(Resource, Default, Clone)]
@@ -653,7 +572,7 @@ fn animate_critters(
                 lean = -0.26 * reach.x;
             }
         }
-        let bucket_on = c.player != usize::MAX && effects.0.get(c.player).map(|e| e.bucket > 0.0).unwrap_or(false);
+        let bucket_on = effects.has(c.player, Effect::Flip);
         // дышат и моргают вразнобой
         let phase = ((c.player % 17) as f32 * 1.7 + c.character as f32 * 0.9) % TAU;
         let fr = match c.anim {
@@ -845,9 +764,14 @@ pub fn clamp_rect(p: Vec2, min: Vec2, max: Vec2) -> Vec2 {
 
 /// Расталкивает круги (позиции, радиусы) друг от друга. Удобно для толкотни в видах сверху.
 pub fn separate(points: &mut [(Vec2, f32)]) {
+    separate_if(points, |_, _| true);
+}
+
+pub fn separate_if(points: &mut [(Vec2, f32)], together: impl Fn(usize, usize) -> bool) {
     let n = points.len();
     for i in 0..n {
         for j in (i + 1)..n {
+            if !together(i, j) { continue; }
             let d = points[j].0 - points[i].0;
             let min = points[i].1 + points[j].1;
             let len = d.length();
@@ -908,7 +832,7 @@ impl Plugin for CommonPlugin {
             .add_systems(Update, (animate_critters, critter_fx.run_if(flat), ysort).in_set(GameSet::Visual))
             .add_systems(EachFrame, (update_particles, you_arrow.run_if(flat)))
             .add_systems(OnEnter(crate::flow::AppState::Results), clear_particles)
-            .add_systems(Update, apply_effects.in_set(GameSet::Effects));
+            .add_systems(Update, crate::effects::apply.in_set(GameSet::Effects));
     }
 }
 
@@ -1110,28 +1034,6 @@ fn parents_tf(
     parts.get(e).ok().map(|p| *p.0)
 }
 
-/// Применяет подлянки к намерениям и тикает их таймеры.
-fn apply_effects(
-    time: Res<Time>,
-    clock: Res<RoundClock>,
-    state: Res<State<crate::flow::AppState>>,
-    mut effects: ResMut<Effects>,
-    mut intents: ResMut<Intents>,
-    mut sfx: MessageWriter<Sfx>,
-) {
-    let playing = *state.get() == crate::flow::AppState::MiniGame;
-    let dt = if playing { time.delta_secs() } else { 0.0 };
-    for (i, e) in effects.0.iter_mut().enumerate() {
-        let mut it = intents.get(i);
-        if !playing {
-            it = Intent::default();
-        } else if e.apply(&mut it, clock.elapsed, dt) {
-            sfx.write(Sfx::Slip);
-        }
-        intents.set(i, it);
-    }
-}
-
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Critter>();
@@ -1165,7 +1067,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
 }
 
 #[cfg(test)]
-mod shop_effect_tests {
+mod tests {
     use super::*;
 
     /// Отставание отматывает на столько же тактов, не дальше `MAX_LAG`; прыжок прошлое стирает.
@@ -1198,44 +1100,5 @@ mod shop_effect_tests {
             }
         }
         assert!(bad.is_empty(), "нужны sin_x, exp_x … из common::Exact: {bad:?}");
-    }
-
-    #[test]
-    fn freeze_lasts_one_second() {
-        for hz in [30, 60, 120] {
-            let mut e = PlayerEffects::default();
-            e.hit(1.0);
-            for frame in 0..=hz {
-                let mut it = Intent { mv: Vec2::X, action: true, ..default() };
-                e.apply(&mut it, frame as f32 / hz as f32, 1.0 / hz as f32);
-                assert_eq!(it.action, frame == hz, "{hz} Hz, frame {frame}");
-                assert_eq!(it.mv == Vec2::ZERO, frame < hz);
-            }
-        }
-    }
-
-    #[test]
-    fn laces_wait_for_motion_and_belt_blocks_delayed_hit() {
-        let mut e = PlayerEffects { laces: true, hits: vec![(3.0, 1.0)], belt: 5.0, ..default() };
-        let mut idle = Intent::default();
-        assert!(!e.apply(&mut idle, 3.0, 5.0));
-        assert!(e.hits.is_empty() && e.laces);
-        let mut walking = Intent { mv: Vec2::X, ..default() };
-        assert!(e.apply(&mut walking, 5.0, 0.1));
-        assert!(!e.laces && walking.mv == Vec2::ZERO);
-    }
-
-    #[test]
-    fn swap_and_slow_expire_together() {
-        let mut e = PlayerEffects { slow: 2.5, swap: 2.5, ..default() };
-        let input = Intent { mv: Vec2::X, action: true, action_held: true, ..default() };
-        let mut it = input;
-        e.apply(&mut it, 0.0, 2.5);
-        assert!(it.alt && it.alt_held && !it.action && !it.action_held);
-        assert_eq!(it.mv, Vec2::X * 0.7);
-        it = input;
-        e.apply(&mut it, 2.5, 0.1);
-        assert!(it.action && it.action_held && !it.alt && !it.alt_held);
-        assert_eq!(it.mv, Vec2::X);
     }
 }

@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::kit::*;
-use super::{on_screen, playing, Game};
+use super::{playing, Game};
 use super::{court, yard::{self, Bits, Yard}};
 use crate::audio::Sfx;
 use crate::common::*;
@@ -83,8 +83,7 @@ pub fn plugin(app: &mut App) {
     yard::plugin::<St, _>(app, view::paint);
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
-        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, stun_stars.in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)));
 }
 
 fn setup(mut y: Yard, mut rng: ResMut<GameRng>) {
@@ -123,7 +122,7 @@ fn logic(
     mut bits: ResMut<Bits>,
     time: Res<Time>,
     clock: Res<RoundClock>,
-    intents: Res<Intents>,
+    (mut effects, intents): (ResMut<Effects>, Res<Intents>),
     roster: Res<Roster>,
     mut st: ResMut<St>,
     mut rng: ResMut<GameRng>,
@@ -152,13 +151,11 @@ fn logic(
     for (i, it) in push_in.0.iter_mut().enumerate() {
         it.action &= !holding.get(i).copied().unwrap_or(false);
     }
-    let pushed = pushes(&mut list, &push_in);
-    spare_mates(&mut list, &pushed, &st.team);
-    for (_, v) in pushed {
+    for (_, v) in pushes(&mut list, &mut effects, &push_in, &st.team) {
         bits.stars(pos(&list[v].1));
         sfx.write(Sfx::Hit);
     }
-    walk(&mut list, &intents, dt, SPEED, MIN, MAX, |i, _| if slow[i] { 0.85 } else { 1.0 });
+    walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |i, _| if slow[i] { 0.85 } else { 1.0 });
     for (b, tf, _) in list.iter_mut() {
         if b.out {
             continue;
@@ -424,6 +421,7 @@ fn hit_is_centered_on_the_player_in_both_directions() {
         w.init_resource::<HudLine>();
         w.insert_resource(RoundClock { limit: 35., ..default() });
         w.insert_resource(Intents(vec![default(); 2]));
+        w.insert_resource(Effects::new(2));
         w.insert_resource(St { team: vec![0, 1], face: vec![Vec2::X, -Vec2::X], span: Vec2::ZERO, out_at: vec![None; 2], hits: vec![0; 2], hold: vec![0.; 2], winner: None, end: default() });
         for (i, x) in [-32., 32.].into_iter().enumerate() {
             w.spawn((Body::new(i), Transform::from_xyz(x, -50., 0.), Critter::test(i)));
