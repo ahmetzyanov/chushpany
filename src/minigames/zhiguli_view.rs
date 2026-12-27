@@ -61,6 +61,7 @@ struct Look {
     at: Vec2,
     rot: Quat,
     steer: f32,
+    wheel_rates: Vec2,
     vel: Vec2,
     /// Ускорение вдоль и влево: водителя мотает.
     acc: Vec2,
@@ -559,7 +560,7 @@ pub(super) fn setup(
 
     // машины
     let mut cabins = std::collections::HashMap::new();
-    let kits: Vec<Kit> = race.kits.iter().map(|k| Kit::roll(*k)).collect();
+    let kits: Vec<Kit> = race.cars.iter().map(|c| Kit::roll(c.kit)).collect();
     let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
         let kit = &kits[i];
@@ -643,6 +644,7 @@ fn watch(
             at: tf.translation.truncate(),
             rot,
             steer: car.steer,
+            wheel_rates: car.wheel_rates(),
             vel: car.vel,
             acc: car.acc,
             beta: car.beta,
@@ -683,8 +685,7 @@ fn watch(
         let nose = (now.rot * Vec3::X).truncate();
         let path = (now.at - was.at).dot(nose) / U;
         if path.abs() < 3. {
-            // ручник держит задние колёса
-            *roll += Vec2::new(path, if now.stop && now.slip > 0.7 { 0. } else { path * (1. + now.slip) }) / RIM;
+            *roll += now.wheel_rates * (path / RIM);
         }
     }
     show.cars = mix2;
@@ -754,7 +755,7 @@ fn camera(
 
     show.cab = inside.0 && *state.get() == AppState::MiniGame && show.fin.is_none();
     troupe.hide = show.cab.then_some(me);
-    show.gaze += (c.glance() - show.gaze) * ease(6.);
+    show.gaze += (c.glance(car.handling().rear) - show.gaze) * ease(6.);
     if show.cab {
         let body = c.body();
         let sway = Vec3::new(-c.acc.x * 0.003, -c.acc.y * 0.004, 0.).clamp_length_max(0.06);
@@ -776,13 +777,13 @@ impl Look {
     /// Куда из салона повернуть голову относительно носа: на ходу — в поворот, в заносе — туда, куда машина летит.
     /// Считаем по пути машины, а не по рулю: на малой скорости колёса вывернуты сильно, а едет она почти прямо,
     /// и голова моталась бы от каждой поправки. Поэтому медленно — смотрим ровно по носу.
-    fn glance(&self) -> f32 {
+    fn glance(&self, rear: f32) -> f32 {
         let v = self.along.max(1.);
         let brisk = ((v - 5.) / 7.).clamp(0., 1.);
         // как быстро загибается путь, рад/с; удары сюда не входят
         let bend = self.acc.y / v;
         // занос — только то, на что сорвало зад: в повороте без заноса середина машины и так идёт чуть боком
-        let slide = self.beta - REAR * bend / v;
+        let slide = self.beta - rear * bend / v;
         let to = bend * 0.3 + slide * 0.95;
         // мелкие поправки почти не видны, большие проходят целиком
         let to = to * to.abs() / (to.abs() + 0.03);
@@ -1078,7 +1079,7 @@ fn trail(
                 let spin = Vec3::new(rng.0.range(-9., 9.), rng.0.range(-9., 9.), rng.0.range(-5., 5.));
                 commands.spawn((Particle { vel, life, gravity: 0. }, Flake(life, spin), sprite(&show.leaf, Vec2::new(3.4, 2.2), color), Transform::from_translation(p.extend(1.)), DespawnOnExit(G)));
             }
-            if k > 1 && blow && room > 0 && (dust && rng.0.chance(0.6) || s > 0.3 && rng.0.chance(s)) {
+            if (k > 1 || c.wheel_rates.x > 1.) && blow && room > 0 && (dust && rng.0.chance(0.6) || s > 0.3 && rng.0.chance(s)) {
                 room -= 1;
                 let life = rng.0.range(0.35, 0.65);
                 let vel = c.vel * U * 0.16 + Vec2::new(rng.0.range(-9., 9.), rng.0.range(-9., 9.));
@@ -1599,7 +1600,7 @@ mod tests {
     fn head_follows_the_road_not_the_wheel() {
         // руль влево на `hold` секунд; самый большой поворот головы, насколько вид забежал за итоговый курс, быстрота вида и машины
         let run = |v: f32, hold: f32, hand: bool| {
-            let (mut c, h) = (Car::new(0., 0.), 1. / 120.);
+            let (mut c, h) = (Car::new(0, 0., 0.), 1. / 120.);
             c.vel = dir(c.yaw) * v;
             let (from, mut gaze) = (c.yaw, 0f32);
             let (mut peak, mut top, mut fast) = (0f32, 0f32, Vec2::ZERO);
@@ -1608,7 +1609,7 @@ mod tests {
                 let (yaw, was) = (c.yaw, gaze);
                 c.step(Pedals { wheel: on as i32 as f32, gas: if c.vel.length() < v { 0.5 } else { 0. }, hand: hand && on }, h);
                 let l = Look { along: c.vel.dot(dir(c.yaw)), acc: c.acc, beta: c.beta, ..default() };
-                gaze += (l.glance() - gaze) * (1. - (-6. * h).exp());
+                gaze += (l.glance(c.handling().rear) - gaze) * (1. - (-6. * h).exp());
                 peak = if gaze.abs() > peak.abs() { gaze } else { peak };
                 top = top.max(wrap(c.yaw + gaze - from));
                 let turn = wrap(c.yaw - yaw);
