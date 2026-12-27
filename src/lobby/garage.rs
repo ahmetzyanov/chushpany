@@ -202,7 +202,7 @@ fn storey(s: &mut Shape, k: usize) {
             let y = PARK.center().y + side * (PARK.height() * 0.5 + 4.);
             let at = Vec2::new(x, y);
             let top = at.extend(z + if roof { 78. } else { DECK });
-            cast(s, at.extend(z + 20.) - Vec3::new(4., 4., 0.), top + Vec3::new(4., 4., 0.), LIME * 0.18);
+            cast(s, at.extend(z + 21.) - Vec3::new(4., 4., 0.), top + Vec3::new(4., 4., 0.), LIME * 0.18);
             if roof && i % 2 == 0 {
                 cast(s, top - Vec3::new(10., 5., 4.), top + Vec3::new(10., 5., 0.), Vec3::new(1., 1.35, 2.));
             }

@@ -199,7 +199,7 @@ pub static PARKING: LazyLock<[Vec<[Vec3; 2]>; 3]> = LazyLock::new(|| LEVELS.map(
             if edge == right && z == 0. { continue; }
             for y in [-542., -302., -62., 178., 348.] {
                 if edge == left && z == 0. && y == RAMP.0 { continue; }
-                v.push(b(edge, (y - 9., y), (rail.1, CLEAR)));
+                v.push(b(edge, (y - 9., y), (rail.1, z + CLEAR)));
             }
         }
         v.extend(pillars().map(|p| b((p.x - PILLAR, p.x + PILLAR), (p.y - PILLAR, p.y + PILLAR), (z, z + CLEAR))));

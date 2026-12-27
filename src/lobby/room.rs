@@ -319,7 +319,9 @@ pub(super) fn fixed() -> [Shape; 2] {
     // ---- мебель: те же коробки, о которые бьются
     let whole = |c: Cut| [c; 5];
     let sofa = &SOLIDS[SHELL + 1..SHELL + 5];
-    chest(s, sofa[0], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 1.);
+    // сиденье чуть у́же: иначе спорит за одну плоскость с боками подлокотников и спинки
+    let seat = [sofa[0][0] + Vec3::new(0.2, 0.2, 0.), sofa[0][1] - Vec3::X * 0.2];
+    chest(s, seat, whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 1.);
     chest(s, sofa[1], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 1.05);
     chest(s, sofa[2], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
     chest(s, sofa[3], whole(leaf::LEATHER), Some(Vec2::new(16., 11.)), 0.95);
@@ -393,8 +395,9 @@ fn frames(s: &mut Shape) {
         beam(s, Vec3::new(x, y.0, z.0), Vec3::new(x + 1.2, y.1, z.1), STEEL * 0.5);
     }
     let sign = Vec3::new(x + 5.4, (DOOR.0 + DOOR.1) * 0.5, 34.5);
-    let mut plate = |lo: (f32, f32), hi: (f32, f32), deep: f32, color: Vec3| beam(s, sign + Vec3::new(-0.4, lo.0, lo.1), sign + Vec3::new(deep, hi.0, hi.1), color);
-    plate((-6.4, -6.4), (6.4, 6.4), 0.3, CREAM * 0.9);
+    beam(s, sign - Vec3::new(0.4, 6.4, 6.4), sign + Vec3::new(0.3, 6.4, 6.4), CREAM * 0.9);
+    // щит и буква начинаются внутри таблички: сзади, из проёма, видна только она
+    let mut plate = |lo: (f32, f32), hi: (f32, f32), deep: f32, color: Vec3| beam(s, sign + Vec3::new(0., lo.0, lo.1), sign + Vec3::new(deep, hi.0, hi.1), color);
     plate((-5.8, -5.8), (5.8, 5.8), 0.45, Vec3::new(0.02, 0.10, 0.42));
     plate((-2.9, -4.2), (-1.3, 4.2), 0.7, CREAM);
     plate((-1.3, 2.7), (0.7, 4.2), 0.7, CREAM);
@@ -445,7 +448,8 @@ fn frames(s: &mut Shape) {
         beam(s, Vec3::new(x, lo.y, 0.), Vec3::new(x + 1.2, hi.y, hi.z), WOOD * 0.8);
     }
     for z in [2., 11.5, 21., hi.z - 1.2] {
-        beam(s, Vec3::new(lo.x, lo.y, z), Vec3::new(hi.x, hi.y, z + 1.2), WOOD);
+        // доски между стойками, а не вровень с ними
+        beam(s, Vec3::new(lo.x + 0.1, lo.y, z), Vec3::new(hi.x - 0.1, hi.y - 0.1, z + 1.2), WOOD);
     }
     beam(s, Vec3::new(lo.x, lo.y, 0.), Vec3::new(hi.x, lo.y + 0.5, hi.z), WOOD * 0.45);
 }
