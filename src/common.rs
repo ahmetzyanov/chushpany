@@ -573,7 +573,7 @@ pub fn put_hat(p: &mut ChildSpawnerCommands, art: &Art, character: usize, hat: u
 #[derive(Component, Clone)]
 pub struct YouArrow;
 
-/// Чушпан игрока за этим экраном вне матча (в подвале): над ним стрелка. `true` — он готов, вместо неё галочка.
+/// Свой чушпан. При `true` стрелку заменяет галочка готовности в подвале или метка «ты» у ника на общей ступени.
 #[derive(Component, Clone)]
 pub struct YouMarker(pub bool);
 

@@ -3,6 +3,7 @@
 //! Решения игроков, которые меняют общую игру («готов», покупка), идут командами (`Outbox` → `TickIn`):
 //! без сети они применяются в следующем кадре, по сети — у всех в одном такте.
 use bevy::prelude::*;
+use bevy::text::ComputedTextBlock;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::PrimaryWindow;
 use rand::SeedableRng;
@@ -561,6 +562,7 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, shop_update.after(after_input()).run_if(in_state(AppState::Shop)))
             .add_systems(Update, (shop_modal, paint_shop).chain().after(walk_voters).run_if(in_state(AppState::Shop)))
             .add_systems(Update, shop_reveal.after(walk_voters).run_if(in_state(AppState::Shop)))
+            .add_systems(PostUpdate, fit_nicks.after(bevy::ui::UiSystems::Content).before(bevy::ui::UiSystems::Layout))
             .add_systems(OnEnter(AppState::Podium), enter_podium)
             .add_systems(Update, podium_update.after(after_input()).run_if(in_state(AppState::Podium)))
             .add_systems(Update, players::overlay.after(GameSet::Logic).before(crate::ui::dress_brushes))
@@ -740,6 +742,28 @@ fn place_color(place: usize) -> Color {
     match place {
         0 => T_GOLD,
         _ => CHALK,
+    }
+}
+
+/// Ширина, отведённая нику рядом с портретом.
+#[derive(Component, Clone)]
+struct NickWidth(f32);
+
+fn nickname(pl: &PlayerInfo) -> &str {
+    if pl.is_bot { pl.name.trim_end_matches(" (бот)") } else { &pl.name }
+}
+
+fn nick_label(p: &mut ChildSpawnerCommands, width: f32, label: impl Bundle) {
+    let slot = Node { max_width: Val::Px(width), flex_shrink: 0.0, justify_content: JustifyContent::Center, ..default() };
+    p.spawn(slot).with_child((label, TextLayout::no_wrap(), Node { flex_shrink: 0.0, ..default() }, NickWidth(width)));
+}
+
+/// После замера шрифта ужимаем только слишком широкие ники. Конец ника тоже важен.
+fn fit_nicks(mut nicks: Query<(&NickWidth, &ComputedTextBlock, &mut UiTransform), Changed<ComputedTextBlock>>) {
+    for (nick, block, mut tf) in &mut nicks {
+        let layout = block.buffer();
+        let scale = (nick.0 * layout.scale() / layout.full_width().max(1.0)).min(1.0);
+        tf.set_if_neq(UiTransform::from_scale(Vec2::new(scale, 1.0)));
     }
 }
 
@@ -1962,8 +1986,21 @@ fn enter_intro(
     crate::minigames::balkon::view::repaint(&rng);
     let scope = DespawnOnExit(AppState::Intro);
     let first = mstate.sub == 0 && info.limit.is_finite();
+    const SCORE_W: f32 = 120.0;
+    const SCORE_GAP: f32 = 12.0;
+    let width = if mstate.sub > 0 {
+        // До шести чушпанов в ряд, дальше делим на две равные по ширине строки.
+        let cols = if n <= 6 { n } else { n.div_ceil(2) };
+        (64.0 + cols as f32 * (SCORE_W + SCORE_GAP)).max(520.0)
+    } else if !first {
+        520.0
+    } else if mstate.log.len() >= 4 {
+        920.0 // две записи в ряд даже с длинными никами
+    } else {
+        640.0
+    };
     commands.spawn((root_center(), scope.clone(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)))).with_children(|p| {
-        p.spawn(panel(if first { 640.0 } else { 520.0 })).with_children(|p| {
+        p.spawn(panel(width)).with_children(|p| {
             p.spawn(Node { justify_content: JustifyContent::Center, ..hbox(8.0) }).with_children(|p| {
                 trial_stamps(p, &mstate, true);
                 p.spawn(ico(mode_icon(info.mode), 22.0, mode_color(info.mode)));
@@ -1973,7 +2010,7 @@ fn enter_intro(
                 // правило — одна фраза; клавиши — клавишами; беда — значком
                 p.spawn(text_center(info.rules, 16.0, CHALK));
                 controls_list(p, mstate.keys(&roster));
-                // журнал ларька: кто, что, кому — значками; своё золотом, что в тебя — красным
+                // Журнал ларька: своё золотом, что в тебя — красным.
                 if !mstate.log.is_empty() {
                     let me = roster.me();
                     p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(8.0) }).with_children(|p| {
@@ -1992,13 +2029,15 @@ fn enter_intro(
                 let mut order: Vec<usize> = (0..if mstate.sub > 0 { n } else { 0 }).collect();
                 order.sort_by_key(|&i| -mstate.points[i]);
                 let last = mstate.sub_places.last().cloned().unwrap_or_default();
-                p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..hbox(12.0) }).with_children(|p| {
+                p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(14.0), ..hbox(SCORE_GAP) }).with_children(|p| {
                     for &i in &order {
                         let got = last.get(i).map(|&pl| n as i32 - 1 - pl as i32).unwrap_or(0).max(0);
                         let pl = &roster.players[i];
-                        p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.0), ..default() }).with_children(|p| {
+                        let card = Node { width: Val::Px(SCORE_W), flex_shrink: 0.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(5.0), ..default() };
+                        p.spawn(card).with_children(|p| {
                             p.spawn(text(format!("+{got}"), SMALL, if got > 0 { T_MINT } else { PANEL_DIM }));
-                            p.spawn((art.face(pl.character), Node { width: Val::Px(40.0), height: Val::Px(40.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+                            p.spawn((art.face(pl.character), Node { width: Val::Px(48.0), height: Val::Px(48.0), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+                            nick_label(p, SCORE_W, text(nickname(pl), 16.0, CHALK));
                         });
                     }
                 });
@@ -2672,6 +2711,8 @@ fn results_update(
 const SHOP_GAMES: usize = 4;
 /// Ставня в раскладке 1280×720: слева, сверху, ширина, высота. Закрывает полку и фишки, не заголовок.
 const SHUTTER: (f32, f32, f32, f32) = (24.0, 102.0, 462.0, 492.0);
+const LOG_INSET: f32 = 16.0;
+const LOG_GAP: f32 = 6.0;
 const SLAT: Color = Color::srgb(0.35, 0.42, 0.43);
 const SLAT_SEAM: Color = Color::srgb(0.24, 0.30, 0.31);
 const SLAT_EDGE: Color = Color::srgb(0.17, 0.22, 0.23);
@@ -2734,6 +2775,7 @@ enum ShopBit {
     CheckGoods,
     CheckTo,
     CheckFace,
+    CheckNick,
     CheckWin,
     /// Крышки под ногами чушпана.
     Over(usize),
@@ -2753,17 +2795,12 @@ struct ShopLogBox;
 #[derive(Component, Clone)]
 struct ShopLogEntry(usize);
 
-/// Мордочка игрока для записей и чеков: обведена его цветом.
-fn face_node(art: &Art, pl: &PlayerInfo, size: f32) -> impl Bundle {
-    (art.face(pl.character), Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color))
-}
-
 fn badge_node(art: &Art, item: ShopItem, size: f32) -> impl Bundle {
     let atlas = TextureAtlas { layout: art.badges_grid.clone(), index: item as usize };
     (ImageNode::from_atlas_image(art.badges.clone(), atlas), Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() })
 }
 
-/// Запись «мордочка → товар → мордочка» без слов: отражение ↩, блок ✕, кража «+N».
+/// Запись «ник и портрет, товар → ник и портрет»: отражение ↩, блок ✕, кража «+N».
 /// Свои покупки подчёркнуты золотом, то, что прилетит в тебя, — красным.
 /// `shown` — сразу видна (на карточке) или ждёт своей очереди (на ставне).
 #[allow(clippy::too_many_arguments)]
@@ -2775,44 +2812,44 @@ fn journal_entry(p: &mut ChildSpawnerCommands, art: &Art, roster: &Roster, me: O
     };
     let line = if Some(o.buyer) == me { T_GOLD } else if hits_me { T_RED } else { Color::NONE };
     let display = if shown { Display::Flex } else { Display::None };
+    // На ставне 430 px. У зеркальца три портрета, у кепки и кражи ещё знак исхода.
+    let (size, nick_width) = match o.fate {
+        Fate::Reflected => (size.min(26.0), 70.0),
+        Fate::Blocked | Fate::Stole(_) => (size.min(34.0), 98.0),
+        _ => (size, 112.0),
+    };
+    let player = |p: &mut ChildSpawnerCommands, i: usize| {
+        let pl = &roster.players[i];
+        nick_label(p, nick_width, text(nickname(pl), if size > 30.0 { 18.0 } else { 15.0 }, CHALK));
+        let face = Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() };
+        p.spawn((art.face(pl.character), face, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+    };
     let entry = Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)), border: UiRect::bottom(Val::Px(3.0)), align_self: AlignSelf::Start, display, ..hbox(5.0) };
-    let arrow = |p: &mut ChildSpawnerCommands, s: &str, color: Color| {
-        p.spawn(big(s, size * 0.6, color));
-    };
-    let anyone = |p: &mut ChildSpawnerCommands| {
-        p.spawn(ico(Icon::People, size * 0.8, PAPER));
-    };
     p.spawn((entry, BackgroundColor(T_INK.with_alpha(0.85)), BorderColor::all(line), extra)).with_children(|p| {
-        p.spawn(face_node(art, &roster.players[o.buyer], size));
+        player(p, o.buyer);
         p.spawn(badge_node(art, o.item, size * 0.8));
-        let target = |p: &mut ChildSpawnerCommands| match o.target {
-            Some(t) => {
-                p.spawn(face_node(art, &roster.players[t], size));
-            }
-            None => anyone(p),
-        };
+        if o.fate == Fate::Own {
+            return;
+        }
+        let arrow = if matches!(o.fate, Fate::Stole(_)) { Icon::Back } else { Icon::Next };
+        p.spawn(ico(arrow, size * 0.6, HUD_DIM));
+        if let Some(t) = o.target {
+            player(p, t);
+        } else {
+            p.spawn(ico(Icon::People, size * 0.8, PAPER));
+        }
         match o.fate {
-            Fate::Own => {}
-            Fate::Hit => {
-                arrow(p, "→", HUD_DIM);
-                target(p);
-            }
+            Fate::Own | Fate::Hit => {}
             Fate::Reflected => {
-                arrow(p, "→", HUD_DIM);
-                target(p);
                 p.spawn(badge_node(art, ShopItem::Mirror, size * 0.8));
-                arrow(p, "↩", T_RED);
-                p.spawn(face_node(art, &roster.players[o.buyer], size));
+                p.spawn(ico(Icon::Undo, size * 0.6, T_RED));
+                player(p, o.buyer);
             }
             Fate::Blocked => {
-                arrow(p, "→", HUD_DIM);
-                target(p);
                 p.spawn(badge_node(art, ShopItem::Cap, size * 0.8));
                 p.spawn(ico(Icon::Close, size * 0.6, T_RED));
             }
             Fate::Stole(n) => {
-                arrow(p, "←", HUD_DIM);
-                target(p);
                 p.spawn(big(format!("+{n}"), size * 0.6, T_MINT));
             }
         }
@@ -2966,15 +3003,23 @@ fn enter_shop(
                 let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: 0 };
                 p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(110.0), height: Val::Px(110.0), ..default() }, ShopBit::CheckGoods));
                 p.spawn((Node { display: Display::None, ..hbox(8.0) }, ShopBit::CheckTo)).with_children(|p| {
-                    p.spawn(big("→", 34.0, INK));
-                    p.spawn((art.face(0), Node { width: Val::Px(64.0), height: Val::Px(64.0), ..default() }, ShopBit::CheckFace));
+                    p.spawn(ico(Icon::Next, 30.0, INK));
+                    // Нижний отступ оставляет место под печать «Взято».
+                    let to = Node { width: Val::Px(148.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), padding: UiRect::bottom(Val::Px(36.0)), ..default() };
+                    p.spawn(to).with_children(|p| {
+                        p.spawn((art.face(0), Node { width: Val::Px(64.0), height: Val::Px(64.0), ..default() }, ShopBit::CheckFace));
+                        nick_label(p, 148.0, (text("", 20.0, INK), ShopBit::CheckNick));
+                    });
                 });
                 p.spawn((big("", 34.0, STAMP), Node { display: Display::None, ..default() }, ShopBit::CheckWin));
                 let stamp = Node { position_type: PositionType::Absolute, right: Val::Px(-18.0), bottom: Val::Px(14.0), padding: UiRect::axes(Val::Px(9.0), Val::Px(3.0)), border: UiRect::all(Val::Px(3.0)), ..default() };
                 p.spawn((stamp, BackgroundColor(PAPER), BorderColor::all(STAMP), UiTransform::from_rotation(Rot2::degrees(-8.0)))).with_child(big("Взято", 18.0, STAMP));
             });
             // записи на ставне после закрытия
-            let log = Node { position_type: PositionType::Absolute, left: Val::Px(54.0), top: Val::Px(124.0), width: Val::Px(390.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() };
+            let log = Node {
+                position_type: PositionType::Absolute, left: Val::Px(sx + LOG_INSET), top: Val::Px(sy + LOG_INSET), width: Val::Px(sw - 2.0 * LOG_INSET),
+                flex_direction: FlexDirection::Column, row_gap: Val::Px(LOG_GAP), ..default()
+            };
             p.spawn((log, ShopLogBox));
             // крышки под ногами у каждого
             for i in 0..n {
@@ -3172,7 +3217,7 @@ fn shop_update(
     }
 }
 
-/// Окно покупки по центру: товар крупно, у подлянки — ряд соперников с крышками и прицелом.
+/// Окно покупки по центру: товар крупно, у подлянки — соперники с никами, крышками и прицелом.
 fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>, ui: Res<ShopUi>, open: Query<Entity, With<ShopModal>>, mut shown: Local<Option<usize>>) {
     let want = ui.confirm;
     if *shown == want && (want.is_none() || !open.is_empty()) {
@@ -3188,22 +3233,23 @@ fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>
     let rivals: Vec<usize> = standings(&roster).into_iter().filter(|&i| i != h).collect();
     let best = rivals.iter().map(|&i| roster.players[i].caps).max().unwrap_or(0);
     let leader = |i: usize| best > 0 && roster.players[i].caps == best && rivals.iter().any(|&j| roster.players[j].caps < best);
-    // много соперников — мордочки мельче, чтобы ряд влез
-    let face = if rivals.len() > 6 { 76.0 } else { 100.0 };
+    // Семь и больше целей — в два ряда, чтобы длинные ники оставались различимы.
+    let two_rows = item.targeted() && rivals.len() > 6;
+    let goods = if two_rows { 144.0 } else { 210.0 };
     let root = (root_center(), ShopModal, Modal(12), GlobalZIndex(12), DespawnOnExit(AppState::Shop), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)));
     commands.spawn(root).with_children(|p| {
         let (mut win, mark) = panel(1120.0);
         win.align_items = AlignItems::Center;
-        win.row_gap = Val::Px(24.0);
-        win.padding = UiRect::axes(Val::Px(36.0), Val::Px(30.0));
+        win.row_gap = Val::Px(if two_rows { 18.0 } else { 24.0 });
+        win.padding = UiRect::axes(Val::Px(36.0), Val::Px(if two_rows { 24.0 } else { 30.0 }));
         p.spawn((win, mark)).with_children(|p| {
             timer_bar(p, 560.0);
             // товар
             p.spawn(hbox(30.0)).with_children(|p| {
                 let atlas = TextureAtlas { layout: art.goods_grid.clone(), index: item as usize };
-                p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(210.0), height: Val::Px(210.0), ..default() }, UiTransform::from_rotation(Rot2::degrees(-5.0))));
+                p.spawn((ImageNode::from_atlas_image(art.goods.clone(), atlas), Node { width: Val::Px(goods), height: Val::Px(goods), ..default() }, UiTransform::from_rotation(Rot2::degrees(-5.0))));
                 p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), max_width: Val::Px(520.0), ..default() }).with_children(|p| {
-                    p.spawn(big(item.name().to_uppercase(), 46.0, PAPER));
+                    p.spawn(big(item.name().to_uppercase(), if two_rows { 40.0 } else { 46.0 }, PAPER));
                     p.spawn(text(item.desc(), 24.0, HUD_DIM));
                     let tag = Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)), align_self: AlignSelf::Start, margin: UiRect::top(Val::Px(8.0)), ..hbox(6.0) };
                     p.spawn((tag, BackgroundColor(if price == 0 { T_MINT } else { PAPER }), UiTransform::from_rotation(Rot2::degrees(-3.0)))).with_children(|p| {
@@ -3216,30 +3262,23 @@ fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>
             if item.targeted() {
                 p.spawn(hbox(18.0)).with_children(|p| {
                     p.spawn(cue_big(Press::Nav("←"), 1.7));
-                    for &i in &rivals {
-                        let pl = &roster.players[i];
-                        let card = Node {
-                            flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0),
-                            padding: UiRect::all(Val::Px(8.0)), border: UiRect::bottom(Val::Px(6.0)), ..default()
-                        };
-                        p.spawn((card, BackgroundColor(T_INK), BorderColor::all(pl.color), Outline::new(Val::Px(5.0), Val::ZERO, Color::NONE), UiTransform::default(), ShopBit::Target(i), Hot(usize::MAX, Act::Pick(i))))
-                            .with_children(|p| {
-                                p.spawn((art.face(pl.character), Node { width: Val::Px(face), height: Val::Px(face), ..default() }));
-                                p.spawn(hbox(4.0)).with_children(|p| {
-                                    p.spawn(ico(Icon::Cap, 22.0, T_GOLD));
-                                    p.spawn(big(pl.caps.to_string(), 26.0, PAPER));
-                                });
-                                let ring = Node {
-                                    position_type: PositionType::Absolute, left: Val::Px(-4.0), top: Val::Px(-4.0), width: Val::Px(face + 24.0), height: Val::Px(face + 24.0),
-                                    border: UiRect::all(Val::Px(6.0)), border_radius: BorderRadius::MAX, display: Display::None, ..default()
-                                };
-                                p.spawn((ring, BorderColor::all(T_RED), ShopBit::TargetRing(i)));
-                                if leader(i) {
-                                    let star = Node { position_type: PositionType::Absolute, top: Val::Px(-16.0), right: Val::Px(-12.0), ..default() };
-                                    p.spawn(star).with_child(ico(Icon::Star, 34.0, T_GOLD));
+                    let width = if rivals.len() == 6 { 124.0 } else { 152.0 };
+                    let face = if two_rows { 64.0 } else { 100.0 };
+                    let columns = if two_rows { rivals.len().div_ceil(2) } else { 6 };
+                    // Выбранная цель приподнимается: оставляем зазор до ценника и соседнего ряда.
+                    let grid = Node {
+                        flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(34.0),
+                        margin: UiRect::top(Val::Px(if two_rows { 24.0 } else { 0.0 })), ..default()
+                    };
+                    p.spawn(grid).with_children(|p| {
+                        for row in rivals.chunks(columns) {
+                            p.spawn(hbox(22.0)).with_children(|p| {
+                                for &i in row {
+                                    shop_target(p, &art, &roster.players[i], i, leader(i), width, face);
                                 }
                             });
-                    }
+                        }
+                    });
                     p.spawn(cue_big(Press::Nav("→"), 1.7));
                 });
             }
@@ -3253,6 +3292,31 @@ fn shop_modal(mut commands: Commands, art: Option<Res<Art>>, roster: Res<Roster>
             });
         });
     });
+}
+
+fn shop_target(p: &mut ChildSpawnerCommands, art: &Art, pl: &PlayerInfo, i: usize, leader: bool, width: f32, face: f32) {
+    let card = Node {
+        width: Val::Px(width), flex_shrink: 0.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0),
+        padding: UiRect::all(Val::Px(8.0)), border: UiRect::bottom(Val::Px(6.0)), ..default()
+    };
+    p.spawn((card, BackgroundColor(T_INK), BorderColor::all(pl.color), Outline::new(Val::Px(5.0), Val::ZERO, Color::NONE), ShopBit::Target(i), Hot(usize::MAX, Act::Pick(i))))
+        .with_children(|p| {
+            let head = Node { width: Val::Px(face), height: Val::Px(face), margin: UiRect::bottom(Val::Px(10.0)), ..default() };
+            let ring = Node {
+                position_type: PositionType::Absolute, left: Val::Px(-12.0), top: Val::Px(-12.0), width: Val::Px(face + 24.0), height: Val::Px(face + 24.0),
+                border: UiRect::all(Val::Px(6.0)), border_radius: BorderRadius::MAX, display: Display::None, ..default()
+            };
+            p.spawn((art.face(pl.character), head)).with_child((ring, BorderColor::all(T_RED), ShopBit::TargetRing(i)));
+            nick_label(p, width - 16.0, text(nickname(pl), if face < 100.0 { 17.0 } else { 19.0 }, CHALK));
+            p.spawn(hbox(4.0)).with_children(|p| {
+                p.spawn(ico(Icon::Cap, 22.0, T_GOLD));
+                p.spawn(big(pl.caps.to_string(), 26.0, PAPER));
+            });
+            if leader {
+                let star = Node { position_type: PositionType::Absolute, top: Val::Px(-16.0), right: Val::Px(-12.0), ..default() };
+                p.spawn(star).with_child(ico(Icon::Star, 34.0, T_GOLD));
+            }
+        });
 }
 
 /// Вид ларька: ценники и замки, взведённый товар, фишки, ставня с чеком, крышки под ногами и прицел.
@@ -3283,6 +3347,7 @@ fn paint_shop(
     let aiming = ui.confirm.is_some_and(|k| ui.shelf(h.unwrap_or(0))[k].targeted());
     let mine = ui.mine.filter(|_| h.is_some());
     let mine_item = mine.and_then(|(k, _)| ui.shelf(h.unwrap_or(0)).get(k).copied());
+    let recipient = mine.filter(|_| mine_item.is_some_and(ShopItem::targeted)).and_then(|(_, i)| roster.players.get(i));
     let show = |b: bool| if b { Display::Flex } else { Display::None };
     let rivals: Vec<i32> = roster.ids().filter(|&i| Some(i) != h).map(|i| roster.players[i].caps).collect();
     let best = rivals.iter().copied().max().unwrap_or(0);
@@ -3294,7 +3359,7 @@ fn paint_shop(
             ShopBit::Price(_) => show(!used),
             ShopBit::Cross(k) => show(short(k)),
             ShopBit::Check => show(mine.is_some() && ui.shut > 0.9 && vote.winner.is_none()),
-            ShopBit::CheckTo => show(mine_item.is_some_and(|it| it.targeted())),
+            ShopBit::CheckTo => show(recipient.is_some()),
             ShopBit::CheckWin => show(mine_item == Some(ShopItem::Lottery)),
             ShopBit::Star(i) => show(leader(i)),
             ShopBit::TargetRing(i) => show(aiming && i == ui.target),
@@ -3336,6 +3401,7 @@ fn paint_shop(
             ShopBit::Caps => caps.to_string(),
             ShopBit::PriceText(k) => price(k).to_string(),
             ShopBit::ChipCaps(i) | ShopBit::OverCaps(i) => roster.players.get(i).map_or(0, |p| p.caps).to_string(),
+            ShopBit::CheckNick => recipient.map_or("", nickname).to_string(),
             ShopBit::CheckWin => format!("+{}", h.and_then(|h| ui.lottery.get(h)).copied().unwrap_or(0)),
             ShopBit::Hint => {
                 let voted = h.and_then(|h| vote.votes.get(h).copied().flatten());
@@ -3373,7 +3439,6 @@ fn paint_shop(
         tf.set_if_neq(want);
     }
     let Some(art) = art else { return };
-    let face = |i: usize| roster.players.get(i).map(|p| art.face(p.character));
     let set_face = |img: &mut ImageNode, new: Option<ImageNode>| {
         if let Some(new) = new
             && (img.image != new.image || img.texture_atlas.as_ref().map(|a| a.index) != new.texture_atlas.as_ref().map(|a| a.index))
@@ -3390,7 +3455,7 @@ fn paint_shop(
                     img.color = c;
                 }
             }
-            ShopBit::CheckFace => set_face(&mut img, mine.and_then(|(_, t)| face(t))),
+            ShopBit::CheckFace => set_face(&mut img, recipient.map(|pl| art.face(pl.character))),
             ShopBit::CheckGoods => {
                 if let (Some(it), Some(a)) = (mine_item, img.texture_atlas.as_mut())
                     && a.index != it as usize
@@ -3424,8 +3489,9 @@ fn shop_reveal(
     if !ui.log_spawned {
         ui.log_spawned = true;
         let me = roster.me();
-        // в столбик влезает 8 записей; остальное не прячем, а мельчим
-        let size = if n > 8 { 32.0 } else { 44.0 };
+        // У записи 13 px на отступы и цветную черту. Даже десятая должна остаться на ставне.
+        let height = (SHUTTER.3 - 2.0 * LOG_INSET + LOG_GAP) / n as f32 - LOG_GAP;
+        let size = (height - 13.0).floor().min(44.0);
         commands.entity(log).with_children(|p| {
             for (k, o) in mstate.log.iter().enumerate() {
                 journal_entry(p, &art, &roster, me, o, size, false, ShopLogEntry(k));
@@ -3457,10 +3523,23 @@ fn shop_reveal(
 
 /// По сети через минуту все сами возвращаются в подвал.
 const PODIUM_NET_T: f32 = 60.0;
-/// Плиты пьедестала по местам (раскладка 1280×720): центр, верх, высота.
-/// Плиты 1-2-3 (интерфейс 1280×720): середина, верх, высота — сомкнутые, как в ките; и во сколько раз крупнее чушпан на плите.
-const PODIUM: [(f32, f32, f32, f32); 3] = [(640.0, 452.0, 178.0, 2.3), (336.0, 504.0, 126.0, 1.8), (944.0, 529.0, 101.0, 1.7)];
+const PODIUM_BOTTOM: f32 = 630.0;
 const PODIUM_W: f32 = 304.0;
+const TIE_FACE: f32 = 22.0;
+const TIE_GAP: f32 = 4.0;
+
+/// Центр плиты, её высота и масштаб чушпана. При ничьей даём каждому свою строку
+/// и поднимаем старшие ступени вместе с чушпанами, сохраняя перепад высоты.
+fn podium_layout(groups: &[Vec<usize>; 3]) -> [(f32, f32, f32); 3] {
+    let mut plates = [(640.0, 178.0, 2.3), (336.0, 126.0, 1.8), (944.0, 101.0, 1.7)];
+    let mut min_height = 0.0_f32;
+    for (r, (_, height, _)) in plates.iter_mut().enumerate().rev() {
+        let content = 46.0 + (TIE_FACE + TIE_GAP) * groups[r].len() as f32; // крышки, рамка и строки с никами
+        *height = min_height.max(*height).max(content);
+        min_height = *height + 20.0;
+    }
+    plates
+}
 
 #[allow(clippy::too_many_arguments)]
 fn enter_podium(
@@ -3483,17 +3562,26 @@ fn enter_podium(
     scenery::backdrop(&mut commands, "roof", scope.clone());
     let order = standings(&roster);
     let rank = podium_ranks(&roster, &order);
-    // равные по крышечкам стоят на одной плите: сколько их и кто какой по счёту
-    let group = |k: usize| order.iter().enumerate().filter(|&(j, _)| rank[j] == rank[k]).map(|(j, _)| j).collect::<Vec<_>>();
+    // На каждой ступени фигуры и подписи идут в одном порядке.
+    let mut groups: [Vec<usize>; 3] = default();
+    for (&i, &place) in order.iter().zip(&rank) {
+        if let Some(group) = groups.get_mut(place) {
+            group.push(i);
+        }
+    }
+    let podium = podium_layout(&groups);
     let mut rest = 0;
     for (k, &i) in order.iter().enumerate() {
-        let (pos, anim, scale) = if rank[k] < 3 {
+        let group = groups.get(rank[k]);
+        let (pos, anim, scale) = if let Some(g) = group {
             // стоят на плитах в рост, как в ките; вдвоём-втроём — теснее и мельче
-            let (cx, top, _, scale) = PODIUM[rank[k]];
-            let g = group(k);
-            let (m, j) = (g.len() as f32, g.iter().position(|&x| x == k).unwrap_or(0) as f32);
+            let (cx, height, scale) = podium[rank[k]];
+            let top = PODIUM_BOTTOM - height;
+            let (m, j) = (g.len() as f32, g.iter().position(|&x| x == i).unwrap_or(0) as f32);
             let dx = (j + 0.5) * 64.0 / m - 32.0;
-            (Vec2::new((cx - 640.0) / 4.0 + dx, (360.0 - top) / 4.0 - 2.0), Anim::Win, scale / (1.0 + 0.3 * (m - 1.0)))
+            // На высокой ступени оставляем под заголовком место для прыжка в шапке.
+            let scale = (scale / (1.0 + 0.3 * (m - 1.0))).min((top - 155.0) / 100.0);
+            (Vec2::new((cx - 640.0) / 4.0 + dx, (360.0 - top) / 4.0 - 2.0), Anim::Win, scale)
         } else {
             // остальные спят по краям крыши, за плитами
             let (side, j) = (rest % 2, rest / 2);
@@ -3502,6 +3590,9 @@ fn enter_podium(
         };
         let e = spawn_critter(&mut commands, &art, &roster, i, pos);
         commands.entity(e).insert(scope.clone()).remove::<YSort>();
+        if roster.players[i].you && group.is_some_and(|g| g.len() > 1) {
+            commands.entity(e).insert(YouMarker(true));
+        }
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| {
             t.translation.z = 10.0 + k as f32 * 0.01;
@@ -3527,18 +3618,17 @@ fn enter_podium(
         });
         p.spawn((big("Король двора", 80.0, T_INK), shadow(80.0, T_ORANGE)));
     });
-    // плиты пьедестала: место, имя (у равных — лица), крышечки; первая — золотая.
+    // Плиты пьедестала: место, ники и общий счёт в крышечках. Первая — золотая.
     // Рамка 1280×720 по центру окна, как мир: иначе в окне не 16:9 чушпаны съезжают с плит.
     let frame = commands
         .spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, scope.clone()))
         .id();
     let plates = commands.spawn((Node { width: Val::Px(1280.0), height: Val::Px(720.0), flex_shrink: 0.0, ..default() }, ChildOf(frame))).id();
-    for r in 0..3 {
-        let Some(k) = rank.iter().position(|&x| x == r) else { break };
-        let g = group(k);
-        let (cx, top, h, _) = PODIUM[r];
-        let pl = &roster.players[order[k]];
-        let you = g.iter().any(|&j| roster.players[order[j]].you);
+    for (r, (cx, h, _)) in podium.into_iter().enumerate() {
+        let g = &groups[r];
+        let Some(&i) = g.first() else { break };
+        let top = PODIUM_BOTTOM - h;
+        let pl = &roster.players[i];
         let gold = r == 0;
         let (bg, fg) = if gold { (T_GOLD, T_INK) } else { (Color::srgb_u8(0x13, 0x28, 0x2C), PAPER) };
         commands
@@ -3565,18 +3655,23 @@ fn enter_podium(
                     if g.len() == 1 {
                         p.spawn((big(pl.name.clone(), 24.0, fg), Node { align_self: AlignSelf::Start, ..default() }));
                     } else {
-                        // лица равных в ряд; восьмерым тоже хватает места на плите
-                        let size = (170.0 / g.len() as f32).min(30.0);
-                        p.spawn(hbox(2.0)).with_children(|p| {
-                            for &j in &g {
-                                p.spawn((art.face(roster.players[order[j]].character), Node { width: Val::Px(size), height: Val::Px(size), ..default() }));
+                        p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(TIE_GAP), ..default() }).with_children(|p| {
+                            for &i in g {
+                                let player = &roster.players[i];
+                                p.spawn(hbox(8.0)).with_children(|p| {
+                                    p.spawn((art.face(player.character), Node { width: Val::Px(TIE_FACE), height: Val::Px(TIE_FACE), flex_shrink: 0.0, ..default() }));
+                                    nick_label(p, if player.you { 104.0 } else { 148.0 }, text(nickname(player), 17.0, fg));
+                                    if player.you {
+                                        p.spawn(chip(T_ORANGE, T_INK)).with_child(big("ты", SMALL, T_INK));
+                                    }
+                                });
                             }
                         });
                     }
                     p.spawn(hbox(8.0)).with_children(|p| {
                         p.spawn(ico(Icon::Cap, 22.0, if gold { T_INK } else { T_GOLD }));
                         p.spawn((Text::new(pl.caps.to_string()), display(20.0), TextColor(if gold { T_INK } else { T_GOLD })));
-                        if you {
+                        if g.len() == 1 && pl.you {
                             p.spawn(chip(T_ORANGE, T_INK)).with_child(big("ты", SMALL, T_INK));
                         }
                     });
@@ -3976,6 +4071,119 @@ mod tests {
         }
     }
 
+    fn nick_world() -> World {
+        let mut w = shop_world();
+        let mut images = Assets::default();
+        let mut ld = crate::art::ArtLoader::new(&images);
+        w.insert_resource(crate::art::build_art(&mut images, &mut Assets::default(), &mut ld));
+        w.init_resource::<Config>();
+        w.init_resource::<Ready>();
+        w.insert_resource(Sel(0));
+        let mut roster = w.resource_mut::<Roster>();
+        roster.players[0].name = "Игрок".into();
+        roster.players[1].name = "ШумныйСосед1".into();
+        w
+    }
+
+    #[test]
+    fn receipt_names_the_confirmed_recipient_only_for_targeted_goods() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = nick_world();
+        let to = w.spawn((ShopBit::CheckTo, Node::default())).id();
+        let name = w.spawn((ShopBit::CheckNick, Text::default())).id();
+        w.resource_mut::<ShopUi>().target = 0;
+        for (item, expected, display) in [(0, "ШумныйСосед1", Display::Flex), (2, "", Display::None)] {
+            w.resource_mut::<ShopUi>().mine = Some((item, 1));
+            w.run_system_once(paint_shop).unwrap();
+            assert_eq!(w.get::<Text>(name).unwrap().0, expected);
+            assert_eq!(w.get::<Node>(to).unwrap().display, display);
+        }
+    }
+
+    #[test]
+    fn round_scores_keep_names_with_points_after_sorting() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = nick_world();
+        w.init_resource::<HudLine>();
+        w.init_resource::<Effects>();
+        w.init_resource::<RoundClock>();
+        w.init_resource::<NextState<Game>>();
+        w.insert_resource(MatchState {
+            schedule: vec![Game::Melki], total: 1, repeats: 3, sub: 1, points: vec![0, 1], sub_places: vec![vec![1, 0]], ..default()
+        });
+        w.run_system_once(enter_intro).unwrap();
+        let mut scores = Vec::new();
+        for (nick, slot) in w.query_filtered::<(&Text, &ChildOf), With<NickWidth>>().iter(&w) {
+            let card = w.get::<ChildOf>(slot.parent()).unwrap().parent();
+            let points = w.get::<Children>(card).unwrap()[0];
+            scores.push((w.get::<Text>(points).unwrap().0.as_str(), nick.0.as_str()));
+        }
+        scores.sort_unstable();
+        assert_eq!(scores, [("+0", "Игрок"), ("+1", "ШумныйСосед1")]);
+    }
+
+    #[test]
+    fn podium_marks_only_my_row_in_a_tie() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = nick_world();
+        w.init_resource::<Net>();
+        w.init_resource::<MatchState>();
+        let mut winner = w.resource::<Roster>().players[1].clone();
+        winner.name = "Первый".into();
+        winner.caps = 5;
+        winner.slot = Some(2);
+        w.resource_mut::<Roster>().players.push(winner);
+        w.run_system_once(enter_podium).unwrap();
+        let (me, marker) = w.query::<(&Critter, &YouMarker)>().single(&w).unwrap();
+        assert!(me.player == 0 && marker.0);
+        let mut tied = Vec::new();
+        for (nick, slot) in w.query_filtered::<(&Text, &ChildOf), With<NickWidth>>().iter(&w) {
+            let row = w.get::<ChildOf>(slot.parent()).unwrap().parent();
+            let children = w.get::<Children>(row).unwrap();
+            assert!(w.get::<ImageNode>(children[0]).is_some());
+            tied.push((nick.0.as_str(), children.len() == 3));
+        }
+        tied.sort_unstable();
+        assert_eq!(tied, [("Игрок", true), ("ШумныйСосед1", false)]);
+    }
+
+    #[test]
+    fn shop_nicks_follow_players_even_with_identical_portraits() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = nick_world();
+        let mut roster = w.resource_mut::<Roster>();
+        let mut other = roster.players[1].clone();
+        other.name = "ШумныйСосед2".into();
+        other.slot = Some(2);
+        other.caps = 5;
+        roster.players.push(other);
+
+        // После сортировки по крышкам у каждого соперника свой ник, сам покупатель не предлагается.
+        w.resource_mut::<ShopUi>().confirm = Some(0);
+        w.run_system_once(shop_modal).unwrap();
+        let mut targets = Vec::new();
+        for (nick, parent) in w.query_filtered::<(&Text, &ChildOf), With<NickWidth>>().iter(&w) {
+            let card = w.get::<ChildOf>(parent.parent()).unwrap().parent();
+            let ShopBit::Target(i) = w.get::<ShopBit>(card).unwrap() else { panic!() };
+            assert_eq!(nick.0, w.resource::<Roster>().players[*i].name);
+            targets.push(*i);
+        }
+        targets.sort_unstable();
+        assert_eq!(targets, [1, 2]);
+
+        // У зеркальца подписаны все три портрета, включая возврат покупателю.
+        w.insert_resource(MatchState { log: vec![Outcome { buyer: 2, item: ShopItem::Bucket, target: Some(1), fate: Fate::Reflected }], ..default() });
+        w.resource_mut::<VoteUi>().winner = Some(0);
+        w.spawn(ShopLogBox);
+        w.run_system_once(shop_reveal).unwrap();
+        let row = w.query_filtered::<&Children, With<ShopLogEntry>>().single(&w).unwrap();
+        let names: Vec<_> = row.windows(2).filter(|pair| w.get::<Outline>(pair[1]).is_some()).map(|pair| {
+            let nick = w.get::<Children>(pair[0]).unwrap()[0];
+            w.get::<Text>(nick).unwrap().0.as_str()
+        }).collect();
+        assert_eq!(names, ["ШумныйСосед2", "ШумныйСосед1", "ШумныйСосед2"]);
+    }
+
     #[test]
     fn shop_prices_follow_freebie_balance_and_purchase() {
         use bevy::ecs::system::RunSystemOnce;
@@ -4264,6 +4472,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<ShopLogBox>();
     r.comp::<ShopLogEntry>();
     r.comp::<ShopModal>();
+    r.comp::<NickWidth>();
     r.comp::<HudKey>();
     r.res::<Config>();
     r.res::<LobbySettings>();
