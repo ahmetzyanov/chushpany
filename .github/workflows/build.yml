@@ -25,6 +25,7 @@ jobs:
       actions: read
     outputs:
       run_id: ${{ steps.lookup.outputs.run_id }}
+      run_number: ${{ steps.lookup.outputs.run_number }}
     steps:
       - id: lookup
         name: Find a tested web and server pair for this commit
@@ -33,15 +34,16 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/actions"
           runs=$(gh api "$api/workflows/build.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
-            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id')
-          for id in $runs; do
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.run_number)"')
+          while read -r id number; do
+            [ -n "$id" ] || continue
             artifacts=$(gh api "$api/runs/$id/artifacts" --jq '[.artifacts[] | select(.expired == false) | .name]')
             if jq -e '(["chushpany-web", "chushpany-server-linux-x86_64"] - .) == []' <<< "$artifacts"; then
               echo "Reusing $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
-              echo "run_id=$id" >> "$GITHUB_OUTPUT"
+              { echo "run_id=$id"; echo "run_number=$number"; } >> "$GITHUB_OUTPUT"
               break
             fi
-          done
+          done <<< "$runs"
 
   # Веб-версия на каждый пуш: заодно проверяет, что игра собирается.
   # Результат — папка dist/ (index.html + .js + .wasm), её и выкладывать.
@@ -184,7 +186,8 @@ jobs:
           path: ${{ matrix.file }}
           retention-days: 1
 
-  # Релиз build-<коммит> раньше выкладки: сервер уже новый — игре есть что качать.
+  # Релиз v0.1.<номер запуска> раньше выкладки: сервер уже новый — игре есть что качать.
+  # Только цифры и точки: такие имена GitHub сравнивает как числа, и новый релиз всегда вверху списка.
   release:
     needs: [reuse, web, server, test, native]
     if: >-
@@ -205,15 +208,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          build=${GITHUB_SHA::7}
-          { echo "$build"; sha256sum chushpany-windows-x86_64.exe chushpany-macos-arm64.zip; } > version.txt
+          build=${GITHUB_SHA::7} tag=v0.1.$GITHUB_RUN_NUMBER
+          { echo "$build"; echo "$tag"; sha256sum chushpany-windows-x86_64.exe chushpany-macos-arm64.zip; } > version.txt
           cat version.txt
           # перезапуск той же сборки: релиз уже есть — меняем файлы
-          if gh release view "build-$build" > /dev/null 2>&1; then
-            gh release upload "build-$build" --clobber version.txt chushpany-*
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" --clobber version.txt chushpany-*
           else
-            gh release create "build-$build" --target "$GITHUB_SHA" --title "Чушпаны $build" \
-              --notes "Дальше игра обновляется сама. Первый запуск — в README." version.txt chushpany-*
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Чушпаны ${tag#v}" \
+              --notes "Сборка $build. Дальше игра обновляется сама. Первый запуск — в README." version.txt chushpany-*
           fi
 
   # Сам после пуша в main, если собралось и тесты зелёные. На push задача reuse пропущена — это не ошибка.
@@ -251,11 +254,12 @@ jobs:
         env:
           WT_HOST: ${{ vars.WT_HOST }}
           GH_TOKEN: ${{ github.token }}
+          TAG: v0.1.${{ needs.reuse.outputs.run_number || github.run_number }}
         run: |
           set -euo pipefail
           test -s backend/chushpany-server
           # по нему игра на компьютере узнаёт, что отстала
-          gh release download "build-${GITHUB_SHA::7}" --repo "$GITHUB_REPOSITORY" --pattern version.txt --dir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern version.txt --dir dist
           test "$(head -n1 dist/version.txt)" = "${GITHUB_SHA::7}"
           test ! -e dist/chushpany-server
           node <<'JS'
