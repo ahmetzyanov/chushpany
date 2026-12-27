@@ -92,7 +92,7 @@ pub(super) struct Scene {
 
 /// Стены подвала, то же за зеркалом и паркинг: лепятся один раз за запуск.
 #[derive(Resource)]
-pub(super) struct Walls([Handle<Mesh>; 3], Handle<Image>);
+pub(super) struct Walls([Handle<Mesh>; 5], Handle<Image>);
 
 /// Стены паркинга (`true`) или подвала: чего в проём не видно, то и не рисуем.
 #[derive(Component, Clone)]
@@ -164,8 +164,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(PreUpdate, take_aim.after(crate::flow::read_input).run_if(on.clone()))
         // одним списком: во вложенных скобках `chain` порядок внутри не держит, и тело с лапами отстают от камеры
         .add_systems(EachFrame, (
-            (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place).chain(),
-            (flash, mirror, dim, sparks, smoke, fly, paint, screen, cars::hum, super::tags).chain(),
+            (seat, cars::outfit, cars::watch, camera, stand, rack, hold, dress::<LobbySim>, act::<LobbySim>, cars::seat, cars::place, cars::rubber).chain(),
+            (flash, mirror, dim, sparks, smoke, fly, paint, screen, street::traffic, cars::hum, super::tags).chain(),
         ).chain().run_if(on));
 }
 
@@ -191,6 +191,7 @@ fn cleanup(mut commands: Commands, mut cursors: Query<&mut CursorOptions>) {
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     art: Res<Art>,
     (sim, net): (Option<Res<LobbySim>>, Res<Net>),
     (cast, walls): (Option<Res<Cast>>, Option<Res<Walls>>),
@@ -213,11 +214,11 @@ fn setup(
         commands.insert_resource(Cast::default());
     }
     cars::setup(&mut commands, &mut meshes, &mut sheets, &mut ld, &mut images, (&art.soft_shadow, motors.as_deref_mut().filter(|_| sound.is_some_and(|s| s.enabled))));
-    let ([room, glass, garage], image) = match walls {
+    let ([room, glass, garage, outside, passing], image) = match walls {
         Some(w) => (w.0.clone(), w.1.clone()),
         None => {
             let [room, glass] = room::fixed();
-            let w = Walls([room, glass, garage::fixed()].map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
+            let w = Walls([room, glass, garage::fixed(), street::fixed(), crate::minigames::balkon::view::passing_car()].map(|s| meshes.add(s.mesh())), ld.load("podval.webp", true));
             let both = (w.0.clone(), w.1.clone());
             commands.insert_resource(w);
             both
@@ -227,6 +228,12 @@ fn setup(
     let sheet = Sheet3d { light, ..Sheet3d::new(image) };
     let (_, room) = space::under(&mut commands, (&mut depths, &mut sheets), room, sheet.clone(), (Hall(false), Visibility::Visible, NoFrustumCulling, scope.clone()));
     let (_, garage) = space::under(&mut commands, (&mut depths, &mut sheets), garage, Sheet3d { light: garage::light(), ..sheet.clone() }, (Hall(true), Visibility::Visible, NoFrustumCulling, scope.clone()));
+    let street = Sheet3d { light: street::light(), ..Sheet3d::new(ld.load("balkon.webp", true)) };
+    space::under(&mut commands, (&mut depths, &mut sheets), outside, street.clone(), (NoFrustumCulling, scope.clone()));
+    let traffic = sheets.add(street);
+    for i in 0..6 {
+        commands.spawn((street::Passing(i), Mesh2d(passing.clone()), MeshMaterial2d(traffic.clone()), scope.clone()));
+    }
     // отражение — вторая комната за дырой в стене; нет зеркала в кадре — нет и её
     let pane = Aabb::from_min_max(Vec3::new(MIRROR.x - PANE.x, MIRROR.y, 0.), Vec3::new(MIRROR.x + PANE.x, MIRROR.y, PANE.y));
     let (_, glass) = space::under(&mut commands, (&mut depths, &mut sheets), glass, sheet.clone(), (pane, NoAutoAabb, scope.clone()));
@@ -239,9 +246,9 @@ fn setup(
     for i in 0..MAX_PLAYERS {
         commands.spawn((Under(i, false), sprite(&art.soft_shadow, Vec2::splat(19.), Color::BLACK.with_alpha(0.55)), hidden()));
         commands.spawn((Under(i, true), sprite(&art.ring_hd, Vec2::splat(15.), palette::player_color(i).with_alpha(0.8)), hidden()));
-        for ink in [false, true] {
-            let skin = clays.add(Clay { tint: LinearRgba::WHITE, light, pose: pose.clone(), ink, open: false });
-            commands.spawn((Twin(i, ink as usize), Mesh2d(none.clone()), MeshMaterial2d(skin), clay::bounds(), hidden()));
+        let pair = Clay::figure(device.as_deref(), pose.clone(), light).pair(&mut clays);
+        for (ink, skin) in pair.into_iter().enumerate() {
+            commands.spawn((Twin(i, ink), Mesh2d(none.clone()), MeshMaterial2d(skin), clay::bounds(), hidden()));
         }
     }
     flashes(&mut commands, &mut images, scope.clone(), 0..MAX_PLAYERS);
@@ -323,6 +330,14 @@ fn take_aim(
             // вылез — стоит лицом к двери
             sight.look = Vec2::new(wrap(sim.cars[k].car.yaw + parking::LOOK.x * e.seat.side()), parking::LOOK.y);
             sight.shot = sight.look;
+        }
+        // Ось хода уже вычла тормоз из газа. Пока за рулём, передаём обе педали отдельно.
+        let held = |b| prefs.active(b, &keys, &mouse, false);
+        let gas = held(crate::settings::Bind::Up) || pads.iter().any(|p| p.pressed(GamepadButton::RightTrigger2));
+        let brake = held(crate::settings::Bind::Down) || pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger2));
+        it.alt_held = gas && brake;
+        if gas || brake {
+            it.mv.y = if gas { 1. } else { -1. };
         }
         // ручник едет вместо приседа: огонь — отдельная кнопка (`parking::ride`)
         it.duck = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
@@ -538,8 +553,9 @@ fn stand(
         vis.set_if_neq(if place.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some(p) = place {
             // в прыжке остаются на полу
-            let k = (1. - p.z / 60.).max(0.3);
-            *tf = Transform::from_translation(p.with_z(0.95 + *ring as u8 as f32 * 0.1)).with_scale(Vec3::splat(k));
+            let floor = road(p.truncate(), p.z);
+            let k = (1. - (p.z - floor) / 60.).max(0.3);
+            *tf = Transform::from_translation(p.with_z(floor + 0.95 + *ring as u8 as f32 * 0.1)).with_scale(Vec3::splat(k));
         }
     }
     for (Hung(gun, home, size), mut tf) in &mut hung {
@@ -559,7 +575,7 @@ fn rack(mut commands: Commands, sim: Res<LobbySim>, (mut scene, mut cast, mut ld
     let Some(guns) = cast.models.get("guns").cloned() else { return cast.want("guns", &mut ld) };
     let (_, pose) = clay::blank();
     for ink in [false, true] {
-        scene.rack.push(clays.add(Clay { tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
+        scene.rack.push(clays.add(Clay { buffers: None, tint: LinearRgba::WHITE, light: sim.light(), pose: pose.clone(), ink, open: !ink }));
     }
     for (spot, at) in SPOTS {
         let Spot::Gun(gun) = spot else { continue };
@@ -625,8 +641,10 @@ fn mirror(sim: Res<LobbySim>, (sight, troupe): (Res<Sight>, Res<Troupe>), mut cl
         *tf = Transform { translation: m(base.translation) + Vec3::Y * 2. * MIRROR.y, rotation: turn, scale: base.scale };
         let own = g.skins.get(*ink).and_then(|s| clays.get(s)).map(|c| c.light);
         if let Some(mut c) = clays.get_mut(&skin.0) {
-            (c.pose, c.tint) = (pose.clone(), sim.tint(*i));
-            c.light = own.unwrap_or(c.light);
+            if let Some(light) = own {
+                Clay::relight(&mut c, &light);
+            }
+            Clay::animate(c, pose, sim.tint(*i), false);
         }
     }
 }
@@ -702,7 +720,7 @@ fn paint(
         let below = troupe.gait.iter().zip(&who).filter(|(_, w)| w.0).flat_map(|(g, _)| &g.skins);
         for (h, light) in scene.rack.iter().map(|h| (h, light[0])).chain(below.map(|h| (h, light[1]))) {
             if let Some(mut c) = clays.get_mut(h) {
-                c.light = light;
+                Clay::relight(&mut c, &light);
             }
         }
         cars::shine(&fleet, &scene, light[1], &mut sheets);
@@ -711,6 +729,7 @@ fn paint(
     let mut s = blank();
     let t = time.elapsed_secs();
     room::moving(&mut s, &sim, &scene.motion, sim.clock, t);
+    cars::tracks(&mut s, &fleet);
     let from = s.len();
     if sim.player(net.slot).is_some_and(|p| !p.ready) {
         room::way_out(&mut s, t);

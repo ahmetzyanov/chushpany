@@ -797,6 +797,7 @@ pub(crate) fn regrip(turn: f32, hold: f32) -> (f32, f32) {
 #[allow(clippy::too_many_arguments)]
 fn seat(
     roster: Res<Roster>,
+    (look, settings): (Res<crate::look::Look>, Res<crate::settings::Settings>),
     cast: Res<Cast>,
     time: Res<Time>,
     mut show: ResMut<Show>,
@@ -861,16 +862,13 @@ fn seat(
         let body = c.body() * base;
         g.far = i != me && cam.translation.distance(body.translation) > 7. * U;
         let veil = show.veil(i, me);
-        for skin in &g.skins {
-            if let Some(mut s) = clays.get_mut(skin) {
-                (s.pose, s.tint.alpha) = (pose.clone(), veil);
-            }
-        }
+        g.show(&mut clays, &pose, LinearRgba::WHITE.with_alpha(veil), false);
         places[i] = (veil > 0.1).then_some(body);
     }
-    for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
+    let real = look.real(&settings);
+    for (Skin(i, ink), mut mesh, mut tf, mut vis) in &mut skins {
         let g = &troupe.gait[*i];
-        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&(l.0, l.2))) } else { Some(&g.meshes[g.far as usize]) };
+        let shape = if hide == Some(*i) { g.look.and_then(|l| cast.paws.get(&(l.0, l.2))) } else { Some(g.shape(real && *ink)) };
         let shown = places[*i].zip(shape);
         vis.set_if_neq(if shown.is_some() { Visibility::Visible } else { Visibility::Hidden });
         if let Some((body, shape)) = shown {

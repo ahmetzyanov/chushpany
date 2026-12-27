@@ -29,7 +29,7 @@ use std::{
 
 /// Вырезки листа `balkon.webp`.
 #[path = "balkon_art.rs"]
-pub(in crate::minigames) mod leaf;
+pub(crate) mod leaf;
 
 /// Куда падают тени, на единицу высоты.
 pub(in crate::minigames) const SUN: Vec2 = Vec2::new(0.72, -0.55);
@@ -301,8 +301,8 @@ pub(crate) struct Gait {
     pub look: Option<Look>,
     /// Сам и его контур.
     pub skins: [Handle<Clay>; 2],
-    /// Вблизи и издали; что из них сейчас.
-    pub meshes: [Handle<Mesh>; 2],
+    /// Вблизи, издали и дальний ворс.
+    pub meshes: [Handle<Mesh>; 3],
     pub far: bool,
     pub yaw: Option<f32>,
     at: Vec2,
@@ -328,12 +328,16 @@ pub(crate) struct Gait {
     rise: Option<(Pose, Transform, f32)>,
 }
 impl Gait {
+    pub(crate) fn shape(&self, fur: bool) -> &Handle<Mesh> {
+        &self.meshes[if self.far { 1 + fur as usize } else { 0 }]
+    }
+
     /// Позу — видеокарте, а сетку — по росту на экране; у самой границы она туда-сюда не скачет.
     /// `own` — свои лапы у самых глаз: рукав разрезан, и без изнанки в разрез видна тушь.
-    fn show(&mut self, clays: &mut Assets<Clay>, pose: &Pose, tint: LinearRgba, own: bool) {
+    pub(crate) fn show(&self, clays: &mut Assets<Clay>, pose: &Pose, tint: LinearRgba, own: bool) {
         for skin in &self.skins {
-            if let Some(mut s) = clays.get_mut(skin) {
-                (s.pose, s.tint, s.open) = (pose.clone(), tint, own && !s.ink);
+            if let Some(c) = clays.get_mut(skin) {
+                Clay::animate(c, pose, tint, own);
             }
         }
     }
@@ -346,7 +350,7 @@ impl Gait {
 pub(crate) struct Cast {
     wait: HashMap<&'static str, Handle<Image>>,
     pub models: HashMap<&'static str, Arc<Model>>,
-    meshes: HashMap<Look, [Handle<Mesh>; 2]>,
+    meshes: HashMap<Look, [Handle<Mesh>; 3]>,
     pub paws: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
     pub trunks: HashMap<usize, Handle<Mesh>>,
     wings: HashMap<usize, Handle<Mesh>>,
@@ -359,9 +363,9 @@ impl Cast {
         }
     }
 }
-/// Сетка чушпана: чей.
+/// Чей чушпан и второй ли это слой (тушь или ворс).
 #[derive(Component, Clone)]
-pub(crate) struct Skin(pub usize);
+pub(crate) struct Skin(pub usize, pub bool);
 /// Своё тело под глазами.
 #[derive(Component, Clone)]
 pub(crate) struct Trunk;
@@ -452,7 +456,7 @@ fn warm(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>,
     let mesh = meshes.add(mesh);
     // последний — полупрозрачный: таким чушпан бывает в «Жигулях»
     for (ink, open, veil) in [(false, false, 1.), (true, false, 1.), (false, true, 1.), (false, false, 0.75)] {
-        let skin = clays.add(Clay { tint: LinearRgba::WHITE.with_alpha(veil), light: default(), pose: pose.clone(), ink, open });
+        let skin = clays.add(Clay { buffers: None, tint: LinearRgba::WHITE.with_alpha(veil), light: default(), pose: pose.clone(), ink, open });
         commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(skin), NoFrustumCulling, scope.clone()));
     }
 }
@@ -495,7 +499,7 @@ const STOREY: (f32, f32, f32) = (48.75, 33.05, 15.5);
 const PANEL: f32 = 40.;
 
 /// Панелька, `wide` панелей по фасаду. `at` — середина низа.
-pub(in crate::minigames) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
+pub(crate) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize, f32), yaw: f32, floors: usize, shade: f32) {
     let from = s.len();
     let seed = at.x * 0.37 + at.y * 0.11;
     let turn = Vec2::from_angle(yaw);
@@ -535,13 +539,20 @@ pub(in crate::minigames) fn house(s: &mut Shape, at: Vec2, (wide, thick): (usize
 }
 
 /// Дерево: ствол и крона из рваных шаров.
-pub(in crate::minigames) fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, belts: usize) {
+pub(crate) fn tree(s: &mut Shape, at: Vec2, h: f32, seed: f32, belts: usize) {
     let color = [Vec3::new(0.62, 0.50, 0.25), Vec3::new(0.50, 0.55, 0.29), Vec3::new(0.70, 0.44, 0.20)][(seed.abs() * 3.) as usize % 3];
     for (x, y, z, r) in [(0., 0., 0.62, 0.30), (-0.22, 0.06, 0.50, 0.22), (0.23, -0.05, 0.52, 0.23), (0.05, 0.12, 0.84, 0.20), (-0.02, -0.2, 0.46, 0.2)] {
         let to = at + Vec2::from_angle(seed).rotate(Vec2::new(x, y)) * h;
         s.puff(to.extend(z * h), Vec3::new(1., 1., 0.86) * r * h, seed + z * 9., leaf::CROWN, color * (0.8 + z * 0.35), belts);
     }
     s.puff(at.extend(h * 0.15), Vec3::new(0.035, 0.035, 0.22) * h, seed, leaf::CROWN, Vec3::new(0.34, 0.26, 0.2), belts);
+}
+
+/// Машина на улице за окнами подвала.
+pub(crate) fn passing_car() -> Shape {
+    let mut s = Shape::new(leaf::LEAF);
+    cover(&mut s, Prop::Car, Vec2::ZERO);
+    s
 }
 
 /// Укрытие: габариты — как в правилах (`Prop::size`), форма — своя.
@@ -828,7 +839,7 @@ fn yard() -> Shape {
 }
 
 /// Земля плиткой `tile` одного рисунка.
-pub(in crate::minigames) fn lay(s: &mut Shape, x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32) {
+pub(crate) fn lay(s: &mut Shape, x: (f32, f32), y: (f32, f32), z: f32, cut: Cut, tile: Vec2, shade: f32) {
     let n = Vec2::new((x.1 - x.0) / tile.x, (y.1 - y.0) / tile.y).ceil();
     for (i, j) in (0..n.x as i32).flat_map(|i| (0..n.y as i32).map(move |j| (i, j))) {
         let (a, b) = (x.0 + i as f32 * tile.x, y.0 + j as f32 * tile.y);
@@ -1420,6 +1431,7 @@ pub(crate) fn dress<A: Stage>(
     mut meshes: ResMut<Assets<Mesh>>,
     mut clays: ResMut<Assets<Clay>>,
     (old, trunk): (Query<(Entity, &Skin)>, Query<(), With<Trunk>>),
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
 ) {
     let look = |i: usize| {
         // под маской и ведро не выдаст
@@ -1469,20 +1481,32 @@ pub(crate) fn dress<A: Stage>(
         && let Some(mesh) = cast.trunks.get(&who)
     {
         let (_, pose) = clay::blank();
-        let skin = clays.add(Clay { tint: LinearRgba::WHITE, light: arena.light(), pose, ink: false, open: true });
+        let skin = clays.add(Clay { open: true, ..Clay::figure(device.as_deref(), pose, arena.light()) });
         commands.spawn((Trunk, Mesh2d(mesh.clone()), MeshMaterial2d(skin), clay::bounds(), Transform::default(), Visibility::Hidden, A::scope()));
     }
+    // Одинаковые маски уже делят одну сетку. Не растягиваем появление толпы на сотню кадров,
+    // но оставляем не больше одной новой сетки за кадр.
+    let mut batch = None;
+    let mut dressed = 0;
     for (i, g) in troupe.gait.iter_mut().enumerate() {
         let look = look(i);
         if g.look == Some(look) || !keys(look).all(|k| cast.models.contains_key(k)) {
             continue;
+        }
+        if batch.is_some_and(|first| first != look) {
+            return;
         }
         let hat = look.1;
         let keys = [CHARACTERS[look.0].key, HATS[hat].key];
         let body = cast.models[keys[0]].clone();
         let worn = (hat > 0).then(|| cast.models[keys[1]].clone());
         let guns = look.2.map(|g| (g, cast.models["guns"].clone()));
-        g.meshes = cast.meshes.entry(look).or_insert_with(|| body.mesh(worn.as_ref().map(|w| (hat, &**w)), guns.as_ref().map(|(g, m)| (*g, &**m))).map(|m| meshes.add(m))).clone();
+        g.meshes = cast.meshes.entry(look).or_insert_with(|| {
+            let ([near, far], coat) = body.layers(worn.as_ref().map(|w| (hat, &**w)), guns.as_ref().map(|(g, m)| (*g, &**m)), true);
+            let far = meshes.add(far);
+            let coat = coat.map(|m| meshes.add(m)).unwrap_or_else(|| far.clone());
+            [meshes.add(near), far, coat]
+        }).clone();
         // взял другое оружие — те же фигуры с другой сеткой: заменить их новыми — чушпан на кадр пропадёт
         if g.look.replace(look).is_some() {
             return;
@@ -1491,11 +1515,15 @@ pub(crate) fn dress<A: Stage>(
             commands.entity(e).despawn();
         }
         let pose = body.pose(worn.as_ref().map(|w| (hat, &**w)), |_| Quat::IDENTITY, &[(clay::IDLE, 0., 1.)], None);
-        g.skins = [false, true].map(|ink| clays.add(Clay { tint: LinearRgba::WHITE, light: arena.light(), pose: pose.clone(), ink, open: false }));
-        for skin in &g.skins {
-            commands.spawn((Skin(i), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, A::scope()));
+        g.skins = Clay::figure(device.as_deref(), pose, arena.light()).pair(&mut clays);
+        for (layer, skin) in g.skins.iter().enumerate() {
+            commands.spawn((Skin(i, layer == 1), Mesh2d(g.meshes[g.far as usize].clone()), MeshMaterial2d(skin.clone()), clay::bounds(), Transform::default(), Visibility::Hidden, A::scope()));
         }
-        return;
+        dressed += 1;
+        if dressed >= 8 {
+            return;
+        }
+        batch = Some(look);
     }
 }
 
@@ -1540,6 +1568,7 @@ const FAR: f32 = 0.16;
 pub(crate) fn act<A: Stage>(
     time: Res<Time>,
     (arena, effects): (Res<A>, Res<Effects>),
+    (look, settings): (Res<crate::look::Look>, Res<crate::settings::Settings>),
     cast: Res<Cast>,
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
@@ -1553,6 +1582,8 @@ pub(crate) fn act<A: Stage>(
 ) {
     let Ok((mut view, mut lens)) = cams.single_mut() else { return };
     let Projection::Perspective(lens) = &mut *lens else { return };
+    #[cfg(all(feature = "dvoyniki-bench", target_arch = "wasm32"))]
+    let _timer = super::super::dvoyniki::bench::Timer::new("animation");
     let (cam, dt) = (*view, time.delta_secs());
     let (mut hit, mut own) = (None, None);
     let mut places = vec![None; troupe.gait.len()];
@@ -1825,10 +1856,11 @@ pub(crate) fn act<A: Stage>(
             woozy(&mut commands, &art, A::scope());
         }
     }
-    for (Skin(i), mut mesh, mut tf, mut vis) in &mut skins {
+    let real = look.real(&settings);
+    for (Skin(i, ink), mut mesh, mut tf, mut vis) in &mut skins {
         let g = &troupe.gait[*i];
         let shape = if hide != Some(*i) {
-            Some(&g.meshes[g.far as usize])
+            Some(g.shape(real && *ink))
         } else if arena.flight(*i).is_some() {
             g.look.and_then(|l| cast.wings.get(&l.0))
         } else {
@@ -1849,7 +1881,10 @@ pub(crate) fn act<A: Stage>(
         *tf = *base;
         let light = clays.get(&skins[0]).map(|c| c.light);
         if let Some(mut c) = clays.get_mut(&skin.0) {
-            (c.pose, c.tint, c.light) = (pose.clone(), *tint, light.unwrap_or(c.light));
+            if let Some(light) = light {
+                Clay::relight(&mut c, &light);
+            }
+            Clay::animate(c, pose, *tint, true);
         }
     }
     for (part, mut node, tf, img) in &mut over {

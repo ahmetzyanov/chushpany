@@ -48,10 +48,10 @@ fn hit_face(from: Vec3, way: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
 }
 
 /// Стены и столбы, о которые бьются машины, — в метрах.
-static WALLS: LazyLock<Vec<Rect>> = LazyLock::new(|| {
-    let low = |b: &&[Vec3; 2]| b[0].z < ROOF;
-    plan::PARKING.iter().chain(&SOLIDS[1..2]).filter(low).map(|b| Rect { min: b[0].truncate() / METRE, max: b[1].truncate() / METRE }).collect()
-});
+static WALLS: LazyLock<[Vec<Rect>; 3]> = LazyLock::new(|| plan::LEVELS.map(|z| {
+    plan::PARKING[plan::level(z)].iter().filter(|b| b[0].z < z + ROOF)
+        .map(|b| Rect { min: b[0].truncate() / METRE, max: b[1].truncate() / METRE }).collect()
+}));
 
 fn corners(r: &Rect) -> [Vec2; 4] {
     [r.max, Vec2::new(r.max.x, r.min.y), r.min, Vec2::new(r.min.x, r.max.y)]
@@ -65,11 +65,22 @@ pub(super) struct Ride {
     pub kit: u16,
     /// Место — в метрах, как в «Жигулях».
     pub car: Car,
+    /// Высота дороги в единицах подвала. На пандусе зависит от x.
+    pub z: f32,
+    /// Водитель держит газ и рабочий тормоз одновременно.
+    pub both: bool,
     pub driver: Option<(u8, Entry)>,
     pub passenger: Option<(u8, Entry)>,
 }
 
 impl Ride {
+    pub fn transform(&self) -> Transform {
+        let slope = plan::tilt(self.at(), self.z);
+        Transform::from_translation(self.at().extend(self.z)).with_rotation(Quat::from_rotation_y(-slope.atan()) * self.car.rot())
+    }
+    fn near(&self, z: f32) -> bool {
+        (self.z - z).abs() < ROOF
+    }
     pub fn entry(&self, slot: u8) -> Option<Entry> {
         self.occupants().find(|d| d.0 == slot).map(|d| d.1)
     }
@@ -78,7 +89,7 @@ impl Ride {
     }
     pub fn release(&mut self, slot: u8) {
         if self.driver.is_some_and(|d| d.0 == slot) {
-            (self.driver, self.car.pedals) = (None, PARKED);
+            (self.driver, self.car.pedals, self.both) = (None, PARKED, false);
         }
         if self.passenger.is_some_and(|d| d.0 == slot) {
             self.passenger = None;
@@ -112,7 +123,7 @@ impl Ride {
     }
     /// Обе ручки доступны. Место закрепляется с первого шага, в том числе на обходе.
     pub fn board(&self, p: &LPlayer, cars: &[Ride]) -> Option<Entry> {
-        if self.car.vel.length() >= 0.5 || !p.m.ground || p.m.act != Gait::Walk || p.lying() {
+        if !self.near(p.m.z) || self.car.vel.length() >= 0.5 || !p.m.ground || p.m.act != Gait::Walk || p.lying() {
             return None;
         }
         let q = self.local(p.pos);
@@ -137,7 +148,7 @@ impl Ride {
         e.time = -AROUND;
         for front in [q.x > 0., q.x <= 0.] {
             e.front = front;
-            if (1..=36).all(|i| free(cars, self.world(e.path(AROUND * (i as f32 / 36. - 1.))))) {
+            if (1..=36).all(|i| free(cars, self.z, self.world(e.path(AROUND * (i as f32 / 36. - 1.))))) {
                 return Some(e);
             }
         }
@@ -146,10 +157,13 @@ impl Ride {
     /// Подъехала носом к шлагбауму и встала: отсюда водитель отмечается, как у двери.
     pub fn gate(&self) -> bool {
         let (p, nose) = (self.at(), dir(self.car.yaw));
-        nose.x < -0.7 && p.x < plan::ARM.0 + BODY_HALF.x + 34. && (plan::RAMP.0..plan::RAMP.1).contains(&p.y) && self.car.vel.length() < 2.
+        self.z == 0. && nose.x < -0.7 && p.x < plan::ARM.0 + BODY_HALF.x + 34. && (plan::RAMP.0..plan::RAMP.1).contains(&p.y) && self.car.vel.length() < 2.
     }
     fn local_ray(&self, from: Vec3, to: Vec3) -> (Vec3, Vec3) {
         let nose = dir(self.car.yaw);
+        let slope = plan::tilt(self.at(), self.z);
+        let to = to.with_z(to.z - slope * to.x);
+        let from = from.with_z(from.z - self.z - slope * (from.x - self.at().x));
         let way = Vec3::new(to.truncate().dot(nose), nose.perp_dot(to.truncate()), to.z);
         (self.local(from.truncate()).extend(from.z), way)
     }
@@ -193,8 +207,8 @@ pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
     let n = CARS.0 + (dice(luck) * (CARS.1 - CARS.0 + 1) as f32) as usize;
     let kits: Vec<u16> = (0..n).map(|_| (dice(luck) * 65536.) as u16).collect();
     let paints = deal(&kits, || dice(luck));
-    std::iter::zip(kits, paints)
-        .map(|(kit, paint)| {
+    std::iter::zip(kits, paints).enumerate()
+        .map(|(i, (kit, paint))| {
             let (row, k) = free.swap_remove((dice(luck) * free.len() as f32) as usize);
             // паркуются не по линейке
             let mut wry = |by: f32| (dice(luck) - 0.5) * by;
@@ -203,7 +217,9 @@ pub(super) fn fill(luck: &mut u32) -> Vec<Ride> {
             let back = dice(luck) < 0.5;
             let mut car = Car::put(at / METRE, if back { yaw - std::f32::consts::PI } else { yaw });
             car.pedals = PARKED;
-            Ride { paint, kit, car, ..default() }
+            // Большинство у подвала, ещё несколько на втором этаже. Крыша свободна для заноса.
+            let z = if i % 4 == 3 { plan::DECK } else { 0. };
+            Ride { paint, kit, car, z, ..default() }
         })
         .collect()
 }
@@ -215,17 +231,19 @@ pub(super) fn clear(from: Vec3, to: Vec3) -> Vec3 {
 }
 
 /// Не встанет ли чушпан в стену или в другую машину.
-fn free(cars: &[Ride], at: Vec2) -> bool {
+fn free(cars: &[Ride], z: f32, at: Vec2) -> bool {
     let near = Vec2::splat(ROUND) + BODY_HALF;
-    plan::PARK.inflate(-9.).contains(at) && !WALLS.iter().any(|r| Rect { min: r.min * METRE, max: r.max * METRE }.inflate(8.).contains(at)) && cars.iter().all(|c| c.local(at).abs().cmpge(near).any())
+    plan::PARK.inflate(-9.).contains(at) && (plan::road(at, z) - z).abs() < 16.
+        && !WALLS[plan::level(z)].iter().any(|r| Rect { min: r.min * METRE, max: r.max * METRE }.inflate(8.).contains(at))
+        && cars.iter().filter(|c| c.near(z)).all(|c| c.local(at).abs().cmpge(near).any())
 }
 
 /// Куда на самом деле шагнёт пеший: сквозь машину не пройти.
-pub(super) fn around(cars: &[Ride], from: Vec2, mut to: Vec2) -> Vec2 {
+pub(super) fn around(cars: &[Ride], z: f32, from: Vec2, mut to: Vec2) -> Vec2 {
     let half = BODY_HALF + ROUND;
     // Луч с самой границы тоже должен пересекать грань, даже после поворота в оси машины.
     let inner = half - 0.001;
-    for c in cars {
+    for c in cars.iter().filter(|c| c.near(z)) {
         let (a, mut b) = (c.local(from), c.local(to));
         if a.min(b).cmpge(half).any() || a.max(b).cmple(-half).any() {
             continue;
@@ -260,7 +278,7 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
         }
         // Порядок игроков общий: нажали вдвоём — за руль сядет первый.
         let Some((k, e)) = cars.iter().enumerate().find_map(|(k, c)| Some((k, c.board(p, cars)?))) else { return false };
-        (p.m, p.vel, p.go, p.up, p.cue, p.moving) = (Moves { ground: true, ..default() }, Vec2::ZERO, Vec2::ZERO, false, false, false);
+        (p.m, p.vel, p.go, p.up, p.cue, p.moving) = (Moves { ground: true, z: p.m.z, ..default() }, Vec2::ZERO, Vec2::ZERO, false, false, false);
         (k, e, false)
     };
     if take && e.seated() && cars[k].gate() {
@@ -273,11 +291,12 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     take &= e.seated() && cars[k].car.vel.length() < 2.;
     if take {
         let exits = OUT.map(|q| q.with_y(q.y * e.seat.side()));
-        match exits.iter().position(|&q| free(cars, cars[k].world(q))) {
+        match exits.iter().position(|&q| free(cars, cars[k].z, cars[k].world(q))) {
             Some(0) => e.from = exits[0],
             // дверь прижата: вылезает, где свободно
             Some(i) => {
                 p.pos = cars[k].world(exits[i]);
+                p.m.z = plan::road(p.pos, cars[k].z);
                 cars[k].release(p.slot);
                 fx.push(Fx::Door(p.pos, true));
                 return true;
@@ -300,11 +319,14 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     }
     let c = &mut cars[k];
     if e.seat == Seat::Driver {
-        // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа
+        // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа,
+        // а обе педали сразу — вместо бега
+        c.both = e.seated() && it.alt_held;
         c.car.pedals = if e.seated() { Intent { mv: way, action_held: it.duck, ..default() }.into() } else { PARKED };
     }
     *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
+    p.m.z = plan::road(p.pos, c.z);
     true
 }
 
@@ -323,7 +345,11 @@ impl LobbySim {
     pub(super) fn muzzle(&self, p: &LPlayer, lean: f32) -> Vec3 {
         let Some((k, e)) = self.gunner(p.slot) else { return p.eye() };
         let c = &self.cars[k];
-        let out = |v: Vec3| c.world(v.truncate()).extend(v.z - LOW);
+        let slope = plan::tilt(c.at(), c.z);
+        let out = |v: Vec3| {
+            let q = c.world(v.truncate());
+            q.extend(c.z + slope * (q.x - c.at().x) + v.z - LOW)
+        };
         // прижался боком к стене — сквозь неё лапу не высунуть
         let to = out(e.muzzle(lean, wrap(p.look.x - c.car.yaw)));
         clear(out(e.seat.mirror(crate::car_entry::SEAT)).with_z(to.z), to)
@@ -353,10 +379,33 @@ impl LobbySim {
             let u = c.car.pedals;
             c.car.hit = (c.car.hit - dt * 3.).max(0.);
             if c.asleep() {
+                (c.car.burn, c.car.slip, c.car.skid) = default();
                 continue;
             }
-            c.car.step(u, dt * 0.5);
-            c.car.step(u, dt * 0.5);
+            for _ in 0..2 {
+                if c.both {
+                    // С хода сначала тормозим. На месте передние колёса держат машину,
+                    // задние крутятся под тягой. Руль и подвеска продолжают работать.
+                    let forward = c.car.vel.dot(dir(c.car.yaw));
+                    let brake = if forward.abs() > 0.45 { -forward.signum() } else { 0. };
+                    if c.car.vel.length() < 0.5 {
+                        (c.car.vel, c.car.spin) = default();
+                    }
+                    c.car.step(Pedals { gas: brake, hand: false, ..u }, dt * 0.5);
+                    if c.car.vel.length() < 0.5 {
+                        (c.car.burn, c.car.slip) = (1., 1.);
+                    }
+                } else {
+                    // Составляющая силы тяжести вдоль пандуса. На ручнике машина стоит.
+                    if !u.hand {
+                        let grade = plan::tilt(c.at(), c.z);
+                        c.car.vel.x -= 9.81 * grade / (1. + grade * grade) * dt * 0.5;
+                    }
+                    c.car.step(u, dt * 0.5);
+                }
+            }
+            // Даже последний шаг перед остановкой меняет высоту на склоне.
+            c.z = plan::road(c.at(), c.z);
             if u.gas == 0. && c.car.vel.length() < 0.03 && c.car.spin.abs() < 0.03 {
                 (c.car.vel, c.car.spin, c.car.acc) = default();
             }
@@ -364,17 +413,18 @@ impl LobbySim {
         for i in 0..self.cars.len() {
             for j in i + 1..self.cars.len() {
                 let (a, b) = self.cars.split_at_mut(j);
-                if !(a[i].asleep() && b[0].asleep()) {
+                if a[i].near(b[0].z) && !(a[i].asleep() && b[0].asleep()) {
                     crash(&mut a[i].car, &mut b[0].car);
                 }
             }
         }
         for c in self.cars.iter_mut().filter(|c| !c.asleep()) {
-            for r in WALLS.iter() {
+            for r in &WALLS[plan::level(c.z)] {
                 if r.inflate(HULL.x + HULL.y).contains(c.car.pos) && let Some((at, n, over)) = overlap(c.car.corners(), corners(r)) {
                     c.car.scrape(at - c.car.pos, n, over);
                 }
             }
+            c.z = plan::road(c.at(), c.z);
         }
     }
 
@@ -384,6 +434,7 @@ impl LobbySim {
         // Проверяем после ввода обоих, чтобы порядок слотов не влиял на ручник.
         for c in self.cars.iter_mut().filter(|c| c.driver.is_none() || c.passenger.is_some_and(|(_, e)| !e.seated())) {
             c.car.pedals = PARKED;
+            c.both = false;
         }
         // в одиночной игре такт длиной с кадр: рывок на четверть секунды пронёс бы машину сквозь стену
         let parts = (dt * 60. - 0.01).ceil().max(1.);
@@ -393,6 +444,7 @@ impl LobbySim {
         for (slot, c, e) in self.cars.iter().flat_map(|c| c.occupants().map(move |(slot, e)| (slot, c, e))) {
             if let Some(p) = self.players.iter_mut().find(|p| p.slot == slot) {
                 p.pos = c.world(e.position().truncate());
+                p.m.z = plan::road(p.pos, c.z);
             }
         }
         for (c, was) in self.cars.iter().zip(was) {
@@ -402,7 +454,7 @@ impl LobbySim {
         }
         for c in self.cars.iter().filter(|c| !c.asleep()) {
             for p in &mut self.players {
-                if p.dead > 0. || p.stun > 0. || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() {
+                if !c.near(p.m.z) || p.dead > 0. || p.stun > 0. || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() {
                     continue;
                 }
                 // стоит на пути, а не позади
@@ -421,7 +473,8 @@ impl LobbySim {
 pub(super) fn save(cars: &[Ride], w: &mut W) {
     w.u8(cars.len() as u8);
     for c in cars {
-        let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1;
+        // Высоту пандуса восстанавливаем из координаты. В снимок достаточно номера яруса.
+        let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1 | (plan::level(c.z) as u8) << 2 | (c.both as u8) << 4;
         c.car.save(w.u8(c.paint).u16(c.kit).u8(seats));
         for (slot, e) in c.occupants() {
             w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).u8(e.exiting as u8 | (e.front as u8) << 1);
@@ -438,10 +491,11 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
     let mut occupied = [false; 256];
     for _ in 0..n {
         let (paint, kit, seats) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.u8()?);
-        if seats > 3 {
+        if seats >= 32 || seats & 16 != 0 && seats & 1 == 0 {
             return None;
         }
-        let mut c = Ride { paint, kit, car: Car::load(r)?, ..default() };
+        let mut c = Ride { paint, kit, car: Car::load(r)?, both: seats & 16 != 0, ..default() };
+        c.z = plan::road(c.at(), *plan::LEVELS.get(((seats >> 2) & 3) as usize)?);
         for (i, seat) in Seat::BOTH.into_iter().enumerate() {
             if seats & (1 << i) == 0 {
                 continue;
@@ -462,8 +516,9 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
 
 /// Поставить игрока к водительской двери свободной машины: `--parking` и проверки.
 pub(super) fn valet(sim: &mut LobbySim, k: usize) {
-    let c = sim.cars.iter().find(|c| free(&sim.cars, c.world(OUT[0]))).unwrap_or(&sim.cars[0]);
+    let c = sim.cars.iter().find(|c| free(&sim.cars, c.z, c.world(OUT[0]))).unwrap_or(&sim.cars[0]);
     let (at, yaw) = (c.world(OUT[0]), c.car.yaw);
+    sim.players[k].m.z = plan::road(at, c.z);
     (sim.players[k].pos, sim.players[k].look) = (at, Vec2::new(wrap(yaw + LOOK.x), LOOK.y));
 }
 /// Как смотрит на ручку тот, кто стоит у двери, — относительно машины.
@@ -498,6 +553,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parking_burnout_brakes_then_spins_and_launches() {
+        let mut sim = two_doors(1.);
+        run(&mut sim, 5.5, Vec2::ZERO);
+        sim.cars[0].car.vel = Vec2::X * 8.;
+        let both = Intent { aim: pack(LOOK, Vec2::Y), alt_held: true, ..default() };
+        let input = |slot| if slot == 3 { both } else { Intent::default() };
+        for _ in 0..120 { sim.step(input, DT); }
+        let at = sim.cars[0].at();
+        assert!(at.x > -380. && sim.cars[0].car.vel == Vec2::ZERO);
+        let mut guest = LobbySim::decode(&sim.encode()).unwrap();
+        for _ in 0..120 {
+            sim.step(input, DT);
+            guest.step(input, DT);
+        }
+        assert_eq!(sim, guest);
+        let c = &sim.cars[0];
+        assert_eq!(at, c.at());
+        assert!(c.both && c.car.slip == 1. && c.car.burn == 1.);
+        run(&mut sim, 0.5, Vec2::Y);
+        assert!(!sim.cars[0].both && sim.cars[0].car.vel.x > 1.);
+    }
+
+    #[test]
+    fn parking_ramps_drive_both_ways_and_sync_mid_climb() {
+        for r in plan::SLOPES {
+            for up in [true, false] {
+                let mut sim = two_doors(1.);
+                run(&mut sim, 5.5, Vec2::ZERO);
+                let sign = if up { r.sign } else { -r.sign };
+                let start = Vec2::new(r.end(!up) - sign * 100., r.lane.center().y);
+                let c = &mut sim.cars[0];
+                c.car = Car::put(start / METRE, if sign > 0. { 0. } else { std::f32::consts::PI });
+                c.z = r.height(start.x);
+                let mut mid = false;
+                for _ in 0..360 {
+                    let was = sim.cars[0].z;
+                    only(&mut sim, false, Vec2::Y);
+                    let c = &sim.cars[0];
+                    assert!((c.z - was).abs() < 2.);
+                    if !mid && (c.z - r.bottom - plan::DECK * 0.5).abs() < 2. {
+                        assert_eq!(Some(sim.clone()), LobbySim::decode(&sim.encode()));
+                        mid = true;
+                    }
+                    if sign * (c.at().x - r.end(up)) > 60. { break; }
+                }
+                assert!(mid);
+                assert_eq!(sim.cars[0].z, r.height(r.end(up)));
+                assert!(sim.players.iter().all(|p| p.m.z == sim.cars[0].z));
+            }
+        }
+    }
+
+    #[test]
+    fn parking_walk_up_and_ignore_lower_cars() {
+        let mut sim = garage(5);
+        sim.cars.truncate(1);
+        let r = plan::SLOPES[0];
+        let start = Vec2::new(r.end(false) + 35., r.lane.center().y);
+        sim.players[0].pos = start;
+        let aim = pack(Vec2::new(std::f32::consts::PI, 0.), Vec2::Y);
+        for _ in 0..650 {
+            sim.step(|s| if s == 3 { Intent { aim, ..default() } } else { Intent::default() }, DT);
+        }
+        let p = &sim.players[0];
+        assert!(p.pos.x < r.end(true) && p.m.ground && p.m.z == plan::DECK);
+        let c = &mut sim.cars[0];
+        c.car = Car::put((p.pos - STEP) / METRE, 0.);
+        assert!(c.board(p, &[]).is_none());
+        let at = c.at();
+        assert_eq!(around(&sim.cars, p.m.z, p.pos, at), at);
+    }
+
+    #[test]
+    fn parking_closed_ends_and_overlapping_decks() {
+        for r in plan::SLOPES {
+            for top in [false, true] {
+                let mut sim = garage(1);
+                sim.cars.truncate(1);
+                let x = r.end(top);
+                let dir = if top { -r.sign } else { r.sign };
+                let z = r.height(r.end(!top));
+                let start = Vec2::new(x - dir * 120., r.lane.center().y);
+                let c = &mut sim.cars[0];
+                c.car = Car::put(start / METRE, 0.);
+                c.car.vel = Vec2::X * dir * 18.;
+                c.z = z;
+                for _ in 0..60 { sim.roll(DT); }
+                assert_eq!(sim.cars[0].z, z);
+                assert!((sim.cars[0].at().x - x) * dir < -BODY_HALF.y);
+            }
+        }
+        let mut sim = garage(1);
+        sim.cars.truncate(2);
+        let at = Vec2::new(-290., -40.) / METRE;
+        for (i, c) in sim.cars.iter_mut().enumerate() {
+            c.car = Car::put(at, 0.);
+            c.z = plan::LEVELS[i];
+        }
+        sim.cars[1].car.vel = Vec2::X * 6.;
+        sim.roll(DT);
+        assert_eq!(sim.cars[0].car.pos, at);
+        assert!(sim.cars[1].car.vel.x > 5.);
+    }
+
     /// Машин в меру, каждая на своём месте, никто ни в ком не стоит; в другой раз — по-другому.
     #[test]
     fn parking_fills_at_random() {
@@ -505,9 +665,9 @@ mod tests {
         for cars in &lots {
             assert!((CARS.0..=CARS.1).contains(&cars.len()));
             for (i, a) in cars.iter().enumerate() {
-                assert!(WALLS.iter().all(|r| overlap(a.car.corners(), corners(r)).is_none()), "машина в стене: {}", a.at());
+                assert!(WALLS[plan::level(a.z)].iter().all(|r| overlap(a.car.corners(), corners(r)).is_none()), "машина в стене: {}", a.at());
                 assert!(cars[..i].iter().all(|b| overlap(a.car.corners(), b.car.corners()).is_none()));
-                assert!(free(cars, a.world(OUT[0])), "к двери не подойти: {}", a.at());
+                assert!(free(cars, a.z, a.world(OUT[0])), "к двери не подойти: {}", a.at());
             }
         }
         assert!(lots.iter().any(|l| l.len() != lots[0].len()) && lots[0] != lots[1]);
@@ -550,7 +710,7 @@ mod tests {
             }
         }
         assert!(sim.ride(3).is_none() && !sim.cars[k].lit());
-        assert!(free(&sim.cars, sim.players[0].pos), "вышел в стену: {}", sim.players[0].pos);
+        assert!(free(&sim.cars, sim.players[0].m.z, sim.players[0].pos), "вышел в стену: {}", sim.players[0].pos);
     }
 
     fn two_doors(side: f32) -> LobbySim {
@@ -678,6 +838,11 @@ mod tests {
             run(&mut sim, 5.5, Vec2::ZERO);
             sim.join(&Joined { slot: 1, name: "мишень".into(), character: 0, hat: 0 });
             let slot = sim.players[i].slot;
+            // на верхнем ярусе лапа с оружием выше ровно на ярус
+            let low = sim.muzzle(&sim.players[i], 0.);
+            sim.cars[0].z = plan::DECK;
+            assert!(sim.muzzle(&sim.players[i], 0.).distance(low + Vec3::Z * plan::DECK) < 0.01);
+            sim.cars[0].z = 0.;
             sim.players[i].arms.take(Weapon::Rifle);
             sim.players[i].own = 7;
             let press = |sim: &mut LobbySim, it: Intent| {
@@ -740,12 +905,12 @@ mod tests {
         run(&mut sim, 3.3, Vec2::ZERO);
         let (k, _) = sim.ride(3).unwrap();
         // с разгона в шлагбаум: он держит
-        sim.cars[k].car = Car::put(Vec2::new(-500., -10.) / METRE, std::f32::consts::PI);
+        sim.cars[k].car = Car::put(Vec2::new(plan::ARM.0 + 300., -10.) / METRE, std::f32::consts::PI);
         let mut hit = false;
         for _ in 0..240 {
             hit |= only(&mut sim, false, Vec2::Y).iter().any(|f| matches!(f, Fx::Crash(..)));
         }
-        assert!(hit && sim.cars[k].at().x > plan::ARM.0 + BODY_HALF.y && sim.cars[k].at().x < -650., "{}", sim.cars[k].at());
+        assert!(hit && sim.cars[k].at().x > plan::ARM.0 + BODY_HALF.y && sim.cars[k].at().x < plan::ARM.0 + 145., "{}", sim.cars[k].at());
         // в любую стену под любым углом, с полного хода; и когда игра дёргается
         for i in 0..600 {
             let mut luck = i * 7919 + 1;
@@ -753,7 +918,7 @@ mod tests {
             let (at, yaw) = (Vec2::new(any(plan::PARK.min.x + 45., plan::PARK.max.x - 45.), any(plan::PARK.min.y + 45., plan::PARK.max.y - 45.)), any(0., 6.28));
             let mut car = Car::put(at / METRE, yaw);
             car.vel = dir(yaw) * any(0., 22.);
-            if WALLS.iter().any(|r| overlap(car.corners(), corners(r)).is_some()) || sim.cars.iter().enumerate().any(|(j, c)| j != k && overlap(car.corners(), c.car.corners()).is_some()) {
+            if WALLS[0].iter().any(|r| overlap(car.corners(), corners(r)).is_some()) || sim.cars.iter().enumerate().any(|(j, c)| j != k && overlap(car.corners(), c.car.corners()).is_some()) {
                 continue;
             }
             sim.cars[k].car = car;
@@ -796,7 +961,7 @@ mod tests {
         let (k, _) = sim.ride(3).unwrap();
         run(&mut sim, 3.3, Vec2::ZERO);
         // подъехал сам, упёрся — и отметился, не вылезая
-        sim.cars[k].car = Car::put(Vec2::new(-650., mid) / METRE, std::f32::consts::PI);
+        sim.cars[k].car = Car::put(Vec2::new(plan::ARM.0 + 145., mid) / METRE, std::f32::consts::PI);
         assert!(!sim.cars[k].gate());
         run(&mut sim, 1.5, Vec2::Y);
         run(&mut sim, 1., Vec2::ZERO);

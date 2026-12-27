@@ -18,6 +18,7 @@ struct Light {
     y: array<vec4<f32>, 6>,
     r: array<vec4<f32>, 6>,
     beam: array<vec4<f32>, 3>,
+    decks: vec4<f32>,
     fog: vec4<f32>,
     veil: vec4<f32>,
     reach: array<vec4<f32>, 64>,
@@ -103,9 +104,15 @@ fn four(p: vec3<f32>, h: f32, i: i32) -> vec4<f32> {
     return 1.0 - sqrt(x * x + y * y + h * h) * light.r[i];
 }
 
+// В паркинге на каждом ярусе свой ряд ламп.
+fn height_above_deck(z: f32) -> f32 {
+    let step = light.decks.w;
+    return z - floor((z + 0.5) / max(step, 1.0)) * step;
+}
+
 // Тёплые круги под фонарями, подъездами и у ларька: три ступени, край волной, как вырезано ножницами.
 fn pools(p: vec3<f32>) -> f32 {
-    let h = max(p.z - 40.0, 0.0);
+    let h = max(height_above_deck(p.z) - 40.0, 0.0);
     // без цикла: в WebGL он превращается в `while (true)` с флагами, и видеокарта считает его в разы дольше
     let a = max(max(four(p, h, 0), four(p, h, 1)), max(max(four(p, h, 2), four(p, h, 3)), max(four(p, h, 4), four(p, h, 5))));
     var w = max(max(max(a.x, a.y), max(a.z, a.w)), 0.0);
@@ -115,7 +122,7 @@ fn pools(p: vec3<f32>) -> f32 {
 }
 
 // Свет фар одной машины: два клина на асфальте и на всём, что впереди; тоже ступенями.
-fn cone(p: vec3<f32>, beam: vec4<f32>) -> f32 {
+fn cone(p: vec3<f32>, beam: vec4<f32>, base: f32) -> f32 {
     let to = beam.zw;
     if dot(to, to) < 0.5 {
         return 0.0;
@@ -130,12 +137,16 @@ fn cone(p: vec3<f32>, beam: vec4<f32>) -> f32 {
         return 0.0;
     }
     let n = (noise(p.xy * 0.13 + p.z * 0.2) - 0.5) * 0.16;
-    let w = reach + n - max(p.z - 14.0, 0.0) * 0.02;
+    let height = p.z - base;
+    if light.decks.w > 0.0 && abs(height) > 48.0 {
+        return 0.0;
+    }
+    let w = reach + n - max(height - 14.0, 0.0) * 0.02;
     return smoothstep(0.04, 0.09, w) * 0.4 + smoothstep(0.4, 0.45, w) * 0.35 + smoothstep(0.72, 0.77, w) * 0.25;
 }
 
 fn beams(p: vec3<f32>) -> f32 {
-    return max(cone(p, light.beam[0]), max(cone(p, light.beam[1]), cone(p, light.beam[2])));
+    return max(cone(p, light.beam[0], light.decks[0]), max(cone(p, light.beam[1], light.decks[1]), cone(p, light.beam[2], light.decks[2])));
 }
 
 // То же на грань, что смотрит по `n`: стену, повёрнутую к фарам, видно хорошо, пол — вскользь, а с тыла темно.
@@ -143,9 +154,9 @@ fn beams(p: vec3<f32>) -> f32 {
 // У двора нормалей нет, там хватает `beams`; это — для комнат и столбов.
 fn shone(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let flat = max(n.z, 0.0) * 0.8;
-    let a = cone(p, light.beam[0]) * max(flat, -dot(n.xy, light.beam[0].zw));
-    let b = cone(p, light.beam[1]) * max(flat, -dot(n.xy, light.beam[1].zw));
-    return max(a, max(b, cone(p, light.beam[2]) * max(flat, -dot(n.xy, light.beam[2].zw)))) * smoothstep(33.0, 21.0, p.z);
+    let a = cone(p, light.beam[0], light.decks[0]) * max(flat, -dot(n.xy, light.beam[0].zw));
+    let b = cone(p, light.beam[1], light.decks[1]) * max(flat, -dot(n.xy, light.beam[1].zw));
+    return max(a, max(b, cone(p, light.beam[2], light.decks[2]) * max(flat, -dot(n.xy, light.beam[2].zw)))) * smoothstep(33.0, 21.0, height_above_deck(p.z));
 }
 
 // Ночь во дворе: вокруг холодно и темно, под фонарём тепло. Что на листе прозрачно на 0.8, светится само.
@@ -535,10 +546,10 @@ struct Skin {
 struct Shown {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    @if(!INK || REAL) @location(1) normal: vec3<f32>,
     // цвет и прядь шерсти; открытость, блеск, без света, шерсть
-    @location(2) color: vec4<f32>,
-    @location(3) extra: vec4<f32>,
+    @if(!INK || REAL) @location(2) color: vec4<f32>,
+    @if(!INK || REAL) @location(3) extra: vec4<f32>,
     // место на неподвижном чушпане: шерсть не плывёт, когда он бежит
     @if(REAL) @location(4) rest: vec3<f32>,
 }
@@ -562,11 +573,16 @@ fn vertex(in: Skin) -> Shown {
     // без цикла: см. `pools`
     let b = in.bone * 2u;
     let q0 = pose.bones[b.x];
-    let w1 = in.weight.y * select(1.0, -1.0, dot(pose.bones[b.y], q0) < 0.0);
-    let w2 = in.weight.z * select(1.0, -1.0, dot(pose.bones[b.z], q0) < 0.0);
-    let w3 = in.weight.w * select(1.0, -1.0, dot(pose.bones[b.w], q0) < 0.0);
-    var q = q0 * in.weight.x + pose.bones[b.y] * w1 + pose.bones[b.z] * w2 + pose.bones[b.w] * w3;
-    var u = pose.bones[b.x + 1u] * in.weight.x + pose.bones[b.y + 1u] * w1 + pose.bones[b.z + 1u] * w2 + pose.bones[b.w + 1u] * w3;
+    // Жёстким вершинам хватает одной кости. Нормализацию оставляем и для них.
+    var q = q0 * in.weight.x;
+    var u = pose.bones[b.x + 1u] * in.weight.x;
+    if any(in.weight.yzw != vec3<f32>(0.0)) {
+        let w1 = in.weight.y * select(1.0, -1.0, dot(pose.bones[b.y], q0) < 0.0);
+        let w2 = in.weight.z * select(1.0, -1.0, dot(pose.bones[b.z], q0) < 0.0);
+        let w3 = in.weight.w * select(1.0, -1.0, dot(pose.bones[b.w], q0) < 0.0);
+        q = q + pose.bones[b.y] * w1 + pose.bones[b.z] * w2 + pose.bones[b.w] * w3;
+        u = u + pose.bones[b.y + 1u] * w1 + pose.bones[b.z + 1u] * w2 + pose.bones[b.w + 1u] * w3;
+    }
     let long = length(q);
     q /= long;
     u /= long;
@@ -620,7 +636,7 @@ fn vertex(in: Skin) -> Shown {
     p = (p - foot) * pose.squash.xyz + foot;
     let model = get_world_from_local(in.instance);
     var out: Shown;
-    out.normal = normalize((model * vec4<f32>(turned(q, facing) / pose.squash.xyz, 0.0)).xyz);
+    let normal = normalize((model * vec4<f32>(turned(q, facing) / pose.squash.xyz, 0.0)).xyz);
     out.world = (model * vec4<f32>(p, 1.0)).xyz;
     @if(INK) {
         // издали тушь толще, иначе пропадёт
@@ -628,24 +644,28 @@ fn vertex(in: Skin) -> Shown {
         let far = length(away);
         // лапы перед глазами мельче своего роста, и тушь на них тоже
         let w = (0.125 + 0.001 * far) * length(model[0].xyz);
-        out.world += out.normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * out.normal.z) - away / far * w * 0.75;
+        out.world += normal * w * in.extra.x * 2.0 * (1.0 - 0.28 * normal.z) - away / far * w * 0.75;
     }
     out.position = view.clip_from_world * vec4<f32>(out.world, 1.0);
     out.position = vec4<f32>(out.position.xy * pose.view_scale, out.position.zw);
     @if(REAL) {
         out.rest = in.place.xyz * 32.767;
     }
-    out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
-    out.extra = vec4<f32>(in.place.w, in.extra.yzw);
-    // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
-    if armed >= 0 {
-        let surface = armed % 9;
-        out.extra = vec4<f32>(-1.0 - f32(surface * 2) - clamp(in.place.w, 0.02, 1.0), in.place.xyz * 32.767);
-        out.color = vec4<f32>(select(linear(in.color.rgb), in.color.rgb, surface > 5), in.extra.y + in.extra.z * 2.0);
-        @if(SOLID) {
-            // стекло коллиматора прозрачно, а тут прозрачного нет: издали его всё равно не видно
-            if surface == 8 {
-                out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // Обычный контур рисуется одним цветом. Мех в режиме REAL использует все поля.
+    @if(!INK || REAL) {
+        out.normal = normal;
+        out.color = vec4<f32>(linear(mix(in.color.rgb, in.lid.rgb, pose.lid)), in.color.a);
+        out.extra = vec4<f32>(in.place.w, in.extra.yzw);
+        // У оружия вместо открытости и меха — поверхность с открытостью и место до отката; в пряди — блеск и кромка.
+        if armed >= 0 {
+            let surface = armed % 9;
+            out.extra = vec4<f32>(-1.0 - f32(surface * 2) - clamp(in.place.w, 0.02, 1.0), in.place.xyz * 32.767);
+            out.color = vec4<f32>(select(linear(in.color.rgb), in.color.rgb, surface > 5), in.extra.y + in.extra.z * 2.0);
+            @if(SOLID) {
+                // стекло коллиматора прозрачно, а тут прозрачного нет: издали его всё равно не видно
+                if surface == 8 {
+                    out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                }
             }
         }
     }
@@ -879,7 +899,7 @@ fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
         }
         let x = light.x[i] - p.x;
         let y = light.y[i] - p.y;
-        let z = POLE - p.z;
+        let z = POLE - height_above_deck(p.z);
         let d2 = x * x + y * y + z * z;
         // дальше полутора радиусов пятна фонарь не достаёт; не достаёт вся пачка — она из другой комнаты
         let q = d2 * light.r[i] * light.r[i] * 0.4;
@@ -946,7 +966,7 @@ fn air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
         }
         let x = light.x[i] - view.world_position.x;
         let y = light.y[i] - view.world_position.y;
-        let z = POLE - view.world_position.z;
+        let z = POLE - height_above_deck(view.world_position.z);
         let b = x * dir.x + y * dir.y + z * dir.z;
         let inv = inverseSqrt(max(x * x + y * y + z * z - b * b, vec4<f32>(9.0)));
         // вместо арктангенса — похожее без него
@@ -1018,7 +1038,7 @@ fn grit(q: vec2<f32>, width: f32, f: f32) -> f32 {
 @if(REAL)
 fn indoors(paper: vec3<f32>, bare: vec3<f32>, fine: f32, wet: f32, n: vec3<f32>, baked: vec3<f32>, flat_n: vec3<f32>, p: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let v = -normalize(away);
-    let floor = flat_n.z > 0.9 && p.z < 0.2;
+    let floor = flat_n.z > 0.9 && height_above_deck(p.z) < 0.2;
     let along = select(p.x + p.y, p.x, floor);
     let up = select(p.z, p.y, floor);
     let dirt = 0.72 + 0.56 * fbm(vec2<f32>(along, up) * 0.3);
@@ -1098,7 +1118,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var seen = cover;
     if room {
         // Та же формула, что у луж в look.wesl.
-        if n.z > 0.9 && p.z < 0.2 {
+        if n.z > 0.9 && height_above_deck(p.z) < 0.2 {
             wet_floor = smoothstep(0.50, 0.60, fbm(p.xy * 0.022));
         }
         height = (h * 0.75 + fine * 0.03) * (1.0 - wet_floor) * smoothstep(240.0, 50.0, length(away));
@@ -1202,12 +1222,19 @@ fn fragment(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // пряди: тонкие поперёк, длинные вдоль тела
     let q = (in.rest + vec3<f32>(0.0, 0.0, grain(in.rest.xy * 0.9 + 50.0))) * vec3<f32>(8.0, 8.0, 3.2);
     let blur = smoothstep(0.5, 1.5, length(fwidth(q)));
-    let strand = mix(noise3(q) * 0.55 + noise3(q * 2.2 + 9.0) * 0.45, 0.5, blur);
     @if(INK) {
         // оболочка туши становится ворсом: торчит только по краю чушпана
         if in.extra.x < 0.0 || fur < 0.35 || abs(dot(n, v)) > 0.6 {
             discard;
         }
+    }
+    // При полном размытии обе октавы всё равно заменяются на 0.5.
+    // Производные q выше считаются до discard, рельеф — после сборки пряди.
+    var strand = 0.5;
+    if blur < 1.0 {
+        strand = mix(noise3(q) * 0.55 + noise3(q * 2.2 + 9.0) * 0.45, 0.5, blur);
+    }
+    @if(INK) {
         let side = normalize(n - v * dot(n, v));
         return vec4<f32>(air(surface(in.color.rgb * (0.5 + strand), side, in.world, away, 0.8, 0.04, 0.8), away), smoothstep(0.35, 0.72, mix(strand, 0.55, blur)) * tint.a);
     }

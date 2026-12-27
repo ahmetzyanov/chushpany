@@ -50,7 +50,7 @@ fn glow(p: Vec3, n: Vec3) -> Vec3 {
     // углы и щели темнее: чем ближе к выступу что-то ещё, тем меньше туда попадает
     let ao = [3.5, 10.].iter().fold(1., |k, &far| {
         let q = p + n * far;
-        let gap = SOLIDS.iter().chain(&PARKING[1..3]).map(|[lo, hi]| q.distance(q.clamp(*lo, *hi))).fold(if n.z > 0.5 { far } else { q.z }, f32::min);
+        let gap = SOLIDS.iter().chain(&PARKING[0][2..5]).map(|[lo, hi]| q.distance(q.clamp(*lo, *hi))).fold(if n.z > 0.5 { far } else { q.z }, f32::min);
         k * (1. - 0.42 * (1. - gap / far).clamp(0., 1.))
     });
     let mut c = Vec3::new(0.15, 0.20, 0.25) * (0.8 + 0.2 * n.z) * ao;
@@ -266,7 +266,8 @@ pub(super) fn fixed() -> [Shape; 2] {
     let over = [Rect::new(-1., -1., 20., CEIL - DOOR.2)];
     wall(s, Vec2::new(PARK.max.x, DOOR.1), Vec2::new(lo.x, DOOR.1), leaf::BRICKS, brick, &over);
     wall(s, Vec2::new(lo.x, DOOR.0), Vec2::new(PARK.max.x, DOOR.0), leaf::BRICKS, brick, &over);
-    wall(s, hi, Vec2::new(hi.x, lo.y), leaf::BRICKS, brick, &[]);
+    let window = Rect::new(hi.y + 4., CEIL - 42., hi.y + 32., CEIL - 30.6);
+    wall(s, hi, Vec2::new(hi.x, lo.y), leaf::BRICKS, brick, &[window]);
     wall(s, Vec2::new(hi.x, lo.y), lo, leaf::WALL, paper, &[Rect::new(hi.x - GATE.x, CEIL - GATE.y, hi.x + GATE.x, CEIL + 1.)]);
     deck(s, CELLAR, 0., ground, slabs, 1.05);
     deck(s, CELLAR, CEIL, ground, slabs, 0.62);
@@ -286,7 +287,7 @@ pub(super) fn fixed() -> [Shape; 2] {
     deck(s, RANGE, 0., ground, slabs, 0.95);
     deck(s, RANGE, CEIL, ground, slabs, 0.55);
 
-    // ---- лестница во двор: ступени и стены под фонарём, наверху — вечернее небо, как в окошке
+    // ---- лестница к тротуару во дворе
     let lit = |p: Vec3, n: Vec3| Vec3::new(1.9, 1.1, 0.45) * (0.35 + p.z / 34. + 0.25 * n.z - 0.2 * n.y.abs()) * 0.645;
     let (x0, wide) = (EXIT.0, EXIT.1 - EXIT.0);
     for k in 0..10 {
@@ -295,20 +296,23 @@ pub(super) fn fixed() -> [Shape; 2] {
         one(Vec3::new(x0, y + 4., z), -Vec3::Y * 4., Vec3::Z, 1.1).lay(s, lit);
         one(Vec3::new(x0, y + 4., z + 3.6), -Vec3::Z * 3.6, -Vec3::Y, 0.7).lay(s, lit);
     }
-    for (o, u) in [(Vec3::new(x0, hi.y, 76.), Vec3::Y * 44.), (Vec3::new(EXIT.1, hi.y + 44., 76.), -Vec3::Y * 44.)] {
-        Slab { o, u, v: -Vec3::Z * 76., out: u.cross(Vec3::Z).normalize(), cut: leaf::BRICKS, tile: brick, tone: Vec3::ONE, holes: &[] }.lay(s, lit);
+    for (o, u) in [(Vec3::new(x0, hi.y, 45.), Vec3::Y * 44.), (Vec3::new(EXIT.1, hi.y + 44., 45.), -Vec3::Y * 44.)] {
+        Slab { o, u, v: -Vec3::Z * 45., out: u.cross(Vec3::Z).normalize(), cut: leaf::BRICKS, tile: brick, tone: Vec3::ONE, holes: &[] }.lay(s, lit);
     }
-    let sky = |p: Vec3, _: Vec3| Vec3::new(0.30, 0.17, 0.10).lerp(Vec3::new(0.02, 0.05, 0.10), ((p.z - 30.) / 34.).clamp(0., 1.));
-    let day = Slab { o: Vec3::new(x0, hi.y + 44., 76.), u: Vec3::X * wide, v: -Vec3::Z * 44., out: -Vec3::Y, cut: leaf::WHITE, tile: Vec2::splat(20.), tone: Vec3::ONE, holes: &[] };
-    day.lay(s, sky);
-    Slab { o: Vec3::new(x0, hi.y + 44., 76.), u: Vec3::X * wide, v: -Vec3::Y * 44., out: -Vec3::Z, cut: leaf::WHITE, tile: Vec2::splat(20.), tone: Vec3::ONE, holes: &[] }.lay(s, sky);
+    for x in [x0 + 1.8, EXIT.1 - 1.8] {
+        let rail = |y| Vec3::new(x, hi.y + y, 10. + y * 0.9);
+        s.rod(rail(0.), rail(40.), (0.54, 0.54), 7, STEEL, mark::GLOSS, 0.);
+        for y in [2., 18., 34.] {
+            s.rod(rail(y), rail(y) - Vec3::Z * 12., (0.4, 0.4), 6, STEEL, mark::GLOSS, 0.);
+        }
+    }
 
     // ---- на стенах
     let y = hi.y - 0.25;
     sign(s, Vec3::new(-55., y, 39.), Vec3::X * 15., 19.5, leaf::POSTER, Vec3::ONE);
     sign(s, Vec3::new(-37., y, 32.), Vec3::X * 8., 6.4, leaf::PHOTO, Vec3::ONE);
     sign(s, Vec3::new(20., y, 28.), Vec3::X * 28., 17.6, leaf::BOARD, Vec3::splat(1.15));
-    sign(s, Vec3::new(hi.x - 0.25, -4., 42.), -Vec3::Y * 28., 11.4, leaf::WINDOW, Vec3::splat(1.6));
+
     // ковёр
     Slab { o: Vec3::new(-76., -14., 0.8), u: Vec3::X * 56., v: -Vec3::Y * 36., out: Vec3::Z, cut: leaf::RUG, tile: Vec2::new(56., 36.), tone: Vec3::ONE, holes: &[] }.lay(s, glow);
 
@@ -357,7 +361,7 @@ pub(super) fn fixed() -> [Shape; 2] {
     }
     laundry(s);
     // место лестницы свободно
-    let mut glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && !(p.x > EXIT.0 - 4. && p.y > hi.y - 48.));
+    let mut glass = s.glass(hi.y, Vec3::new(0.80, 0.92, 0.92), |p| p.y > lo.y - 0.5 && p.y < hi.y - 0.05 && p.x <= EXIT.0 - 4.);
     // паркинга в отражении нет: проём там тёмный
     let dark = [(DOOR.1, DOOR.2), (DOOR.0, DOOR.2), (DOOR.0, 0.), (DOOR.1, 0.)].map(|(y, z)| Vec3::new(PARK.max.x + 1., 2. * hi.y - y, z));
     glass.skin(dark, [WHITE; 4], Vec3::X, Vec3::splat(0.012), mark::ROOM);
@@ -411,6 +415,11 @@ fn frames(s: &mut Shape) {
     let x = CELLAR.max.x;
     for (lo, hi) in [((-33., 29.6), (-3., 30.8)), ((-33., 41.8), (-3., 43.)), ((-33., 30.), (-31.8, 42.6)), ((-4.2, 30.), (-3., 42.6)), ((-18.5, 30.), (-17.7, 42.6))] {
         beam(s, Vec3::new(x - 1., lo.0, lo.1), Vec3::new(x, hi.0, hi.1), DARK * 1.6);
+    }
+    // Толщина стены за рамой, подоконник выходит на улицу.
+    beam(s, Vec3::new(x - 2., -34., 29.4), Vec3::new(x + 7., -2., 30.7), STEEL);
+    for y in [-33., -4.] {
+        beam(s, Vec3::new(x, y, 30.), Vec3::new(x + 6., y + 1., 42.), DARK * 2.);
     }
     // ворота мелом на кирпиче
     for (x, k) in [(CELLAR.min.x, 1.), (CELLAR.max.x, -1.)] {

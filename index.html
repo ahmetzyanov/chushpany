@@ -28,7 +28,7 @@
     .bar, button { width: 78%; margin: 8% auto 0; }
     .bar { height: .65em; background: #102529; border: 2px solid #091416; transform: skewX(-12deg); }
     .bar i { display: block; height: 100%; width: 0; background: #ffbf42; transition: width .2s; }
-    #status, .hint { margin: 1em 0 0; text-shadow: 2px 2px #091416; }
+    #status, .hint { margin: 1em 0 0; line-height: 1.5; text-shadow: 2px 2px #091416; }
     button {
       display: none; position: relative; isolation: isolate; cursor: pointer; border: 0; padding: .65em 1em;
       background: none; color: #091416; font: 1.55em Russo, sans-serif; text-transform: uppercase;
@@ -42,7 +42,7 @@
     .hint { font-size: .85em; }
     #skull { display: none; color: #ff816b; font-size: 3em; }
     .fail #skull { display: block; }
-    kbd { padding: 0 .3em; background: #ffeac0; border-radius: 4px; text-shadow: none; }
+    kbd { padding: 0 .3em; color: #091416; background: #ffeac0; font: inherit; border-radius: 4px; text-shadow: none; }
     @media (max-aspect-ratio: 1/1) {
       #start { background-position: 72% center; align-items: end; padding-bottom: 12vh; background-image: linear-gradient(transparent 15%, #061317ed 80%), url("art-maps-cover.webp?v=dev"); }
       .note { width: 86vw; margin: 0 auto; }
@@ -237,28 +237,22 @@
       const fill = document.getElementById("fill");
       const status = document.getElementById("status");
       const play = document.getElementById("play");
-      let state = "load"; // load → ready; беда: wasm, gl, crash
+      let state = "load"; // load → ready; беда: wasm, old, gpu, crash
       const t0 = performance.now();
       let loaded = 0; // когда докачался wasm
-      let renderer = null;
+      let gpu = null; // какую видеокарту дал браузер
       const sec = (t) => +((t - t0) / 1000).toFixed(1);
       const log = (level, msg, ...more) => console[level]("[чушпаны]", msg, {
         state, sec: sec(performance.now()), wasmLoadedSec: loaded && sec(loaded),
-        renderer, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory,
+        gpu, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory,
         screen: `${innerWidth}x${innerHeight}@${devicePixelRatio}`, ua: navigator.userAgent,
       }, ...more);
       const lock = "<kbd>🔒</kbd> у адреса → выключи повышенную безопасность";
-      const hints = { wasm: lock, gl: "Включи аппаратное ускорение в настройках браузера", crash: "" };
+      const hints = { wasm: lock, crash: "",
+        old: "Этот браузер не умеет WebGPU.<br>Открой игру в свежем Chrome или Edge",
+        gpu: "Браузер не видит видеокарту.<br>Включи аппаратное ускорение:<br><kbd>Настройки</kbd> → <kbd>Система</kbd> → <kbd>Перезапустить</kbd>" };
       const fail = (why, err) => {
         if (state in hints) return; // первая беда главная
-        // Сбой драйвера при старте: чистый canvas для WebGL, без цикла и потери кода подвала.
-        if (renderer === "webgpu" && start.isConnected && why === "crash") {
-          log("warn", "WebGPU не запустился, пробуем WebGL 2", err);
-          const url = new URL(location.href);
-          url.searchParams.set("renderer", "webgl2");
-          location.replace(url);
-          return;
-        }
         state = why;
         clearInterval(poll);
         note.className = `note fail ${why}`;
@@ -307,18 +301,16 @@
         if (window.chushpanyPlaying && state !== "crash") { e.preventDefault(); e.returnValue = true; }
       });
       if (typeof WebAssembly !== "object") fail("wasm");
-      // В общей сборке tools/web-bundle.mjs подставляет обе пары адресов вместо автозапуска Trunk.
-      window.startGame = async (webgpu, webgl2) => {
+      // Зовёт Trunk (pattern_script в Trunk.toml). Игра рисует только через WebGPU: без него не запускаем.
+      // API есть, а видеокарты нет (или вместо неё процессор, isFallbackAdapter) — ускорение в браузере выключено.
+      window.startGame = async (js, wasm) => {
         if (state !== "load") return;
-        const preferGL = new URLSearchParams(location.search).get("renderer") === "webgl2";
-        let adapter;
-        if (!preferGL) {
-          try { adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }); }
-          catch (e) { log("warn", "WebGPU недоступен", e); }
-        }
-        renderer = adapter && !adapter.info?.isFallbackAdapter ? "webgpu" : "webgl2";
-        if (renderer === "webgl2" && !document.createElement("canvas").getContext("webgl2")) return fail("gl");
-        const { js, wasm } = renderer === "webgpu" ? webgpu : webgl2;
+        if (!navigator.gpu) return fail("old");
+        let adapter, err;
+        try { adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }); } catch (e) { err = e; }
+        const info = adapter?.info;
+        gpu = info && [info.vendor, info.architecture, info.description].filter(Boolean).join(" ");
+        if (!adapter || info?.isFallbackAdapter) return fail("gpu", err);
         try {
           const [bindings, response] = await Promise.all([import(js), fetch(wasm)]);
           if (!response.ok) throw new Error(wasm + ": HTTP " + response.status);
