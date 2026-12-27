@@ -43,7 +43,8 @@ const s8 = (x) => Math.round(clamp(x, -1, 1) * 127);
 function sculpt({ rig, parts }, part) {
   const out = Object.fromEntries(Object.keys(KIND).map((k) => [k, []])), { legs, tall, id } = rig;
   // для игры: у шапок детали тоньше, а зрачок рисуют сами вершины
-  const coarse = GAME ? (part.mat === MAT.EYE ? 0.6 : rig.at ? ROUGH : 1.25) : ROUGH;
+  // `game` у части — своя густота: краска живёт в вершинах, и узор мельче сетки расплывается
+  const coarse = GAME ? part.game ?? (part.mat === MAT.EYE ? 0.6 : rig.at ? ROUGH : 1.25) : ROUGH;
   const near = parts.filter((p) => !p.gun === !part.gun && !p.mesh && !p.tiny);
   const { pos, nor, index } = part.mesh ? part.mesh() : skin(part.sdf, part.lo, part.hi, part.cell * coarse), sdf = part.sdf ?? (() => 1);
   for (const m of part.twin ? [1, -1] : [1]) {

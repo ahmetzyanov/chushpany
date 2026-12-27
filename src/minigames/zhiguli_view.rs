@@ -845,8 +845,8 @@ fn seat(
             hands,
             lean: Quat::from_rotation_y(roll) * Quat::from_rotation_x((c.acc.x * 0.014).clamp(-0.12, 0.12) - 0.1),
             look: Quat::from_rotation_z((c.steer * 0.9 + c.beta * 0.7).clamp(-0.75, 0.75)) * Quat::from_rotation_y(-roll * 0.6),
-            gun: None,
             wind: 1.15 + 0.12 * (show.now * 9. + i as f32).sin() * (c.vel.length() / 15.).min(1.),
+            ..default()
         };
         let key = HATS[cap].key;
         let t = show.now + i as f32 * 1.7;

@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
 
-use crate::{audio::Sfx, clay::Trick, common::{Exact, Weapon}};
+use crate::{audio::Sfx, clay::{self, Trick}, common::{Exact, Weapon}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -398,6 +398,7 @@ fn blow(kind: u8) -> Reel {
     let v = Vec3::new;
     let start = Reel::from(|_| {});
     match kind {
+        M9.. => m9(kind - M9),
         // Восходящий по диагонали, справа налево.
         0 => start
             .to(0.055, |k| (k.at, k.turn, k.palm) = (v(1.35, -0.7, 0.9), v(-0.35, -0.28, 0.36), v(-1., -1.5, 1.)))
@@ -424,6 +425,50 @@ fn blow(kind: u8) -> Reel {
             .home(0.28),
     }
 }
+/// То же для `clay::whole`, по образцу M9 из CS: справа налево через весь экран, обратный слева направо и укол с оттяжкой.
+/// Кадр: через сколько секунд; где нож (глаз в нуле), куда клинок и доворот вокруг него; куда отошла левая.
+fn m9(kind: u8) -> Reel {
+    let (home, keys): (f32, &[[f32; 11]]) = match kind {
+        0 => (0.12, &[
+            [0.045, 8.4, -2.2, -10.8, -0.3, 0.85, -0.4, -0.6, -0.5, -1.2, 0.8],
+            [0.05, 2.6, -1.9, -13., -0.8, 0.5, -0.35, -0.6, -1.2, -3.4, 1.8],
+            [0.045, -4., -2.4, -12.6, -0.97, 0.2, -0.1, -0.6, -1.6, -5.5, 2.4],
+            [0.055, -8.6, -3.9, -10.6, -0.95, 0.1, 0.3, -0.6, -1.8, -6.2, 2.5],
+            [0.13, -7.8, -6.2, -9.8, -0.9, 0.4, 0.15, -0.6, -1.7, -5.6, 2.3],
+            [0.17, -0.5, -7.4, -10.4, -0.72, 0.68, -0.15, -0.65, -0.8, -2., 1.],
+            [0.17, 5.9, -4.8, -11.4, -0.77, 0.54, -0.33, -0.68, 0., 0.2, 0.],
+        ]),
+        1 => (0.1, &[
+            [0.09, -6.4, -2.6, -11.4, -0.85, 0.5, -0.1, -0.6, -1.8, -6., 2.5],
+            [0.05, -0.5, -1.5, -13.2, -0.75, 0.6, -0.3, -0.5, -1.6, -5.5, 2.5],
+            [0.05, 6., -1.7, -12.8, -0.15, 0.75, -0.65, -0.4, -1.4, -4.5, 2.],
+            [0.055, 9.8, -2.9, -10.8, 0.5, 0.8, -0.35, -0.3, -1.2, -3.5, 1.5],
+            [0.1, 10.2, -4.6, -10.2, 0.3, 0.9, -0.35, -0.4, -0.8, -2., 1.],
+            [0.17, 7.4, -5.6, -10.9, -0.55, 0.75, -0.38, -0.6, -0.3, -0.6, 0.4],
+            [0.13, 5.6, -4.2, -11.8, -0.78, 0.52, -0.36, -0.68, 0., 0.15, 0.],
+        ]),
+        _ => (0.12, &[
+            [0.11, 8., -5., -8.8, -0.5, 0.5, -0.7, -0.6, 0.3, 0.5, -0.6],
+            [0.055, 4.2, -3., -13.5, -0.42, 0.4, -0.8, -0.6, -1., -2., 1.5],
+            [0.045, 1.9, -2.2, -17.2, -0.42, 0.36, -0.83, -0.6, -1.4, -3., 2.],
+            [0.09, 2.2, -2.4, -16.6, -0.44, 0.36, -0.82, -0.6, -1.3, -2.8, 2.],
+            [0.17, 5., -5.8, -11., -0.6, 0.6, -0.5, -0.65, -0.5, -1., 0.8],
+            [0.17, 5.8, -4.5, -11.5, -0.78, 0.52, -0.36, -0.68, 0., 0.1, 0.],
+        ]),
+    };
+    let hew = |r: Reel, &[dt, x, y, z, a, b, c, roll, ref palm @ ..]: &[f32; 11]| {
+        let (at, blade) = (Vec3::new(x, y, z), Vec3::new(a, b, c).normalize());
+        // щека клинка — как ложится сама, когда предплечье идёт от плеча
+        let own = Quat::from_axis_angle(blade, roll) * clay::lay(blade, (at - Vec3::new(8., -9., 1.)).cross(blade));
+        let turn = (own * clay::held(true).inverse()).to_euler(EulerRot::YXZ);
+        r.to(dt, |k| (k.at, k.turn, k.palm) = (at - KNIFE, turn.into(), Vec3::from_slice(palm)))
+    };
+    keys.iter().fold(Reel::from(|_| {}), hew).home(home)
+}
+/// Где нож в стойке, в осях глаза.
+pub(crate) const KNIFE: Vec3 = Vec3::new(5.7, -4.35, -11.6);
+/// Три удара всех, а за ними те же три для `clay::whole`.
+pub(crate) const M9: u8 = 3;
 /// Поза удара через `t` секунд после нажатия.
 pub(crate) fn cut(kind: u8, t: f32) -> Trick {
     blow(kind).at(t)
@@ -433,7 +478,7 @@ pub(crate) fn cut_len(kind: u8) -> f32 {
 }
 /// Клинок летит: пора чертить след.
 pub(crate) fn swinging(kind: u8, t: f32) -> bool {
-    let flight = match kind { 0 => 0.055..0.175, 1 => 0.08..0.195, _ => 0.095..0.215 };
+    let flight = match kind { 0 => 0.055..0.175, 1 => 0.08..0.195, 2 => 0.095..0.215, 3 => 0.05..0.2, 4 => 0.09..0.245, _ => 0.11..0.24 };
     flight.contains(&t)
 }
 
@@ -490,6 +535,8 @@ pub(crate) struct Flair {
     was: Trick,
     /// Из какой позы начал перезаряжать или замахиваться.
     from: Trick,
+    /// Сколько уже длится удар.
+    cut: f32,
 }
 impl Flair {
     /// Раз в кадр. `kick` — отдача, `busy` — бежит или целится, `ask` — попросили покрутить, `dice` — случайное число.
@@ -523,7 +570,9 @@ impl Flair {
     }
     /// Из осмотра сразу в замах, без скачка через стойку.
     pub fn strike(&mut self, gun: Weapon, kind: u8, t: f32) -> Trick {
-        if self.now.take().is_some() {
+        // а удар за ударом — оттуда, где нож остался
+        let next = kind >= M9 && t < std::mem::replace(&mut self.cut, t);
+        if self.now.take().is_some() || next {
             self.from = if self.gun == Some(gun) { self.was } else { default() };
         }
         self.gun = Some(gun);
@@ -615,17 +664,31 @@ mod tests {
     /// Удары начинаются и кончаются в стойке и не скачут.
     #[test]
     fn cuts_are_smooth() {
-        for kind in 0..3 {
+        for kind in 0..M9 + 3 {
             let (mut was, len) = (cut(kind, 0.), cut_len(kind));
             assert!(was == Trick::default() && cut(kind, len) == was && len < 0.86);
-            if kind != super::super::weapons::STAB {
+            // удары M9 длиннее: следующий начинается оттуда, где нож остался
+            if kind < super::super::weapons::STAB {
                 assert!(len <= super::super::weapons::make(Weapon::Knife).every + 1e-6);
             }
             for i in 1..=(len * 240.) as usize {
                 let k = cut(kind, i as f32 / 240.);
-                assert!(k.at.distance(was.at) < 0.7 && k.turn.distance(was.turn) < 0.4, "{kind}: скачок");
+                assert!(k.at.distance(was.at) < if kind < M9 { 0.7 } else { 0.9 } && k.turn.distance(was.turn) < 0.4, "{kind}: скачок");
                 was = k;
             }
+        }
+    }
+
+    /// Бьёт без остановки: второй удар подхватывает нож на полпути назад, а не из стойки.
+    #[test]
+    fn m9_strikes_chain() {
+        let every = super::super::weapons::make(Weapon::Knife).every;
+        let (mut f, mut was) = (Flair::default(), Trick::default());
+        for i in 0..(every * 240. * 4.) as usize {
+            let t = i as f32 / 240.;
+            let k = f.strike(Weapon::Knife, M9 + (t / every) as u8 % 2, t % every);
+            assert!(k.at.distance(was.at) < 0.9 && k.turn.distance(was.turn) < 0.4, "{t}: {} {}", k.at.distance(was.at), k.turn.distance(was.turn));
+            was = k;
         }
     }
 

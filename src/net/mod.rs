@@ -287,9 +287,9 @@ fn to_net(it: &Intent) -> NetInput {
     let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload && !swap, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS), (it.knife, BTN_KNIFE), (it.show && !swap, BTN_SHOW)];
     let pressed = more.into_iter().filter(|b| b.0).fold(bits(it.action, it.alt), |all, b| all | b.1);
     // прицелу сотых мало (на том конце двора это полчушпана): ещё по три бита на ось в свободных битах
-    // `held` — серверу всё равно, что в них, поэтому протокол прежний
+    // `held` — серверу всё равно, что в них, поэтому протокол прежний. Вниз — сколько влезает в байт: там взгляд под ноги (`paintball::pack`)
     if it.aim != Vec2::ZERO {
-        let a = (it.aim.clamp(Vec2::NEG_ONE, Vec2::ONE) * 800.0).round().as_ivec2();
+        let a = (it.aim.clamp(Vec2::new(-1.0, -1.28), Vec2::ONE) * 800.0).round().as_ivec2();
         let fine = (a.x.rem_euclid(8) << 2 | a.y.rem_euclid(8) << 5) as u8;
         return NetInput { mx: a.x.div_euclid(8) as i8, my: a.y.div_euclid(8) as i8, held: bits(it.action_held, it.alt_held) | fine, pressed, seq: 0, view: 0 };
     }
@@ -939,7 +939,7 @@ mod tests {
             assert!(it.facing().unwrap().dot(Vec2::from_angle(yaw)) > 0.998 && it.alt_held && !it.action_held && it.mv == Vec2::new(-0.6, 0.8), "{yaw}");
         }
         assert_eq!(to_intent(&to_net(&Intent { mv: Vec2::X, ..default() })).facing(), None);
-        for aim in [Vec2::new(0.3337, -0.7123), Vec2::new(-1.0, 1.0), Vec2::new(-0.0013, 0.0)] {
+        for aim in [Vec2::new(0.3337, -0.7123), Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.28), Vec2::new(-0.0013, 0.0)] {
             let n = to_net(&Intent { aim, action_held: true, ..default() });
             let back = to_intent(&n);
             assert!((back.aim - aim).abs().max_element() < 0.0007 && back.action_held && !back.alt_held, "{aim} → {}", back.aim);

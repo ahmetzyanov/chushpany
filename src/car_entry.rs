@@ -28,6 +28,12 @@ pub fn rim(a: f32, lift: f32) -> Vec3 {
     let ((sin, cos), r) = (a.sin_cos(), car::RING + 0.03 * lift);
     car::wheel_at().transform_point(car::at([-0.05 * lift, r * cos, r * sin])) * SCALE
 }
+/// Куда кладёт лапу на опущенное стекло, пока машина стоит.
+pub const LEDGE: Vec3 = Vec3::new(3., 14., 20.);
+/// Между лапами у педалей; у пассажира — так же, на его стороне.
+const PEDALS: Vec3 = Vec3::new(6.3, SEAT.y, 5.2);
+/// Настолько ближе к рулю глаз у настоящего тела (`clay::whole`): лапы короче, а достают.
+pub const CLOSE: f32 = 2.;
 /// Где кулаки держат руль, когда он стоит прямо.
 pub const GRIP: f32 = 1.2;
 
@@ -73,7 +79,7 @@ impl Seat {
     }
 }
 
-/// Оружие в окне, каким его видно в этом кадре.
+/// Лапа у окна в этом кадре: с оружием или просто на нём лежит.
 #[derive(Clone, Copy, Default)]
 pub struct Armed {
     pub gun: Option<Weapon>,
@@ -85,6 +91,9 @@ pub struct Armed {
     /// Ствол задран: перезаряжает или в ту сторону из окна не достать.
     pub tip: f32,
     pub kick: f32,
+    /// Сколько секунд машина стоит и насколько лапа уже легла на окно, 0..1.
+    pub still: f32,
+    pub rest: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +199,11 @@ impl Entry {
         ease(self.time, 0., 0.48)
     }
 
+    /// Сел: 0..1.
+    pub fn sat(self) -> f32 {
+        ease(self.time, 1.55, 2.28)
+    }
+
     /// Тянется за дверью, чтобы захлопнуть.
     fn reach(self) -> f32 {
         ease(self.time, 1.96, 2.32) * (1. - ease(self.time, 2.55, 3.18))
@@ -246,18 +260,39 @@ impl Entry {
             walking = walking.slerp(Quat::from_rotation_z(way.to_angle() - FRAC_PI_2), run);
         }
         let rotation = walking.slerp(Quat::from_rotation_z(sign * face - FRAC_PI_2), k);
-        let scale = 1. + (seated_scale - 1.) * ease(t, 1.19, 1.93);
+        let sat = self.sat();
+        // Настоящему телу руль велик, а педали далеко. Своими глазами сидит крупнее: лапы и ноги достают почти не растягиваясь.
+        // Высунулся целиться — обычного роста: прицел подогнан к глазу по нему.
+        let whole = if own && model.whole { sat * (1. - arm.lean) } else { 0. };
+        let scale = (1. + (seated_scale - 1.) * ease(t, 1.19, 1.93)) * (1. + 0.22 * whole);
         // высунулся — привстал и подался к двери
         let rise = self.seat.mirror(RISE * METRE) * arm.lean;
-        // своими глазами: ворот под глазом, как у пешего, а не перед ним
-        let back = rotation * Vec3::Y * if own { 2. * scale } else { 0. };
+        // Своими глазами: ворот под глазом, как у пешего, а не перед ним. Настоящее тело за рулём откинуто на спинку:
+        // срез шеи остаётся за глазом, а внизу видно куртку и колени.
+        let back = rotation * Vec3::Y * if !own { 0. } else if model.whole { clay::BEHIND.lerp(4.5, sat).lerp(1.6, whole) } else { 2. } * scale + Vec3::Z * 0.3 * whole;
+        let loll = if own && model.whole { (0.8 * sat).lerp(1.1, whole) } else { 0. };
         let base = Transform::from_translation(self.position() + rise - back).with_rotation(rotation).with_scale(Vec3::splat(scale));
+        // Стоит — лапа у окна лежит на нём, другая держит руль сверху. По дороге лапа приподнимается.
+        let rest_on = ease(arm.rest, 0., 1.);
         let door = self.door();
         let local = |p: Vec3| rotation.inverse() * (p - base.translation) / scale;
-        let hands = [-1., 1.].map(|side: f32| {
+        let axle = rotation.inverse() * car::wheel_at().rotation * Vec3::X;
+        let slide = |side: f32| {
             // со стороны поворота перехватывают раньше
             let (slip, lift) = regrip(helm.abs(), if side * helm > 0. { 0.75 } else { 1.35 });
-            let slip = slip * helm.signum();
+            (slip * helm.signum() - if side == sign { 0. } else { side * 0.35 * rest_on }, lift)
+        };
+        // настоящая кисть обхватывает обод, пока лапа на руле
+        let hug = [-1., 1.].map(|side: f32| {
+            let (slip, lift) = slide(side);
+            let a = side * GRIP + slip;
+            let up = rotation.inverse() * (rim(a - side * 0.05, 0.) - rim(a + side * 0.05, 0.)).normalize();
+            let on = if side == sign { ease(t, 2.87, 3.19) * (1. - rest_on) * (1. - arm.out) } else { ease(t, 1.68, 2.24) };
+            (local(rim(a, lift)), Quat::from_mat3(&Mat3::from_cols(axle.cross(up), axle, up)), if model.whole && !passenger { on } else { 0. })
+        });
+        let hands = [-1., 1.].map(|side: f32| {
+            let outer = side == sign;
+            let (slip, lift) = slide(side);
             // Пассажир опирается на торпеду, затем опускает кулаки на колени.
             let rest = if passenger {
                 Vec3::new(-side * 3.2, 4.6, 4.8)
@@ -265,7 +300,6 @@ impl Entry {
                 local(rim(side * GRIP + slip, lift))
             };
             let ready = Vec3::new(-side * 4.8, 3., 6.8);
-            let outer = side == sign;
             let target = if !outer {
                 if passenger {
                     let dash = local(car::at([0.44, 0.92, -0.21]) * SCALE);
@@ -278,7 +312,6 @@ impl Entry {
                 let inside = local(door.transform_point(self.seat.mirror(PULL)));
                 outside.lerp(ready, ease(t, 0.72, 1.06)).lerp(inside, ease(t, 1.62, 2.22)).lerp(rest, ease(t, 2.87, 3.19))
             };
-            let axle = rotation.inverse() * car::wheel_at().rotation * Vec3::X;
             let fist = Quat::from_axis_angle(axle, -slip) * Quat::from_rotation_x(0.34) * Quat::from_rotation_y(-side * 0.41);
             let grip = if outer {
                 let bar = rotation.inverse() * door.rotation * Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_y(sign * FRAC_PI_2);
@@ -286,7 +319,13 @@ impl Entry {
             } else {
                 fist
             };
-            if !outer || arm.out <= 0. {
+            if !outer {
+                return (target, grip);
+            }
+            let lift = Vec3::Z * 5. * rest_on * (1. - rest_on);
+            let target = target.lerp(local(self.seat.mirror(LEDGE)), rest_on) + lift;
+            let grip = grip.slerp(Quat::from_rotation_z(sign * 0.2) * Quat::from_rotation_y(sign * 1.4), rest_on);
+            if arm.out <= 0. {
                 return (target, grip);
             }
             // Ствол смотрит, куда целятся. Сидя держит его на вытянутой за окном, высунувшись — перед глазом.
@@ -305,9 +344,11 @@ impl Entry {
         let turn = (helm * 0.26).clamp(-0.75, 0.75).lerp((aside - twist).clamp(-1.3, 1.3), arm.out);
         let drive = Drive {
             hands,
-            lean: Quat::from_rotation_y(-0.32 * sign * pull - TILT * sign * arm.lean) * Quat::from_rotation_z(twist) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck()),
+            rim: hug,
+            lean: Quat::from_rotation_y(-0.32 * sign * pull - TILT * sign * arm.lean) * Quat::from_rotation_z(twist) * Quat::from_rotation_x(-0.1 - 0.63 * self.duck() + loll),
             look: Quat::from_rotation_z(0.46 * sign * pull + turn) * Quat::from_rotation_x(0.35 * self.duck() + arm.look.y * arm.out) * Quat::from_rotation_y(TILT * 0.8 * sign * arm.lean),
             wind: 1.1 * ease(t, 1.18, 1.78),
+            feet: (whole > 0.).then(|| ([-1., 1.].map(|side: f32| local(self.seat.mirror(PEDALS)) + Vec3::X * -side * 4.6), whole)),
             gun: arm.gun.map(|_| usize::from(sign > 0.)),
         };
         let rest = model.frame(clay::IDLE, clock);
@@ -321,7 +362,7 @@ impl Entry {
             let idle = model.pose(hat, |_| Quat::IDENTITY, &[(clay::IDLE, rest, 1. - run), (clay::RUN, model.frame(clay::RUN, clock), run)], None);
             pose = model.rise(&idle, &Transform::IDENTITY, &pose, &Transform::IDENTITY, k);
         }
-        if own {
+        if own && !model.whole {
             // Рукав длиннее лапы: за плечом он уходит назад по боку, а не клином под подбородок.
             let [right, left] = model.shoulders(&pose);
             let out = (right - left).normalize();

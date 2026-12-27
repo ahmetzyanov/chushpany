@@ -35,7 +35,9 @@ const ARC: f32 = 0.3;
 /// Дальше боты никого не замечают.
 const SIGHT: f32 = 230.;
 /// Насколько можно задрать или опустить голову.
-const PITCH: f32 = 0.7;
+pub(crate) const PITCH: f32 = 0.7;
+/// Вниз, до своих ног. Не отвесно: иначе не понять, куда повёрнут.
+pub(crate) const DOWN: f32 = 1.4;
 /// Забор: три четверти двора «Зелёнки» по каждой стороне.
 const EDGE: Vec2 = Vec2::new(441., 222.);
 const FENCE: f32 = 26.;
@@ -218,12 +220,14 @@ pub(crate) fn wrap(a: f32) -> f32 {
 }
 
 /// Взгляд и ход одним числом: по сети у прицела и хода общие байты (`Intent::aim`), а в игре от первого лица
-/// нужно и то и другое. Поперёк — поворот, вдоль — наклон (177 ступеней) и один из девяти ходов.
+/// нужно и то и другое. Поперёк — поворот, вдоль — наклон (177 ступеней до `PITCH`
+/// и 25 грубых ниже, под ноги) и один из девяти ходов.
 /// `way` — куда идти относительно взгляда: вправо и вперёд.
 /// ponytail: стик толкает только в полную силу и по восьми сторонам; для плавного хода нужны свои байты в протоколе.
 pub(crate) fn pack(look: Vec2, way: Vec2) -> Vec2 {
     let step = if way.length() < 0.2 { 0. } else { (way.to_angle() / FRAC_PI_4).round().rem_euclid(8.) + 1. };
-    let (x, y) = ((wrap(look.x) / PI * 800.).round(), (look.y / PITCH * 88.).round().clamp(-88., 88.) * 9. + step - 4.);
+    let tilt = if look.y < -PITCH { -88. - (look.y + PITCH) / (PITCH - DOWN) * 25. } else { look.y / PITCH * 88. };
+    let (x, y) = ((wrap(look.x) / PI * 800.).round(), tilt.round().clamp(-113., 88.) * 9. + step - 4.);
     // ноль занят: он значит «прицела нет»
     Vec2::new(if x == 0. && y == 0. { 1. } else { x }, y) / 800.
 }
@@ -240,7 +244,9 @@ pub(crate) fn unpack(aim: Vec2) -> Option<(Vec2, Vec2)> {
             Vec2::new(a.cos_x(), a.sin_x())
         }
     };
-    Some((Vec2::new(x / 800. * PI, y.div_euclid(9) as f32 / 88. * PITCH), way))
+    let tilt = (y.div_euclid(9) as f32).min(88.);
+    let tilt = if tilt < -88. { (tilt + 88.) / 25. * (DOWN - PITCH) - PITCH } else { tilt / 88. * PITCH };
+    Some((Vec2::new(x / 800. * PI, tilt), way))
 }
 
 fn bounds(t: f32) -> Vec2 {
@@ -906,12 +912,12 @@ mod tests {
         for a in -20..=20 {
             for b in -7..=7 {
                 for way in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::NEG_Y, Vec2::new(-FRAC_1_SQRT_2, FRAC_1_SQRT_2)] {
-                    let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * PITCH);
+                    let look = Vec2::new(a as f32 / 20. * PI, b as f32 / 7. * if b < 0 { DOWN } else { PITCH });
                     let aim = pack(look, way);
-                    assert!(aim != Vec2::ZERO && aim.abs().max_element() <= 1.);
+                    assert!(aim != Vec2::ZERO && aim.abs().max_element() <= 1.28);
                     // сеть возит восьмисотые
                     let (l, w) = unpack((aim * 800.).round() / 800.).unwrap();
-                    assert!(wrap(l.x - look.x).abs() < 0.005 && (l.y - look.y).abs() < 0.005 && w.distance(way) < 0.001, "{look} {way} → {l} {w}");
+                    assert!(wrap(l.x - look.x).abs() < 0.005 && (l.y - look.y).abs() < if look.y < -PITCH { 0.016 } else { 0.005 } && w.distance(way) < 0.001, "{look} {way} → {l} {w}");
                 }
             }
         }

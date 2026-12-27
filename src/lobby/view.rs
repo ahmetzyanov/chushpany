@@ -260,7 +260,7 @@ fn blank() -> Shape {
 /// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет, толкает и пинает, правая — прицел, V меняет вид.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
-    (sim, net): (Res<LobbySim>, Res<Net>),
+    (sim, net, troupe): (Res<LobbySim>, Res<Net>, Res<Troupe>),
     modals: Query<(), With<Modal>>,
     wardrobe: Res<WardrobeUi>,
     time: Res<Time<Real>>,
@@ -355,7 +355,7 @@ fn take_aim(
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
-    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-0.7, 0.7));
+    sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(troupe.floor(), 0.7));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     (it.aim, it.mv) = (pack(sight.shot, it.mv), Vec2::ZERO);
@@ -468,7 +468,7 @@ fn camera(
         }
     };
     let goal = match entry {
-        Some(entry) => cars::camera(&sim, &fleet, &mut sight, entry, goal, dt),
+        Some(entry) => cars::camera(&sim, &fleet, &mut sight, entry, troupe.whole(me), goal, dt),
         None => {
             sight.chase = 0.;
             goal
@@ -605,7 +605,7 @@ fn hold(opts: Res<crate::settings::Settings>, (sim, net, view, time): (Res<Lobby
     } else {
         // шаг качает оружие, рывок мышью его заносит
         let (step, swing) = sight.stride.hands(run);
-        let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick: troupe.gait[i].trick, ..default() };
+        let hands = Hands { weapon, pull: troupe.gait[i].kick, run, swing, ads: sight.ads, trick: troupe.gait[i].trick, whole: troupe.whole(i), ..default() };
         aimed(&sight.cam, &view, 0.41, t, hands, step, sight.drag)
     });
 }
@@ -824,6 +824,7 @@ fn car_keys_shoot_aim_and_brake_apart() {
         w.insert_resource(mouse);
         w.insert_resource(sight);
         w.init_resource::<Net>();
+        w.init_resource::<Troupe>();
         w.init_resource::<WardrobeUi>();
         w.insert_resource(Time::<Real>::default());
         w.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
