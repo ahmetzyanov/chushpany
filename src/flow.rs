@@ -229,6 +229,9 @@ pub struct MenuInput {
     pub right: bool,
     pub confirm: bool,
     pub back: bool,
+    /// Соседняя вкладка: LB и RB, на клавиатуре одна Q — E открывает и закрывает.
+    pub prev: bool,
+    pub next: bool,
     /// Взять, открыть (подвал).
     pub take: bool,
     /// Мышью выбран элемент строки (цель в ларьке, ячейка клавиши).
@@ -287,6 +290,8 @@ pub(crate) fn read_input(
         }
         pad_confirm |= pad.just_pressed(GamepadButton::South);
         take |= pad.just_pressed(GamepadButton::West);
+        menu.prev |= pad.just_pressed(GamepadButton::LeftTrigger);
+        menu.next |= pad.just_pressed(GamepadButton::RightTrigger);
         if game == Game::Paintball {
             // стреляют курком (`paintball_view::take_aim`)
             it.jump |= pad.just_pressed(GamepadButton::South);
@@ -344,6 +349,7 @@ pub(crate) fn read_input(
         m.pause = true;
     }
     m.quit |= kjc(KeyCode::KeyQ);
+    m.prev |= kjc(KeyCode::KeyQ);
     m.take |= take;
     // в подвале нажатие «второго» — взять; бегут, пока оно зажато
     if *state.get() == AppState::Lobby {

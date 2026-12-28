@@ -288,7 +288,7 @@ pub(super) fn setup(
         let accent = if ready { ui::STAMP } else { ui::INK };
         let panel = Node { align_self: AlignSelf::Center, ..ui::scrap_box(10.) };
         let tilt = UiTransform::from_rotation(Rot2::degrees(if ready { 1.5 } else { -1.5 }));
-        let anchor = Node { top: Val::Percent(68.), height: Val::Auto, ..full() };
+        let anchor = Node { top: ui::PROMPT_TOP, height: Val::Auto, ..full() };
         commands.spawn((anchor, ZIndex(-1), scope.clone())).with_children(|c| {
             c.spawn((Hud::Prompt(ready), panel, ui::Scrap, tilt, Visibility::Hidden)).with_children(|c| {
                 c.spawn((Hud::Button, cue_big(Press::Do(Ctl::Fire), 1.3), UiTransform::default()));

@@ -203,9 +203,9 @@ impl Model {
                 }
                 let mut at = (rest - z * (0.33 * pull)).lerp(mouth - rot * v(0., -0.8, 2.32), drink);
                 if play.what == Gesture::Fridge {
-                    // Левой тянет за дверцу. Правая уходит на полку и возвращается с банкой.
-                    let handle = props::door(t.min(0.90)).transform_point(props::HANDLE);
-                    hand(1, world(handle), y, z, 0.84, ease(0.23, 0.53, t) * (1. - ease(0.83, 1.14, t)));
+                    // Правой толкает дверцу дальше, обходит её край, лезет на полку и возвращается с банкой.
+                    let handle = props::door(t.min(0.76)).transform_point(props::HANDLE).lerp(v(-7., -5.5, 12.), ease(0.68, 0.84, t));
+                    hand(0, world(handle), y, z, 0.84, ease(0.23, 0.53, t) * (1. - ease(0.83, 1.14, t)));
                     if t < crate::emote::FETCH {
                         let get = ease(GRAB, 1.72, t);
                         let shelf = world(props::SHELF);
@@ -270,7 +270,7 @@ fn props_touch_the_face_when_taking_a_puff_or_sip() {
 
 #[test]
 fn gesture_poses_and_props_are_finite_for_every_character() {
-    let base = Transform::from_translation(props::STAND.extend(0.)).with_rotation(Quat::from_rotation_z(0.22));
+    let base = Transform::from_translation(props::STAND.extend(0.)).with_rotation(Quat::from_rotation_z(-0.22));
     for c in crate::art::CHARACTERS {
         let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
         let idle = m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 0., 1.)], None);

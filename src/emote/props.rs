@@ -4,14 +4,20 @@ use crate::space::{Shape, mark};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 
-pub const STAND: Vec2 = Vec2::new(8.5, -11.);
-pub const SHELF: Vec3 = Vec3::new(6., 1.8, 12.3);
-pub const HINGE: Vec3 = Vec3::new(-5., -0.4, 0.);
-pub const HANDLE: Vec3 = Vec3::new(12.2, -1.3, 13.);
+pub const STAND: Vec2 = Vec2::new(-6.5, -11.);
+pub const SHELF: Vec3 = Vec3::new(-2., 1.8, 12.3);
+/// Петля справа, ручка слева — где была нарисована.
+pub const HINGE: Vec3 = Vec3::new(9., -0.4, 0.);
+pub const HANDLE: Vec3 = Vec3::new(-11.6, -1.3, 13.9);
+
+/// Взял банку — отступает от петли, чтобы дверца закрылась мимо лап.
+pub fn stand(t: f32) -> Vec2 {
+    STAND.lerp(Vec2::new(-10., -13.), ease(super::GRAB, 1.6, t))
+}
 
 pub fn door(t: f32) -> Transform {
     let open = ease(0.54, 1.03, t) * (1. - ease(1.49, super::FETCH, t));
-    Transform::from_translation(HINGE).with_rotation(Quat::from_rotation_z(-1.72 * open))
+    Transform::from_translation(HINGE).with_rotation(Quat::from_rotation_z(1.72 * open))
 }
 
 #[derive(Clone, Copy)]

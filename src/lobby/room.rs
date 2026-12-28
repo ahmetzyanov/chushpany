@@ -337,7 +337,7 @@ pub(super) fn fixed() -> [Shape; 2] {
     }
     for z in [7.25, 12.3, 17.95] {
         for x in [-2., 2., 6.] {
-            if z != 12.3 || x != 6. {
+            if z != 12.3 || x != -2. {
                 crate::emote::props::can(s, Transform::from_xyz(x, 2., z), -1.);
             }
         }
@@ -613,7 +613,7 @@ pub(super) fn moving(s: &mut Shape, sim: &LobbySim, m: &Motion, clock: f32, t: f
     let t_door = fetch.map_or(0., |p| p.t);
     let door = props::door(t_door);
     let first = s.len();
-    s.solid(Vec3::new(7., -0.05, 0.), Vec3::new(14., 1.1, 24.), 0.,
+    s.solid(Vec3::new(-7., -0.05, 0.), Vec3::new(14., 1.1, 24.), 0.,
         [leaf::FRIDGE, leaf::ENAMEL, leaf::ENAMEL, leaf::ENAMEL], Some(leaf::ENAMEL), 0.94);
     s.bar(&Transform::from_translation(props::HANDLE), Vec3::new(0.65, 1.5, 5.), STEEL, mark::GLOSS, 0.12);
     s.place(first, &door);

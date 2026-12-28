@@ -76,6 +76,16 @@ def flat(corners, w, h):
     return CELLAR.transform((w, h), Image.QUAD, (*a, *d, *c, *b), Image.BICUBIC).convert("RGBA")
 
 
+def fridge():
+    """Дверца холодильника без нарисованной ручки: она лепная (`emote::props::HANDLE`), вместо неё — чистая краска."""
+    im = np.asarray(flat([(744, 236), (930, 236), (930, 544), (748, 544)], 260, 430), np.float32).copy()
+    (x, y, w, h), (sx, sy) = (28, 119, 38, 124), (194, 264)
+    e = np.minimum(np.minimum(np.arange(w), w - 1 - np.arange(w))[None], np.minimum(np.arange(h), h - 1 - np.arange(h))[:, None])
+    k = np.clip((e + 1) / 4, 0, 1)[..., None]
+    im[y : y + h, x : x + w] = im[y : y + h, x : x + w] * (1 - k) + im[sy : sy + h, sx : sx + w] * k
+    return Image.fromarray(im.astype(np.uint8))
+
+
 def cloth(points, k=1.5):
     """Вырезать по контуру."""
     xs, ys = zip(*points)
@@ -150,7 +160,7 @@ PIECES = {
     "ENAMEL": quilt([(752, 420, 772, 530), (775, 455, 850, 500), (775, 380, 800, 480)], 120, 200, 18, 6),
     "RUST": quilt([(48, 200, 134, 300), (60, 60, 134, 150)], 200, 260, 40, 14),
     "STAIRWELL": quilt([(1424, 215, 1556, 332), (1424, 330, 1500, 380)], 240, 300, 44, 16),
-    "FRIDGE": flat([(744, 236), (930, 236), (930, 544), (748, 544)], 260, 430),
+    "FRIDGE": fridge(),
     "BOARD": flat([(995, 230), (1319, 228), (1319, 429), (995, 431)], 486, 302),
     "POSTER": flat([(236, 143), (396, 126), (398, 337), (235, 338)], 243, 318),
     "PHOTO": flat([(413, 287), (492, 274), (502, 336), (424, 351)], 160, 128),

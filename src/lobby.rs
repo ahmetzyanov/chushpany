@@ -14,7 +14,7 @@ use std::f32::consts::PI;
 
 use bevy::prelude::*;
 
-use crate::art::{Art, Sheet, CHARACTERS, HAT_ROOM, HATS};
+use crate::art::{Art, Sheet, CHARACTERS, HATS};
 use crate::audio::{Sfx, SfxAt};
 use crate::clay::doll::Blow;
 use crate::common::*;
@@ -545,9 +545,9 @@ impl LobbySim {
                 }
             }
             // Подходит сбоку от створки тем же шагом, с теми же стенами и толкотнёй.
-            if p.held.play.is_some_and(Play::fetch) {
-                p.look = Vec2::new(1.79, -0.18);
-                way = ((crate::emote::props::STAND - p.pos) / (SPEED * dt.max(0.001))).clamp_length_max(1.);
+            if let Some(play) = p.held.play.filter(|p| p.fetch()) {
+                p.look = Vec2::new(1.35, -0.18);
+                way = ((crate::emote::props::stand(play.t) - p.pos) / (SPEED * dt.max(0.001))).clamp_length_max(1.);
                 it = Intent { mv: way, ..default() };
             }
             p.moving = way != Vec2::ZERO && !p.lying();
@@ -1517,8 +1517,8 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
     // справа сверху: головы людей
     commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(12.0), ..abs(None, Some(18.0), Some(16.0), None) }, HudHeads(vec![]), scope.clone()));
     commands.spawn((wide(None, Some(14.0)), scope.clone())).with_child((hud_text("", SMALL, HUD_ACCENT), HudToast));
-    // под перекрестьем на обрывке бумаги: читается на любом фоне
-    let under = Node { top: Val::Percent(60.0), ..wide(None, None) };
+    // на обрывке бумаги: читается на любом фоне
+    let under = Node { top: PROMPT_TOP, ..wide(None, None) };
     commands.spawn((under, Visibility::Hidden, GlobalZIndex(5), HudHint, scope)).with_children(|p| {
         p.spawn((Node { align_self: AlignSelf::Center, ..scrap_box(8.0) }, UiTransform::from_rotation(Rot2::degrees(-1.5)), Scrap)).with_children(|p| {
             p.spawn((cue(Press::Do(Ctl::Take)), HintKey));
@@ -1557,7 +1557,7 @@ fn hud(
     heads: Query<(), With<HudHead>>,
     mut texts: Query<(&mut Text, Option<&HudScore>, Option<&HudToast>, Option<&DoorCount>)>,
     (mut hint_key, mut hint_icon): (Query<&mut Cue, With<HintKey>>, Query<&mut Ico, With<HintIcon>>),
-    mut hint_box: Query<(&mut Visibility, &mut Node), With<HudHint>>,
+    mut hint_box: Query<&mut Visibility, With<HudHint>>,
     (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
 ) {
     if heads.is_empty() {
@@ -1576,13 +1576,8 @@ fn hud(
             q.set_if_neq(Cue { down, ..*q });
         }
     }
-    for (mut v, mut n) in &mut hint_box {
+    for mut v in &mut hint_box {
         v.set_if_neq(if hint.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        // за рулём — выше: под перекрестьем приборы
-        let top = Val::Percent(if sim.ride(net.slot).is_some() { 38.0 } else { 60.0 });
-        if n.top != top {
-            n.top = top;
-        }
     }
     for (mut t, sc, to, dc) in &mut texts {
         let s = if sc.is_some() {
@@ -1698,7 +1693,7 @@ fn hud_heads(
 }
 
 /// Видимость кода, подсказок и значков на головах.
-fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Paused>, settings: Res<Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
+fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, wardrobe: Res<WardrobeUi>, paused: Res<crate::flow::Paused>, settings: Res<Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
     let me = sim.player(net.slot);
     if let Some(p) = me {
         learned.0 |= p.moving;
@@ -1713,7 +1708,7 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Pause
     for (m, mut node) in &mut marks {
         let on = match *m {
             Show::Code => !paused.0,
-            Show::Keys => ride.is_none() && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
+            Show::Keys => ride.is_none() && !wardrobe.open && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
             // у шлагбаума та же клавиша отмечается, а не выпускает
             Show::Wheel => driving && !gate && !settings.on(crate::settings::Opt::Skip) && !learned.3,
             Show::Passenger => ride.is_some() && !driving && !gate && !settings.on(crate::settings::Opt::Skip),
@@ -1876,11 +1871,29 @@ fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
 
 // ================================================================= гардероб
 
-/// Ряды гардероба (чушпаны, шапки) — с 300, чтобы не путаться с доской и меню паузы.
+/// Строка гардероба — 300, чтобы не путаться с доской и меню паузы.
 const W0: usize = 300;
-/// Масштаб спрайта в клетках.
-const SMALL_K: f32 = 3.0;
-const ROW_BG: Color = Color::srgba(0.35, 0.64, 0.62, 0.22);
+/// Нажатие на вкладку: `Act::Pick(W_TAB + вкладка)`.
+const W_TAB: usize = 100;
+/// Вкладки: чушпаны 4 × 3 и шапки 4 × 2, на одном и том же месте — окно не прыгает.
+const W_TABS: [(&str, usize, usize); 2] = [("Чушпан", CHARACTERS.len(), 3), ("Шапка", HATS.len(), 2)];
+const W_COLS: usize = 4;
+const W_CELL: f32 = 116.0;
+const W_GAP: f32 = 8.0;
+
+/// Куда ведёт нажатие в гардеробе: вкладка и ячейка в ней.
+fn wardrobe_move(input: &crate::flow::MenuInput, tab: usize, cur: usize) -> (usize, usize) {
+    match input.pick {
+        Some(i) if i >= W_TAB => return ((i - W_TAB).min(W_TABS.len() - 1), cur),
+        Some(i) => return (tab, i.min(W_TABS[tab].1 - 1)),
+        None => {}
+    }
+    if input.prev != input.next {
+        return ((tab + if input.next { 1 } else { W_TABS.len() - 1 }) % W_TABS.len(), cur);
+    }
+    let d = input.right as i32 - input.left as i32 + (input.down as i32 - input.up as i32) * W_COLS as i32;
+    (tab, (cur as i32 + d).rem_euclid(W_TABS[tab].1 as i32) as usize)
+}
 
 /// Окно гардероба у зеркала (у каждого своё).
 #[derive(Resource, Default, Clone)]
@@ -1888,7 +1901,9 @@ pub struct WardrobeUi {
     pub open: bool,
     /// Свой выбор: в окне виден сразу, в подвал идёт командой `Cmd::Look`.
     draft: (u8, u8),
-    /// Что нарисовано: ряд, выбор, чужие чушпаны с номером цвета. Другое — окно собирается заново.
+    /// Что открыто: 0 — чушпаны, 1 — шапки.
+    tab: usize,
+    /// Что нарисовано: вкладка, выбор, чужие чушпаны с номером цвета. Другое — окно собирается заново.
     shown: Option<(usize, (u8, u8), Vec<(u8, usize)>)>,
 }
 
@@ -1918,7 +1933,7 @@ fn wardrobe(
         if !(near && input.take && !paused.0 && !board.open) {
             return;
         }
-        *ui = WardrobeUi { open: true, draft: (me.character, me.hat), shown: None };
+        *ui = WardrobeUi { open: true, draft: (me.character, me.hat), ..default() };
         sel.0 = W0;
         sfx.write(Sfx::Click);
     } else {
@@ -1930,33 +1945,21 @@ fn wardrobe(
             }
             return;
         }
-        if !(W0..W0 + 2).contains(&sel.0) {
-            sel.0 = W0;
-        }
-        if input.up || input.down {
-            sel.0 = if sel.0 == W0 { W0 + 1 } else { W0 };
+        sel.0 = W0;
+        let (c, h) = ui.draft;
+        let cur = [c, h][ui.tab];
+        let (tab, to) = wardrobe_move(&input, ui.tab, cur as usize);
+        if tab != ui.tab {
+            ui.tab = tab;
             sfx.write(Sfx::Click);
-        }
-        let chars = sel.0 == W0;
-        let (n, cur) = if chars { (CHARACTERS.len(), ui.draft.0) } else { (HATS.len(), ui.draft.1) };
-        let d = input.right as i32 - input.left as i32;
-        let to = match input.pick {
-            Some(i) => Some(i.min(n - 1) as u8),
-            None if d != 0 => Some((cur as i32 + d).rem_euclid(n as i32) as u8),
-            None => None,
-        };
-        if let Some(to) = to.filter(|&t| t != cur) {
-            if chars {
-                ui.draft.0 = to;
-            } else {
-                ui.draft.1 = to;
-            }
+        } else if to as u8 != cur {
+            ui.draft = if tab == 0 { (to as u8, h) } else { (c, to as u8) };
             // звук и искры — когда подвал применит команду (`Fx::Mirror`)
             out.0.push(Cmd::Look { character: ui.draft.0, hat: ui.draft.1 });
         }
     }
     let others: Vec<(u8, usize)> = sim.people().enumerate().filter(|(_, p)| p.slot != net.slot).map(|(i, p)| (p.character, i)).collect();
-    let key = (sel.0, ui.draft, others);
+    let key = (ui.tab, ui.draft, others);
     if ui.shown.as_ref() == Some(&key) {
         return;
     }
@@ -1964,32 +1967,59 @@ fn wardrobe(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let (row, c, h) = (sel.0 - W0, ui.draft.0 as usize, ui.draft.1 as usize);
+    let (tab, c, h) = (ui.tab, ui.draft.0 as usize, ui.draft.1 as usize);
     let others = &key.2;
     // сам чушпан — слева, живьём, а за ним его отражение: подвал не затемняем
     let right = Node { align_items: AlignItems::FlexEnd, padding: UiRect::right(Val::Px(36.0)), ..root_center() };
     commands.spawn((right, WardrobeRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby))).with_children(|p| {
-        p.spawn((panel(560.0), WardrobePanel)).with_children(|p| {
-            p.spawn(Node { justify_content: JustifyContent::Center, align_items: AlignItems::Baseline, ..hbox(14.0) }).with_children(|p| {
-                p.spawn(text_center(CHARACTERS[c].name, 32.0, CHALK));
-                p.spawn(text_center(CHARACTERS[c].kind, SMALL, PANEL_DIM));
+        p.spawn((Node { align_items: AlignItems::Center, row_gap: Val::Px(12.0), ..panel(560.0).0 }, Panel, WardrobePanel)).with_children(|p| {
+            p.spawn(hbox(10.0)).with_children(|p| {
+                p.spawn(cue(Press::Prev));
+                for (i, (name, ..)) in W_TABS.into_iter().enumerate() {
+                    let (bg, ink) = if i == tab { (PANEL_KEY, INK) } else { (Color::NONE, PANEL_DIM) };
+                    let node = Node { width: Val::Px(150.0), justify_content: JustifyContent::Center, padding: UiRect::vertical(Val::Px(4.0)), ..default() };
+                    p.spawn((node, BackgroundColor(bg), Hot(W0, Act::Pick(W_TAB + i)))).with_child(text_center(name, 24.0, ink));
+                }
+                p.spawn(cue(Press::Next));
             });
-            // чушпаны и шапки; шапки — на своём чушпане, видно, как сядет
-            p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(10.0), ..default() }).with_children(|p| {
-                    wardrobe_row(p, 0, row == 0, (6, Vec2::new(60.0, 60.0)), CHARACTERS.len(), c, |p, i| {
-                        p.spawn((art.face(i), Node { width: Val::Px(54.0), height: Val::Px(54.0), ..default() }));
+            let (_, n, rows) = W_TABS[tab];
+            // высота сетки одна на всех: шапок меньше — ячейки выше
+            let tall = (3.0 * W_CELL + 2.0 * W_GAP - (rows - 1) as f32 * W_GAP) / rows as f32;
+            p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::px(W_COLS as u16, W_CELL), row_gap: Val::Px(W_GAP), column_gap: Val::Px(W_GAP), ..default() }).with_children(|p| {
+                for i in 0..n {
+                    let on = i == [c, h][tab];
+                    p.spawn((
+                        Node { width: Val::Px(W_CELL), height: Val::Px(tall), border: UiRect::all(Val::Px(4.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                        BackgroundColor(if on { PANEL_KEY } else { Color::NONE }),
+                        BorderColor::all(if on { T_ORANGE } else { Color::NONE }),
+                        Hot(W0, Act::Pick(i)),
+                        OwnLook,
+                        WardrobeCell(on),
+                    ))
+                    .with_children(|p| {
+                        if tab == 1 {
+                            hat_node(p, &art, i);
+                            return;
+                        }
+                        p.spawn((art.face(i), Node { width: Val::Px(108.0), height: Val::Px(108.0), ..default() }));
                         // чужой чушпан: квадратик цвета того игрока
                         for (k, &(_, j)) in others.iter().filter(|o| o.0 as usize == i).enumerate() {
                             p.spawn((
-                                Node { position_type: PositionType::Absolute, top: Val::Px(1.0), right: Val::Px(1.0 + k as f32 * 10.0), width: Val::Px(12.0), height: Val::Px(12.0), border: UiRect::all(Val::Px(2.0)), ..default() },
+                                Node { position_type: PositionType::Absolute, top: Val::Px(3.0), right: Val::Px(3.0 + k as f32 * 16.0), width: Val::Px(18.0), height: Val::Px(18.0), border: UiRect::all(Val::Px(2.0)), ..default() },
                                 BackgroundColor(palette::player_color(j)),
                                 BorderColor::all(INK),
                             ));
                         }
                     });
-                    wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM));
+                }
             });
-            hints(p, &[(Press::Nav("←→"), "листать"), (Press::Nav("↑↓"), "ряд"), (Press::Do(Ctl::Action), "готово")]);
+            // что выбрано и чем закончить
+            p.spawn(Node { width: Val::Percent(100.0), ..hbox(10.0) }).with_children(|p| {
+                p.spawn(text([CHARACTERS[c].name, HATS[h].name][tab], 28.0, CHALK));
+                p.spawn(grow());
+                p.spawn(cue(Press::Do(Ctl::Take)));
+                p.spawn(text("готово", SMALL, PANEL_DIM));
+            });
         });
     });
     ui.shown = Some(key);
@@ -2005,50 +2035,16 @@ fn hover_wardrobe(mut cells: Query<(&WardrobeCell, &bevy::ui::RelativeCursorPosi
     }
 }
 
-/// Ряд гардероба: ◀ сетка клеток ▶. Выбранная клетка в оранжевой рамке; размеры от выбора не зависят.
-fn wardrobe_row(p: &mut ChildSpawnerCommands, row: usize, active: bool, (cols, cell): (u16, Vec2), n: usize, chosen: usize, mut fill: impl FnMut(&mut ChildSpawnerCommands, usize)) {
-    let id = W0 + row;
-    let ink = if active { CHALK } else { PANEL_DIM };
-    p.spawn((Node { padding: UiRect::all(Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), ..hbox(6.0) }, BackgroundColor(if active { ROW_BG } else { Color::NONE }), BorderColor::all(if active { PANEL_LINE } else { Color::NONE })))
-        .with_children(|p| {
-            p.spawn((text_center("◀", 32.0, ink), Hot(id, Act::Left), Node { width: Val::Px(32.0), ..default() }));
-            p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::px(cols, cell.x), row_gap: Val::Px(4.0), column_gap: Val::Px(4.0), ..default() }).with_children(|p| {
-                for i in 0..n {
-                    let on = i == chosen;
-                    p.spawn((
-                        Node { width: Val::Px(cell.x), height: Val::Px(cell.y), border: UiRect::all(Val::Px(3.0)), justify_content: JustifyContent::Center, align_items: AlignItems::FlexEnd, ..default() },
-                        BackgroundColor(if on { PANEL_KEY } else { Color::NONE }),
-                        BorderColor::all(if on { T_ORANGE } else { Color::NONE }),
-                        Hot(id, Act::Pick(i)),
-                        OwnLook,
-                        WardrobeCell(on),
-                    ))
-                    .with_children(|p| fill(p, i));
-                }
-            });
-            p.spawn((text_center("▶", 32.0, ink), Hot(id, Act::Right), Node { width: Val::Px(32.0), ..default() }));
-        });
-}
-
-/// Чушпан в шапке для интерфейса: `k` — масштаб (px на пиксель старой сетки 16×16), `room` — запас сверху под шапку.
-fn look_node(p: &mut ChildSpawnerCommands, art: &Art, (ch, hat): (usize, usize), k: f32, room: i32) {
-    let side = 16.0 * k * 1.3;
-    let u = side / crate::art::CELL;
-    let top = room as f32 * k * 0.5;
-    let (fx, fy) = (side * 0.5, top + side * 307.0 / 320.0);
-    let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x), top: Val::Px(y), width: Val::Px(w), height: Val::Px(h), ..default() };
-    p.spawn(Node { width: Val::Px(side), height: Val::Px(fy), flex_shrink: 0.0, ..default() }).with_children(|p| {
-        p.spawn((art.figure(ch, crate::art::frame::IDLE), at(0.0, top, side, side)));
-        for (cell, z) in crate::art::hat_layers(hat) {
-            let (o, rot, w) = crate::art::hat_pose(ch, hat, crate::art::frame::IDLE, false);
-            let size = w * u;
-            let (ax, ay) = (fx + o.x * u, fy - o.y * u);
-            p.spawn((
-                art.prop_node(Sheet::Hats, cell),
-                at(ax - size / 2.0, ay - size / 2.0, size, size),
-                ZIndex(if z < 0.0 { -1 } else { 1 }),
-                UiTransform::from_rotation(Rot2::radians(-rot)),
-            ));
+/// Шапка сама по себе, без чушпана; «без шапки» — крестик.
+fn hat_node(p: &mut ChildSpawnerCommands, art: &Art, hat: usize) {
+    let whole = Node { width: Val::Px(108.0), height: Val::Px(108.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+    p.spawn(whole.clone()).with_children(|p| {
+        if hat == 0 {
+            p.spawn(ico(Icon::Close, 52.0, Color::srgb(0.52, 0.48, 0.42)));
+        }
+        // дальний слой (ухо, дужка ведра) идёт первым и ложится под ближний
+        for (cell, _) in crate::art::hat_layers(hat) {
+            p.spawn((art.prop_node(Sheet::Hats, cell), Node { position_type: PositionType::Absolute, ..whole.clone() }));
         }
     });
 }
@@ -2072,6 +2068,23 @@ mod tests {
 
     fn joined(slot: u8) -> Joined {
         Joined { slot, name: format!("игрок{slot}"), character: slot, hat: 0 }
+    }
+
+    #[test]
+    fn wardrobe_tabs_and_grid() {
+        let go = |tab, cur, input| wardrobe_move(&input, tab, cur);
+        use crate::flow::MenuInput as M;
+        assert_eq!(go(0, 9, M { next: true, ..default() }), (1, 9));
+        assert_eq!(go(0, 9, M { prev: true, ..default() }), (1, 9));
+        assert_eq!(go(1, 7, M { pick: Some(W_TAB), ..default() }), (0, 7));
+        assert_eq!(go(0, 9, M { down: true, ..default() }), (0, 1));
+        assert_eq!(go(1, 1, M { up: true, ..default() }), (1, 5));
+        assert_eq!(go(1, 7, M { right: true, ..default() }), (1, 0));
+        assert_eq!(go(1, 2, M { pick: Some(6), ..default() }), (1, 6));
+        // сетка без дыр: вверх-вниз остаёмся в своём столбце
+        for (name, n, rows) in W_TABS {
+            assert_eq!(n, W_COLS * rows, "{name}");
+        }
     }
 
     const DT: f32 = 1.0 / 60.0;
