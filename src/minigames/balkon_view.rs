@@ -378,6 +378,8 @@ pub(crate) struct Gait {
     /// Обмяк, но не убит; встаёт — как и где лежал и сколько уже встаёт.
     dazed: bool,
     rise: Option<(Pose, Transform, f32)>,
+    /// Точка посередине тела и куда смотрит правый бок: слева направо он одинаковый, так его и отражает зеркало.
+    pub half: (Vec3, Vec3),
     /// Что на нём висит и где у него голова, если его видно со стороны.
     glows: Glows,
     hook: Option<Hook>,
@@ -1809,7 +1811,8 @@ pub(crate) fn act<A: Stage>(
         // своими глазами себя не видно: вместо фигуры падает камера
         if hide == Some(i) {
             hit = ((stun || pretend.is_some()) && dead.is_none()).then_some((went, floor));
-            stun = false;
+            // в подвале есть зеркало: там он падает, как все
+            stun &= A::GAME == Game::None;
         }
         let fake = pretend.filter(|_| !stun && dead.is_none());
         let blow = dead.or_else(|| stun.then(|| Blow { push: (went / dt.max(0.001)).clamp_length_max(130.).extend(30.), head: false }));
@@ -1840,8 +1843,9 @@ pub(crate) fn act<A: Stage>(
             let calm = doll.calm();
             doll.step(arena.boxes().map(|b| b.map(|v| v - Vec3::Z * floor)), dt);
             let base = doll.place();
+            g.half = (doll.mid(), doll.side());
             // камера в самом теле — не рисуем, иначе экран чёрный
-            places[i] = (!doll.gone() && cam.translation.distance(doll.mid()) > 6.).then_some(base);
+            places[i] = (!doll.gone() && (hide != Some(i) || dead.is_some()) && cam.translation.distance(doll.mid()) > 6.).then_some(base);
             // улёгся — видеокарта позу уже знает
             if !calm || dazed {
                 let mut pose = doll.pose(m, worn, |side| g.sway.swing(cap, who, side));
@@ -1977,8 +1981,17 @@ pub(crate) fn act<A: Stage>(
             at + up
         });
         g.rise = g.rise.take().map(|(from, lay, t)| (from, lay, t + dt)).filter(|r| r.2 < RISE);
+        // своя лапа толкает из-под глаз, а не с пола
+        let upright = (hide == Some(i) && g.rise.is_some()).then(|| pose.clone());
+        let half = (base.translation, base.rotation * Vec3::X);
         if let Some((from, lay, t)) = &g.rise {
-            pose = m.rise(from, lay, &pose, &base, smooth(t / RISE));
+            let k = smooth(t / RISE);
+            pose = m.rise(from, lay, &pose, &base, k);
+            let side = half.1 * if half.1.dot(g.half.1) < 0. { -1. } else { 1. };
+            // ponytail: догоняет от прошлого кадра, а не от начала: за 0,3 с разницы не видно
+            g.half = (g.half.0.lerp(half.0, k), g.half.1.lerp(side, k).normalize_or(side));
+        } else {
+            g.half = half;
         }
         if let Some((_, was)) = g.last.as_ref().filter(|_| dt > 0.) {
             g.speed = g.speed.lerp((base.translation - was.translation) / dt, 0.5).clamp_length_max(200.);
@@ -2035,6 +2048,9 @@ pub(crate) fn act<A: Stage>(
             // Плечи под глазом и за ним, поэтому лапа вытянута, а режется вплотную: иначе видно чёрную изнанку контура
             .or_else(|| (push > 0. && hit.is_none()).then(|| {
                 lens.near = 0.25;
+                if let Some(up) = upright {
+                    pose = up;
+                }
                 let arm = Transform::from_xyz(0., -2.2 - 7. * (1. - push), 0.3).with_rotation(Quat::from_rotation_x(0.22 - FRAC_PI_2)).with_scale(Vec3::new(1., 1.35, 1.));
                 cam * arm * Transform::from_translation(-m.lunge())
             }))
