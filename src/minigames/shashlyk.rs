@@ -343,6 +343,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut images:
         }
     }
     sh.human_team = roster.me().and_then(|h| team_of.get(h).copied());
+    commands.insert_resource(Teams(team_of.iter().map(|&t| t as u8).collect()));
     for i in 0..n {
         let t = team_of[i];
         let k = teams[t].iter().position(|&m| m == i).unwrap_or(0) as f32;

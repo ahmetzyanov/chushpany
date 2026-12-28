@@ -410,6 +410,11 @@ impl LobbySim {
         p.history.seen(lag, Target::player(feet, p.look, &p.m, weapon))
     }
 
+    pub(crate) fn marker(&self, slot: u8, from: Vec3, dir: Vec3) -> Option<f32> {
+        let me = self.players.iter().position(|p| p.slot == slot)?;
+        Some(self.ray(me, from, dir).0)
+    }
+
     fn ray(&self, me: usize, from: Vec3, dir: Vec3) -> (f32, Mark) {
         let (t, mark, _) = self.ray_at(me, from, dir, 0);
         (t, mark)

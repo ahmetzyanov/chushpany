@@ -680,6 +680,16 @@ impl Server {
         }
         let slot = me.slot;
         match m {
+            ToServer::Marker { to, at } => {
+                // Метки не входят в историю тактов. Свою игрок уже видит у себя.
+                if me.st != St::Live || to.len() > MAX_PLAYERS {
+                    return;
+                }
+                let peers: Vec<_> = l.members.iter().filter(|m| m.st == St::Live && m.conn != id && to.contains(&m.slot)).map(|m| m.conn).collect();
+                for peer in peers {
+                    self.send(peer, &ToClient::Marker { slot, at });
+                }
+            }
             ToServer::Input(i) => {
                 // с быстрой полосой ввод приходит дважды и вперемешку: каждый номер — один раз и по порядку.
                 // Номер 0 — «отпустил всё» от свёрнутой вкладки, его берём всегда.

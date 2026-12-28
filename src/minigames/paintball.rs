@@ -153,7 +153,7 @@ impl Fighter {
 }
 
 #[derive(Resource, Clone)]
-struct Arena {
+pub(crate) struct Arena {
     /// Мой основной ствол из отладки: сменили — перевооружаюсь.
     weapon: Weapon,
     walls: Arc<[Wall]>,
@@ -171,6 +171,11 @@ struct Arena {
 }
 
 impl Arena {
+    pub(crate) fn marker(&self, from: Vec3, dir: Vec3, me: usize, bodies: &Query<(&Critter, &Transform)>) -> f32 {
+        let others = bodies.iter().map(|(c, tf)| (c.player, pos(tf))).filter(|&(i, _)| i != me && self.players.get(i).is_some_and(|p| p.out.is_none()));
+        self.gaze(from, dir, others, 0).0
+    }
+
     /// До куда ещё можно ходить: зона сжимается, на полигоне её нет.
     fn zone(&self, t: f32) -> Vec2 {
         if self.range == Range::Off { bounds(t) } else { EDGE * 2. }
@@ -364,6 +369,7 @@ fn setup(turn: Res<crate::flow::MatchState>, mut commands: Commands, roster: Res
     if range != Range::Off {
         team = roster.ids().map(|i| (i != shooter) as u8).collect();
     }
+    commands.insert_resource(Teams(team.clone()));
     // у всех калаш и пистолет; другой основной — только у меня, из отладки и на полигоне (`people`), а они без сети
     let weapon = view.map_or(Weapon::Ak, |v| v.gun);
     let me = roster.index_of(0);

@@ -128,6 +128,7 @@ fn afoot() -> Moves {
 fn setup(turn: Res<crate::flow::MatchState>, mut commands: Commands, roster: Res<Roster>, mut rng: ResMut<GameRng>) {
     let n = roster.len();
     let team = turn.teams_for(G, n, &mut rng);
+    commands.insert_resource(Teams(team.clone()));
     let to = rng.chance(0.5) as u8;
     commands.spawn((kickoff(&mut rng, to), Transform::default(), DespawnOnExit(G)));
     commands.insert_resource(St::new(team));

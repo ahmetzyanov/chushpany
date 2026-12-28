@@ -2,6 +2,8 @@
 use bevy::{prelude::Mut, window::CursorOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::window::CursorGrabMode;
+#[cfg(target_arch = "wasm32")]
+use bevy::prelude::DetectChangesMut;
 
 /// `want` — игре нужны относительные движения мыши; `hide` — отдельный прицел вместо курсора.
 /// На сайте `held` отвечает только за фактически захваченную мышь (не за отправленный запрос).
@@ -16,9 +18,9 @@ pub(crate) fn sync(c: &mut Mut<'_, CursorOptions>, want: bool, hide: bool, click
     }
     #[cfg(target_arch = "wasm32")]
     {
-        // CursorOptions не трогаем: Bevy при их изменении снова вызывает set_cursor_grab.
-        // В браузере захватом и видимостью управляет один обработчик из index.html.
-        let _ = (c, click);
+        // Запоминаем, есть ли свой прицел, без повторного set_cursor_grab от Bevy.
+        c.bypass_change_detection().visible = !(want || hide);
+        let _ = click;
         *held = browser(want, hide);
     }
 }
@@ -30,7 +32,7 @@ pub(crate) fn release(c: &mut Mut<'_, CursorOptions>) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = c;
+        c.bypass_change_detection().visible = true;
         browser(false, false);
     }
 }

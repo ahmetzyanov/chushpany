@@ -47,6 +47,10 @@ pub struct Roster {
     pub players: Vec<PlayerInfo>,
 }
 
+/// Номера команд по местам в составе текущего раунда.
+#[derive(Resource)]
+pub struct Teams(pub Vec<u8>);
+
 impl Roster {
     pub fn len(&self) -> usize {
         self.players.len()
@@ -895,6 +899,7 @@ impl Plugin for CommonPlugin {
             .add_systems(Update, (animate_critters, critter_fx.run_if(flat), ysort).in_set(GameSet::Visual))
             .add_systems(EachFrame, (update_particles, you_arrow.run_if(flat)))
             .add_systems(OnEnter(crate::flow::AppState::Results), clear_particles)
+            .add_systems(OnExit(crate::flow::AppState::MiniGame), |mut commands: Commands| commands.remove_resource::<Teams>())
             .add_systems(Update, crate::effects::apply.in_set(GameSet::Effects));
     }
 }

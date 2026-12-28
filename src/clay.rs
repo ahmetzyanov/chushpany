@@ -695,6 +695,63 @@ impl Model {
         mesh
     }
 
+    /// Правая кисть для метки. Сгибаем пальцы один раз, затем вращаем сетку вокруг кончика указательного.
+    pub(crate) fn pointer(&self) -> Mesh {
+        let wrist = self.bones[8].rest;
+        let along = (wrist - self.bones[7].rest).normalize();
+        let palm = (self.bones[9].rest - self.bones[13].rest).cross(along).normalize();
+        let basis = Mat3::from_cols(-along.cross(palm), -along, palm).transpose();
+        let joint = |i: usize| basis * (self.bones[i].rest - wrist);
+        let unit = -joint(11).y / 1.9;
+        let bend = |i, angle| {
+            let q = Quat::from_rotation_x(angle);
+            Mat4::from_rotation_translation(q, joint(i) - q * joint(i))
+        };
+        let mut pose = [Mat4::IDENTITY; 17];
+        // Указательный, два согнутых пальца и большой.
+        for (root, base, end) in [(9, 0.12, 0.20), (11, -1.22, -1.4), (13, -1.22, -1.4), (15, -0.35, -1.15)] {
+            pose[root] = bend(root, base);
+            pose[root + 1] = pose[root] * bend(root + 1, end);
+        }
+        let mut remap = vec![u32::MAX; self.pos.len()];
+        let (mut positions, mut normals, mut colors) = (vec![], vec![], vec![]);
+        let mut tip = Vec3::ZERO;
+        for (v, id) in remap.iter_mut().enumerate() {
+            if !(7..=16).contains(&self.bone[v][0]) { continue; }
+            let p = basis * (Vec3::from_slice(&self.pos[v].map(f32::from)) / self.grain - wrist);
+            if p.y > 1.45 * unit { continue; }
+            let n = basis * Vec3::from_slice(&self.nor[v].map(f32::from));
+            let (mut point, mut normal) = (Vec3::ZERO, Vec3::ZERO);
+            for (bone, weight) in self.bone[v].into_iter().zip(self.weight[v]) {
+                if weight == 0 { continue; }
+                let tf = pose.get(bone as usize).unwrap_or(&Mat4::IDENTITY);
+                point += tf.transform_point3(p) * (weight as f32 / 255.);
+                normal += tf.transform_vector3(n) * (weight as f32 / 255.);
+            }
+            // На срезе предплечья сводим край к центру запястья.
+            let radius = (1. - (point.y / unit - 0.65) * 3.).clamp(0., 1.);
+            point = Vec3::new(point.x * radius, point.y.min(0.88 * unit), point.z * radius);
+            if point.y < tip.y { tip = point; }
+            *id = positions.len() as u32;
+            positions.push(point);
+            normals.push(normal.normalize_or_zero().to_array());
+            let [r, g, b, _] = self.color[v];
+            colors.push([r as f32 / 255., g as f32 / 255., b as f32 / 255., self.pos[v][3] as f32 / 32767.]);
+        }
+        let height = 0.88 * unit - tip.y;
+        let positions = positions.into_iter().map(|p| ((p - tip) / height).to_array()).collect::<Vec<_>>();
+        let mut indices = vec![];
+        for tri in self.index[0].chunks_exact(3) {
+            let t = [tri[0], tri[1], tri[2]].map(|i| remap[i as usize]);
+            if !t.contains(&u32::MAX) { indices.extend(t); }
+        }
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+            .with_inserted_indices(Indices::U32(indices))
+    }
+
     /// Одни лапы: кисть, а дальше рукав до края экрана. Сама лапа для глаз не годится: она короткая, а изнутри, где
     /// прижата к телу, на ней дыры и чернота. Рукав — светлая наружная полоска предплечья, отражённая вокруг лапы, пока не
     /// замкнётся, и вдоль неё, пока не уйдёт за край: стыки сходятся сами, шерсть не тянется. За локтем он гнётся к плечу.
@@ -1899,6 +1956,24 @@ impl Material2d for Clay {
 mod tests {
     use super::*;
     use crate::art::{CHARACTERS, HATS};
+
+    #[test]
+    fn every_pointer_turns_around_its_tip() {
+        for c in CHARACTERS {
+            let mesh = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key))).pointer();
+            let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+            let mut bounds = [Vec3::MAX, Vec3::MIN];
+            let mut tip = false;
+            for v in mesh.indices().unwrap().iter() {
+                let p = Vec3::from(pos[v]);
+                assert!(p.is_finite() && (0.0..=1.001).contains(&p.y), "{}: {p}", c.key);
+                tip |= p == Vec3::ZERO;
+                bounds = [bounds[0].min(p), bounds[1].max(p)];
+            }
+            let size = bounds[1] - bounds[0];
+            assert!(tip && size.y > 0.95 && size.z > 0.1 && size.x > 0.1, "{}: {size}", c.key);
+        }
+    }
 
     #[test]
     fn common_target_covers_the_feet_and_keeps_the_face_above_ground() {

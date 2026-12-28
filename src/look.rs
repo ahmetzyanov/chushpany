@@ -71,6 +71,11 @@ impl Look {
     fn wide(&self) -> f32 {
         if self.kind == Kind::Bodycam { 1. + self.lens } else { 1. }
     }
+    /// Из позиции мыши в координаты камеры до искажения линзой.
+    pub fn unbent(&self, v: Vec2, screen: Vec2) -> Vec2 {
+        let d = v - screen * 0.5;
+        v + d * (4. * (self.wide() - 1.) * d.length_squared() / screen.length_squared())
+    }
     /// Куда линза сдвинула точку экрана `v`: интерфейс рисуется поверх неё и сам об этом не знает. Обратное к `film_fragment`.
     pub fn bent(&self, v: Vec2, screen: Vec2) -> Vec2 {
         let wide = Vec2::new(screen.x / screen.y, 1.);
@@ -375,6 +380,7 @@ mod tests {
         let wide = Vec2::new(screen.x / screen.y, 1.);
         for v in [Vec2::new(640., 360.), Vec2::new(900., 200.), Vec2::new(1270., 710.), Vec2::new(1500., 360.)] {
             let at = look.bent(v, screen);
+            assert!(look.unbent(at, screen).distance(v) < 0.1);
             // тот же счёт, что в `film_fragment`
             let d = (at / screen * 2. - 1.) * wide;
             let back = (d * (1. + look.lens * d.length_squared() / wide.length_squared()) / wide + 1.) * 0.5 * screen;

@@ -418,6 +418,15 @@ impl Cast {
             self.wait.entry(key).or_insert_with(|| ld.load(&format!("clay/{key}.png"), false));
         }
     }
+
+    pub(crate) fn load_one(&mut self, images: &mut Assets<Image>) -> bool {
+        let ready = self.wait.iter().find(|(_, h)| images.get(*h).is_some_and(|i| i.data.is_some())).map(|(k, h)| (*k, h.clone()));
+        let Some((key, h)) = ready else { return false };
+        let px = images.remove(&h).and_then(|i| i.data).unwrap_or_default();
+        self.models.insert(key, Arc::new(Model::new(&px)));
+        self.wait.remove(key);
+        true
+    }
 }
 /// Чей чушпан и второй ли это слой (тушь или ворс).
 #[derive(Component, Clone)]
@@ -1541,11 +1550,7 @@ pub(crate) fn dress<A: Stage>(
             cast.want(key, &mut ld);
         }
     }
-    let ready = cast.wait.iter().find(|(_, h)| images.get(*h).is_some_and(|i| i.data.is_some())).map(|(k, h)| (*k, h.clone()));
-    if let Some((key, h)) = ready {
-        let px = images.remove(&h).and_then(|i| i.data).unwrap_or_default();
-        cast.models.insert(key, Arc::new(Model::new(&px)));
-        cast.wait.remove(key);
+    if cast.load_one(&mut images) {
         return;
     }
     // Готовим крылья и для вида со стороны, чтобы V не запиналась на сборке сетки.

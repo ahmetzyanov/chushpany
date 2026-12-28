@@ -10,6 +10,7 @@
 //! в одном потоке в одном порядке, случайность для красоты отдельная (`FxRng`), а раз в
 //! две секунды клиенты шлют отпечаток состояния — сервер скажет, если что-то разошлось.
 pub mod predict;
+mod markers;
 pub mod proto;
 pub mod shadow;
 pub mod screen;
@@ -261,6 +262,7 @@ impl Plugin for NetPlugin {
         order.labels.retain(|l| *l != Update.intern());
         order.insert_after(RunFixedMainLoop, DriveUpdate);
         screen::plugin(app);
+        markers::plugin(app);
     }
 }
 
@@ -776,6 +778,9 @@ fn on_msg(world: &mut World, m: ToClient) {
             net.rtt = Some(net.rx_at.wrapping_sub(t) as f32);
         }
         ToClient::Pings(v) => world.resource_mut::<Net>().pings = v,
+        ToClient::Marker { slot, at } => {
+            world.write_message(markers::Marker { slot, at: IVec3::from(at).as_vec3() / 16. });
+        }
         ToClient::Fast { port, hash, token } => {
             if let Some(s) = &world.non_send::<Conn>().0 {
                 s.fast(port, &hash, &token);

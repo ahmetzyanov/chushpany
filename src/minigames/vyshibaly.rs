@@ -91,6 +91,7 @@ fn setup(turn: Res<crate::flow::MatchState>, mut y: Yard, mut rng: ResMut<GameRn
     court::build(&mut y, G, view::court_lines());
     y.faces(G);
     let team = turn.teams_for(G, n, &mut rng);
+    y.commands.insert_resource(Teams(team.clone()));
     let face: Vec<_> = team.iter().map(|&t| Vec2::X * -side(t)).collect();
     for i in 0..n {
         let k = team[..i].iter().filter(|&&t| t == team[i]).count();

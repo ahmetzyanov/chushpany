@@ -27,6 +27,11 @@ pub fn on() -> bool {
 
 /// Половина двора.
 const YARD: Vec2 = Vec2::new(170., 115.);
+
+pub(crate) fn marker(from: Vec3, dir: Vec3) -> f32 {
+    super::balkon::strike(from, dir, 300., &COVERS).0
+}
+
 /// Укрытия из «Балкона»: что и где середина низа.
 #[rustfmt::skip]
 const COVERS: [(Prop, Vec2); 12] = [

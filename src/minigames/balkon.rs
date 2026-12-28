@@ -222,7 +222,7 @@ fn aim_at(p: Vec3) -> Vec2 {
 }
 
 /// Во что упрётся луч длиной `far`: путь до асфальта или укрытия и попал ли в укрытие.
-fn ray(from: Vec3, dir: Vec3, far: f32) -> (f32, bool) {
+pub(crate) fn ray(from: Vec3, dir: Vec3, far: f32) -> (f32, bool) {
     strike(from, dir, far, &COVERS)
 }
 
@@ -231,7 +231,7 @@ pub(super) fn solids(things: &[(Prop, Vec2)]) -> impl Iterator<Item = [Vec3; 2]>
     things.iter().flat_map(|&(p, at)| p.boxes().iter().map(move |b| [Vec3::new(b[0], b[2], b[4]) + at.extend(0.), Vec3::new(b[1], b[3], b[5]) + at.extend(0.)]))
 }
 
-fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, bool) {
+pub(super) fn strike(from: Vec3, dir: Vec3, far: f32, covers: &[(Prop, Vec2)]) -> (f32, bool) {
     let mut best = (if dir.z < -1e-4 { (-from.z / dir.z).min(far) } else { far }, false);
     for [lo, hi] in solids(covers) {
         if let Some((near, _)) = pierce(from, dir, lo, hi, best.0) {

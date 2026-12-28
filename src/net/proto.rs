@@ -7,7 +7,7 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
@@ -101,6 +101,8 @@ pub enum ToServer {
     InLobby { tick: u32 },
     /// Отпечаток состояния: сервер сверяет, что игра у всех одна.
     Checksum { tick: u32, hash: u64 },
+    /// Метка в мире, координаты ×16. Составы команд известны только игре.
+    Marker { to: Vec<u8>, at: [i32; 3] },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +124,7 @@ pub enum ToClient {
     /// Быстрая полоса: WebTransport на UDP `port` того же хоста, кадры и ввод там ещё и датаграммами.
     /// `hash` — SHA-256 самоподписанного сертификата (пусто — обычный), `token` — чей это WebSocket.
     Fast { port: u16, hash: Vec<u8>, token: Vec<u8> },
+    Marker { slot: u8, at: [i32; 3] },
 }
 
 // ---------------------------------------------------------------- байты
@@ -341,6 +344,9 @@ impl ToServer {
             ToServer::Checksum { tick, hash } => {
                 w.u8(6).u32(*tick).u64(*hash);
             }
+            ToServer::Marker { to, at: [x, y, z] } => {
+                w.u8(8).bytes(to).u32(*x as u32).u32(*y as u32).u32(*z as u32);
+            }
         }
         w.0
     }
@@ -363,6 +369,7 @@ impl ToServer {
             4 => ToServer::Ping { t: r.u32()?, rtt: r.u16()? },
             5 => ToServer::InLobby { tick: r.u32()? },
             6 => ToServer::Checksum { tick: r.u32()?, hash: r.u64()? },
+            8 => ToServer::Marker { to: r.bytes()?, at: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -407,6 +414,9 @@ impl ToClient {
             ToClient::Fast { port, hash, token } => {
                 w.u8(9).u16(*port).bytes(hash).bytes(token);
             }
+            ToClient::Marker { slot, at: [x, y, z] } => {
+                w.u8(11).u8(*slot).u32(*x as u32).u32(*y as u32).u32(*z as u32);
+            }
         }
         w.0
     }
@@ -430,6 +440,7 @@ impl ToClient {
             }
             8 => ToClient::Desync { tick: r.u32()?, heal: r.bool()? },
             9 => ToClient::Fast { port: r.u16()?, hash: r.bytes()?, token: r.bytes()? },
+            11 => ToClient::Marker { slot: r.u8()?, at: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -498,6 +509,7 @@ mod tests {
             ToClient::Frame(f),
             ToClient::Welcome { slot: 1, code: "0420".into(), seed: u64::MAX, tick: 5, snapshot: true },
             ToClient::Pings(vec![(0, 31), (1, 250)]),
+            ToClient::Marker { slot: 7, at: [-123, 0, 84000] },
             ToClient::Snapshot { tick: 9, data: vec![1, 2, 3] },
             ToClient::Refused("нет".into()),
             ToClient::Desync { tick: 7, heal: true },
@@ -510,6 +522,7 @@ mod tests {
             ToServer::Hello { version: VERSION, build: "web".into(), user: "abc".into(), name: "Шнырь".into(), character: 1, hat: 0, join: None },
             ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }),
             ToServer::Checksum { tick: 120, hash: 42 },
+            ToServer::Marker { to: vec![1, 23], at: [420, -543, 17] },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));
         }

@@ -241,11 +241,17 @@ fn accelerate(v: &mut Vec3, mv: Vec2) {
 }
 
 #[derive(Resource, Clone)]
-struct Race {
+pub(crate) struct Race {
     route: usize,
     ramps: std::sync::Arc<[Ramp]>,
     riders: Vec<Rider>,
     sent: bool,
+}
+
+impl Race {
+    pub(crate) fn marker(&self, from: Vec3, dir: Vec3) -> f32 {
+        self.ramps.iter().flat_map(|r| &r.faces).filter_map(|f| f.hit(from, dir * 1000.)).reduce(f32::min).map_or(300., |t| t * 1000.)
+    }
 }
 
 pub fn plugin(app: &mut App) {

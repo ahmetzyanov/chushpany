@@ -62,6 +62,7 @@ fn setup(turn: Res<crate::flow::MatchState>, mut y: Yard, mut rng: ResMut<GameRn
     let n = y.roster.len();
     court::build(&mut y, G, view::ground());
     let team = turn.teams_for(G, n, &mut rng);
+    y.commands.insert_resource(Teams(team.clone()));
     for i in 0..n {
         let k = (0..i).filter(|&j| team[j] == team[i]).count();
         let p = Vec2::new(side(team[i]) * (GAP + k as f32 * STEP), GROUND);
