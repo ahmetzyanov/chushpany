@@ -1,4 +1,4 @@
-//! Картинка «Петарды»: двор из предметов «Балкона», лепные чушпаны, бомба на лапках, мини-карта, мышь и звуки со стороны.
+//! Картинка «Петарды»: двор из предметов «Балкона», лепные чушпаны, бомба на лапках, мышь и звуки со стороны.
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
@@ -131,7 +131,7 @@ struct BombMesh;
 /// Спрайты на земле: тень чушпана и кольцо его цвета, тень бомбы (`None`).
 #[derive(Component, Clone)]
 struct Tag(Option<usize>, bool);
-/// Экран: вспышка, зарево с края, где бомба, прицел, «жми», мини-карта и я на ней, морды.
+/// Экран: вспышка, зарево с края, где бомба, прицел, «жми», морды.
 #[derive(Component, Clone, PartialEq)]
 enum Hud {
     Flash,
@@ -140,8 +140,6 @@ enum Hud {
     Prompt(bool),
     Button,
     Progress(u8),
-    Map,
-    Dot,
     Face(usize),
     Skull(usize),
 }
@@ -309,7 +307,7 @@ pub(super) fn setup(
     }
     // кто ещё цел; я — в светлом ободке
     let row = Node { position_type: PositionType::Absolute, width: Val::Percent(100.), top: Val::Px(84.), justify_content: JustifyContent::Center, column_gap: Val::Px(7.), ..default() };
-    commands.spawn((row, ZIndex(-1), scope.clone())).with_children(|c| {
+    commands.spawn((row, ZIndex(-1), scope)).with_children(|c| {
         for i in roster.ids() {
             let ring = Node { width: Val::Px(46.), height: Val::Px(46.), border: UiRect::all(Val::Px(3.5)), border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
             let mut face = c.spawn((Hud::Face(i), art.face(roster.players[i].character), ring, UiTransform::default(), BorderColor::all(roster.players[i].color), BackgroundColor(palette::INK)));
@@ -319,20 +317,7 @@ pub(super) fn setup(
             face.with_child((Hud::Skull(i), ico(Icon::Skull, 26., palette::CREAM), Visibility::Hidden));
         }
     });
-    // мини-карта: стены и ты, без бомбы и соседей
-    let place = |at: Vec2, size: Vec2| Node { position_type: PositionType::Absolute, left: Val::Px((at.x - size.x * 0.5 + YARD.x) * MAP), top: Val::Px((YARD.y - at.y - size.y * 0.5) * MAP), width: Val::Px(size.x * MAP), height: Val::Px(size.y * MAP), ..default() };
-    let map = Node { position_type: PositionType::Absolute, right: Val::Px(16.), bottom: Val::Px(16.), width: Val::Px(YARD.x * 2. * MAP), height: Val::Px(YARD.y * 2. * MAP), border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(8.)), ..default() };
-    commands.spawn((Hud::Map, map, BackgroundColor(palette::INK.with_alpha(0.75)), BorderColor::all(palette::CREAM), ZIndex(-1), scope)).with_children(|c| {
-        for (p, at) in COVERS {
-            let low = p.size().z < EYE;
-            c.spawn((place(at, p.size().truncate()), BackgroundColor(if low { Color::srgb(1., 0.42, 0.18) } else { Color::srgb(0.73, 0.82, 0.8) })));
-        }
-        c.spawn((Hud::Dot, Node { position_type: PositionType::Absolute, width: Val::Px(9.), height: Val::Px(9.), border_radius: BorderRadius::MAX, ..default() }, UiTransform::default(), BackgroundColor(Color::srgb(1., 0.75, 0.26))))
-            .with_child((Node { position_type: PositionType::Absolute, left: Val::Px(3.), top: Val::Px(-7.), width: Val::Px(3.), height: Val::Px(9.), ..default() }, BackgroundColor(Color::srgb(1., 0.75, 0.26))));
-    });
 }
-/// Точек экрана на единицу двора.
-const MAP: f32 = 0.6;
 
 /// Мышь крутит головой, левая кнопка отдирает, бросает и толкает. Взгляд и ход едут вместе (`pack`).
 #[allow(clippy::too_many_arguments)]
@@ -1011,7 +996,7 @@ fn bomb(
     let _ = meshes.insert(mesh.id(), s.mesh());
 }
 
-/// Вспышка и темнота одышки, зарево с той стороны, откуда бежит бомба, прицел, «держи», мини-карта и кто ещё цел.
+/// Вспышка и темнота одышки, зарево с той стороны, откуда бежит бомба, прицел, «держи» и кто ещё цел.
 #[allow(clippy::type_complexity)]
 fn screen(
     settings: Res<crate::settings::Settings>,
@@ -1065,14 +1050,6 @@ fn screen(
                 }
                 if let Some(mut u) = turn {
                     u.scale = Vec2::splat(if down { 1. } else { 1. + 0.09 * (t * 9.).sin() });
-                }
-            }
-            Hud::Map => shown = Some(sight.who.1 == Cam::Eyes),
-            Hud::Dot => {
-                node.left = Val::Px((sight.at.x + YARD.x) * MAP - 4.5);
-                node.top = Val::Px((YARD.y - sight.at.y) * MAP - 4.5);
-                if let Some(mut u) = turn {
-                    u.rotation = Rot2::radians(PI * 0.5 - sight.soft.x);
                 }
             }
             Hud::Face(j) => {
