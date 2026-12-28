@@ -1,5 +1,5 @@
 //! «Ножички». Круг поделён на куски земли. Вышел со своей — тянешь черту, вернулся — отрезал кусок.
-//! Черту перерезали (лапой или ножом) — вылет, вся земля уходит обидчику.
+//! Черту перерезали — вылет, вся земля уходит обидчику.
 //! Живой макет с теми же правилами: docs/NOZHICHKI.html.
 use super::{
     Game,
@@ -25,10 +25,6 @@ const FOOT: f32 = 5.;
 const MIN_LAND: usize = 60;
 /// Первые секунды черты не режутся.
 const TRUCE: f32 = 3.;
-const KNIFE_R: f32 = 100.;
-const KNIFE_FLY: f32 = 0.5;
-const KNIFE_BACK: f32 = 3.;
-const KNIFE_CUT: f32 = 7.;
 /// Полёт вылетевшего на бордюр.
 const FLIGHT: f32 = 0.6;
 const N4: [isize; 4] = [1, -1, GW as isize, -(GW as isize)];
@@ -60,14 +56,6 @@ fn turn(part: f64) -> Vec2 {
     Vec2::new(c as f32, s as f32)
 }
 
-#[derive(Clone)]
-struct Knife {
-    from: Vec2,
-    to: Vec2,
-    at: f32,
-    stuck: bool,
-}
-
 /// Память бота: куда идёт и по каким точкам режет.
 #[derive(Clone, Default)]
 struct Brain {
@@ -89,7 +77,6 @@ struct Digger {
     tail: Vec<usize>,
     area: usize,
     out: Option<f32>,
-    knife: Option<Knife>,
     brain: Brain,
 }
 
@@ -98,8 +85,6 @@ enum Event {
     Out { who: usize, by: usize },
     Take(usize),
     Dash(usize),
-    Throw(usize),
-    Stick(Vec2),
 }
 
 #[derive(Resource, Clone)]
@@ -183,7 +168,6 @@ impl Arena {
         self.wipe(who);
         let p = &mut self.players[who];
         p.out = Some(now);
-        p.knife = None;
         p.run = false;
         self.events.push(Event::Out { who, by });
         self.count();
@@ -255,38 +239,6 @@ impl Arena {
         }
     }
 
-    /// Нож сам выбирает ближайшую чужую черту перед мордой: куда лететь и чья она.
-    fn aim(&self, me: usize, now: f32) -> Option<(Vec2, usize)> {
-        let p = &self.players[me];
-        if now < TRUCE - KNIFE_FLY || p.knife.is_some() || p.out.is_some() {
-            return None;
-        }
-        let mut best = (KNIFE_R, None);
-        for (j, q) in self.foes(me) {
-            for &c in &q.tail {
-                let d = at(c) - p.pos;
-                let l = d.length();
-                if l < best.0 && d.dot(p.face) > l * 0.45 {
-                    best = (l, Some((at(c), j)));
-                }
-            }
-        }
-        best.1
-    }
-
-    fn throw(&mut self, me: usize, now: f32) {
-        let p = &self.players[me];
-        if p.knife.is_some() {
-            return;
-        }
-        let to = self.aim(me, now).map(|a| a.0).unwrap_or_else(|| {
-            let ahead = |r: i32| p.pos + p.face * r as f32;
-            ahead((0..=55).rev().find(|&r| self.inside(ahead(r), 0.97)).unwrap_or(0))
-        });
-        self.players[me].knife = Some(Knife { from: p.pos, to, at: now, stuck: false });
-        self.events.push(Event::Throw(me));
-    }
-
     fn advance(&mut self, now: f32, dt: f32, intents: &Intents) {
         for i in 0..self.players.len() {
             let p = &mut self.players[i];
@@ -311,25 +263,6 @@ impl Arena {
                 let q = self.players[i].pos + v * dt / steps;
                 self.players[i].pos = q / ((q / self.r).length() / 0.985).max(1.);
                 self.touch(i, now);
-            }
-            if it.action {
-                self.throw(i, now);
-            }
-        }
-        for i in 0..self.players.len() {
-            let pos = self.players[i].pos;
-            let Some(k) = &mut self.players[i].knife else { continue };
-            let to = k.to;
-            if !k.stuck && now - k.at >= KNIFE_FLY {
-                k.stuck = true;
-                self.events.push(Event::Stick(to));
-                let hit = |q: &Digger| q.tail.iter().any(|&c| at(c).distance_squared(to) < KNIFE_CUT * KNIFE_CUT);
-                let cut: Vec<_> = self.foes(i).filter(|(_, q)| hit(q)).map(|(j, _)| j).collect();
-                for j in cut {
-                    self.knock_out(j, i, now);
-                }
-            } else if k.stuck && (pos.distance(to) < 11. || now - k.at > KNIFE_FLY + KNIFE_BACK) {
-                self.players[i].knife = None;
             }
         }
     }
@@ -380,10 +313,6 @@ impl Arena {
         let (home, Some(door)) = self.home(i) else { return it };
         let p = &self.players[i];
         let outside = !p.tail.is_empty();
-        // Нож: хозяин черты не успеет домой, пока нож летит.
-        if !outside && let Some((_, j)) = self.aim(i, now) {
-            it.action = self.home(j).0 > SPEED * KNIFE_FLY && rng.chance(0.1 + 0.4 * skill);
-        }
         // Чужая черта рядом: успеваю раньше хозяина — режу.
         let mut prey = (190., None);
         for (j, q) in self.foes(i).filter(|(_, q)| q.tail.len() > 3) {
@@ -515,14 +444,8 @@ fn logic(
             Event::Take(i) if i == me => {
                 sfx.write(Sfx::Coin);
             }
-            Event::Dash(i) | Event::Throw(i) if i == me => {
+            Event::Dash(i) if i == me => {
                 sfx.write(Sfx::Whoosh);
-            }
-            Event::Stick(p) => {
-                burst(&mut commands, &mut fx.0, p, crate::palette::MUD, 5, 30., 9.);
-                if p.distance(arena.players[me].pos) < HALF_W {
-                    sfx.write(Sfx::Thud);
-                }
             }
             _ => {}
         }
@@ -600,23 +523,6 @@ mod tests {
         assert_eq!((a.alive(), a.players[1].area), (2, 0));
         assert_eq!(a.players[0].area + a.players[2].area, total);
         assert_eq!(a.result().places, [0, 2, 1]);
-    }
-
-    #[test]
-    fn knife_flies_then_cuts() {
-        let mut a = arena(2);
-        a.players[1].pos = a.players[0].pos + Vec2::X * 60.;
-        let c = cell(a.players[0].pos + a.players[0].face * 60.);
-        a.tail[c] = 2;
-        a.players[1].tail.push(c);
-        let mut it = Intents::default();
-        it.set(0, Intent { action: true, ..default() });
-        a.advance(5., DT, &it);
-        assert_eq!(a.players[0].knife.as_ref().unwrap().to, at(c));
-        a.advance(5.4, DT, &default());
-        assert_eq!(a.alive(), 2);
-        a.advance(5.5, DT, &default());
-        assert_eq!(a.alive(), 1);
     }
 
     /// Раунды одних ботов: земля не теряется, за время раунда кто-то вылетает, но не все сразу.

@@ -421,7 +421,7 @@ impl Game {
                 title: "Ножички",
                 mode: Mode::Ffa,
                 rules: "Обведи кусок земли и вернись. Хвост береги",
-                controls: &[(Ctl::Move, "бегать"), (Ctl::Action, "метнуть нож"), (Ctl::Alt, "рывок")],
+                controls: &[(Ctl::Move, "бегать"), (Ctl::Alt, "рывок")],
                 limit: 45.0,
             },
             Game::Shukher => GameInfo {

@@ -11,7 +11,6 @@ use bevy::{
     reflect::TypePath,
     render::{RenderApp, render_resource::*},
     shader::ShaderRef,
-    sprite::Anchor,
     sprite_render::{AlphaMode2d, Material2d, Material2dPlugin},
 };
 
@@ -51,11 +50,6 @@ impl Material2d for Land {
 }
 
 #[derive(Component, Clone)]
-pub(super) struct Blade(usize);
-/// Куда попадёт нож, если метнуть сейчас.
-#[derive(Component, Clone)]
-pub(super) struct Aim;
-#[derive(Component, Clone)]
 struct Mini;
 #[derive(Component, Clone)]
 struct Dot(usize);
@@ -66,8 +60,6 @@ struct Pointer(usize, bool);
 struct Share(usize);
 
 pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
-    r.comp::<Blade>();
-    r.comp::<Aim>();
     r.comp::<Mini>();
     r.comp::<Dot>();
     r.comp::<Pointer>();
@@ -170,16 +162,12 @@ fn setup(
     for (i, p) in arena.players.iter().enumerate() {
         let e = spawn_critter(&mut commands, &art, &roster, i, p.pos);
         commands.entity(e).insert(scope.clone());
-        let blade = Sprite { image: ld.load("nozhichki-knife.webp", true), custom_size: Some(Vec2::new(3.6, 17.5)), ..default() };
-        commands.spawn((Blade(i), blade, Anchor(Vec2::new(0., -0.45)), Transform::from_xyz(0., 0., 9.), Visibility::Hidden, scope.clone()));
         if i != me {
             commands.spawn((Pointer(i, false), face(&art, roster.players[i].character, 17.), Transform::from_xyz(0., 0., 56.), Visibility::Hidden, scope.clone()));
             let arrow = Sprite { color: palette::RED, ..art.prop(Sheet::Signals, 8, 12.) };
             commands.spawn((Pointer(i, true), arrow, Transform::from_xyz(0., 0., 55.), Visibility::Hidden, scope.clone()));
         }
     }
-    let ring = Sprite { image: art.ring_hd.clone(), color: palette::RED, custom_size: Some(Vec2::new(18., 9.)), ..default() };
-    commands.spawn((Aim, ring, Transform::from_xyz(0., 0., 3.), Visibility::Hidden, scope.clone()));
     // чья земли сколько: одна полоса, поделённая мордами
     commands
         .spawn((Node { position_type: PositionType::Absolute, top: Val::Px(86.), width: Val::Percent(100.), justify_content: JustifyContent::Center, ..default() }, scope))
@@ -209,19 +197,15 @@ fn show(v: &mut Mut<Visibility>, on: bool) {
     v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
 }
 
-/// Дуга броска: высота на доле пути.
+/// Дуга вылета: высота на доле пути.
 fn arc(t: f32, h: f32) -> Vec2 {
     Vec2::Y * h * 4. * t * (1. - t)
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn display(
     clock: Res<RoundClock>,
     arena: Res<Arena>,
-    roster: Res<Roster>,
     mut critters: Query<(&mut Critter, &mut Transform)>,
-    mut blades: Query<(&Blade, &mut Transform, &mut Visibility), (Without<Critter>, Without<Aim>)>,
-    mut aim: Query<(&mut Transform, &mut Visibility), (With<Aim>, Without<Critter>)>,
 ) {
     let now = clock.elapsed;
     let over = arena.end.over();
@@ -247,22 +231,6 @@ pub(super) fn display(
             Anim::Idle
         };
         t.translation = pos.extend(t.translation.z);
-    }
-    for (&Blade(i), mut t, mut v) in &mut blades {
-        let knife = arena.players[i].knife.as_ref();
-        show(&mut v, knife.is_some());
-        if let Some(k) = knife {
-            let part = ((now - k.at) / KNIFE_FLY).clamp(0., 1.);
-            t.translation = (k.from.lerp(k.to, part) + arc(part, 26.)).extend(if k.stuck { 9. } else { 30. });
-            t.rotation = Quat::from_rotation_z(if k.stuck { 0.15 } else { (1. - part) * 12. });
-        }
-    }
-    let target = roster.me().filter(|_| !over).and_then(|me| arena.aim(me, now));
-    for (mut t, mut v) in &mut aim {
-        show(&mut v, target.is_some());
-        if let Some((p, _)) = target {
-            t.translation = p.extend(3.);
-        }
     }
 }
 
