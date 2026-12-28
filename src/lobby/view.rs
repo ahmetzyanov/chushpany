@@ -640,19 +640,43 @@ fn hold(opts: Res<crate::settings::Settings>, (sim, net, view, time): (Res<Lobby
     });
 }
 
+/// Где в зеркале двойник того, кто стоит в `base`.
+/// Чушпан слева направо одинаковый: отражаем место и поворот, а не сетку — иначе она вывернется наизнанку.
+fn twin(base: &Transform) -> Transform {
+    let r = Mat3::from_quat(base.rotation);
+    let m = |v: Vec3| v * Vec3::new(1., -1., 1.);
+    let rotation = Quat::from_mat3(&Mat3::from_cols(-m(r.x_axis), m(r.y_axis), m(r.z_axis)));
+    Transform { translation: m(base.translation) + Vec3::Y * 2. * MIRROR.y, rotation, scale: base.scale }
+}
+/// Чем перенести к двойнику то, что стоит рядом с `base`: сигару, банку, знаки над головой.
+fn beyond(base: &Transform) -> Transform {
+    let to = twin(base);
+    let rotation = to.rotation * base.rotation.inverse();
+    Transform { translation: to.translation - rotation * base.translation, rotation, scale: Vec3::ONE }
+}
+#[cfg(test)]
+#[test]
+fn things_follow_the_twin() {
+    let base = Transform { translation: Vec3::new(-22., -9., 1.), rotation: Quat::from_euler(EulerRot::ZYX, 0.7, 0., 0.3), scale: Vec3::new(1., 1.1, 0.8) };
+    // сигара у морды — по оси чушпана — отражается честно
+    let at = base.transform_point(Vec3::new(0., 5., 12.));
+    let seen = beyond(&base) * at;
+    assert!(seen.distance(Vec3::new(at.x, 2. * MIRROR.y - at.y, at.z)) < 0.001, "{seen}");
+    // и остаётся в той же лапе, что у двойника
+    let paw = Vec3::new(3., 4., 9.);
+    assert!((beyond(&base) * base.transform_point(paw)).distance(twin(&base).transform_point(paw)) < 0.001);
+}
+
 /// Кто стоит перед зеркалом — в зеркале, и сам себя видишь, хоть и смотришь из глаз.
-fn mirror(sim: Res<LobbySim>, (sight, troupe): (Res<Sight>, Res<Troupe>), mut clays: ResMut<Assets<Clay>>, mut twins: Query<(&Twin, &mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>)>) {
+fn mirror(sim: Res<LobbySim>, (sight, mut troupe): (Res<Sight>, ResMut<Troupe>), mut clays: ResMut<Assets<Clay>>, mut twins: Query<(&Twin, &mut Mesh2d, &mut Transform, &mut Visibility, &MeshMaterial2d<Clay>)>) {
     for (Twin(i, ink), mut mesh, mut tf, mut vis, skin) in &mut twins {
         let g = troupe.gait.get(*i).filter(|g| g.look.is_some());
         let seen = g.zip(troupe.seen(*i)).filter(|(_, (_, base))| reflected(sight.cam.translation, base.translation));
         vis.set_if_neq(if seen.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some((g, (pose, base))) = seen else { continue };
         mesh.set_if_neq(Mesh2d(g.meshes[g.far as usize].clone()));
-        // чушпан слева направо одинаковый: отражаем место и поворот, а не сетку — иначе она вывернется наизнанку
-        let r = Mat3::from_quat(base.rotation);
-        let m = |v: Vec3| v * Vec3::new(1., -1., 1.);
-        let turn = Quat::from_mat3(&Mat3::from_cols(-m(r.x_axis), m(r.y_axis), m(r.z_axis)));
-        *tf = Transform { translation: m(base.translation) + Vec3::Y * 2. * MIRROR.y, rotation: turn, scale: base.scale };
+        *tf = twin(base);
+        let by = beyond(base);
         let own = g.skins.get(*ink).and_then(|s| clays.get(s)).map(|c| c.light);
         if let Some(mut c) = clays.get_mut(&skin.0) {
             if let Some(light) = own {
@@ -660,6 +684,7 @@ fn mirror(sim: Res<LobbySim>, (sight, troupe): (Res<Sight>, Res<Troupe>), mut cl
             }
             Clay::animate(c, pose, sim.tint(*i), false);
         }
+        troupe.gait[*i].twin = Some(by);
     }
 }
 

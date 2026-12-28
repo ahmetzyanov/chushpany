@@ -152,6 +152,10 @@ impl Hook {
     pub fn thing(base: Transform, size: Vec3, knock: f32) -> Self {
         Hook { base, head: base.translation + Vec3::Z * size.z, turn: base.rotation, toe: base.translation, girth: 0., eye: 0., run: 0., step: 0., knock }
     }
+    /// Те же места у двойника в зеркале; `by` размера не меняет.
+    pub fn moved(self, by: Transform) -> Self {
+        Hook { base: by * self.base, head: by * self.head, turn: by.rotation * self.turn, toe: by * self.toe, ..self }
+    }
 }
 
 // гуще, чем на экране: плёнка их разбелит
@@ -397,12 +401,12 @@ fn body(
     let (tf, lens) = *cam;
     let mut s = Shape::new(Vec2::ONE);
     if let (Some(troupe), Projection::Perspective(lens)) = (troupe, lens) {
-        for prop in troupe.gait.iter().filter_map(|g| g.prop) {
+        for prop in troupe.props() {
             prop.draw(&mut s);
         }
         let mut pen = Pen { s: &mut s, cam: *tf, scale: 360. / (lens.fov * 0.5).tan() };
         for (hook, glows) in troupe.signs() {
-            pen.figure(hook, glows, time.elapsed_secs());
+            pen.figure(&hook, glows, time.elapsed_secs());
         }
     }
     vis.set_if_neq(if s.is_empty() { Visibility::Hidden } else { Visibility::Visible });

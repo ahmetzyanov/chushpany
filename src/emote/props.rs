@@ -85,6 +85,11 @@ pub fn can(s: &mut Shape, tf: Transform, t: f32) {
 }
 
 impl Prop {
+    /// Он же в лапах у двойника в зеркале; `by` размера не меняет.
+    pub fn moved(self, by: Transform) -> Self {
+        Prop { at: by * self.at, mouth: by * self.mouth, forward: by.rotation * self.forward, seed: self.seed.map(|p| by * p), ..self }
+    }
+
     pub fn draw(self, s: &mut Shape) {
         if let Some(t) = self.play.beer_time() {
             can(s, self.at, t.max(0.));
