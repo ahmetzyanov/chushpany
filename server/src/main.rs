@@ -192,7 +192,7 @@ impl Member {
         };
         self.quiet = if self.queue.is_empty() { self.quiet.saturating_add(1) } else { 0 };
         if self.quiet > RELEASE {
-            self.input = NetInput { mx: 0, my: 0, held: 0, aim: [0; 2], ..self.input };
+            self.input = NetInput { mx: 0, my: 0, held: 0, aim: [0; 2], throw_held: false, ..self.input };
         }
         take(self);
         // запас держится секунду подряд или вырос после рывка — в этот такт берём ещё одно:
@@ -1173,8 +1173,12 @@ mod tests {
     #[test]
     fn silent_player_stops() {
         let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), voice: (Instant::now(), 0), st: St::Live };
-        m.queue_input(NetInput { mx: 100, held: 1, seq: 1, ..NetInput::default() });
-        let mx: Vec<i8> = (0..RELEASE + 5).map(|_| m.next_input().mx).collect();
+        m.queue_input(NetInput { mx: 100, held: 1, throw_held: true, seq: 1, ..NetInput::default() });
+        let mx: Vec<i8> = (0..RELEASE + 5).map(|_| {
+            let it = m.next_input();
+            assert_eq!(it.throw_held, it.mx != 0);
+            it.mx
+        }).collect();
         assert!(mx[..RELEASE as usize].iter().all(|x| *x == 100), "{mx:?}");
         assert_eq!((mx[RELEASE as usize + 1], m.input.held, m.input.seq), (0, 0, 1));
         m.queue_input(NetInput { mx: -100, seq: 2, ..NetInput::default() });

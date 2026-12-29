@@ -1,5 +1,5 @@
-//! Дома у дороги: заправка, магазин, мастерская, кафе и жилой дом. Здесь — стены, мебель и что где лежит,
-//! а выглядит это по тем же прямоугольникам: `neglushi_land_view.rs`. В каждом доме стоит игровой автомат.
+//! Дома, мастерские и заправки. Место определяет планировку, набор находок и доступные услуги.
+//! Мебель и стены рисуются по тем же прямоугольникам, что участвуют в столкновениях.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -9,14 +9,14 @@ pub(in super::super) enum Place {
     Garage,
     Cafe,
     House,
+    Pharmacy,
+    Police,
 }
 
 impl Place {
-    pub const ALL: [Place; 5] = [Place::Fuel, Place::Shop, Place::Garage, Place::Cafe, Place::House];
-    /// Первая — заправка, дальше по кругу вразнобой: подряд одинаковых нет.
-    pub(super) fn pick(n: usize, rng: &mut GameRng) -> Place {
-        if n == 1 { Place::Fuel } else { Place::ALL[(n * 2 + rng.chance(0.5) as usize) % 5] }
-    }
+    #[cfg(test)]
+    const ALL: [Place; 7] = [Place::Fuel, Place::Shop, Place::Garage, Place::Cafe, Place::House, Place::Pharmacy, Place::Police];
+
     /// Половина ширины, глубина и высота стен; сколько от осевой до крыльца.
     pub fn size(self) -> (Vec3, f32) {
         match self {
@@ -25,6 +25,8 @@ impl Place {
             Place::Garage => (Vec3::new(4.4, 8., 3.1), 11.),
             Place::Cafe => (Vec3::new(5., 7., 2.6), 11.),
             Place::House => (Vec3::new(4.2, 7., 2.4), 11.5),
+            Place::Pharmacy => (Vec3::new(3.8, 5.5, 2.65), 10.5),
+            Place::Police => (Vec3::new(5., 7., 2.9), 12.),
         }
     }
 }
@@ -33,6 +35,8 @@ impl Place {
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Site {
     pub place: Place,
+    pub path: u8,
+    pub d: f32,
     pub org: Vec2,
     pub t: Vec2,
     pub out: Vec2,
@@ -42,6 +46,10 @@ pub(in super::super) struct Site {
 }
 
 impl Site {
+    /// Ремонтная разметка перед воротами СТО, в осях дома.
+    pub const BAY: f32 = -3.7;
+    pub const BAY_HALF: Vec2 = Vec2::new(3.5, 2.2);
+
     /// `u` — вдоль дороги, `v` — вглубь от крыльца.
     pub fn on(&self, u: f32, v: f32) -> Vec2 {
         self.org + self.t * u + self.out * v
@@ -82,8 +90,90 @@ const DESK: f32 = 0.6;
 pub(in super::super) const BOARD: f32 = 0.52;
 
 impl Road {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn site(&mut self, place: Place, path: u8, d: f32, side: f32, n: usize, rng: &mut GameRng) {
+    /// Метры до первой заправки от точки выезда. До неё развилок нет.
+    pub fn first_fuel(&self) -> f32 {
+        self.sites[0].d - START
+    }
+
+    pub fn pharmacy(&self, q: Vec2) -> bool {
+        self.sites.iter().any(|s| s.place == Place::Pharmacy && s.on((s.door.0 + s.door.1) * 0.5, -0.6).distance_squared(q) <= 2.5 * 2.5)
+    }
+
+    pub fn garage(&self, pos: Vec2) -> bool {
+        self.sites.iter().filter(|s| s.place == Place::Garage).any(|s| {
+            let q = pos - s.on(0., Site::BAY);
+            Vec2::new(q.dot(s.t), q.dot(s.out)).abs().cmple(Site::BAY_HALF).all()
+        })
+    }
+
+    pub fn pump(&self, q: Vec2) -> bool {
+        self.near(q, 2.).any(|o| o.what == What::Pump && o.at.distance_squared(q) <= 4.)
+    }
+
+    pub fn donor(&self, q: Vec2) -> bool {
+        self.donor_at(q).is_some()
+    }
+
+    pub fn donor_at(&self, q: Vec2) -> Option<Vec3> {
+        self.near(q, 4.5).filter(|o| o.what == What::Donor).find_map(|o| {
+            let at = o.at + o.t * 1.35;
+            let lift = if o.tall > 2. { 0.9 } else { 0. };
+            (at.distance_squared(q) <= 4.5 * 4.5).then(|| at.extend(self.up(o.at) + lift + 0.9))
+        })
+    }
+
+    /// Длина пути по самой длинной комбинации веток. Ветка параметризована метрами
+    /// короткой дороги, поэтому добираем разницу по фактическим отрезкам осевой.
+    fn longest(&self, d: f32) -> f32 {
+        let mut total = d - START;
+        for path in &self.paths[1..] {
+            let p = self.pieces[path[0].piece as usize];
+            if p.to <= d {
+                let length = path.windows(2).map(|w| w[0].p.distance(w[1].p)).sum::<f32>()
+                    + path.last().unwrap().p.distance(self.pose(0, p.to, 0.).0);
+                total += (length - (p.to - p.from)).max(0.);
+            }
+        }
+        total
+    }
+
+    /// Сначала обеспечиваем горючим все маршруты с запасом на холостой ход и подъезд
+    /// к колонкам. Остальные места перемешиваем, не повторяя два одинаковых подряд.
+    pub(super) fn stops(&self, rng: &mut GameRng) -> Vec<(Place, bool)> {
+        let mut stops: Vec<_> = self.pieces.iter().filter(|p| p.kind == Kind::Stash).map(|p| self.longest((p.from + p.to) * 0.5)).collect();
+        stops.push(self.longest(self.len));
+        let mut out: Vec<(Place, bool)> = vec![];
+        let mut bag = vec![];
+        let mut fuel = 0.;
+        for pair in stops.windows(2) {
+            if out.is_empty() || pair[1] - fuel > TANK * 0.76 {
+                fuel = pair[0];
+                out.push((Place::Fuel, false));
+                continue;
+            }
+            if bag.is_empty() {
+                bag = vec![Place::Shop, Place::Cafe, Place::Garage, Place::Pharmacy, Place::Police];
+                rng.shuffle(&mut bag);
+                if bag.last() == out.last().map(|(place, _)| place) {
+                    bag.reverse();
+                }
+            }
+            out.push((bag.pop().unwrap(), false));
+        }
+        // Один автомат в кафе за рейс, ещё один изредка попадается в магазине.
+        let cafes: Vec<_> = out.iter().enumerate().filter_map(|(k, s)| (s.0 == Place::Cafe).then_some(k)).collect();
+        if let Some(k) = rng.pick(&cafes) {
+            out[k].1 = true;
+        }
+        for (place, machine) in &mut out {
+            if *place == Place::Shop && rng.chance(0.12) {
+                *machine = true;
+            }
+        }
+        out
+    }
+
+    pub(super) fn site(&mut self, place: Place, path: u8, d: f32, side: f32, machine: bool, rng: &mut GameRng) {
         use What::*;
         let (size, back) = place.size();
         let (w, deep) = (size.x, size.y);
@@ -95,8 +185,10 @@ impl Road {
             Place::Garage => (-2., 1.6),
             Place::Cafe => (-0.8, 0.8),
             Place::House => (0.9, 2.3),
+            Place::Pharmacy => (-0.9, 0.9),
+            Place::Police => (-1.2, 1.2),
         };
-        let site = Site { place, org, t, out, at: org + out * deep * 0.4, door };
+        let site = Site { place, path, d, org, t, out, at: org + out * deep * 0.4, door };
         // прямоугольник от угла до угла; длинные стены — кусками, чтобы искать соседей недалеко (`near`)
         let mut list: Vec<Solid> = vec![];
         let mut span = |what: What, (u0, v0): (f32, f32), (u1, v1): (f32, f32), tall: f32| {
@@ -131,7 +223,7 @@ impl Road {
         // мебель и куда класть: на пол и на столы с полками
         let (mut floor, mut desk): (Vec<(f32, f32)>, Vec<(f32, f32, f32)>) = (vec![], vec![]);
         let mut piece = |what: What, u: f32, v: f32, hu: f32, hv: f32, tall: f32| span(what, (u - hu, v - hv), (u + hu, v + hv), tall);
-        let slot = match place {
+        match place {
             Place::Fuel => {
                 piece(Counter, 1.4, 2.7, 1.3, 0.25, DESK);
                 piece(Shelf, 0.7, 4.65, 2.2, 0.22, 1.3);
@@ -142,7 +234,11 @@ impl Road {
                 }
                 desk.extend([(0.7, 2.7, DESK), (2., 2.7, DESK), (-0.7, 4.6, BOARD), (0.6, 4.6, BOARD), (2., 4.6, BOARD)]);
                 floor.extend([(-0.4, 1.4), (2.5, 1.3), (-1.4, 3.9)]);
-                (-2.75, 2.9, Vec2::X)
+                piece(Donor, -6.2, -2.9, 2., 0.83, 1.45);
+                if self.sites.is_empty() {
+                    // После разорения на новом рейсе отсюда можно уйти и без вещей из казино.
+                    floor.extend([(-2.65, 2.), (0.55, 3.7)]);
+                }
             }
             Place::Shop => {
                 piece(Shelf, 0.9, 2.9, 1.5, 0.24, 1.3);
@@ -150,15 +246,13 @@ impl Road {
                 piece(Shelf, 0., 6.65, 3., 0.22, 1.3);
                 piece(Counter, 3.6, 3.4, 0.25, 1.5, DESK);
                 desk.extend([(0.1, 2.9, BOARD), (1.6, 2.9, BOARD), (0.1, 4.7, BOARD), (1.6, 4.7, BOARD), (-1.6, 6.6, BOARD), (1.4, 6.6, BOARD), (3.6, 2.6, DESK), (3.6, 4.2, DESK)]);
-                floor.extend([(-1.4, 2.2), (-1.6, 5.4), (2.9, 5.9)]);
-                (-4.15, 4.2, Vec2::X)
             }
             Place::Garage => {
                 piece(Counter, -0.6, 7.6, 2.4, 0.28, DESK);
                 piece(Shelf, 4., 4., 0.24, 2., 1.3);
                 desk.extend([(-2.2, 7.6, DESK), (-0.6, 7.6, DESK), (1., 7.6, DESK), (3.95, 2.8, BOARD), (3.95, 5.2, BOARD)]);
                 floor.extend([(3., 1.), (-3.2, 1.2), (3.2, 7.1)]);
-                (-3.95, 5., Vec2::X)
+                piece(Donor, -7.3, -2.2, 2., 0.83, 2.4);
             }
             Place::Cafe => {
                 for (u, v) in [(-3.4, 1.9), (3.4, 1.9), (0., 3.6)] {
@@ -168,8 +262,6 @@ impl Road {
                 piece(Counter, 1., 5.6, 2.6, 0.25, DESK);
                 piece(Shelf, 1., 6.7, 2.6, 0.2, 1.3);
                 desk.extend([(-0.8, 5.6, DESK), (2.6, 5.6, DESK), (0., 6.65, BOARD), (2.4, 6.65, BOARD)]);
-                floor.extend([(-2., 3.4), (4.4, 4.4), (4.4, 6.2)]);
-                (-4.55, 5., Vec2::X)
             }
             Place::House => {
                 // две комнаты, между ними проём
@@ -180,36 +272,69 @@ impl Road {
                 piece(Table, 2.6, 4., 0.6, 0.45, 0.5);
                 piece(Shelf, 3.8, 6., 0.22, 0.8, 1.3);
                 desk.extend([(2.35, 4., 0.5), (2.9, 4.1, 0.5), (3.75, 5.6, BOARD), (3.75, 6.4, BOARD), (-3.4, 5.4, 0.36)]);
-                floor.extend([(-1.4, 6.2), (-1.2, 1.2), (3.4, 1.4)]);
-                (-3.75, 2.6, Vec2::X)
             }
-        };
-        let (u, v, face) = slot;
-        piece(Slot, u, v, 0.3, 0.32, 1.35);
-        let face = t * face.x + out * face.y;
-        list.last_mut().unwrap().t = face;
-        self.slots.push((site.on(u, v), face));
+            Place::Pharmacy => {
+                piece(Counter, 0., 2.6, 2.1, 0.29, DESK);
+                piece(Shelf, 0., 5.1, 2.8, 0.22, 1.3);
+                for u in [-3.4, 3.4] {
+                    piece(Shelf, u, 2.4, 0.22, 1.2, 1.3);
+                }
+                desk.extend([(-1.1, 2.6, DESK), (0., 2.6, DESK), (1.1, 2.6, DESK), (-1.8, 5.1, BOARD), (0., 5.1, BOARD), (1.8, 5.1, BOARD)]);
+            }
+            Place::Police => {
+                piece(Counter, -2.5, 3., 1.55, 0.36, DESK);
+                piece(Counter, 2.5, 3., 1.55, 0.36, DESK);
+                piece(Shelf, 0., 6.6, 3.8, 0.22, 1.3);
+                piece(Donor, -6.4, -3., 2., 0.83, 1.55);
+                desk.extend([(-3., 3., DESK), (3., 3., DESK), (-2.8, 6.6, BOARD), (-1., 6.6, BOARD), (1., 6.6, BOARD), (2.8, 6.6, BOARD)]);
+                self.patrol.push(super::Guard { at: site.on(1.25, 3.8), yaw: (-out.y).atan2_x(-out.x), weapon: Weapon::Pistol });
+            }
+        }
+        if machine {
+            let (u, v) = if place == Place::Cafe { (-4.55, 5.) } else { (-4.15, 4.2) };
+            piece(Slot, u, v, 0.3, 0.32, 1.35);
+            self.slots.push((site.on(u, v), t));
+        }
         self.solids.extend(list);
 
         rng.shuffle(&mut desk);
         rng.shuffle(&mut floor);
-        // канистра и колесо есть в каждом доме: дальше бака до следующей не бывает, а запаска нужна всем
-        let mut low = vec![Ware::Wheel(Tyre::Whole), Ware::Can(1.)];
-        // свой домкрат легко забыть на обочине, а без него колёс не менять
-        if n % 2 == 0 {
-            low.push(Ware::Jack);
+        // Крупное не прячем на полках, мелочь оставляем на высоте лап.
+        let (mut low, mut high) = (vec![], vec![]);
+        match place {
+            Place::Fuel => {
+                low.extend([Ware::Can(1.), Ware::Can(1.), Ware::Can(0.)]);
+                high.push(Ware::Hose);
+                if self.sites.is_empty() {
+                    low.extend([Ware::Jack, Ware::Wheel(Tyre::Whole)]);
+                    high.push(Ware::Water(1.));
+                }
+            }
+            Place::Garage => {
+                low.extend([Ware::Wheel(Tyre::Whole), Ware::Jack, Ware::Battery]);
+                high.extend([Ware::Wires, Ware::Water(1.)]);
+            }
+            Place::Shop => {
+                high.extend([Ware::Water(1.), Ware::Water(1.), Ware::Food, Ware::Coins(rng.int(2, 6) as u8), Ware::Coins(rng.int(1, 4) as u8)]);
+                if rng.chance(0.35) {
+                    high.push(Ware::Medkit);
+                }
+            }
+            Place::Cafe => {
+                high.extend([Ware::Food, Ware::Food, Ware::Trinket, Ware::Coins(rng.int(2, 6) as u8), Ware::Coins(rng.int(1, 4) as u8)]);
+            }
+            Place::House => {
+                let mut finds = [Ware::Food, Ware::Trinket, Ware::Water(1.), Ware::Coins(4), Ware::Wires, Ware::Medkit, Ware::Ammo];
+                rng.shuffle(&mut finds);
+                high.extend_from_slice(&finds[..3]);
+                if rng.chance(0.28) {
+                    high.push(if rng.chance(0.5) { Ware::Gun(Weapon::Rifle, 10) } else { Ware::Battery });
+                }
+            }
+            Place::Pharmacy => high.extend([Ware::Medkit, Ware::Medkit, Ware::Medkit, Ware::Water(1.)]),
+            Place::Police => high.extend([Ware::Ammo, Ware::Ammo, Ware::Gun(Weapon::Pistol, 8), if rng.chance(0.4) { Ware::Gun(Weapon::Rifle, 10) } else { Ware::Gun(Weapon::Ak, 30) }]),
         }
-        let mut high = vec![if n % 2 == 1 { Ware::Water(1.) } else { Ware::Ammo }];
-        if rng.chance(0.35) {
-            high.push(rng.pick(&[Ware::Gun(Weapon::Ak, 30), Ware::Gun(Weapon::Rifle, 10)]).unwrap());
-        }
-        // аптечка — удача: за заезд их попадается две-четыре
-        if rng.chance(0.4) {
-            high.push(Ware::Medkit);
-        }
-        for _ in 0..3 {
-            high.push(Ware::Coins(rng.int(1, 5) as u8));
-        }
+        debug_assert!(low.len() <= floor.len() && high.len() <= desk.len());
         for (w, (u, v)) in low.into_iter().zip(floor) {
             self.loot.push((w, site.on(u, v), 0.));
         }
@@ -217,7 +342,7 @@ impl Road {
             self.loot.push((w, site.on(u, v), z));
         }
         // перед домом ржавеет чужая машина: и с неё можно снять колесо
-        if path == 0 && place != Place::Fuel {
+        if path == 0 && matches!(place, Place::Shop | Place::Cafe | Place::Pharmacy) && rng.chance(0.5) {
             let lean = rng.range(-0.4, 0.4);
             let (at, way) = self.pose(path, d - w - 5.5, side * rng.range(8.5, 10.));
             self.put(Wreck, (at, dir(lean).rotate(way)), Vec2::new(2.1, 0.85), 1.4, rng.f());
@@ -251,8 +376,9 @@ mod tests {
         let mut seen = vec![];
         for k in 0..12 {
             let r = Road::new(k * 101 + 7);
-            assert!(r.sites.len() >= 7 && r.slots.len() == r.sites.len(), "{}", r.sites.len());
-            for (s, slot) in r.sites.iter().zip(&r.slots) {
+            assert!(r.sites.len() >= 7 && !r.slots.is_empty() && r.slots.len() < r.sites.len() / 2);
+            assert!(r.slots.iter().any(|(at, _)| r.sites.iter().any(|s| s.holds(*at) && s.place == Place::Cafe)));
+            for s in &r.sites {
                 seen.push(s.place);
                 let (size, _) = s.place.size();
                 let free = |q: Vec2| r.near(q, 0.6).all(|o| o.push(q, 0.2).is_none());
@@ -275,9 +401,31 @@ mod tests {
                 for l in r.loot.iter().filter(|l| s.holds(l.1)) {
                     assert!(near(l.1) < 1., "{:?}: до {:?} не дотянуться: {}", s.place, l.0, near(l.1));
                 }
-                assert!(near(slot.0 + slot.1 * 0.8) < 0.3, "{:?}: к автомату не подойти", s.place);
+                for &(at, face) in r.slots.iter().filter(|(at, _)| s.holds(*at)) {
+                    assert!(near(at + face * 0.8) < 0.3, "{:?}: к автомату не подойти", s.place);
+                }
                 let has = |f: fn(&Ware) -> bool| r.loot.iter().any(|l| s.holds(l.1) && f(&l.0));
-                assert!(has(|w| matches!(w, Ware::Can(_))) && has(|w| matches!(w, Ware::Wheel(_))) && has(|w| matches!(w, Ware::Coins(_))));
+                assert_eq!(has(|w| matches!(w, Ware::Can(_))), s.place == Place::Fuel);
+                match s.place {
+                    Place::Fuel => {
+                        assert!(has(|w| matches!(w, Ware::Hose)) && has(|w| matches!(w, Ware::Can(k) if *k == 0.)));
+                        assert!(r.pump(s.on(1.3, -7.1)));
+                    }
+                    Place::Garage => {
+                        assert!(has(|w| *w == Ware::Wires) && has(|w| *w == Ware::Battery) && has(|w| *w == Ware::Jack));
+                        assert!(r.garage(s.on(0., Site::BAY)) && !r.garage(s.on(0., -7.)));
+                    }
+                    Place::Shop => assert!(has(|w| matches!(w, Ware::Coins(_))) && has(|w| *w == Ware::Water(1.))),
+                    Place::Cafe => assert!(has(|w| *w == Ware::Trinket) && has(|w| *w == Ware::Food)),
+                    Place::Pharmacy => assert!(has(|w| *w == Ware::Medkit) && r.pharmacy(s.on(0., -1.)) && !r.pharmacy(s.on(0., -4.))),
+                    Place::Police => assert!(has(|w| matches!(w, Ware::Gun(..))) && has(|w| *w == Ware::Ammo) && r.patrol.iter().any(|g| s.holds(g.at))),
+                    Place::House => assert!(r.loot.iter().filter(|l| s.holds(l.1)).count() >= 3),
+                }
+                if matches!(s.place, Place::Fuel | Place::Police | Place::Garage) {
+                    let car = r.near(s.org, 10.).find(|o| o.what == What::Donor).unwrap();
+                    let hood = car.at + car.t * 1.35;
+                    assert!(r.donor(hood + car.t * 4.4) && !r.donor(hood + car.t * 4.6));
+                }
                 // пол ровный, и дом не стоит на дороге
                 for (u, v) in [(-size.x, 0.), (size.x, 0.), (-size.x, size.y), (size.x, size.y), (0., -4.)] {
                     assert!((r.up(s.on(u, v)) - r.up(s.at)).abs() < 0.03, "{:?}: пол косой", s.place);

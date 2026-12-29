@@ -1,4 +1,4 @@
-//! «Не глуши»: доехать на разваливающемся фургоне до конца дороги и никого не потерять. Спека — docs/NE-GLUSHI.md.
+//! «Не глуши»: смена на Газели казино «Семь вёрст». Спека — docs/NE-GLUSHI-CASINO.md.
 //!
 //! Всё считается в метрах и на каждом компьютере одинаково: сервер раздаёт только нажатия. Дорога — `neglushi_road.rs`,
 //! железо — `neglushi_van.rs`, люди, руки и вещи — `neglushi_crew.rs`, блокпосты и огонь — `neglushi_posts.rs`,
@@ -20,6 +20,16 @@ use crate::car_entry::METRE;
 use crate::clay::doll::Blow;
 use crate::common::*;
 
+#[path = "neglushi_cabin.rs"]
+mod cabin;
+#[path = "neglushi_casino.rs"]
+mod casino;
+#[path = "neglushi_hall.rs"]
+mod hall;
+#[path = "neglushi_push.rs"]
+mod push;
+#[path = "neglushi_roulette.rs"]
+mod roulette;
 #[path = "neglushi_crew.rs"]
 mod crew;
 #[path = "neglushi_posts.rs"]
@@ -75,6 +85,15 @@ enum Ware {
     Book,
     /// Аптечка: одна — один поднятый.
     Medkit,
+    /// Опечатанный груз: филиал назначения и номер места в накладной.
+    Case(u32, u8),
+    Battery,
+    Wires,
+    Hose,
+    Food,
+    Trinket,
+    Mirror(u8),
+    Lid,
 }
 
 /// Что случилось: экран добавит звук, пыль и толчок камеры. На игру не влияет.
@@ -99,6 +118,10 @@ enum Fx {
     Clunk(Vec2),
     /// Чихнул и не завёлся.
     Choke,
+    Rattle(Vec2),
+    Creak(bool),
+    Cab(crate::van_sound::VanSfx),
+    Stamp(Vec2),
     HoodShut,
     /// Вещь вылетела из кузова.
     Lost(u16),
@@ -117,6 +140,9 @@ enum Fx {
 struct Run {
     road: Arc<Road>,
     van: Van,
+    cab: cabin::Cab,
+    shift: casino::Shift,
+    table: roulette::Table,
     crew: Vec<Mate>,
     /// Вещи не исчезают из списка: их номер — имя.
     things: Vec<Thing>,
@@ -151,7 +177,8 @@ struct Run {
 
 impl Run {
     fn new(seed: u32, on: &[bool], rng: &mut GameRng) -> Run {
-        let road = Road::new(seed);
+        let mut road = Road::new(seed);
+        hall::build(&mut road, false);
         let hinges = std::array::from_fn(|_| rng.range(75., 125.));
         let van = Van::new(&road, START, hinges);
         let (foes, bars) = Run::enlist(&road);
@@ -166,22 +193,21 @@ impl Run {
                     _ => (Stand::Aboard, Vec2::new(crew::WALL - ((n - 5) / 2) as f32 * 0.45, if n % 2 == 0 { 0.32 } else { -0.32 })),
                 };
                 n += on as usize;
-                Mate::new(on, stand, pos, van.yaw).paid(rng.int(0, 11) as u16)
+                Mate::new(on, stand, pos, van.yaw).paid(rng.int(0, 11) as u32)
             })
             .collect();
         let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), At::Rack(crew::SPARE), Vec2::ZERO), (Ware::Can(1.), At::Cargo, Vec2::new(-1.65, -0.45)), (Ware::Jack, At::Cargo, Vec2::new(-1.2, -0.52)), (Ware::Book, At::Rack(crew::POCKET), Vec2::ZERO), (Ware::Medkit, At::Cargo, Vec2::new(-1.6, 0.5))]
             .into_iter()
             .map(|(w, at, p)| Thing::new(w, at, p))
             .collect();
-        things.extend(road.loot.iter().map(|&(w, p, z)| Thing { z, still: z > 0., ..Thing::new(w, At::World, p) }));
-        // с ржавых машин тоже снимают колёса: они уже стоят на кирпичах
-        for s in road.solids.iter().filter(|s| s.what == road::What::Wreck) {
-            let at = s.at + s.t * 1.2 - s.t.perp() * 0.95 * if s.seed > 0.5 { 1. } else { -1. };
-            things.push(Thing { bolts: 1., yaw: s.t.y.atan2_x(s.t.x), ..Thing::new(Ware::Wheel(Tyre::Whole), At::World, at) });
-        }
+        casino::load(&mut things, 1);
+        Self::stock_road(&mut things, &road);
         Run {
             storm: van.spot.d - 180.,
             slots: vec![default(); road.slots.len()],
+            shift: casino::Shift::new(on),
+            cab: default(),
+            table: roulette::Table::new(on.len()),
             road: Arc::new(road),
             van,
             crew,
@@ -202,6 +228,15 @@ impl Run {
             auto: false,
             fx: default(),
             count: 0,
+        }
+    }
+
+    fn stock_road(things: &mut Vec<Thing>, road: &Road) {
+        things.extend(road.loot.iter().map(|&(w, p, z)| Thing { z, still: z > 0., ..Thing::new(w, At::World, p) }));
+        // с ржавых машин тоже снимают колёса: они уже стоят на кирпичах
+        for s in road.solids.iter().filter(|s| s.what == road::What::Wreck) {
+            let at = s.at + s.t * 1.2 - s.t.perp() * 0.95 * if s.seed > 0.5 { 1. } else { -1. };
+            things.push(Thing { bolts: 1., yaw: s.t.y.atan2_x(s.t.x), ..Thing::new(Ware::Wheel(Tyre::Whole), At::World, at) });
         }
     }
 
@@ -262,11 +297,19 @@ impl Run {
             }
             if self.crew[i].on {
                 self.release(i);
+                self.table.leave(i);
+                self.shift.ready[i] = false;
                 self.drop_all(i);
                 self.crew[i].on = false;
             } else {
+                self.shift.participants[i] = true;
                 let m = &self.crew[i];
-                self.crew[i] = Mate::new(true, Stand::Aboard, Vec2::new(-0.6, 0.), m.look.x).paid(m.coins);
+                self.crew[i] = if self.shift.paid {
+                    let yard = hall::Yard::finish(&self.road);
+                    Mate::new(true, Stand::Ground, yard.gather(i), yard.facing())
+                } else {
+                    Mate::new(true, Stand::Aboard, Vec2::new(-0.6, 0.), m.look.x)
+                }.paid(m.coins);
             }
         }
     }
@@ -280,12 +323,14 @@ impl Run {
         self.stream = (0., false);
         // на геймпаде «взять» и магазин на одной кнопке: пустой пистолет, а брать нечего — перезаряжает, а не бросает
         let mut its = its.to_vec();
+        self.roulette(&mut its, rng, dt, self.leaving());
         for (i, it) in its.iter_mut().enumerate().filter(|(_, it)| it.alt && it.reload) {
-            let boards = matches!(self.hop(i), Some((crew::Hop::Cling(_) | crew::Hop::In(_) | crew::Hop::Rungs, _)));
+            let boards = matches!(self.hop(i), Some((crew::Hop::Cling(_) | crew::Hop::In(_) | crew::Hop::Push(_) | crew::Hop::Rungs, _)));
             it.alt = !self.empty(i) || self.crew[i].grip.is_some() || self.target(i).is_some() || boards;
         }
+        self.hands(&its, dt);
+        self.throws(&mut its, dt);
         let its = &its[..];
-        self.hands(its, dt);
         for (i, it) in its.iter().enumerate().filter(|x| self.crew[x.0].on).map(|x| (x.0, *x.1)).collect::<Vec<_>>() {
             // 1, 2 и обе сразу — три слота
             match (it.main, it.side) {
@@ -316,6 +361,7 @@ impl Run {
         self.spin_slots(rng, dt);
         self.weather(dt);
         self.strays(dt);
+        self.service(rng, dt);
     }
 
     fn drive(&mut self, its: &[Intent], tugs: [Tug; 4], dt: f32) {
@@ -375,7 +421,8 @@ impl Run {
                         // улетает со скоростью машины и ещё немного наружу
                         let p = f.at(d.angle, 0.5, 0.);
                         let vel = self.van.flow(p) * 0.8 + turn(f.swing(d.angle), self.van.yaw) * 1.5;
-                        self.things.push(Thing { vel, z: 0.7, vz: 1.5, ..Thing::new(Ware::Door(k, 0.), At::World, self.van.world(p + f.swing(d.angle) * 0.4)) });
+                        let mirror = self.cab.mirror.get_mut(k as usize).and_then(Option::take);
+                        self.things.push(Thing { vel, mirror, z: 0.7, vz: 1.5, ..Thing::new(Ware::Door(k, 0.), At::World, self.van.world(p + f.swing(d.angle) * 0.4)) });
                     }
                     let vel = self.van.vel;
                     for i in 0..self.crew.len() {
@@ -408,6 +455,9 @@ impl Run {
     fn woes(&mut self, rng: &mut GameRng, dt: f32) {
         let v = self.van.speed();
         let here = self.van.spot;
+        if self.van.hand && v < 0.2 && self.van.health > 0. && self.van.health < 70. && self.road.garage(self.van.pos) {
+            self.van.health = (self.van.health + 2. * dt).min(70.);
+        }
         if here.path == 0 && here.piece > self.met && here.d > self.road.pieces[here.piece].from + 12. {
             self.met = here.piece;
             let mut out = vec![];
@@ -451,7 +501,7 @@ impl Run {
     fn weather(&mut self, dt: f32) {
         let gap = self.gap();
         if self.t > HEAD_START {
-            self.storm += STORM.iter().find(|s| gap > s.0).unwrap().1 * dt;
+            self.storm = (self.storm + STORM.iter().find(|s| gap > s.0).unwrap().1 * dt).min(self.road.len);
         }
         self.van.storm = gap < 0.;
     }
@@ -471,7 +521,7 @@ impl Run {
 
     /// Чем кончилось: доехали, развалились или никого не осталось.
     fn verdict(&self) -> Option<bool> {
-        if self.van.spot.path == 0 && self.van.spot.d >= self.road.len {
+        if self.shift.finished {
             return Some(true);
         }
         // лежат все — поднять некому
@@ -569,6 +619,8 @@ impl Run {
         };
         let (mut item, mut grip) = (None, None);
         match what {
+            "casino" | "roulette" | "delivery" => return self.stage_casino(what),
+            "push" | "bumper" => return self.stage_push(what == "push"),
             "cargo" => (self.crew[0].stand, self.crew[0].pos, self.crew[0].look.x) = (Stand::Aboard, Vec2::new(-0.8, 0.1), wrap(v.yaw + PI)),
             "hang" | "wipe" | "pour" | "flee" => {
                 v.doors[0] = open(1.);
@@ -674,7 +726,7 @@ impl Run {
                 still(v);
                 near(v, Vec2::new(0.4, -1.8), 0);
                 near(v, Vec2::new(0.4, -2.9), 1);
-                (self.crew[1].down, item, grip) = (true, Some(Ware::Medkit), Some(Hold::Mate(1)));
+                (self.crew[1].down, item, grip) = (true, Some(Ware::Medkit), Some(Hold::Heal(1)));
             }
             "key" => (v.on, v.vel, grip) = (false, Vec2::ZERO, Some(Hold::Key)),
             "glove" => {
@@ -697,10 +749,10 @@ impl Run {
             // дом у дороги: `Fuel` — с улицы, `Fuel1` — с порога, `Fuel2` — у самого автомата
             _ => {
                 let (name, step) = what.split_at(what.trim_end_matches(char::is_numeric).len());
-                if let Some((k, o)) = self.road.sites.iter().enumerate().find(|(_, o)| format!("{:?}", o.place) == name) {
+                if let Some(o) = self.road.sites.iter().find(|o| format!("{:?}", o.place) == name) {
                     *v = Van::new(&self.road, self.road.find(o.org).d, self.hinges);
                     self.storm = v.spot.d - 300.;
-                    let (at, face) = self.road.slots[k];
+                    let (at, face) = self.road.slots.iter().copied().find(|s| s.0.distance(o.org) < 15.).unwrap_or((o.on(0., 2.), Vec2::X));
                     let spots = match step {
                         "2" => [at + face * 0.8, o.on(0., 3.)],
                         "1" => [o.on((o.door.0 + o.door.1) * 0.5, 0.5), at + face * 0.8],
@@ -743,7 +795,19 @@ impl Run {
     /// Самый простой экипаж: сидящий за рулём заводит и едет, прочие просто смотрят вперёд.
     fn pilot(&self, i: usize) -> Intent {
         let (m, v) = (&self.crew[i], &self.van);
-        if let Some(Hold::Mate(j)) = m.grip {
+        if self.table.seated(i) {
+            return Intent { aim: self.table.cursor(i), ..default() };
+        }
+        if hall::Yard::finish(&self.road).crossed(m.pos) && m.stand == Stand::Ground {
+            return Intent { aim: paintball::pack(m.look), ..default() };
+        }
+        if let Some(Hold::Bumper(k)) = m.grip {
+            return Intent { mv: Vec2::Y, aim: paintball::pack(self.gaze(i, push::bar(k))), ..default() };
+        }
+        if m.stand == Stand::Ground && v.hand && v.dead && !v.on {
+            return Intent { aim: paintball::pack(m.look), ..default() };
+        }
+        if let Some(Hold::Heal(j) | Hold::Mate(j)) = m.grip {
             // поднимают и втаскивают удержанием: просто смотрит на него
             let to = v.inside(self.spot(j as usize).extend(self.road.up(self.spot(j as usize)) + 0.3));
             return Intent { aim: paintball::pack(self.gaze(i, to)), action_held: true, ..default() };
@@ -810,19 +874,12 @@ fn logic(
     let run = &mut *run;
     if run.end.due(&clock) {
         let won = run.won == Some(true);
-        let lost = (0..run.crew.len()).filter(|&i| run.crew[i].on && run.astray(i)).count();
-        let note = match (won, lost) {
-            (true, 0) => "Доехали все!",
-            (true, _) => "Доехали, но не все",
-            _ if run.van.health <= 0. => "Фургон развалился",
-            _ if run.crew.iter().any(|m| m.on && m.down) => "Поднять некому",
-            _ => "В фургоне никого не осталось",
-        };
+        let note = run.summary(won);
         // на объезде метры свои: считаем от последнего куска большака
         let here = run.van.spot;
         state.way = if won { 1. } else { (if here.path == 0 { here.d } else { run.road.pieces[run.met].from }) / run.road.len };
         // место 0 — доехал, 1 — нет
-        out.write(RoundOver { places: (0..run.crew.len()).map(|i| !(won && !run.astray(i)) as u32).collect(), note: Some(note.into()) });
+        out.write(RoundOver { places: (0..run.crew.len()).map(|i| !(won && run.shift.journal.last().is_some_and(|entry| entry.arrived[i])) as u32).collect(), note: Some(note.into()) });
     }
     if run.end.over() {
         return;

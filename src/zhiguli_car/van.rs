@@ -653,8 +653,36 @@ fn pocket(s: &mut Shape) {
     }
 }
 
+/// Центр отражения в начале координат. Стекло под ним видно с улицы и у снятого зеркала.
+pub(crate) fn mirror() -> Shape {
+    let mut s = new();
+    let half = Body::Gazelle.mirrors()[1].1 * 0.5;
+    let rim = |x: f32, d: f32| {
+        let (w, h) = (half.x + d, half.y + d);
+        let r = 0.014;
+        [[x, h, -w + r], [x, h, w - r], [x, h - r, w], [x, -h + r, w],
+         [x, -h, w - r], [x, -h, -w + r], [x, -h + r, -w], [x, h - r, -w]]
+    };
+    let rings = [rim(0.005, 0.003), rim(0.002, 0.012), rim(0.012, 0.016), rim(0.058, 0.013), rim(0.078, -0.005)];
+    for i in 0..8 {
+        let j = (i + 1) % 8;
+        for (pair, ink) in rings.windows(2).zip([RUBBER, GREY, SOOT, TRIM]) {
+            let q = [pair[0][i], pair[0][j], pair[1][j], pair[1][i]];
+            let normal = q.map(at).into_iter().sum::<Vec3>() - Vec3::X * (0.04 * 4. * U);
+            face(&mut s, q, normal, ink);
+        }
+        for (ring, n, ink) in [(rings[0], -Vec3::X, shiny(0.25, 0.4, 0.52)), (rings[4], Vec3::X, SOOT)] {
+            let c = [ring[0][0], 0., 0.];
+            face(&mut s, [c, ring[i], ring[j], c], n, ink);
+        }
+    }
+    // Световозвращатель на тыльной стороне.
+    brick(&mut s, [0.077, 0.081], [-0.043, -0.025], [-0.054, 0.054], shiny(0.94, 0.35, 0.025));
+    s
+}
+
 /// Крышка бардачка: гнутая по торпеде, с ручкой.
-fn glove() -> Shape {
+pub(crate) fn glove() -> Shape {
     let mut s = new();
     let [a, b] = [GLOVE[0] + 0.004, GLOVE[1] - 0.004];
     let cut = |x: f32, h: f32, z: f32| cab([x, h, z]);

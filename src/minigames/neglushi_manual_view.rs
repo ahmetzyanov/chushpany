@@ -294,7 +294,8 @@ pub(super) fn dash(time: Res<Time>, state: Res<State<AppState>>, run: Res<Run>, 
     if now > 0 && sight.beep <= 0. {
         let fresh = sight.lamps[..WOES].iter().any(|t| (1e-6..2.5).contains(t));
         sight.beep = if fresh { 0.36 } else { 5. };
-        if live && run.crew[me].stand == Stand::Seat(0) {
+        // На мгновение уступить сухому щелчку ключа.
+        if live && run.van.flash <= 0. && run.crew[me].stand == Stand::Seat(0) {
             say(VanSfx::Beep, if fresh { 1. } else { 0.7 });
         }
     }

@@ -300,6 +300,7 @@ fn to_intent(i: &NetInput) -> Intent {
         digital: i.digital,
         duck_press: i.duck_press,
         jump_held: i.jump_held,
+        throw_held: i.throw_held,
         look: i.held >> 2,
         lag: 0,
     }
@@ -313,7 +314,7 @@ fn to_net(it: &Intent) -> NetInput {
     let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload && !swap, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS), (it.knife, BTN_KNIFE), (it.show && !swap, BTN_SHOW)];
     let pressed = more.into_iter().filter(|b| b.0).fold(bits(it.action, it.alt), |all, b| all | b.1);
     let aim = it.aim.to_array().map(|v| (v.clamp(-1., 1.) * 32767.).round() as i16);
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), digital: it.digital, duck_press: it.duck_press, jump_held: it.jump_held, aim,
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), digital: it.digital, duck_press: it.duck_press, jump_held: it.jump_held, throw_held: it.throw_held, aim,
         held: bits(it.action_held, it.alt_held) | it.look << 2, pressed, seq: 0, view: 0 }
 }
 
@@ -1016,6 +1017,28 @@ mod tests {
             let tick = TickIn { cmds: vec![(1, Cmd::Gesture { pick: pick as u8 })], ..default() };
             assert_eq!(tick.input(1).gesture, Some(what));
             assert_eq!(tick.input(2).gesture, None);
+        }
+    }
+
+    #[test]
+    fn van_throw_is_held_and_table_clicks_fire_once() {
+        let aim = Vec2::new(0.119, -0.674);
+        let windup = Intent { throw_held: true, ..default() };
+        assert!(windup.any() && to_intent(&to_net(&windup.held())).throw_held);
+        assert!(!to_intent(&to_net(&Intent::default().after(windup))).throw_held);
+        // Два кадра до отправки: колесо и кнопка успевают вместе. При сетевой задержке остаётся только курсор.
+        for up in [false, true] {
+            let click = Intent { action: up, duck_press: !up, aim, ..default() };
+            let it = click.after(Intent { main: up, side: !up, ..default() });
+            let sent = to_net(&it);
+            let back = to_intent(&sent);
+            assert_eq!((back.main, back.side, back.action, back.duck_press), (up, !up, up, !up));
+            assert!(back.aim.distance(aim) < 0.00003 && !back.held().any());
+            let mut again = [(1, NetInput { pressed: 0, duck_press: false, ..sent })];
+            keep_held(&mut again, &[(1, sent)]);
+            let repeated = to_intent(&again[0].1);
+            assert_eq!(repeated.aim, back.aim);
+            assert!(!repeated.any());
         }
     }
 

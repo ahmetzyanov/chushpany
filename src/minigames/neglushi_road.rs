@@ -193,6 +193,8 @@ pub(super) enum What {
     Cover,
     Booth,
     Wreck,
+    /// Исправная машина у АЗС, СТО или участка.
+    Donor,
     /// Дома: стена, стена под окном, полка, прилавок, стол, лежанка, печь, колонка и опора навеса.
     Wall,
     Sill,
@@ -290,6 +292,8 @@ pub(super) struct Road {
     /// Игровые автоматы: где стоят и куда смотрят.
     pub slots: Vec<(Vec2, Vec2)>,
     pub posts: Vec<Checkpoint>,
+    /// Охрана участков не перекрывает дорогу.
+    pub patrol: Vec<Guard>,
     pub rows: Vec<Row>,
     pub row0: f32,
     pub rivers: Vec<River>,
@@ -370,7 +374,7 @@ impl Road {
             let turn = if rng.chance(0.5) { 1. } else { -1. };
             let from = d;
             // куда дорога клонится в целом: не дальше трети радиана от «вправо»
-            let next = if kind.heavy() { yaw } else { rng.range(-0.32, 0.32) };
+            let next = if kind.heavy() || kind == Kind::Finish || piece == 0 { yaw } else { rng.range(-0.32, 0.32) };
             if kind == Kind::Fork {
                 let (short, long) = fork(at, yaw, len, turn);
                 let n = short.len();
@@ -399,8 +403,8 @@ impl Road {
         road.len = d - 60.;
         road.wood(&mut rng);
         road.raise(&mut rng);
-        road.troubles(&mut rng);
         road.furnish(&mut rng);
+        road.troubles(&mut rng);
         road.plant(&mut rng);
         road.solids.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
         road.dig(&mut rng);
@@ -409,8 +413,8 @@ impl Road {
 
     /// Ямы на асфальте: по одной и по две, всегда можно объехать.
     fn dig(&mut self, rng: &mut GameRng) {
-        let mut d = 34.;
-        while d < self.len {
+        let mut d = START + 40.;
+        while d < self.len - 42. {
             let half = HALF - 0.6;
             let lane = rng.range(-half, half);
             let two = rng.chance(0.35);
@@ -432,7 +436,7 @@ impl Road {
     pub fn rise(&self, s: &Spot) -> f32 {
         let p = &self.pieces[s.piece];
         // у домов двор укатан
-        if p.kind == Kind::Stash {
+        if p.kind == Kind::Stash || s.d < START + 40. || s.d > self.len - 40. {
             return 0.;
         }
         let dirt = if s.path > 0 || matches!(p.kind, Kind::Cut | Kind::Swamp | Kind::Ford) { 0.85 * smooth((s.d - p.from).min(p.to - s.d) / 5.) } else { 0. };
@@ -521,6 +525,9 @@ impl Road {
                 let rut = 1. - ((s.lane - wave * 1.9) / 2.3).powi(2);
                 return Ground::Mud((deep * (0.3 + 0.7 * rut.max(0.))).clamp(0., 1.));
             }
+        }
+        if (s.d < START + 40. || s.d > self.len - 40.) && s.lane.abs() < 32. {
+            return Ground::Asphalt;
         }
         if s.lane.abs() > s.half {
             // объезд блокпоста — по раскисшей обочине
@@ -637,7 +644,7 @@ impl Road {
                     z: high[i - 1] + (high[i] - high[i - 1]) * u,
                     side: side.map(|h| h * edge),
                     far: far.map(|f| 1. + (f - 1.) * edge),
-                    wild: if matches!(p.kind, Kind::Stash | Kind::Fork | Kind::Finish | Kind::Post) { 0. } else { edge },
+                    wild: if a.piece == 0 || matches!(p.kind, Kind::Stash | Kind::Fork | Kind::Finish | Kind::Post) { 0. } else { edge },
                     rock: if matches!(p.scape, Scape::Gorge | Scape::Cliff) { edge } else { 0. },
                 }
             })
@@ -773,30 +780,48 @@ impl Road {
         }
     }
 
-    /// Беда, которой нужна вещь, — только после места, где эта вещь лежала. Первый километр — на разгон.
+    /// Берём только то, что было до места поломки и лежит на общем участке.
+    /// Это работает и при выезде с пустым кузовом после первого рейса.
     fn troubles(&mut self, rng: &mut GameRng) {
-        // запаска едет с самого начала
-        let (mut spare, mut since) = (1, 0f32);
+        let (mut spare, mut water, mut since) = (0, 0, 0.);
+        let mut jack = false;
         let mut last = None;
         for p in &mut self.pieces {
             since += p.to - p.from;
             if p.kind == Kind::Stash {
-                spare += 1;
-            }
-            if p.from < 450. || p.kind.heavy() || since < 540. || matches!(p.kind, Kind::Finish) {
+                // Изношенное колесо меняют домкратом и запаской из одного или разных мест.
+                let site = self.sites.iter().find(|s| s.path == 0 && (p.from..p.to).contains(&s.d)).unwrap();
+                for &(w, at, _) in &self.loot {
+                    if site.holds(at) {
+                        match w {
+                            Ware::Wheel(Tyre::Whole) => spare += 1,
+                            Ware::Jack => jack = true,
+                            Ware::Water(k) if k > 0. => water += 1,
+                            _ => (),
+                        }
+                    }
+                }
+                // Событие срабатывает в начале куска, здание находится в середине.
                 continue;
             }
-            let mut list = vec![Trouble::Hood, Trouble::Glass, Trouble::Boil];
-            if spare > 0 {
+            if p.from < 450. || p.kind != Kind::Straight || since < 540. {
+                continue;
+            }
+            let mut list = vec![Trouble::Hood, Trouble::Glass];
+            if water > 0 {
+                list.push(Trouble::Boil);
+            }
+            if spare > 0 && jack {
                 list.extend([Trouble::Flat; 2]);
             }
             list.retain(|t| Some(*t) != last);
-            // первая беда — всегда колесо: домкрат и запаска уже в кузове, а дело есть всем
-            let t = rng.pick(&list).filter(|_| last.is_some()).or(Some(Trouble::Flat));
-            if t == Some(Trouble::Flat) {
-                spare -= 1;
+            let t = if last.is_none() && list.contains(&Trouble::Flat) { Trouble::Flat } else { rng.pick(&list).unwrap() };
+            match t {
+                Trouble::Flat => spare -= 1,
+                Trouble::Boil => water -= 1,
+                _ => (),
             }
-            (p.trouble, last, since) = (t, t, 0.);
+            (p.trouble, last, since) = (Some(t), Some(t), 0.);
         }
     }
 
@@ -807,7 +832,7 @@ impl Road {
     /// Мосты, места с вещами и блокпосты.
     fn furnish(&mut self, rng: &mut GameRng) {
         let mut forks = 0;
-        let mut finds = 0;
+        let mut stops = self.stops(rng).into_iter();
         for k in 0..self.pieces.len() {
             let p = self.pieces[k];
             let mid = (p.from + p.to) * 0.5;
@@ -833,9 +858,9 @@ impl Road {
                     }
                 }
                 Kind::Stash => {
-                    finds += 1;
+                    let (place, machine) = stops.next().unwrap();
                     let side = if rng.chance(0.5) { 1. } else { -1. };
-                    self.site(Place::pick(finds, rng), 0, mid, side, finds, rng);
+                    self.site(place, 0, mid, side, machine, rng);
                 }
                 Kind::Post => self.post(0, p.from + (p.to - p.from) * 0.72, rng),
                 Kind::Fork => {
@@ -847,9 +872,8 @@ impl Road {
                     let (at, t) = self.pose(path, d, 0.);
                     // дом — с наружной стороны, подальше от короткой ветки
                     let out = t.perp_dot(at - Self::cross(&self.paths[0], at.x).0).signum();
-                    self.site(Place::House, path, d, out, 1, rng);
+                    self.site(Place::House, path, d, out, false, rng);
                     let (at, t) = self.pose(path, d - 9., out * 7.5);
-                    self.loot.push((Ware::Gun(Weapon::Rifle, 10), at - t * 2.6, 0.));
                     self.put(What::Wreck, (at + t.perp() * out * 2.4, t), Vec2::new(2.1, 0.85), 1.4, rng.f());
                 }
                 _ => {}
@@ -886,6 +910,9 @@ impl Road {
         for k in 0..self.paths.len() {
             for i in 0..self.paths[k].len() {
                 let s = self.paths[k][i];
+                if s.d < START + 40. || s.d > self.len - 40. {
+                    continue;
+                }
                 let piece = self.pieces[s.piece as usize];
                 let calm = matches!(piece.kind, Kind::Straight | Kind::Bends | Kind::Finish);
                 if k == 0 && calm && i % 12 == 0 {
@@ -924,7 +951,6 @@ impl Road {
             }
         }
         let guards: Vec<Vec2> = self.posts.iter().flat_map(|p| p.guards.iter().map(|g| g.at).chain([p.at])).collect();
-        let start = self.pose(0, START - 5., 0.).0;
         list.retain(|s| {
             let edge = if matches!(s.what, What::Marker | What::Guard) { 0.2 } else { 1.1 };
             let road = self.paths.iter().any(|path| {
@@ -940,7 +966,7 @@ impl Road {
             let bare = s.what == What::Tree && (row.rock > 0.3 && row.side[side] > 2. && far > 7. || row.side[side] < -1. && far < 8. || self.up(s.at) > self.soil(s.at) + 0.05)
                 || s.what == What::Marker && row.side[side] < -1.;
             // у старта просторно, а у ворот уже не лес, а улица: огни домов видно издалека
-            let set = s.what == What::Tree && (start.distance(s.at) < 15. || self.find(s.at).d > self.len - 80. && s.seed > 0.12);
+            let set = s.what == What::Tree && self.find(s.at).d > self.len - 80. && s.seed > 0.12;
             !road && !yard && !set && !bare && !guards.iter().any(|g| g.distance(s.at) < 6.)
         });
         self.solids.extend(list);
@@ -1002,7 +1028,7 @@ fn plan(rng: &mut GameRng) -> Vec<(Kind, f32)> {
             }
             bag.pop().unwrap()
         };
-        let light = if d - stash > 620. { Kind::Stash } else { Kind::Straight };
+        let light = if d - stash > 380. { Kind::Stash } else { Kind::Straight };
         if light == Kind::Stash {
             stash = d;
         }
@@ -1071,20 +1097,82 @@ mod tests {
             for k in [Kind::Bends, Kind::Bridge, Kind::Swamp, Kind::Ford, Kind::Cut, Kind::Fork] {
                 assert!(kinds.contains(&k), "нет {k:?}");
             }
-            // бензин: от места с канистрой до следующего — меньше бака
-            let mut last = 0.;
-            for p in r.pieces.iter().filter(|p| matches!(p.kind, Kind::Stash | Kind::Finish)) {
-                assert!(p.from - last < TANK * 0.8, "{}", p.from - last);
-                last = p.from;
-            }
-            // запаска нужна не раньше, чем нашлась
-            let mut spare = 1;
-            for p in &r.pieces {
-                spare += (p.kind == Kind::Stash) as i32;
-                spare -= (p.trouble == Some(Trouble::Flat)) as i32;
-                assert!(spare >= 0);
+            assert_eq!(r.sites[0].place, Place::Fuel);
+            assert_eq!(r.first_fuel(), r.sites[0].d - START);
+            assert_eq!(r.pieces.iter().find_map(|p| p.trouble), Some(Trouble::Flat));
+            // По очереди проезжаем все комбинации объездов с пустым кузовом и заправкой на старте.
+            for mask in 0..1 << (r.paths.len() - 1) {
+                let (mut fuel, mut spare, mut jack, mut water, mut past) = (0., 0, false, 0, None);
+                let mut fork = 0;
+                for p in &r.pieces {
+                    let mut path = 0;
+                    if p.kind == Kind::Fork {
+                        fork += 1;
+                        if mask & (1 << (fork - 1)) != 0 {
+                            path = fork;
+                        }
+                    }
+                    let mut drive = |m: f32| {
+                        fuel += m;
+                        assert!(fuel < TANK * 0.8, "по маршруту {mask} до следующего топлива уже {fuel} м");
+                    };
+                    match p.trouble {
+                        Some(Trouble::Flat) => {
+                            assert!(jack && spare > 0);
+                            spare -= 1;
+                        }
+                        Some(Trouble::Boil) => {
+                            assert!(water > 0);
+                            water -= 1;
+                        }
+                        _ => (),
+                    }
+                    let from = p.from.max(START);
+                    let end = p.to.min(r.len);
+                    if path == 0 {
+                        drive((end - from) * 0.5);
+                    } else {
+                        let line = &r.paths[path];
+                        drive(line.windows(2).map(|w| w[0].p.distance(w[1].p)).sum::<f32>() + line.last().unwrap().p.distance(r.pose(0, end, 0.).0));
+                    }
+                    for s in r.sites.iter().filter(|s| s.path as usize == path && (from..end).contains(&s.d)) {
+                        assert_ne!(past, Some(s.place));
+                        past = Some(s.place);
+                        for &(w, _, _) in r.loot.iter().filter(|l| s.holds(l.1)) {
+                            match w {
+                                Ware::Can(k) if k == 1. => fuel = 0.,
+                                Ware::Wheel(Tyre::Whole) => spare += 1,
+                                Ware::Jack => jack = true,
+                                Ware::Water(k) if k == 1. => water += 1,
+                                _ => (),
+                            }
+                        }
+                    }
+                    if path == 0 {
+                        fuel += (end - from) * 0.5;
+                        assert!(fuel < TANK * 0.8);
+                    }
+                }
             }
             assert!(r.pieces.iter().filter(|p| p.trouble.is_some()).count() >= 4);
+        }
+    }
+
+    #[test]
+    fn casino_yards_are_flat_and_clear() {
+        for r in roads().take(4) {
+            for d in [START, r.len] {
+                let (center, way) = r.pose(0, d, 0.);
+                assert!(r.near(center, 32.).all(|s| s.at.distance(center) > 32.));
+                for x in -4..=4 {
+                    for y in -3..=3 {
+                        let at = center + (way * x as f32 + way.perp() * y as f32) * 6.;
+                        assert_eq!(r.find(at).ground, Ground::Asphalt);
+                        assert!((r.up(at) - r.up(center)).abs() < 0.01);
+                        assert_eq!(r.pit(at), 0.);
+                    }
+                }
+            }
         }
     }
 

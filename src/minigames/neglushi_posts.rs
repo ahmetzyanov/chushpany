@@ -90,7 +90,9 @@ fn body(at: Vec3, tall: f32, r: f32) -> Capsule {
 
 impl Run {
     pub(super) fn enlist(road: &Road) -> (Vec<Foe>, Vec<Bar>) {
-        let foes = road.posts.iter().enumerate().flat_map(|(k, p)| p.guards.iter().enumerate().map(move |(i, g)| Foe {
+        let at_posts = road.posts.iter().enumerate().flat_map(|(k, p)| p.guards.iter().enumerate().map(move |(i, g)| (k, i, g)));
+        let at_stations = road.patrol.iter().enumerate().map(|(k, g)| (road.posts.len() + k, 0, g));
+        let foes = at_posts.chain(at_stations).map(|(k, i, g)| Foe {
             post: k as u8,
             at: g.at,
             look: Vec2::new(g.yaw, 0.),
@@ -104,8 +106,18 @@ impl Run {
             shot: None,
             dead: None,
             blow: default(),
-        })).collect();
+        }).collect();
         (foes, vec![Bar { up: 0., broken: false, used: false }; road.posts.len()])
+    }
+
+    /// В пул кукол попадает ближайший к экипажу блокпост или полицейский участок.
+    pub(super) fn nearest_guard(&self, slot: usize) -> Option<&Foe> {
+        let near = |f: &Foe| {
+            self.crew.iter().filter(|m| m.on && !m.rides() && !m.away)
+                .map(|m| f.at.distance_squared(m.pos)).fold(f.at.distance_squared(self.van.pos), f32::min)
+        };
+        let group = self.foes.iter().min_by(|a, b| near(a).total_cmp(&near(b)))?.post;
+        self.foes.iter().filter(|f| f.post == group).nth(slot)
     }
 
     /// Куда попадёт пуля: расстояние и во что. Всё в мире.
@@ -300,7 +312,9 @@ impl Run {
             let at = f.at;
             let van = at.distance(self.van.pos);
             let near = (0..self.crew.len()).filter(|&i| self.crew[i].on && self.crew[i].stand == Stand::Ground).map(|i| self.crew[i].pos.distance(at)).fold(f32::MAX, f32::min);
-            if van.min(near) > SIGHT {
+            // Дежурный охраняет оружейную и не обстреливает проезжающих мимо.
+            let station = f.post as usize >= self.road.posts.len();
+            if (station && near > 7.) || van.min(near) > SIGHT {
                 self.foes[k].up = 0.;
                 continue;
             }
@@ -359,7 +373,11 @@ impl Run {
     /// Кого выбрал бандит: по людям снаружи охотнее, по колёсам и дверям — раз уж они едут мимо.
     fn pick_target(&self, k: usize, eye: Vec3, rng: &mut GameRng) -> Option<Vec3> {
         let mut list: Vec<(Vec3, f32)> = vec![];
+        let station = self.foes[k].post as usize >= self.road.posts.len();
         for m in self.crew.iter().filter(|m| m.on && !m.down && !m.away) {
+            if station && (m.stand != Stand::Ground || m.pos.distance(eye.truncate()) > 7.) {
+                continue;
+            }
             let weight = match m.stand {
                 Stand::Ground | Stand::Roof => 1.,
                 Stand::Hang(_) | Stand::Ladder => 0.9,
@@ -369,13 +387,15 @@ impl Run {
             let z = m.feet() + m.tall() * 0.6;
             list.push((if m.rides() { self.van.out(m.pos.extend(z)) } else { m.pos.extend(self.road.up(m.pos) + z) }, weight));
         }
-        let v = &self.van;
-        let side = if v.local(eye.truncate()).y > 0. { 0 } else { 1 };
-        for w in [side, side + 2] {
-            list.push((v.out(Van::hub(w).extend(RIM)), 0.35));
+        if !station {
+            let v = &self.van;
+            let side = if v.local(eye.truncate()).y > 0. { 0 } else { 1 };
+            for w in [side, side + 2] {
+                list.push((v.out(Van::hub(w).extend(RIM)), 0.35));
+            }
+            list.push((v.out(FRAMES[side].at(v.doors[side].angle, 0.5, 0.).extend(0.95)), 0.4));
+            list.push((v.out(Vec3::Z), 0.4));
         }
-        list.push((v.out(FRAMES[side].at(v.doors[side].angle, 0.5, 0.).extend(0.95)), 0.4));
-        list.push((v.out(Vec3::Z), 0.4));
         list.retain(|(p, _)| {
             let to = *p - eye;
             let far = to.length();
@@ -440,11 +460,42 @@ impl Run {
             let m = &self.crew[i];
             if m.on && m.stand == Stand::Ground && m.down {
                 let l = self.van.local(m.pos);
-                if l.abs().cmplt(far).all() {
-                    let y = if l.y < 0. { -far.y } else { far.y };
-                    self.crew[i].pos = self.van.world(Vec2::new(l.x, y));
+                // При втягивании лежачий впритык к бамперу. Погрешность перевода
+                // координат в конце дороги не должна унести его вбок и сорвать хват.
+                let deep = far - l.abs();
+                if deep.min_element() > 0.002 {
+                    let edge = if deep.x < deep.y {
+                        Vec2::new(far.x.copysign(l.x), l.y)
+                    } else {
+                        Vec2::new(l.x, far.y.copysign(l.y))
+                    };
+                    self.crew[i].pos = self.van.world(edge);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn police_protect_the_armory_and_ignore_through_traffic() {
+        let mut rng = GameRng(rand::SeedableRng::seed_from_u64(24));
+        let mut r = Run::new(24, &[true], &mut rng);
+        let s = *r.road.sites.iter().find(|s| s.place == road::Place::Police).unwrap();
+        r.van = Van::new(&r.road, s.d, r.hinges);
+        let f = r.nearest_guard(0).unwrap();
+        assert!(s.holds(f.at));
+        let k = r.foes.iter().position(|g| g.at == f.at).unwrap();
+        let eye = f.at.extend(r.road.up(f.at) + EYE);
+        assert!(r.pick_target(k, eye, &mut rng).is_none());
+        r.crew[0] = Mate::new(true, Stand::Ground, s.on(0., 1.2), 0.);
+        assert!(r.pick_target(k, eye, &mut rng).is_some());
+        for _ in 0..120 {
+            r.guards(&mut rng, 1. / 60.);
+        }
+        assert!(r.foes[k].shot.is_some());
     }
 }

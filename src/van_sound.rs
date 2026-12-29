@@ -606,6 +606,12 @@ macro_rules! live {
 live! {
     /// Мотор: 1 — работает, 0 — заглох; затихает сам. Дальше от машины — меньше.
     engine 0. 1.;
+    /// Гудок слышно и на заглушённой машине.
+    horn 0. 1.;
+    /// Разговоры в зале и звон со стороны стола. У зала свой источник, независимо от фургона.
+    crowd 0. 1.;
+    chips 0. 1.;
+    chip_pan -1. 1.;
     /// Обороты: холостые около 750, потолок 4500.
     rpm 0. 6000.;
     /// Газ.
@@ -654,7 +660,7 @@ impl VanSound {
     /// Слышно ли хоть что-то.
     fn loud(&self) -> f32 {
         let road = self.speed * (self.asphalt + self.dirt + self.mud + self.water);
-        self.engine + road + self.rattle + self.flat + self.wind + self.storm + self.crickets + self.pour + self.roll + self.rim + self.boil
+        self.engine + self.horn + self.crowd + self.chips + road + self.rattle + self.flat + self.wind + self.storm + self.crickets + self.pour + self.roll + self.rim + self.boil
     }
 }
 
@@ -727,6 +733,86 @@ struct Cricket {
     wait: f32,
 }
 
+/// Две движущиеся форманты поверх шумного голоса. У каждого свой темп, паузы и регистр.
+#[derive(Default)]
+struct Murmur {
+    amp: Layer<2>,
+    throat: Osc,
+    slope: Drift,
+    vowel: Drift,
+    breath: Drift,
+    left: f32,
+    syllables: u8,
+    emphasis: f32,
+}
+
+impl Murmur {
+    fn fill(&mut self, out: &mut Block, r: &mut Rng, pitch: f32, gain: f32) {
+        self.left -= BLOCK as f32 / SR;
+        if self.left <= 0. {
+            if self.syllables == 0 {
+                self.syllables = r.range(3., 10.) as u8;
+                self.left = r.range(0.12, 0.67);
+                self.emphasis = 0.;
+            } else {
+                self.syllables -= 1;
+                self.left = r.range(0.09, 0.29);
+                self.emphasis = r.range(0.32, 1.);
+            }
+        }
+        let hz = pitch * (0.81 + 0.44 * self.slope.step(6., r));
+        let vowel = self.vowel.step(9., r);
+        let breath = self.breath.step(8., r);
+        let level = self.emphasis * (self.left / 0.08).min(1.);
+        let formants = [(340. + 480. * vowel, 3.6), (970. + 960. * breath, 4.4)];
+        self.amp.add(out, 0.12 * gain * level, formants, |[low, high], _| {
+            let x = self.throat.saw(hz) * 0.66 + r.next() * (0.46 + 0.42 * breath);
+            low.step(x) + 0.37 * high.step(x)
+        });
+    }
+}
+
+/// Крупье пересчитывает стопку, затем некоторое время за столом тихо.
+struct Chips {
+    amp: Layer<0>,
+    body: [Mode; 3],
+    wait: usize,
+    tail: usize,
+    left: u8,
+}
+
+impl Default for Chips {
+    fn default() -> Self {
+        Self {
+            amp: default(), wait: len(0.64), tail: 0, left: 0,
+            body: [(1240., 0.009, 0.45), (2870., 0.017, 0.7), (4780., 0.006, 0.48)].map(Mode::new),
+        }
+    }
+}
+
+impl Chips {
+    fn fill(&mut self, out: &mut Block, r: &mut Rng, gain: f32) {
+        self.amp.add(out, 0.12 * gain, [], |_, _| {
+            let mut strike = 0.;
+            if self.wait == 0 {
+                if self.left == 0 {
+                    self.left = r.range(2., 6.) as u8;
+                }
+                self.left -= 1;
+                self.wait = len(if self.left == 0 { r.range(1.9, 4.2) } else { r.range(0.05, 0.14) });
+                self.tail = len(0.19);
+                strike = r.range(0.48, 1.);
+            }
+            self.wait -= 1;
+            if self.tail == 0 {
+                return 0.;
+            }
+            self.tail -= 1;
+            self.body.iter_mut().map(|m| m.step(strike)).sum()
+        });
+    }
+}
+
 #[derive(Asset, TypePath, Clone, Default)]
 struct VanLoop(Arc<Wire>);
 
@@ -737,6 +823,10 @@ struct VanReader {
     r: Rng,
     engine: Engine,
     motor: Layer<0>,
+    horn: Layer<1>,
+    brass: [Osc; 2],
+    talk: [Murmur; 5],
+    chips: Chips,
     axle: Osc,
     axles: Layer<0>,
     asphalt: Layer<2>,
@@ -765,8 +855,8 @@ struct VanReader {
     tooth: f32,
     boil: Layer<2>,
     drift: [Drift; 8],
-    /// Громкость левого и правого уха: машина и буря.
-    ears: [[f32; 2]; 2],
+    /// Громкость левого и правого уха: машина, буря, рулетка.
+    ears: [[f32; 2]; 3],
     buf: [f32; BLOCK * 2],
     at: usize,
 }
@@ -780,6 +870,10 @@ impl VanReader {
             r: Rng::new(17),
             engine: Engine::new(),
             motor: default(),
+            horn: default(),
+            brass: default(),
+            talk: default(),
+            chips: default(),
             axle: default(),
             axles: default(),
             asphalt: default(),
@@ -808,7 +902,7 @@ impl VanReader {
             tooth: 0.,
             boil: default(),
             drift: default(),
-            ears: [[PI / 4.; 2]; 2].map(|e| e.map(f32::sin)),
+            ears: [[PI / 4.; 2]; 3].map(|e| e.map(f32::sin)),
             buf: [0.; BLOCK * 2],
             at: BLOCK * 2,
         }
@@ -844,6 +938,12 @@ impl VanReader {
         let k = (p.speed / 12.).min(1.4);
         let road = (p.asphalt + p.dirt + p.mud + p.water).min(1.);
         self.axles.add(&mut van, 0.02 * k * road, [], |_, _| self.axle.sine(p.speed * 33.));
+
+        // Два язычка под капотом. Сглаживание общего слоя даёт мягкую атаку и короткий хвост.
+        let [low, high] = &mut self.brass;
+        self.horn.add(&mut van, 0.34 * p.horn, [(1470., -0.92)], |[f], _| {
+            f.step(low.saw(367.) + 0.78 * high.saw(439.))
+        });
 
         // ---- покрытия
         let [bump, chew, wash, gust, howl, roar, flow, steam] = &mut self.drift;
@@ -909,8 +1009,22 @@ impl VanReader {
         let steam = steam.step(9., r);
         self.boil.add(&mut van, 0.2 * p.boil * (0.7 + 0.4 * steam), [(4700., 0.7), (260. + 260. * steam, 4.)], |[a, b], i| a.step(n[i]) + 1.4 * b.step(n[i]) * steam);
 
+        // ---- зал: за прилавками раздельные группы, у рулетки — один источник
+        if p.crowd > 3e-4 {
+            for (voice, (pitch, side)) in self.talk.iter_mut().zip([(109., 0.14), (172., 0.28), (138., 0.57), (193., 0.69), (122., 0.87)]) {
+                let mut one = [0.; BLOCK];
+                voice.fill(&mut one, r, pitch, p.crowd);
+                for (i, s) in one.iter().enumerate() {
+                    self.buf[i * 2] += s * (1. - side);
+                    self.buf[i * 2 + 1] += s * side;
+                }
+            }
+        }
+        let mut table = [0.; BLOCK];
+        self.chips.fill(&mut table, r, p.chips);
+
         // ---- по ушам
-        for ((bus, pan), ears) in [(&van, p.pan), (&storm, p.storm_pan)].into_iter().zip(&mut self.ears) {
+        for ((bus, pan), ears) in [(&van, p.pan), (&storm, p.storm_pan), (&table, p.chip_pan)].into_iter().zip(&mut self.ears) {
             let turn = (pan + 1.) * PI / 4.;
             let was = std::mem::replace(ears, [turn.cos(), turn.sin()]);
             for ear in 0..2 {
@@ -981,7 +1095,7 @@ impl Source for VanReader {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_audio_source::<VanLoop>().init_resource::<VanSound>().add_systems(PostUpdate, apply);
+    app.add_audio_source::<Speaker>().add_audio_source::<VanLoop>().init_resource::<VanSound>().add_systems(PostUpdate, apply);
 }
 
 /// Раз в кадр: передать петле, что слышно; завести её, когда понадобилась. Стихнув, она кончается и убирается сама.
@@ -998,15 +1112,12 @@ fn apply(
     if game.is_changed() || !matches!(state.get(), AppState::Intro | AppState::MiniGame) {
         sound.set_if_neq(default());
     }
-    if !settings.enabled {
-        return;
-    }
     wire.0.set(&sound);
-    if q.is_empty() && sound.loud() > 0. {
+    if settings.enabled && q.is_empty() && sound.loud() > 0. {
         commands.spawn((AudioPlayer(sources.add(wire.clone())), PlaybackSettings::DESPAWN.with_volume(Volume::SILENT)));
     }
     for mut sink in q.iter_mut().flatten() {
-        sink.set_volume(Volume::Linear(if paused.0 { 0. } else { settings.gain(settings.sfx * settings.ambient) }));
+        sink.set_volume(Volume::Linear(if paused.0 || !settings.enabled { 0. } else { settings.gain(settings.sfx * settings.ambient) }));
     }
 }
 
@@ -1095,6 +1206,7 @@ mod tests {
         let idle = VanSound { engine: 1., rpm: 760., ..z };
         let road = VanSound { speed: 11., ..z };
         vec![
+            ("horn", VanSound { horn: 1., ..z }),
             ("idle", idle),
             ("pull", VanSound { rpm: 2300., load: 1., ..idle }),
             ("fast", VanSound { rpm: 3900., load: 0.6, ..idle }),
@@ -1116,7 +1228,7 @@ mod tests {
             ("roll", VanSound { roll: 1., ..z }),
             ("rim", VanSound { rim: 1., speed: 4., ..z }),
             ("boil", VanSound { boil: 1., ..z }),
-            ("all", VanSound { engine: 1., rpm: 2500., load: 1., misfire: 0.5, knock: 1., pan: 0.3, speed: 11., asphalt: 0.25, dirt: 0.25, mud: 0.25, water: 0.25, rattle: 1., flat: 1., wind: 1., storm: 1., storm_pan: -0.5, sand: 1., muffle: 0.3, crickets: 1., pour: 1., spill: 0.5, roll: 1., rim: 1., boil: 1. }),
+            ("all", VanSound { engine: 1., horn: 0.7, rpm: 2500., load: 1., misfire: 0.5, knock: 1., pan: 0.3, speed: 11., asphalt: 0.25, dirt: 0.25, mud: 0.25, water: 0.25, rattle: 1., flat: 1., wind: 1., storm: 1., storm_pan: -0.5, sand: 1., muffle: 0.3, crickets: 1., pour: 1., spill: 0.5, roll: 1., rim: 1., boil: 1., crowd: 1., chips: 1., chip_pan: -0.2 }),
         ]
     }
 
@@ -1190,6 +1302,48 @@ mod tests {
         println!("все одиночные, один дубль: {:?}, дольше всех {worst:?}", t.elapsed());
     }
 
+    #[test]
+    fn casino_floor_is_quiet_between_stacks_and_fades_out_on_exit() {
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let crowd = VanSound { crowd: 1., ..default() };
+        let room = play(&mut VanLoop::default().decoder(), &crowd, 4.);
+        save("crowd", &room, 2);
+        assert!((0.001..0.075).contains(&rms(&room)));
+        assert!(room.chunks_exact(2).any(|s| (s[0] - s[1]).abs() > 0.001));
+
+        // Слышно, даже когда двигатель заглушён и никто не поставил фишки.
+        let mut reader = VanLoop::default().decoder();
+        let chips = VanSound { chips: 1., chip_pan: 1., ..default() };
+        let table = play(&mut reader, &chips, 6.);
+        save("chips", &table, 2);
+        assert_eq!(table.len(), 2 * len(6.));
+        assert!(table.iter().step_by(2).all(|x| x.abs() < 0.001));
+        let audible = table.chunks_exact(2 * len(0.1)).filter(|v| rms(v) > 0.001).count();
+        assert!((2..25).contains(&audible), "{audible} звучащих десятых секунды");
+        let mut speaker = VanLoop::default().decoder();
+        play(&mut speaker, &VanSound { crowd: 1., ..chips }, 1.);
+        let tail = play(&mut speaker, &VanSound::default(), 1.);
+        assert!(tail.len() < 2 * len(0.5) && tail.iter().rev().take(64).all(|x| x.abs() < 0.001));
+        assert_eq!(speaker.next(), None);
+    }
+
+    #[test]
+    fn radio_resumes_in_stereo_and_closed_doors_filter_the_sound() {
+        // В начале тишина, затем меняющий знак сигнал для проверки низкочастотного фильтра.
+        let samples = (0..2000).flat_map(|n| [if n < 800 { 0 } else if n % 2 == 0 { 12000 } else { -12000 }; 2]).collect::<Vec<i16>>();
+        let speaker = Speaker::new(0, samples.into());
+        let sound = |air| {
+            speaker.set(800. / SR, 1., 1., air);
+            speaker.decoder().take(2048).collect::<Vec<_>>()
+        };
+        let direct = sound(1.);
+        assert!(direct.iter().step_by(2).all(|&left| left == 0.));
+        assert!(direct[257].abs() > 0.1);
+        assert!(direct[2047].abs() > 0.3);
+        let outside = sound(0.);
+        assert!(outside[2047].abs() < direct[2047].abs() * 0.15);
+    }
+
     /// Петля одна, без звука её нет вовсе, а вышли из игры — всё обнулилось.
     #[test]
     fn van_loop_lives_only_when_needed() {
@@ -1217,4 +1371,94 @@ mod tests {
             assert_eq!(*app.world().resource::<VanSound>(), VanSound::default());
         }
     }
+}
+
+/// Радио воспроизводит звук из MusicBank с общей позиции. У машины один динамик,
+/// поэтому сводим в моно, пропускаем через двери, затем разводим по ушам.
+#[derive(Asset, TypePath)]
+pub(crate) struct Speaker {
+    pub track: usize,
+    samples: Arc<[i16]>,
+    wire: Arc<Tuner>,
+}
+
+#[derive(Default)]
+struct Tuner {
+    /// Позиция в стереокадрах, доля прямого звука, громкость по ушам.
+    frame: AtomicU32,
+    air: AtomicU32,
+    gain: [AtomicU32; 2],
+}
+
+impl Speaker {
+    pub fn new(track: usize, samples: Arc<[i16]>) -> Self {
+        Self { track, samples, wire: default() }
+    }
+
+    pub fn set(&self, time: f32, pan: f32, gain: f32, air: f32) {
+        self.wire.frame.store((time * SR) as u32, Relaxed);
+        self.wire.air.store(air.to_bits(), Relaxed);
+        for (ear, weight) in self.wire.gain.iter().zip(crate::audio::split(pan)) {
+            ear.store((weight * gain).to_bits(), Relaxed);
+        }
+    }
+}
+
+pub(crate) struct RadioReader {
+    samples: Arc<[i16]>,
+    wire: Arc<Tuner>,
+    frame: usize,
+    last: usize,
+    gain: [f32; 2],
+    filter: Lp,
+    right: Option<f32>,
+}
+
+impl Decodable for Speaker {
+    type Decoder = RadioReader;
+    fn decoder(&self) -> RadioReader {
+        let frame = self.wire.frame.load(Relaxed) as usize;
+        RadioReader {
+            samples: self.samples.clone(), wire: self.wire.clone(), frame, last: frame,
+            gain: [0.; 2], filter: Lp::new(750.), right: None,
+        }
+    }
+}
+
+impl Iterator for RadioReader {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
+        // На медленном клиенте и после перемотки возвращаемся к общему времени,
+        // не переставляя головку из-за обычной задержки аудиобуфера.
+        if self.frame % BLOCK == 0 {
+            let at = self.wire.frame.load(Relaxed) as usize;
+            if at != self.last && at.abs_diff(self.frame) > RATE as usize / 5 {
+                self.frame = at;
+                self.gain = [0.; 2];
+            }
+            self.last = at;
+        }
+        let k = self.frame * 2;
+        let samples = self.samples.get(k..k + 2)?;
+        self.frame += 1;
+        let dry = (samples[0] as f32 + samples[1] as f32) / 65536.;
+        let closed = self.filter.step(dry);
+        let value = closed + (dry - closed) * f32::from_bits(self.wire.air.load(Relaxed));
+        for (level, target) in self.gain.iter_mut().zip(&self.wire.gain) {
+            *level += 0.004 * (f32::from_bits(target.load(Relaxed)) - *level);
+        }
+        self.right = Some(value * self.gain[1]);
+        Some(value * self.gain[0])
+    }
+}
+
+impl Source for RadioReader {
+    fn current_span_len(&self) -> Option<usize> { None }
+    fn channels(&self) -> ChannelCount { ChannelCount::new(2).unwrap() }
+    fn sample_rate(&self) -> SampleRate { SampleRate::new(RATE).unwrap() }
+    fn total_duration(&self) -> Option<Duration> { None }
 }

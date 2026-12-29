@@ -355,10 +355,13 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
                 if gap[1] < post {
                     brick(s, [gap[1], post], [0.855, 0.912], side(WIDTH, 0.829), RUBBER);
                 }
-                brick(s, [-1.91, -0.75], [1.122, 1.141], side(WIDTH, 0.829), trim);
+                if !cargo {
+                    // На служебной Газели нет сдвижной двери и направляющей посреди надписи.
+                    brick(s, [-1.91, -0.75], [1.122, 1.141], side(WIDTH, 0.829), trim);
+                }
             }
             let x = if model == Body::Gazelle { -0.775 } else { -0.15 };
-            if k < 0. {
+            if k < 0. && !cargo {
                 brick(s, [x, x + 0.014], [0.4, f.belt], side(WIDTH, 0.816), trim);
                 brick(s, [post - 0.22, post - 0.08], [f.belt - 0.175, f.belt - 0.13], side(WIDTH, 0.857), RUBBER);
             }
@@ -395,8 +398,11 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
         let x = cab + 0.59;
         let (z, dh) = if model.van() { (0.956, 0.122) } else { (0.9, 0.059) };
         rod(door, [x, f.belt - 0.025, 0.8 * k], [x, f.belt + 0.067, z * k], 0.018, RUBBER);
-        brick(door, [x - 0.034, x + 0.03], [f.belt + 0.1 - dh, f.belt + 0.1 + dh], side(z - 0.085, z + 0.085), RUBBER);
-        brick(door, [x - 0.041, x - 0.034], [f.belt + 0.112 - dh, f.belt + 0.088 + dh], side(z - 0.073, z + 0.073), shiny(0.27, 0.43, 0.54));
+        // В «Не глуши» на двери остаётся кронштейн, корпус регулируется и отрывается.
+        if !cargo {
+            brick(door, [x - 0.034, x + 0.03], [f.belt + 0.1 - dh, f.belt + 0.1 + dh], side(z - 0.085, z + 0.085), RUBBER);
+            brick(door, [x - 0.041, x - 0.034], [f.belt + 0.112 - dh, f.belt + 0.088 + dh], side(z - 0.073, z + 0.073), shiny(0.27, 0.43, 0.54));
+        }
     }
     if !cargo {
         if model.van() {

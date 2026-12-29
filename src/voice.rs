@@ -74,6 +74,10 @@ impl Voice {
     pub fn level(&self, slot: u8) -> f32 {
         self.seats.iter().position(|s| *s == Some(slot)).map_or(0., |k| self.others[k].level)
     }
+    /// Для приглушения магнитолы. Далёкий разговор учитываем ровно настолько, насколько он слышен.
+    pub(crate) fn audible(&self) -> f32 {
+        self.others.iter().zip(&self.ears).map(|(p, ear)| p.level * ear.gain).fold(self.mine, f32::max)
+    }
     /// Как слышно игрока.
     pub fn tune(&mut self, slot: u8, ear: Ear) {
         let k = self.seat(slot);

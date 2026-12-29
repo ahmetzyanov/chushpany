@@ -16,6 +16,8 @@ fn coat(p: Place) -> [Vec3; 5] {
         Place::Shop => [v(0.40, 0.44, 0.24), v(0.05, 0.20, 0.09), v(0.46, 0.42, 0.30), v(0.32, 0.25, 0.17), v(0.17, 0.10, 0.06)],
         Place::Garage => [v(0.27, 0.105, 0.065), v(0.10, 0.11, 0.12), v(0.24, 0.24, 0.23), v(0.115, 0.11, 0.105), v(0.09, 0.087, 0.083)],
         Place::Cafe => [v(0.52, 0.27, 0.08), v(0.14, 0.05, 0.03), v(0.42, 0.29, 0.16), v(0.40, 0.36, 0.28), v(0.22, 0.05, 0.035)],
+        Place::Pharmacy => [v(0.65, 0.72, 0.65), v(0.03, 0.31, 0.17), v(0.47, 0.62, 0.48), v(0.29, 0.44, 0.39), v(0.58, 0.66, 0.63)],
+        Place::Police => [v(0.21, 0.25, 0.30), v(0.02, 0.10, 0.32), v(0.26, 0.34, 0.37), v(0.14, 0.15, 0.17), v(0.19, 0.21, 0.23)],
         Place::House => [v(0.075, 0.19, 0.27), v(0.52, 0.50, 0.44), v(0.36, 0.30, 0.16), v(0.21, 0.12, 0.06), v(0.17, 0.095, 0.05)],
     }
 }
@@ -84,6 +86,69 @@ impl Brush<'_> {
         let (a, b) = (self.on(a.x, a.y, a.z), self.on(b.x, b.y, b.z));
         self.s.rod(a, b, (r * METRE, r * METRE), 7, c, mark::SOLID, 0.);
     }
+
+    /// Служебная легковушка. У работающего аккумулятора видны зелёный глазок и клеммы.
+    fn donor(&mut self, u: f32, v: f32, place: Place) {
+        let lifted = place == Place::Garage;
+        let police = place == Place::Police;
+        let z = if lifted { 0.9 } else { 0. };
+        let body = match place {
+            Place::Police => Vec3::splat(0.82),
+            Place::Garage => Vec3::new(0.53, 0.08, 0.04),
+            _ => Vec3::new(0.21, 0.36, 0.21),
+        };
+        let blue = Vec3::new(0.02, 0.09, 0.5);
+        let chrome = Vec3::splat(0.47);
+        let glass = Vec3::new(0.035, 0.075, 0.10);
+        if lifted {
+            // Стойки подъёмника, лапы под порогами, полосы на подвижных частях.
+            for sign in [-1., 1.] {
+                let y = v + sign * 0.95;
+                self.solid(u, y, 1.3, Vec3::new(0.21, 0.18, 2.6), blue);
+                for i in -1..=1 {
+                    self.solid(u, y, 1. + i as f32 * 0.17, Vec3::new(0.24, 0.20, 0.08), GOLD);
+                }
+                self.solid(u, y, 0.09, Vec3::new(0.68, 0.45, 0.18), DARK);
+                for x in [-0.85, 0.85] {
+                    self.rod(Vec3::new(u, y, 1.09), Vec3::new(u + x, v + sign * 0.45, 1.09), 0.075, GOLD);
+                }
+            }
+        }
+        self.bar(u, v, z + 0.55, Vec3::new(4., 1.62, 0.53), body, mark::GLOSS);
+        self.bar(u - 0.14, v, z + 1.04, Vec3::new(2.15, 1.48, 0.51), glass, mark::GLOSS);
+        self.solid(u - 0.14, v, z + 1.34, Vec3::new(2.22, 1.53, 0.10), body);
+        for sign in [-1., 1.] {
+            let y = v + sign * 0.75;
+            self.solid(u + 1.99 * sign, v, z + 0.35, Vec3::new(0.13, 1.7, 0.12), chrome);
+            for x in [-1.2, -0.1, 0.92] {
+                self.solid(u + x, y, z + 1.05, Vec3::new(0.072, 0.065, 0.53), body);
+            }
+            self.solid(u, v + sign * 0.815, z + 0.61, Vec3::new(3.95, 0.026, if police { 0.24 } else { 0.04 }), if police { blue } else { chrome });
+            self.bar(u + 2.01, v + 0.54 * sign, z + 0.65, Vec3::new(0.05, 0.35, 0.16), Vec3::new(1.25, 1., 0.68), mark::LAMP);
+            self.bar(u - 2.01, v + 0.61 * sign, z + 0.65, Vec3::new(0.05, 0.26, 0.16), Vec3::new(0.8, 0.05, 0.02), mark::LAMP);
+            for x in [-1.27, 1.27] {
+                let axis = |r: f32| Vec3::new(u + x, v + r * sign, z + 0.31);
+                self.rod(axis(0.64), axis(0.86), 0.31, DARK);
+                self.rod(axis(0.86), axis(0.88), 0.17, chrome);
+            }
+            for x in [-1.03, 0.09] {
+                self.solid(u + x, v + sign * 0.828, z + 0.75, Vec3::new(0.16, 0.035, 0.035), DARK);
+            }
+        }
+        self.solid(u + 2.01, v, z + 0.63, Vec3::new(0.04, 0.66, 0.22), DARK);
+        self.solid(u + 1.35, v, z + 0.85, Vec3::new(0.34, 0.35, 0.12), DARK);
+        self.bar(u + 1.35, v, z + 0.92, Vec3::new(0.14, 0.08, 0.03), Vec3::new(0.16, 2., 0.21), mark::LAMP);
+        for sign in [-1., 1.] {
+            self.solid(u + 1.35, v + 0.13 * sign, z + 0.93, Vec3::splat(0.06), if sign > 0. { Vec3::X } else { chrome });
+        }
+        if police {
+            self.solid(u - 0.1, v, z + 1.43, Vec3::new(0.24, 1.05, 0.08), DARK);
+            for sign in [-1., 1.] {
+                self.bar(u - 0.1, v + sign * 0.27, z + 1.54, Vec3::new(0.24, 0.48, 0.14), if sign > 0. { Vec3::new(4., 0.09, 0.02) } else { Vec3::new(0.02, 0.6, 4.) }, mark::LAMP);
+            }
+            self.rod(Vec3::new(u - 1.6, v, 0.8), Vec3::new(u - 1.87, v, 2.15), 0.015, DARK);
+        }
+    }
 }
 
 impl Land<'_> {
@@ -138,6 +203,22 @@ impl Land<'_> {
             let back = deep - WALL - 0.02;
             match o.place {
                 Place::House => {
+                    // Свет в окнах, на верёвке у крыльца сушатся полотенца и рубахи.
+                    b.bar(-2.4, back - 0.06, 2.06, Vec3::new(1.25, 0.13, 0.08), Vec3::new(1.9, 1.1, 0.34), mark::LAMP);
+                    for u in [-4.1, -0.45] {
+                        b.rod(Vec3::new(u, -1.6, 0.), Vec3::new(u, -1.6, 1.86), 0.04, WOOD);
+                    }
+                    b.rod(Vec3::new(-4.1, -1.6, 1.8), Vec3::new(-0.45, -1.6, 1.8), 0.012, DARK);
+                    for (i, c) in [Vec3::new(0.62, 0.13, 0.12), Vec3::splat(0.69), Vec3::new(0.15, 0.25, 0.55), Vec3::splat(0.62)].into_iter().enumerate() {
+                        let u = -3.6 + i as f32 * 0.85;
+                        b.solid(u, -1.6, 1.49, Vec3::new(0.44, 0.025, 0.62), c);
+                        if i % 2 == 0 {
+                            b.solid(u, -1.6, 1.68, Vec3::new(0.75, 0.03, 0.22), c);
+                        }
+                        for side in [-1., 1.] {
+                            b.solid(u + side * 0.17, -1.6, 1.8, Vec3::new(0.04, 0.04, 0.1), GOLD);
+                        }
+                    }
                     // ковёр на стене — над лежанкой, другой на полу
                     b.picture((-2.6, back, 1.35), (1.9, 1.1), -1., leaf::CARPET, 1.);
                     let q = [b.on(1.2, 2., 0.045), b.on(3.2, 2., 0.045), b.on(3.2, 3.2, 0.045), b.on(1.2, 3.2, 0.045)];
@@ -167,6 +248,40 @@ impl Land<'_> {
                         b.rod(Vec3::new(w - 0.55, 7.2, z - 0.09), Vec3::new(w - 0.55, 7.2, z + 0.09), 0.36, Vec3::splat(0.022));
                         b.rod(Vec3::new(w - 0.55, 7.2, z - 0.1), Vec3::new(w - 0.55, 7.2, z + 0.1), 0.2, Vec3::splat(0.07));
                     }
+                }
+                Place::Pharmacy => {
+                    // Крест на козырьке и на месте, где медик принимает лежачих.
+                    let neon = Vec3::new(0.12, 2.4, 0.49);
+                    b.solid(0., -0.5, 2.12, Vec3::new(3.5, 1.1, 0.14), trim);
+                    for (a, c) in [(1.4, 0.42), (0.42, 1.4)] {
+                        b.bar(0., -1.15, 0.048, Vec3::new(a, c, 0.012), neon * 0.68, mark::LAMP);
+                    }
+                    for i in 0..8 {
+                        let u = (i as f32 - 3.5) * 0.5;
+                        for z in [0.19, 0.41] {
+                            b.solid(u, 2.303, z, Vec3::new(0.475, 0.03, 0.20), wall);
+                            b.solid(u, 2.274, z, Vec3::new(0.19, 0.03, 0.04), trim);
+                        }
+                    }
+                    for u in [-2.5, 0., 2.5] {
+                        b.bar(u, back - 0.13, 2.05, Vec3::new(1.42, 0.11, 0.1), Vec3::new(2.3, 2.8, 2.7), mark::LAMP);
+                    }
+                }
+                Place::Police => {
+                    // Оружейная за решёткой по бокам стойки и рация дежурного.
+                    for side in [-1., 1.] {
+                        for k in 0..6 {
+                            let x = side * (1.1 + k as f32 * 0.55);
+                            b.rod(Vec3::new(x, 3.18, 1.23), Vec3::new(x, 3.18, 2.42), 0.027, DARK);
+                        }
+                        for z in [1.23, 2.42] {
+                            b.solid(2.49 * side, 3.18, z, Vec3::new(2.88, 0.08, 0.08), trim);
+                        }
+                        b.solid(1.12 * side, 3.1, 0.93, Vec3::new(0.08, 0.08, 0.68), trim);
+                    }
+                    b.solid(1.8, 3., 0.74, Vec3::new(0.27, 0.17, 0.28), DARK);
+                    b.rod(Vec3::new(1.9, 3., 0.86), Vec3::new(1.94, 3., 1.21), 0.014, DARK);
+                    b.bar(1.8, 2.91, 0.8, Vec3::new(0.15, 0.03, 0.06), Vec3::new(0.13, 1.3, 0.39), mark::LAMP);
                 }
                 Place::Cafe => {
                     // меню мелом и самовар
@@ -228,6 +343,35 @@ impl Land<'_> {
                 was = now;
             }
             if dirt || o.place == Place::Fuel {
+                continue;
+            }
+            if o.place == Place::Garage {
+                // Жёлтые уголки очерчивают именно ту площадку, где берутся за кузов.
+                let mut b = self.brush(s, o);
+                let yellow = Vec3::new(1.1, 0.71, 0.09);
+                let mut stripe = |u: f32, v: f32, x: f32, y: f32| {
+                    b.bar(u, Site::BAY + v, 0.023, Vec3::new(x, y, 0.006), yellow, mark::PLAIN);
+                };
+                for x in [-1., 1.] {
+                    for y in [-1., 1.] {
+                        stripe(x * (Site::BAY_HALF.x - 0.57), y * Site::BAY_HALF.y, 1.28, 0.14);
+                        stripe(x * Site::BAY_HALF.x, y * (Site::BAY_HALF.y - 0.5), 0.14, 1.);
+                    }
+                }
+                // Ключ и буква P рядом напоминают про ручник.
+                stripe(0.65, 0., 0.23, 1.38);
+                for side in [-1., 1.] {
+                    stripe(0.65, 0.57 * side, 0.7, 0.18);
+                    for x in [0.38, 0.92] {
+                        stripe(x, 0.76 * side, 0.16, 0.36);
+                    }
+                }
+                let sign = o.t.perp_dot(o.out);
+                stripe(-0.95 - sign * 0.38, 0., 0.18, 1.72);
+                stripe(-0.95 + sign * 0.38, 0.39, 0.18, 0.83);
+                for y in [0., 0.77] {
+                    stripe(-0.95, y, 0.83, 0.18);
+                }
                 continue;
             }
             // места для машин — справа от двери, носом к стене
@@ -322,6 +466,21 @@ impl Land<'_> {
                 for (x, y) in [(0.42, 0.42), (0.68, 0.42), (0.42, -0.42), (0.68, -0.42)] {
                     lamp(x, y, 0.13, 0.2, Vec3::new(1., 0.9, 0.6));
                 }
+            }
+            Place::Pharmacy => {
+                let green = Vec3::new(0.25, 1.45, 0.62);
+                lamp(0., 0., 1.14, 0.38, green);
+                lamp(0., 0., 0.38, 1.14, green);
+            }
+            Place::Police => {
+                for side in [-1., 1.] {
+                    let c = if side > 0. { Vec3::new(1.5, 0.19, 0.12) } else { Vec3::new(0.14, 0.64, 1.55) };
+                    lamp(side * 0.42, -0.07, 0.68, 0.46, c);
+                    lamp(side * 0.42, 0.22, 0.52, 0.15, c);
+                    lamp(side * 0.97, 0.18, 0.14, 0.08, c);
+                    lamp(side * 0.82, 0.37, 0.09, 0.14, c);
+                }
+                lamp(0., -0.40, 1.94, 0.11, Vec3::splat(1.));
             }
             _ => {
                 // чашка с паром
@@ -461,6 +620,7 @@ impl Land<'_> {
                 b.solid(u, v - half.y - 0.005, 0.42, Vec3::new(0.46, 0.03, 0.4), DARK);
                 b.bar(u, v - half.y - 0.02, 0.29, Vec3::new(0.36, 0.02, 0.1), Vec3::new(3.2, 0.8, 0.12), mark::LAMP);
             }
+            What::Donor => b.donor(u, v, place),
             What::Pump => {
                 b.solid(u, v, tall * 0.5, full, Vec3::new(0.48, 0.06, 0.03));
                 b.solid(u, v, tall * 0.9, full * Vec3::new(1.08, 1.12, 0.) + Vec3::Z * 0.3, Vec3::splat(0.5));

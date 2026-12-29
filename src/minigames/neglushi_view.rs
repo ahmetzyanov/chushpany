@@ -29,6 +29,16 @@ use crate::{
     voice::{Ear, Voice},
 };
 
+#[path = "neglushi_cabin_view.rs"]
+mod cabin_view;
+#[path = "neglushi_brand_view.rs"]
+mod brand_view;
+#[path = "neglushi_casino_view.rs"]
+mod casino_view;
+#[path = "neglushi_hall_view.rs"]
+mod hall_view;
+#[path = "neglushi_roulette_view.rs"]
+mod roulette_view;
 #[path = "neglushi_crew_view.rs"]
 mod folk;
 #[path = "neglushi_film_view.rs"]
@@ -97,10 +107,16 @@ struct Sight {
     used: [u8; 2],
     /// Что лежало в слотах в прошлом кадре и как подпрыгнул каждый.
     slots: [(Option<u16>, f32); 3],
-    purse: (u16, f32),
+    purse: (u32, f32),
     stock: (u8, f32),
     /// Колесо мыши: какой слот заказан, сколько ещё ждём ответа и недокрученный шаг.
     wheel: (usize, f32, f32),
+    /// Курсор на сукне и очередь щелчков колеса, отдельно от слотов.
+    bet_aim: Vec2,
+    bet_click: Vec2,
+    bet_roll: f32,
+    /// В локальной паузе такты не идут, отмену отправим при возобновлении.
+    cancel_throw: bool,
     pics: Pics,
     /// Сколько секунд горит каждая лампа приборки и когда пискнет снова; сколько ещё довернуть голову: сел спиной вперёд.
     lamps: [f32; manual::LAMPS],
@@ -115,6 +131,8 @@ struct Sight {
 #[derive(Clone, Default)]
 struct Pics {
     guns: Handle<Image>,
+    brand: Handle<Image>,
+    stock: Vec<(Ware, Handle<Image>)>,
     can: Handle<Image>,
     water: Handle<Image>,
     jack: Handle<Image>,
@@ -144,6 +162,8 @@ enum Hud {
     Key,
     /// Заглох насовсем: стрелка у кормы — отсюда толкать.
     Push,
+    /// Навёлся на металл — взяться. Уже упёрся — шагать вперёд, отпустить.
+    Bumper(bool),
     /// Что принести к лопнувшему колесу или пустому баку.
     Need,
     /// Мотор работает, а водитель стоит: педаль.
@@ -171,6 +191,7 @@ enum Hud {
     Work,
     Done,
     Face(usize),
+    Heal(usize),
     /// Кто говорит: дуги звука над головой.
     Talk(usize),
     Hurt,
@@ -186,9 +207,13 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Hud>();
     film::sim_types(r);
     scene::sim_types(r);
+    hall_view::sim_types(r);
+    casino_view::sim_types(r);
+    roulette_view::sim_types(r);
 }
 
 pub(super) fn plugin(app: &mut App) {
+    cabin_view::plugin(app);
     app.add_message::<Thunder>()
         .add_systems(OnEnter(G), setup)
         .add_systems(OnExit(G), (space::leave, cleanup, film::end))
@@ -196,8 +221,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             EachFrame,
             (
-                (film::roll, scene::watch, camera, film::lens, folk::stand, folk::paws, dress::<Run>, act::<Run>, folk::ride).chain(),
-                (scene::shine, scene::place, scene::things, news, scene::trail, scene::specks, screen, manual::dash, hum, chat, film::cut).chain(),
+                (film::roll, scene::roadside, scene::watch, camera, film::lens, folk::stand, folk::paws, dress::<Run>, act::<Run>, folk::ride).chain(),
+                (scene::shine, scene::place, hall_view::watch, scene::things, news, scene::trail, scene::specks, screen, casino_view::show, roulette_view::show, manual::dash, hum, chat, film::cut).chain(),
             )
                 .chain()
                 .run_if(on_screen(G)),
@@ -273,6 +298,8 @@ impl Pics {
         let v = Vec2::new;
         let mut pics = Pics {
             guns: art.guns.clone(),
+            brand: brand_view::badge(images),
+            stock: brand_view::STOCK.into_iter().chain([Ware::Case(1, 1), Ware::Door(0, 0.)]).map(|w| (w, brand_view::icon(images, w))).collect(),
             can: stamp(images, 64, 64, 255, |p| {
                 let shell = block(p, v(-0.05, 0.22), v(0.6, 0.66), 0.14).max(block(p, v(-0.2, -0.58), v(0.34, 0.2), 0.1)).max(stick(p, v(0.38, -0.4), v(0.72, -0.82), 0.11));
                 let hole = block(p, v(-0.2, -0.56), v(0.2, 0.08), 0.05);
@@ -322,7 +349,13 @@ impl Pics {
             Ware::Wheel(_) => (self.wheel.clone(), None, 1.),
             Ware::Medkit => (self.medkit.clone(), None, 1.),
             Ware::Book => (self.signs[manual::Sign::Book as usize].clone(), None, 1.),
-            _ => (self.can.clone(), None, 1.),
+            Ware::Can(_) => (self.can.clone(), None, 1.),
+            Ware::Coins(_) => (self.faces[slots::COIN as usize].clone(), None, 1.),
+            Ware::Ammo => (self.faces[slots::AMMO as usize].clone(), None, 1.),
+            _ => {
+                let icon = self.stock.iter().find(|(kind, _)| std::mem::discriminant(kind) == std::mem::discriminant(&w));
+                (icon.map_or(&self.brand, |(_, h)| h).clone(), None, 1.)
+            }
         }
     }
 }
@@ -388,6 +421,28 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, pics: &Pics, image
         [(v(0., 0.8), v(0., -0.6)), (v(0., -0.72), v(-0.52, -0.14)), (v(0., -0.72), v(0.52, -0.14))].into_iter().map(|(a, b)| stick(p, a, b, 0.15)).fold(-9f32, f32::max) * 22.
     });
     commands.spawn((Hud::Push, free(58., 58.), ImageNode::new(shove).with_color(ui::T_GOLD), UiTransform::default(), Visibility::Hidden, ZIndex(-1), scope.clone()));
+    let palms = stamp(images, 96, 54, 255, |p| {
+        let p = Vec2::new((p.x.abs() - 0.54) * 1.85, p.y);
+        let mut ink = block(p, Vec2::new(0., 0.33), Vec2::new(0.53, 0.49), 0.31);
+        for (i, z) in [-0.64, -0.82, -0.75, -0.5].into_iter().enumerate() {
+            let x = -0.42 + 0.28 * i as f32;
+            ink = ink.max(stick(p, Vec2::new(x, z), Vec2::new(x, 0.28), 0.113));
+        }
+        ink.max(stick(p, Vec2::new(-0.42, 0.43), Vec2::new(-0.79, -0.04), 0.14)) * 24.
+    });
+    for held in [false, true] {
+        let row = Node { position_type: PositionType::Absolute, column_gap: Val::Px(6.), width: Val::Px(160.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+        commands.spawn((Hud::Bumper(held), row, Visibility::Hidden, ZIndex(-1), scope.clone())).with_children(|c| {
+            if held {
+                c.spawn(cue_big(Press::Gas, 0.92));
+                c.spawn(ico(Icon::Arrow, 19., ui::T_GOLD));
+                c.spawn(ico(Icon::Undo, 19., ui::PAPER));
+            } else {
+                c.spawn((ImageNode::new(palms.clone()).with_color(ui::T_GOLD), Node { width: Val::Px(58.), height: Val::Px(33.), ..default() }));
+            }
+            c.spawn(cue_big(Press::Do(Ctl::Take), 0.92));
+        });
+    }
 
     let need = Node { border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::MAX, ..free(64., 64.) };
     commands
@@ -446,6 +501,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, pics: &Pics, image
 
     // ---- кому нужна рука: лежит или отстал
     for i in roster.ids() {
+        commands.spawn((Hud::Heal(i), ImageNode::new(pics.medkit.clone()), free(30., 30.), Visibility::Hidden, ZIndex(-1), scope.clone()));
         let ring = Node { border: UiRect::all(Val::Px(3.5)), border_radius: BorderRadius::MAX, ..free(50., 50.) };
         commands
             .spawn((Hud::Face(i), art.face(roster.players[i].character), ring, UiTransform::default(), BorderColor::all(roster.players[i].color), BackgroundColor(crate::palette::INK), Visibility::Hidden, ZIndex(-1), scope.clone()))
@@ -473,6 +529,38 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, pics: &Pics, image
     });
 }
 
+/// В один сетевой такт помещается один шаг колеса. Если прошлый ещё ждёт отправки,
+/// копим новые щелчки, а микродвижения тачпада складываем до целого шага.
+fn chip_wheel(it: &mut Intent, pending: &mut f32, delta: f32) {
+    if *pending * delta < 0. {
+        *pending = pending.trunc();
+    }
+    *pending = (*pending + delta).clamp(-10., 10.);
+    if !it.main && !it.side && pending.abs() >= 1. {
+        it.main = *pending > 0.;
+        it.side = *pending < 0.;
+        *pending -= pending.signum();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn chip_wheel_preserves_unsent_clicks_and_accumulates_pixels() {
+    let (mut it, mut pending) = (Intent::default(), 0.);
+    for delta in [0.25, -0.5, -0.5, -1.] {
+        chip_wheel(&mut it, &mut pending, delta);
+    }
+    assert!(it.side && !it.main);
+    it = it.held();
+    chip_wheel(&mut it, &mut pending, 0.);
+    assert!(it.side && !it.main);
+    it = it.held();
+    chip_wheel(&mut it, &mut pending, 0.);
+    assert!(!it.any());
+    chip_wheel(&mut it, &mut pending, 1.);
+    assert!(it.main && !it.side);
+}
+
 /// Мышь крутит головой, а с зажатой кнопкой — рукой, которая за что-то держится.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
@@ -492,13 +580,15 @@ fn take_aim(
     // щелчок колеса — шаг, а тачпад шлёт пиксели каждый кадр
     let (mut roll, mut slip) = (0f32, 0f32);
     for m in wheel.read().filter(|m| m.y != 0.) {
-        if m.unit == MouseScrollUnit::Line { roll = m.y.signum() } else { slip += m.y / 40. }
+        if m.unit == MouseScrollUnit::Line { roll += m.y.signum() } else { slip += m.y / 40. }
     }
     let (Some(run), Some(scene)) = (run, scene) else { return };
     let me = eyes(&roster);
-    let on = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !run.end.over();
+    let capture_click = !sight.held && mouse.just_pressed(MouseButton::Left);
+    let mut on = !roster.players[me].is_bot && *state.get() == AppState::MiniGame && modals.is_empty() && !run.end.over();
     if let Ok((w, mut c)) = windows.single_mut() {
-        crate::cursor::sync(&mut c, on && w.focused, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        on &= w.focused;
+        crate::cursor::sync(&mut c, on, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
         if !sight.held {
             *filter = Vec2::ZERO;
         }
@@ -513,10 +603,50 @@ fn take_aim(
         sight.base = yaw;
     }
     if !on {
+        sight.bet_roll = 0.;
+        // Свернули окно или открыли меню в замахе — отменяем бросок.
+        if !roster.players[me].is_bot && *state.get() == AppState::MiniGame {
+            sight.cancel_throw = m.wind > 0.;
+            local.it = Intent { alt: sight.cancel_throw, aim: if run.table.seated(me) { sight.bet_aim } else { pack(sight.raw) }, ..default() };
+        }
         return;
     }
     let dt = time.delta_secs();
     let it = &mut local.it;
+    if std::mem::take(&mut sight.cancel_throw) && m.wind > 0. {
+        it.alt = true;
+    }
+    if run.table.seated(me) {
+        // Мышь по-прежнему захвачена. На стол передаём абсолютную точку, чтобы
+        // повторённый при задержке пакет не сдвинул лапу ещё раз.
+        let motion = if sight.held { motion.delta } else { Vec2::ZERO };
+        let mut turn = space::turn_head(&prefs, &mut filter, motion, &keys, &pads, it, dt);
+        if it.digital && pads.iter().all(|p| p.dpad().length() < 0.1) {
+            // По сукну можно двигаться и одними клавишами. Стрелки влево и вправо
+            // уже учтены в turn_head, крестовина меняет номинал.
+            turn += Vec2::new(-it.mv.x, it.mv.y) * 2.6 * dt;
+        }
+        let delta = turn * Vec2::new(0.8, 0.8 * 1600. / 900.);
+        sight.bet_aim = (sight.bet_aim - delta).clamp(Vec2::NEG_ONE, Vec2::ONE);
+        // Кадры экрана бывают чаще отправок. Ставим на то, куда нажали,
+        // даже если к ближайшему сетевому такту курсор успел уйти.
+        if !it.action || prefs.pressed(Ctl::Paw, &keys, &mouse, &pads, true) {
+            sight.bet_click = sight.bet_aim;
+        }
+        for pad in &pads {
+            roll += pad.just_pressed(GamepadButton::DPadUp) as u8 as f32 - pad.just_pressed(GamepadButton::DPadDown) as u8 as f32;
+        }
+        chip_wheel(it, &mut sight.bet_roll, roll + slip);
+        // На столе нет приседа. Его разовое нажатие передаёт возврат фишки
+        // независимо от колеса и настройки удержания прицела.
+        let undo = prefs.pressed(Ctl::Aim, &keys, &mouse, &pads, true)
+            || it.duck_press && !prefs.pressed(Ctl::Duck, &keys, &mouse, &pads, true);
+        // Щелчок, которым возвращают захват мыши после паузы, не ставит фишку.
+        *it = Intent { aim: sight.bet_click, action: it.action && !capture_click, alt: it.alt, main: it.main, side: it.side, duck_press: undo, ..default() };
+        sight.wheel = default();
+        return;
+    }
+    sight.bet_roll = 0.;
     let step = sight.about * (1. - (-7. * dt).exp());
     sight.about -= step;
     sight.look.x = wrap(sight.look.x + step);
@@ -815,8 +945,8 @@ fn news(
                     scene.van.hop.y += 0.25;
                 }
                 Clank::Steam => say(Sfx::Van(VanSfx::Steam), v.out(Vec3::new(1.9, 0., 1.)), 1.2),
-                Clank::Start => {
-                    if run.starting() && !film {
+                Clank::Start(first) => {
+                    if first && !film {
                         sight.name.get_or_insert(0.);
                     }
                     say(Sfx::Van(VanSfx::Catch), v.out(Vec3::new(1.6, 0., 0.9)), 1.3);
@@ -825,6 +955,7 @@ fn news(
                     let at = v.out(Vec3::new(-2.1, -0.55, 0.3));
                     scene.dust(at, (-dir(v.yaw) * 1.5).extend(0.4), 8, 0.6, Vec3::splat(0.12));
                 }
+                Clank::Click => say(Sfx::Click, v.out(crate::zhiguli_car::van::KEY), 1.3),
                 Clank::Off => {
                     say(Sfx::Van(VanSfx::Stall), v.out(Vec3::new(1.6, 0., 0.9)), 0.6);
                     scene.van.hop.y += 0.1;
@@ -917,6 +1048,7 @@ fn news(
                 let loud = if i as usize == me { 0.6 } else { 1. };
                 match beat {
                     moves::Beat::Jump if !own(i) => say(Sfx::Jump, place(i), loud),
+                    moves::Beat::Land if matches!(run.crew[i as usize].grip, Some(Hold::Bumper(_))) => say(Sfx::Patter, place(i), loud * 0.63),
                     moves::Beat::Land => {
                         say(Sfx::Patter, place(i), loud);
                         if i as usize == me {
@@ -945,6 +1077,15 @@ fn news(
                 scene.sparks(at, Vec3::Z, 4);
             }
             Fx::Clunk(p) => say(Sfx::Van(VanSfx::Clank), ground(p, 0.3), 1.),
+            Fx::Cab(sound) => say(Sfx::Van(sound), v.out(cabin::SWITCH), 0.65),
+            Fx::Creak(braked) => {
+                let at = if braked { wheel(2) } else { v.out(push::bar(1)) };
+                say(Sfx::Van(VanSfx::Hinge), at, if braked { 0.82 } else { 0.36 });
+                if braked {
+                    say(Sfx::Van(VanSfx::Bump), wheel(3), 0.48);
+                }
+                scene.van.hop.y -= 0.04;
+            }
             Fx::Choke => {
                 say(Sfx::Van(VanSfx::Crank), v.out(Vec3::new(1.5, 0., 0.9)), 1.2);
                 scene.van.hop.y += 0.12;
@@ -954,6 +1095,14 @@ fn news(
                 scene.van.hop.y -= 0.2;
             }
             Fx::Lost(_) => say(Sfx::Van(VanSfx::SlideOut), v.out(Vec3::new(-2., 0., 0.7)), 1.3),
+            Fx::Rattle(at) => {
+                say(Sfx::Van(VanSfx::Bump), ground(at, 0.65), 0.65);
+                say(Sfx::Coin, ground(at, 0.65), 0.65);
+            }
+            Fx::Stamp(at) => {
+                say(Sfx::Van(VanSfx::Latch), ground(at, 0.7), 1.1);
+                say(Sfx::Bell, ground(at, 0.7), 0.85);
+            }
             Fx::Coin(i) => say(Sfx::Coin, place(i), 1.),
             Fx::Spin(k) => {
                 let at = ground(run.road.slots[k as usize].0, 0.8);
@@ -1005,7 +1154,7 @@ fn news(
 
 /// Всё, что звучит без перерыва: мотор, дорога, двери, ветер и буря.
 fn hum(time: Res<Time>, state: Res<State<AppState>>, run: Res<Run>, scene: Res<Scene>, mut sight: ResMut<Sight>, mut sound: ResMut<VanSound>, hush: Option<ResMut<Hush>>) {
-    // в пути без музыки: слушают мотор, дверь и друг друга
+    // В пути общую фоновую музыку заменяет магнитола в панели.
     if let Some(mut h) = hush {
         h.set_if_neq(Hush((*state.get() == AppState::MiniGame || sight.film.is_some()) && !run.end.over()));
     }
@@ -1030,8 +1179,14 @@ fn hum(time: Res<Time>, state: Res<State<AppState>>, run: Res<Run>, scene: Res<S
     let wheel = run.things.iter().any(|t| t.at == At::Cargo && matches!(t.ware, Ware::Wheel(_)));
     let spare = if wheel { (s.acc.length() * 0.09).min(1.) * (s.speed / 5.).min(1.) } else { 0. };
     let fast = (s.speed / 5.).min(1.);
+    let (crowd, chips, chip_pan) = cabin_view::hall_mix(&run, &scene, sight);
+    let hall = (1. - 0.85 * sight.deaf) * if within { 0.16 + 0.84 * open } else { 1. };
     *sound = VanSound {
         engine: v.on as u8 as f32 * near,
+        horn: run.horn() as u8 as f32 / (1. + (far / 30.).powi(2)),
+        crowd: crowd * hall,
+        chips: chips * hall,
+        chip_pan,
         rpm: sight.motor.rpm.min(4500.) * 0.82,
         load: v.gas.abs(),
         misfire: ((0.13 - v.fuel) / 0.13).clamp(0., 1.),
@@ -1133,30 +1288,49 @@ fn screen(
     let idle = live && mine && m.grip.is_none() && !m.down && m.busy <= 0.;
     let film = sight.film.is_some();
     let reads = run.reads(me);
-    let target = (idle && !film && !reads).then(|| run.target(me)).flatten();
+    let action = (idle && !film).then(|| run.hop(me)).flatten();
+    let bumper = matches!(action, Some((crew::Hop::Push(_), _)));
+    let braced = live && mine && matches!(m.grip, Some(Hold::Bumper(_)));
+    let target = (idle && !film && !reads && !bumper).then(|| run.target(me)).flatten();
     sight.ring = if target.is_some() { (sight.ring + dt * 9.).min(1.) } else { (sight.ring - dt * 12.).max(0.) };
     let gun = run.shoots(me);
     // подсказки в мире не заходят на слоты
     let above = |p: Vec2| Vec2::new(p.x, p.y.min(size.y - 126.));
-    let hop = (idle && !film).then(|| run.hop(me)).flatten().and_then(|(h, to)| {
+    let hop = action.filter(|_| !bumper).and_then(|(h, to)| {
         // с сиденья и с двери — только когда туда смотришь: водителю на дорогу ничего не вешаем
         let (p, seen) = project(scene.van.at(to), 60.);
         let near = ((p - size * 0.5) / size).abs().max_element() < 0.36;
         (matches!(h, crew::Hop::Cling(_) | crew::Hop::In(_) | crew::Hop::Rungs) || seen && near).then_some(above(p))
     });
     // заглох — ключ не поможет, пока не разгонят: стрелка у кормы показывает, куда толкать
-    let ready = !run.van.on && run.van.fuel > 0. && run.van.lock <= 0.;
-    let stuck = ready && run.van.dead && run.van.speed() < van::CATCH;
-    let push = (idle && !film && stuck).then(|| {
-        let (p, seen) = project(scene.van.at(Vec3::new(-2.7 + 0.12 * (t * 5.).sin(), 0., 0.95)), 60.);
+    let ready = !run.van.on && run.van.fuel > 0. && run.van.lock <= 0. && run.van.heat < van::STALL;
+    let stuck = ready && !run.shift.paid && !run.van.powered();
+    let power = run.ware(me).filter(|w| {
+        m.stand == Stand::Ground && stuck && (w == &Ware::Battery || w == &Ware::Wires && run.road.donor(run.van.terminals()))
+    });
+    let push = (idle && !film && stuck && !bumper && power.is_none()).then(|| {
+        let (p, seen) = project(scene.van.at(push::bar(1) - Vec3::X * (0.2 + 0.12 * (t * 5.).sin())), 60.);
         // куда вперёд — по следу на асфальте; корма за кадром — в её сторону
         let way = |x: f32| project(scene.van.at(Vec3::new(x, 0., 0.)), -1e4).0;
         (above(p), if seen { way(-1.5) - way(-2.7) } else { p - size * 0.5 }.to_angle())
     });
     // на старте за рулём никого — ключ зовёт из кабины всех, но не сразу: вдруг и сами поняли
     let calls = m.stand == Stand::Seat(0) || run.starting() && run.driver().is_none() && run.t > 3. && run.need().is_none();
-    let key = (idle && !film && calls && ready && !stuck && target != Some(Hold::Key)).then(|| above(project(scene.van.at(crate::zhiguli_car::van::KEY), 46.).0));
-    let need = (idle && !film && m.stand != Stand::Seat(0)).then(|| run.need()).flatten().map(|(w, p)| (w, above(project(scene.van.at(p), 60.).0)));
+    // Водитель мог держать прицел на ключе весь разгон. В этом случае
+    // вспыхиваем рядом с точкой, оставляя место для подсказки и хода руки.
+    let aimed_key = target == Some(Hold::Key);
+    let rolling = run.van.dead && run.van.speed() >= van::CATCH;
+    let key = (idle && !run.shift.paid && !film && calls && ready && !stuck && (!aimed_key || rolling)).then(|| {
+        above(if aimed_key { size * 0.5 + Vec2::new(57., -35.) } else { project(scene.van.at(crate::zhiguli_car::van::KEY), 46.).0 })
+    });
+    let need = (idle && !run.shift.paid && !film && m.stand != Stand::Seat(0) && !matches!(target, Some(Hold::Battery | Hold::Wire)))
+        .then(|| power.map(|w| (w, push::TERMINALS)).or_else(|| run.need())).flatten()
+        .or_else(|| {
+            if !idle || !run.shift.paid || run.table.seated(me) { return None; }
+            let k = run.blocked_bay()?;
+            Some((Ware::Case(run.shift.order + 1, k as u8 + 1), casino::BAYS[k].extend(van::FLOOR + 0.34)))
+        })
+        .map(|(w, p)| (w, above(project(scene.van.at(p), 60.).0)));
     let stands = idle && !film && m.stand == Stand::Seat(0) && run.van.on && run.starting() && run.van.speed() < 0.5;
     sight.waits = if stands { sight.waits + dt } else { 0. };
     sight.name = sight.name.map(|t| t + dt).filter(|t| *t < 2.4);
@@ -1173,16 +1347,22 @@ fn screen(
         sight.black = (sight.black - dt * 2.2).max(0.);
     }
     // дверь на весу и товарища просто держат, пальцы забивает другой; дверь на петлях и так видно
-    let holds = matches!(m.grip, Some(Hold::Fit(_))) && run.foot() > 1 || matches!(m.grip, Some(Hold::Handle(_) | Hold::Mate(_)));
+    let holds = braced || matches!(m.grip, Some(Hold::Fit(_))) && run.foot() > 1 || matches!(m.grip, Some(Hold::Handle(_) | Hold::Mate(_) | Hold::Panel(_) | Hold::Brace(_) | Hold::Heal(_) | Hold::Pump));
     // над лежачим — аптечка: есть чем поднять или нет
-    let heals = matches!(target.or(m.grip.filter(|_| live && mine)), Some(Hold::Mate(j)) if run.crew[j as usize].down);
-    let poor = if heals { run.medkit(me).is_none() } else { m.coins == 0 };
+    let healing = target.or(m.grip.filter(|_| live && mine));
+    let heals = matches!(healing, Some(Hold::Heal(_)));
+    let poor = if let Some(Hold::Heal(j)) = healing {
+        run.medkit(me).is_none() && !run.road.pharmacy(run.spot(j as usize))
+    } else { m.coins == 0 };
+    let crosses = if idle && !film && run.crew.iter().any(|c| c.on && c.down) { run.spots(me) } else { vec![] };
     let way = m.grip.map(|h| run.way_of(h)).filter(|_| live && mine && !holds);
     let work = match m.grip {
         // лежачий видит, как его поднимают
-        _ if m.down => run.crew.iter().filter(|c| c.on && c.grip == Some(Hold::Mate(me as u8)) && c.work > 0.).map(|c| c.work).reduce(f32::max),
+        _ if m.down => run.crew.iter().filter(|c| c.on && c.grip == Some(Hold::Heal(me as u8)) && c.work > 0.).map(|c| c.work).reduce(f32::max),
         Some(Hold::Jack(_) | Hold::Bar(_)) => Some(m.work),
-        Some(Hold::Mate(_)) => Some(m.work).filter(|_| !heals || !poor),
+        Some(Hold::Heal(_)) => Some(m.work).filter(|_| !poor),
+        Some(Hold::Pump) => Some(m.work),
+        None if m.wind > 0. => Some(m.wind),
         Some(Hold::Fit(_) | Hold::Pins(_)) => Some(run.pins),
         // откручивают или закручивают — полоска всегда растёт
         Some(Hold::Nuts(w)) => run.van.wheels.get(w as usize).map(|w| if w.tyre == Some(Tyre::Whole) { w.nuts } else { 1. - w.nuts }),
@@ -1226,13 +1406,18 @@ fn screen(
                 }
             }
             Hud::Cue(n) => {
-                show.set_if_neq(vis(target.is_some() && gun == (*n == 1) && sight.used[*n as usize] < LEARNED || live && reads && if *n == 0 { sight.pages.flips < 3 } else { sight.pages.flips >= 3 && sight.used[1] < LEARNED }));
+                show.set_if_neq(vis(target.is_some() && !matches!(target, Some(Hold::Desk(_))) && gun == (*n == 1) && sight.used[*n as usize] < LEARNED || live && reads && if *n == 0 { sight.pages.flips < 3 } else { sight.pages.flips >= 3 && sight.used[1] < LEARNED }));
             }
             Hud::Hop => {
                 show.set_if_neq(vis(hop.is_some()));
                 if let Some(p) = hop {
                     (node.left, node.top) = (Val::Px(p.x - 60.), Val::Px(p.y - 62. + 4. * (t * 5.).sin()));
                 }
+            }
+            Hud::Bumper(held) => {
+                show.set_if_neq(vis(if *held { braced } else { bumper }));
+                node.left = Val::Px(size.x * 0.5 - 80.);
+                node.top = Val::Px(size.y * 0.5 - 67. + 2. * (t * 5.).sin());
             }
             Hud::Key => {
                 show.set_if_neq(vis(key.is_some()));
@@ -1391,6 +1576,18 @@ fn screen(
                 show.set_if_neq(vis(work.is_some()));
             }
             Hud::Done => node.width = Val::Percent(work.unwrap_or(0.).clamp(0., 1.) * 100.),
+            Hud::Heal(i) => {
+                let point = crosses.iter().find(|s| s.0 == Hold::Heal(*i as u8))
+                    .filter(|s| s.1.distance(run.eye(me).0) <= 1.6)
+                    .map(|s| project(scene.van.at(s.1), 18.)).filter(|p| p.1);
+                show.set_if_neq(vis(point.is_some()));
+                if let Some((p, _)) = point {
+                    (node.left, node.top) = (Val::Px(p.x - 15.), Val::Px(p.y - 15.));
+                    if let Some(a) = &mut art {
+                        a.color = if run.medkit(me).is_some() || run.road.pharmacy(run.spot(*i)) { ui::T_MINT } else { ui::T_RED };
+                    }
+                }
+            }
             Hud::Face(i) => {
                 let need = run.crew.get(*i).is_some_and(|c| c.on && (c.down || run.astray(*i))) && *i != me && live;
                 // рядом и так видно, кто лежит

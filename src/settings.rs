@@ -73,9 +73,10 @@ pub enum Bind {
     Gestures,
     Pause,
     Talk,
+    Throw,
 }
 impl Bind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -96,6 +97,7 @@ impl Bind {
         Self::Gestures,
         Self::Pause,
         Self::Talk,
+        Self::Throw,
     ];
     pub fn label(self) -> &'static str {
         [
@@ -119,11 +121,12 @@ impl Bind {
             "Колесо жестов",
             "Пауза",
             "Говорить",
+            "Бросить вещь",
         ][self as usize]
     }
     /// Имя в файле настроек. «action», «alt» и «fire» остались с тех пор, когда у игр было две раскладки.
     fn key(self) -> &'static str {
-        ["up", "down", "left", "right", "fire", "action", "alt", "duck", "aim", "take", "reload", "swap", "main", "side", "knife", "inspect", "view", "gestures", "pause", "talk"]
+        ["up", "down", "left", "right", "fire", "action", "alt", "duck", "aim", "take", "reload", "swap", "main", "side", "knife", "inspect", "view", "gestures", "pause", "talk", "throw"]
             [self as usize]
     }
 }
@@ -147,9 +150,10 @@ pub enum Ctl {
     Main,
     Side,
     Knife,
-    /// «Не глуши»: третий слот и нож на поясе.
+    /// «Не глуши»: третий слот, нож на поясе и бросок.
     Third,
     Blade,
+    Throw,
     View,
     Gestures,
 }
@@ -170,6 +174,7 @@ impl Ctl {
             Self::Knife | Self::Third => Bind::Knife,
             Self::View => Bind::View,
             Self::Gestures => Bind::Gestures,
+            Self::Throw => Bind::Throw,
         }
     }
     /// То же на геймпаде; в подсказке — первая.
@@ -185,7 +190,8 @@ impl Ctl {
             Self::Swap | Self::Main | Self::Side | Self::Third => &[North],
             Self::Knife | Self::Blade => &[RightThumb],
             Self::View => &[Select],
-            Self::Gestures => &[LeftTrigger],
+            // В «Не глуши» колесо жестов отключено.
+            Self::Gestures | Self::Throw => &[LeftTrigger],
         }
     }
     /// Что осваивают нажатиями. Вид и возврат на трассу подписаны только в паузе.
@@ -229,6 +235,7 @@ const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::KeyG)), None],
     [Some(Button::Key(KeyCode::Escape)), Some(Button::Key(KeyCode::KeyP))],
     [Some(Button::Key(KeyCode::KeyB)), None],
+    [Some(Button::Key(KeyCode::KeyX)), None],
 ];
 
 /// Клавиши, которые можно назначить, и как они подписаны.
@@ -407,6 +414,12 @@ impl Settings {
             }
         }
         let version = text.lines().find_map(|l| l.strip_prefix("keys=")?.parse().ok()).unwrap_or(0);
+        // В прежней раскладке игрок мог назначить X сам. Не дублируем его кнопку.
+        if !text.lines().any(|l| l.starts_with("throw="))
+            && Bind::ALL.into_iter().any(|b| b != Bind::Throw && s.keys[b as usize].contains(&Some(Button::Key(KeyCode::KeyX))))
+        {
+            s.keys[Bind::Throw as usize] = [None; 2];
+        }
         // раньше Ctrl стоял на приседе и в браузере
         if version < 2 && s.keys[Bind::Duck as usize] == CTRL_DUCK {
             s.keys[Bind::Duck as usize] = duck;
@@ -809,6 +822,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn throw_key_respects_existing_bindings() {
+        assert_eq!(Settings::from_text("keys=3").name(Ctl::Throw.bind()), "X");
+        let old = Settings::from_text("keys=3\ntake=KeyX,");
+        assert_eq!((old.name(Bind::Take).as_str(), old.name(Bind::Throw).as_str()), ("X", "—"));
+        let rebound = Settings::from_text("keys=3\nthrow=KeyL,");
+        let prefs = Settings::from_text(&rebound.to_text());
+        let (mut keys, mouse) = (ButtonInput::default(), ButtonInput::default());
+        keys.press(KeyCode::KeyX);
+        assert!(!prefs.active(Bind::Throw, &keys, &mouse, false));
+        keys.press(KeyCode::KeyL);
+        keys.clear();
+        assert!(prefs.active(Bind::Throw, &keys, &mouse, false));
+        keys.release(KeyCode::KeyL);
+        assert!(!prefs.active(Bind::Throw, &keys, &mouse, false));
+    }
     #[test]
     fn settings_round_trip() {
         let mut s = Settings::from_text("volume=0.3\nmusic=0.1\nsfx=1\nfps=1\nvsync=0\nfps_cap=120\nname=Ёжик\nid=00ff\nlook=krysa,pom\naction=KeyL,");

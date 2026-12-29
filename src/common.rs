@@ -108,6 +108,8 @@ pub struct Intent {
     /// Лапа (левая кнопка мыши): толкнуть, ударить, бросить, выстрелить. Нажата в этом кадре и удерживается.
     pub action: bool,
     pub action_held: bool,
+    /// «Не глуши»: пока кнопка зажата, отводим лапу для броска.
+    pub throw_held: bool,
     /// Быстрее (Shift): нажато — рывок, удерживается — бег. В подвале и в «Шухере» нажатие — «взять» (E).
     pub alt: bool,
     pub alt_held: bool,
@@ -150,7 +152,7 @@ impl Intent {
     }
     /// Руки понадобились для обычного действия. Движение проверяем отдельно для поз на месте.
     pub fn interrupts_gesture(&self) -> bool {
-        self.action || self.action_held || self.ads || self.reload || self.show || self.main || self.side || self.knife
+        self.action || self.action_held || self.throw_held || self.ads || self.reload || self.show || self.main || self.side || self.knife
     }
     /// То же без нажатий: они уже сыграны, осталось то, что зажато.
     pub fn held(self) -> Self {
@@ -178,7 +180,7 @@ impl Intent {
     }
     /// Нажато ли или зажато хоть что-то, кроме хода.
     pub fn any(&self) -> bool {
-        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.jump_held || self.duck || self.duck_press || self.reload || self.main || self.side || self.knife || self.show || self.ads
+        self.interrupts_gesture() || self.alt || self.alt_held || self.jump || self.jump_held || self.duck || self.duck_press
     }
 }
 

@@ -145,6 +145,8 @@ pub struct Hands {
     pub bare: bool,
     /// Центры хвата правой и левой лапы в осях глаза, когда тянут предмет двумя руками.
     pub grasp: Option<[Vec3; 2]>,
+    /// Упор раскрытыми ладонями. Поворот опоры в осях глаза, пальцы вверх по z.
+    pub brace: Option<Quat>,
     /// Насколько раскрылась правая лапа при выпуске предмета.
     pub open: f32,
 }
@@ -1286,6 +1288,12 @@ impl Model {
         axes(tips, thumb) * axes(rest(hand + 3) - rest(hand), rest(hand + 1) - rest(hand + 5)).inverse()
     }
 
+    /// Упор кистью в вертикальную поверхность. Большие пальцы смотрят внутрь.
+    fn flat_palm(&self, arm: usize) -> Quat {
+        let side = self.bones[arm].rest.x.signum();
+        self.palm(arm + 2, Vec3::new(side * 0.1, 0.18, 1.), -Vec3::X * side)
+    }
+
     /// Разжать кулак: каждая фаланга ближе к раскрытой ладони; `curl` — сколько от кулака осталось.
     fn unfold(&self, q: &mut [Quat], p: &mut [Vec3], hand: usize, curl: f32) {
         let was = q.to_vec();
@@ -1390,6 +1398,32 @@ impl Model {
         self.carry(q, p, arm, fore, pin, from, upper * was.inverse());
         let (pin, was) = (p[fore], q[fore]);
         self.carry(q, p, fore, hand, pin, wrist - (wrist - elbow).normalize() * low, lower * was.inverse());
+    }
+
+    /// Зафиксировать ладони в осях скелета после поворота плеч. Сначала
+    /// правая, затем левая. Свободная рука остаётся в исходной позе.
+    pub fn reach(&self, pose: &mut Pose, targets: [Option<Vec3>; 2]) {
+        let rest = |b: usize| self.bones[b].rest;
+        let (mut q, mut p): (Vec<_>, Vec<_>) = (0..self.bones.len()).map(|b| (Quat::from_vec4(pose.bones[b * 2]), pose.spot(b, rest(b)))).unzip();
+        for (arm, target) in ARMS.into_iter().zip(targets) {
+            let Some(target) = target else { continue };
+            let hand = arm + 2;
+            let side = rest(arm).x.signum();
+            let palm = self.flat_palm(arm);
+            let wrist = target - palm * (self.knuckles(hand) - rest(hand));
+            let (was, turn) = (p[hand], palm * q[hand].inverse());
+            self.carry(&mut q, &mut p, hand, usize::MAX, was, wrist, turn);
+            self.unfold(&mut q, &mut p, hand, 0.35);
+            let gap = wrist - p[arm];
+            if gap.length_squared() > 1e-5 {
+                let out = Vec3::new(side * 0.9, -0.5, -0.7);
+                let out = if gap.cross(out).length_squared() < 1e-6 { Vec3::Z } else { out };
+                self.limb(&mut q, &mut p, arm, wrist, out);
+            }
+        }
+        for b in 0..q.len() {
+            pose.set(b, q[b], p[b] - q[b] * rest(b));
+        }
     }
 
     /// Поднимает лапы к глазам: при `k` 0 они там, где висят у своего тела `body`, при 1 — как в `pose`. `place` — из осей
@@ -1641,13 +1675,17 @@ impl Model {
                 // Кулак тянется к точке захвата, локоть следует за ним. У разных чушпанов
                 // длина пальцев разная, поэтому совмещаем костяшки, а не запястья.
                 let center = eye.transform_point3(grasp[usize::from(!right)]);
-                let toward = (eye.transform_point3(shoulder) - center).normalize();
-                let forearm = palm * (rest(fore) - rest(hand)).normalize();
-                palm = Quat::from_rotation_arc(forearm, toward) * palm;
+                if let Some(face) = h.brace {
+                    palm = Quat::from_mat4(&eye) * face * self.flat_palm(arm);
+                } else {
+                    let toward = (eye.transform_point3(shoulder) - center).normalize();
+                    let forearm = palm * (rest(fore) - rest(hand)).normalize();
+                    palm = Quat::from_rotation_arc(forearm, toward) * palm;
+                }
                 wrist = center - palm * (self.knuckles(hand) - rest(hand));
             }
             self.carry(q, p, hand, usize::MAX, was.1, wrist, palm * was.0.inverse());
-            let curl = if h.bare { 1. } else if right { 1. - h.open * 0.86 } else if h.weapon == Some(Weapon::Knife) { OPEN } else { 1. };
+            let curl = if h.brace.is_some() { 0.35 } else if h.bare { 1. } else if right { 1. - h.open * 0.86 } else if h.weapon == Some(Weapon::Knife) { OPEN } else { 1. };
             if curl < 1. {
                 self.unfold(q, p, hand, curl);
             }
@@ -2384,6 +2422,32 @@ mod tests {
                         let tip = tf.transform_point(pose.spot(arm, from + way.normalize() * end));
                         assert!(tip.z > 1. || tip.y + 1. < tip.z * 0.68, "{}: {gun:?} рукав {arm} в кадре, {tip}", c.key);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neglushi_both_palms_stay_on_the_bumper_while_running() {
+        let goals = [Vec3::new(2.5, 7.5, 8.3), Vec3::new(-2.5, 7.5, 8.3)];
+        for c in CHARACTERS {
+            let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
+            let grasp = goals.map(|p| Vec3::new(p.x, p.z - 14., -p.y));
+            let brace = Some(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+            let close = m.grip(0., Mat4::IDENTITY, Hands { grasp: Some(grasp), brace, ..default() });
+            assert!(close.bones.iter().all(|q| q.is_finite()), "{}", c.key);
+            for (arm, goal) in ARMS.into_iter().zip(grasp) {
+                assert!(close.spot(arm + 2, m.knuckles(arm + 2)).distance(goal) < 0.001, "{}", c.key);
+            }
+            for f in 0..8 {
+                let mut pose = m.pose(None, |_| Quat::IDENTITY, &[(RUN, m.len(RUN) * f as f32 / 8., 1.)], None);
+                let toe = m.toe(&pose);
+                m.bend(&mut pose, 1, Quat::from_rotation_x(-0.55));
+                m.reach(&mut pose, goals.map(Some));
+                assert!(pose.bones.iter().all(|q| q.is_finite()), "{}", c.key);
+                assert!(m.toe(&pose).distance(toe) < 0.001);
+                for (arm, goal) in ARMS.into_iter().zip(goals) {
+                    assert!(pose.spot(arm + 2, m.knuckles(arm + 2)).distance(goal) < 0.001, "{}", c.key);
                 }
             }
         }

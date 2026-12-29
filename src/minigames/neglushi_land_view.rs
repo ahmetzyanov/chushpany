@@ -451,7 +451,7 @@ impl Land<'_> {
                     }
                     bar(s, 0., y * 1.5, tall - 2.6, Vec3::new(0.9, 0.5, 1.4), GLINT);
                 }
-                What::Wall | What::Sill | What::Shelf | What::Counter | What::Table | What::Bed | What::Stove | What::Pump | What::Pillar | What::Slot => {
+                What::Wall | What::Sill | What::Shelf | What::Counter | What::Table | What::Bed | What::Stove | What::Pump | What::Donor | What::Pillar | What::Slot => {
                     let Some(place) = road.sites.iter().find(|q| q.at.distance_squared(o.at) < 400.) else { continue };
                     self.furniture(s, o, place, base, n as i32);
                 }
@@ -605,7 +605,7 @@ impl Land<'_> {
             let piece = &self.road.pieces[spot.piece];
             let wood = piece.wood;
             // лес клочьями, а не ровным слоем
-            if dice(k, 2000 + i) > wood * 0.95 * smooth(noise(at / 38.) * 1.7 - 0.2) + 0.05 || self.road.wild(at).0 < 14. || self.road.deep(at) > -0.1 || self.road.sites.iter().any(|o| o.at.distance_squared(at) < 180. || o.paved(at) > -2.5) {
+            if spot.d > self.road.len - 5. && spot.d < self.road.len + 25. && far < 23. || spot.d < 48. && far < 22. || dice(k, 2000 + i) > wood * 0.95 * smooth(noise(at / 38.) * 1.7 - 0.2) + 0.05 || self.road.wild(at).0 < 14. || self.road.deep(at) > -0.1 || self.road.sites.iter().any(|o| o.at.distance_squared(at) < 180. || o.paved(at) > -2.5) {
                 continue;
             }
             let base = self.at(at, 0.);
@@ -692,7 +692,7 @@ impl Land<'_> {
                 let side = if i % 2 == 0 { 1. } else { -1. };
                 let u = dice(k * 7 + path as i32, i);
                 let at = q.p + q.t * 2. * dice(k, 5000 + i) + q.t.perp() * side * (q.half + 0.35 + 9. * u * u);
-                if self.road.wild(at).0 < q.half - 0.4 || self.road.deep(at) > -0.1 || self.road.sites.iter().any(|o| o.at.distance_squared(at) < 80. || o.paved(at) > -0.3) {
+                if q.d > self.road.len - 3. && q.d < self.road.len + 22. || q.d < 38. || self.road.wild(at).0 < q.half - 0.4 || self.road.deep(at) > -0.1 || self.road.sites.iter().any(|o| o.at.distance_squared(at) < 80. || o.paved(at) > -0.3) {
                     continue;
                 }
                 let base = self.at(at, -0.8);
@@ -707,27 +707,9 @@ impl Land<'_> {
         }
     }
 
-    /// Конец дороги: ворота в шашечку, за ними дома с горящими окнами.
+    /// Улица перед аркой. Сам филиал и его вывеску ставит hall_view.
     fn village(&self, s: &mut Shape) {
         let end = self.road.len;
-        let (gate, t) = self.road.pose(0, end, 0.);
-        let turn = Quat::from_rotation_z(t.to_angle());
-        if self.mine(gate) {
-            let at = self.at(gate, 0.);
-            for side in [-1., 1.] {
-                s.rod(at + turn * Vec3::new(0., side * 92., 0.), at + turn * Vec3::new(0., side * 92., 96.), (2.6, 2.2), 8, Vec3::new(0.42, 0.07, 0.03), mark::SOLID, 0.);
-            }
-            for (i, j) in (0..23).flat_map(|i| (0..3).map(move |j| (i, j))) {
-                let c = if (i + j) % 2 == 0 { Vec3::splat(1.1) } else { Vec3::splat(0.02) };
-                s.bar(&Transform::from_translation(at + turn * Vec3::new(0., (i as f32 - 11.) * 8., 78. + j as f32 * 8.)).with_rotation(turn), Vec3::new(1.2, 8., 8.), c, mark::SOLID, 0.);
-            }
-            for i in 0..24 {
-                let k = i as f32 / 23.;
-                let p = at + turn * Vec3::new(0., (k - 0.5) * 184., 76. - 4. * k * (1. - k) * 9.);
-                let c = [Vec3::new(3.2, 1.4, 0.3), Vec3::new(3., 0.4, 0.2), Vec3::new(0.5, 2.2, 0.8)][i % 3];
-                s.orb(p, Vec3::splat(1.1), 4, c, mark::SIGN, 0.);
-            }
-        }
         // дома: у каждого своё место, лепит тот кусок, где он стоит
         for i in 0..8 {
             let side = if i % 2 == 0 { 1. } else { -1. };
@@ -738,7 +720,7 @@ impl Land<'_> {
                 s.turn(from, self.at(p, 0.), t.to_angle() + if side > 0. { 0. } else { PI });
             }
         }
-        for i in 0..14 {
+        for i in 0..8 {
             let side = if i % 2 == 0 { 1. } else { -1. };
             let (p, t) = self.road.pose(0, end - 96. + (i / 2) as f32 * 24., side * 6.2);
             if self.mine(p) {

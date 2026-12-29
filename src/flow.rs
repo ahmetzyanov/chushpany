@@ -277,6 +277,7 @@ pub(crate) fn read_input(
         // 1, 2, 3 — слоты (третий — обе кнопки разом), Q — нож
         let (three, knife) = (kj(Bind::Knife), kj(Bind::Swap));
         (it.main, it.side, it.knife) = (kj(Bind::Main) || three, kj(Bind::Side) || three, knife);
+        it.throw_held = settings.pressed(Ctl::Throw, &keys, &mouse, &pads, false);
     }
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
@@ -1151,7 +1152,7 @@ impl StartMatch<'_> {
             self.rng.0 = StdRng::seed_from_u64(seed);
         }
         let human_is_bot = self.cfg.autoplay && !self.cfg.monkey;
-        // «Не глуши»: одна дорога, и едут по ней только люди (боты — лишь в автопрогоне)
+        // «Не глуши»: одна смена, и едут по ней только люди (боты — лишь в автопрогоне)
         let van = night.van || self.cfg.only_game == Some(Game::Neglushi);
         let guests: Vec<&Guest> = guests.iter().filter(|g| !van || human_is_bot || g.slot.is_some()).collect();
         let players: Vec<PlayerInfo> = guests
@@ -2803,7 +2804,7 @@ fn trip_over(commands: &mut Commands, art: &Art, roster: &Roster, mstate: &Match
     let top = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), position_type: PositionType::Absolute, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::top(Val::Px(18.0)), ..default() };
     commands.spawn((top, scope)).with_children(|p| {
         p.spawn(panel(760.0)).with_children(|p| {
-            p.spawn(title(if won { "Доехали!" } else { "Не доехали" }, 48.0));
+            p.spawn(title(if won { "Смена сдана" } else { "Смена прервалась" }, 48.0));
             if let Some(note) = &sum.note {
                 p.spawn(text_center(note.clone(), SMALL, PAPER));
             }

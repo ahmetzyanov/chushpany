@@ -89,7 +89,8 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
 
 /// Деталь фургона, у каждой своя сущность.
 #[derive(Clone, Copy, PartialEq)]
-enum Part {
+pub(super) enum Part {
+    Panel(super::cabin_view::Detail),
     Body,
     Glass,
     Cabin,
@@ -111,6 +112,7 @@ enum Part {
     Wrench(u8),
     /// Дырки от пуль и содранная краска.
     Scars,
+    Leads,
     Shadow,
     /// Грязь на лобовом, пятна на фарах, огни.
     Dirt,
@@ -141,6 +143,9 @@ struct Kit {
     ammo: Handle<Mesh>,
     medkit: Handle<Mesh>,
     book: Handle<Mesh>,
+    cases: [Handle<Mesh>; 3],
+    stock: Vec<(Ware, Handle<Mesh>)>,
+    mirror: Handle<Mesh>,
     /// Стопки монет: от одной до восьми. И картинки барабанов, по порядку `slots::SEVEN`…
     coins: Vec<Handle<Mesh>>,
     faces: Vec<Handle<Image>>,
@@ -193,11 +198,12 @@ pub(super) struct Scene {
     way: Handle<Sheet3d>,
     paint: Handle<Sheet3d>,
     /// Вещи и ржавые машины — тем же листом, но без краски фургона.
-    bare: Handle<Sheet3d>,
+    pub(super) bare: Handle<Sheet3d>,
     pages: Handle<Sheet3d>,
     rust: Handle<Sheet3d>,
     parts: Vec<(Part, Entity)>,
-    things: Vec<Vec<Entity>>,
+    /// Ключ модели и все её части. После отката тот же номер может принадлежать другой вещи.
+    things: Vec<(Ware, Vec<Entity>)>,
     kit: Kit,
     pub van: Seen,
     pub light: Light,
@@ -210,6 +216,8 @@ pub(super) struct Scene {
     dirty: f32,
     /// Каким нарисован домкрат.
     jack: f32,
+    /// Капот донора в осях машины. Строим провода заново, только пока катимся.
+    lead_end: Option<Vec3>,
     /// Отметины на кузове: где, в осях машины, и насколько велика.
     scars: Vec<(Vec3, f32)>,
     fresh: bool,
@@ -242,11 +250,14 @@ impl Scene {
     pub fn feet(&self, tf: &Transform) -> Vec3 {
         if tf.scale.x > 1.5 { self.van.tf.transform_point(tf.translation) } else { self.on(tf.translation / METRE) }
     }
-    /// Склейка заставки: фургон на новом месте, пыль и вмятины прежнего кадра ни при чём, лишние вещи убраны.
-    pub fn cut(&mut self, commands: &mut Commands, things: usize) {
-        for e in self.things.drain(things.min(self.things.len())..).flatten() {
+    fn trim_things(&mut self, commands: &mut Commands, keep: usize) {
+        for e in self.things.drain(keep.min(self.things.len())..).flat_map(|(_, parts)| parts) {
             commands.entity(e).despawn();
         }
+    }
+    /// Склейка заставки: фургон на новом месте, пыль и вмятины прежнего кадра ни при чём, лишние вещи убраны.
+    pub fn cut(&mut self, commands: &mut Commands, things: usize) {
+        self.trim_things(commands, things);
         self.motes.clear();
         self.fresh |= !self.scars.is_empty();
         self.scars.clear();
@@ -354,8 +365,7 @@ pub(super) fn build(
         yard: (depths.add(Depth3d::new(leaves.0.clone())), sheet(Lay::Whole, &leaves.0, LinearRgba::WHITE), sheet(Lay::Edge, &leaves.0, LinearRgba::WHITE)),
         ground: sheet(Lay::Solid, &leaves.0, LinearRgba::WHITE),
         way: sheet(Lay::Solid, &leaves.1, LinearRgba::WHITE),
-        // грязно-белый: на нём видно и дорогу, и свет
-        paint: sheet(Lay::Cut, &car, LinearRgba::from(car::enamel(17))),
+        paint: sheet(Lay::Cut, &car, LinearRgba::from(Color::srgb_u8(255, 240, 206))),
         bare: sheet(Lay::Cut, &car, LinearRgba::WHITE),
         pages: sheet(Lay::Cut, &ld.load("manual.webp", true), LinearRgba::WHITE),
         rust: sheet(Lay::Cut, &car, LinearRgba::new(0.20, 0.075, 0.032, 1.)),
@@ -369,9 +379,11 @@ pub(super) fn build(
     };
 
     // ---- фургон
-    let van = hull::van();
+    let mut van = hull::van();
+    brand_view::livery(&mut van);
     let mut add = |s: Shape| meshes.add(s.mesh());
     let mut solid = vec![(Part::Body, add(van.body)), (Part::Glass, add(van.glass)), (Part::Cabin, add(van.cabin)), (Part::Hood, add(van.hood)), (Part::Glove, add(van.glove)), (Part::Key, add(van.key)), (Part::Flap, add(van.flap)), (Part::Helm, add(car::helm(Model::Gazelle))), (Part::Brake, add(car::brake()))];
+    scene.kit.mirror = super::cabin_view::build(&mut solid, &mut add);
     let needle = add(van.needle);
     solid.extend((0..3).map(|i| (Part::Needle(i), needle.clone())));
     for (k, (d, h)) in van.doors.into_iter().zip(DOORS).enumerate() {
@@ -380,6 +392,8 @@ pub(super) fn build(
         solid.extend([(Part::Door(k as u8), scene.kit.doors[k].clone()), (Part::Pane(k as u8), scene.kit.panes[k].clone())]);
     }
     let kit = &mut scene.kit;
+    kit.cases = [1, 2, 3].map(|n| add(brand_view::prop(Ware::Case(1, n))));
+    kit.stock = brand_view::STOCK.into_iter().map(|w| (w, add(brand_view::prop(w)))).collect();
     (kit.whole, kit.flat, kit.rim) = (add(tune::wheel(&hull::kit())), add(props::flat()), add(props::rim()));
     kit.nuts = (0..=props::NUTS * props::TURNS).map(|n| add(props::nuts(n))).collect();
     (kit.can, kit.water, kit.jack, kit.ammo, kit.book, kit.medkit) = (add(props::jerrycan()), add(props::water()), add(props::jack(0.12)), add(props::cartridges()), add(props::manual()), add(props::medkit()));
@@ -394,28 +408,12 @@ pub(super) fn build(
         scene.parts.push((part, e));
     }
     // домкрат под машиной лепится заново, пока его крутят, отметины — когда прибавилась новая
-    for part in [Part::Jack, Part::Scars] {
+    for part in [Part::Jack, Part::Scars, Part::Leads] {
         let live = meshes.reserve_handle();
         let e = commands.spawn((Mesh2d(live), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, scope.clone())).id();
         scene.parts.push((part, e));
     }
 
-    // ---- шлагбаумы и шипы
-    let (arm, teeth) = (meshes.add(barrier().mesh()), meshes.add(spikes().mesh()));
-    for (k, c) in run.road.posts.iter().enumerate() {
-        for (part, mesh) in [(Part::Arm(k as u8), Some(&arm)), (Part::Spikes(k as u8), c.spikes.map(|_| &teeth))] {
-            let Some(mesh) = mesh else { continue };
-            let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Visible, scope.clone())).id();
-            scene.parts.push((part, e));
-        }
-    }
-
-    // ---- игровые автоматы
-    let handle = meshes.add(land::lever().mesh());
-    for k in 0..run.slots.len() as u8 {
-        let e = commands.spawn((Mesh2d(handle.clone()), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, scope.clone())).id();
-        scene.parts.push((Part::Lever(k), e));
-    }
     scene.kit.coins = (1..=8).map(|n| meshes.add(land::coins(n).mesh())).collect();
     scene.kit.faces = pics.faces.clone();
 
@@ -432,9 +430,6 @@ pub(super) fn build(
         flat(Part::Splat(k), soft, Vec2::splat(0.36) * METRE, Color::NONE);
         flat(Part::Lamp(k), &glare, Vec2::splat(1.1) * METRE, Color::NONE);
         flat(Part::Tail(k), &glare, Vec2::splat(0.55) * METRE, Color::NONE);
-    }
-    for k in 0..run.slots.len() as u8 {
-        (0..3).for_each(|j| flat(Part::Reel(k, j), &pics.faces[0], Vec2::splat(0.15) * METRE, Color::NONE));
     }
     flat(Part::Bulb, &glare, Vec2::splat(0.5) * METRE, Color::NONE);
     for (k, image) in pics.signs.iter().take(manual::LAMPS).enumerate() {
@@ -454,6 +449,37 @@ pub(super) fn build(
     let e = commands.spawn((Mesh2d(meshes.add(sky.mesh())), MeshMaterial2d(scene.way.clone()), NoFrustumCulling, Transform::default(), Visibility::Visible, scope.clone())).id();
     scene.parts.push((Part::Sky, e));
 
+    add_roadside(&mut scene, run, commands, meshes);
+    // сразу вся земля вокруг: дальше — по куску за кадр
+    while scene.lay(run, run.van.pos.x, commands, meshes) {}
+    scene
+}
+
+fn add_roadside(scene: &mut Scene, run: &Run, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+    let scope = DespawnOnExit(G);
+    // ---- шлагбаумы и шипы
+    let (arm, teeth) = (meshes.add(barrier().mesh()), meshes.add(spikes().mesh()));
+    for (k, c) in run.road.posts.iter().enumerate() {
+        for (part, mesh) in [(Part::Arm(k as u8), Some(&arm)), (Part::Spikes(k as u8), c.spikes.map(|_| &teeth))] {
+            let Some(mesh) = mesh else { continue };
+            let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Visible, scope.clone())).id();
+            scene.parts.push((part, e));
+        }
+    }
+
+    // ---- игровые автоматы
+    let handle = meshes.add(land::lever().mesh());
+    for k in 0..run.slots.len() as u8 {
+        let e = commands.spawn((Mesh2d(handle.clone()), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, scope.clone())).id();
+        scene.parts.push((Part::Lever(k), e));
+    }
+    for k in 0..run.slots.len() as u8 {
+        for j in 0..3 {
+            let reel = sprite(&scene.kit.faces[0], Vec2::splat(0.15) * METRE, Color::NONE);
+            let e = commands.spawn((reel, NoFrustumCulling, Transform::default(), Visibility::Hidden, scope.clone())).id();
+            scene.parts.push((Part::Reel(k, j), e));
+        }
+    }
     // ---- ржавые машины на кирпичах
     let bodies = [Model::Zhiguli, Model::Niva].map(|body| {
         let mut kit = tune::Kit::default();
@@ -465,9 +491,67 @@ pub(super) fn build(
         let e = commands.spawn((Mesh2d(bodies[(s.seed * 7.) as usize % 2].clone()), MeshMaterial2d(scene.rust.clone()), Transform::default(), scope.clone())).id();
         scene.wrecks.push((e, s.at, s.t.to_angle()));
     }
-    // сразу вся земля вокруг: дальше — по куску за кадр
-    while scene.lay(run, run.van.pos.x, commands, meshes) {}
-    scene
+}
+
+/// В том числе при откате предсказания. Сетки кабины, вмятины и царапины остаются у машины.
+pub(super) fn roadside(
+    mut commands: Commands,
+    run: Res<Run>,
+    mut scene: ResMut<Scene>,
+    mut sight: ResMut<Sight>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    if Arc::ptr_eq(&scene.road, &run.road) { return; }
+    scene.road = run.road.clone();
+    scene.parts.retain(|(part, entity)| {
+        if matches!(part, Part::Arm(_) | Part::Spikes(_) | Part::Reel(..) | Part::Lever(_)) {
+            commands.entity(*entity).despawn();
+            return false;
+        }
+        true
+    });
+    for (_, _, all) in scene.slabs.drain(..) {
+        for e in all { commands.entity(e).despawn(); }
+    }
+    for (e, ..) in scene.wrecks.drain(..) { commands.entity(e).despawn(); }
+    scene.trim_things(&mut commands, 0);
+    scene.motes.clear();
+    scene.hurry = true;
+    scene.van = default();
+    sight.black = 1.;
+    sight.wheel = default();
+    sight.slots = default();
+    sight.stand = None;
+    sight.slide = Vec3::ZERO;
+    sight.base = 0.;
+    sight.look = run.crew[sight.who].look;
+    sight.raw = sight.look;
+    add_roadside(&mut scene, &run, &mut commands, &mut meshes);
+}
+
+/// Пара провисающих проводов с медными зажимами по концам.
+fn leads(end: Vec3) -> Shape {
+    let mut s = Shape::new(car::CAR_LEAF);
+    let start = push::TERMINALS + Vec3::Z * 0.075;
+    let across = (end - start).truncate().perp().normalize_or(Vec2::Y).extend(0.);
+    for (side, color) in [(1., Vec3::new(0.94, 0.035, 0.012)), (-1., Vec3::splat(0.035))] {
+        let point = |t: f32| {
+            let dip = 4. * t * (1. - t);
+            let gap = Vec3::NEG_Y.lerp(across, t) * side * (0.07 + dip * 0.05);
+            start.lerp(end, t) + gap - Vec3::Z * dip * (0.32 + side * 0.05)
+        };
+        for j in 0..12 {
+            let (a, b) = (point(j as f32 / 12.), point((j + 1) as f32 / 12.));
+            if a.distance_squared(b) > 1e-6 {
+                s.rod(a, b, (0.015, 0.015), 6, color, mark::SOLID, 0.);
+            }
+        }
+        for p in [point(0.), point(1.)] {
+            s.rod(p - Vec3::Z * 0.09, p, (0.02, 0.036), 6, Vec3::new(0.98, 0.52, 0.14), mark::SOLID, 0.);
+            s.rod(p, p + Vec3::Z * 0.07, (0.035, 0.024), 6, color, mark::SOLID, 0.);
+        }
+    }
+    s
 }
 
 /// Дырки и ссадины одной сеткой, в метрах машины. Каждая ложится на ближний к ней борт.
@@ -632,7 +716,13 @@ pub(super) fn watch(time: Res<Time>, run: Res<Run>, mut scene: ResMut<Scene>, ri
     s.helm += (rig.translation.z / 10. * 3.4 - s.helm) * ease(16.);
     let lean = rig.scale.truncate() - 1.;
     s.lean += (lean - s.lean) * ease(26.);
-    s.hood += (rig.scale.z - 1. - s.hood) * ease(30.);
+    // Для замены и прикуривания поднимают исправный капот, как лючок при заправке.
+    let service = v.wired.is_some() || !v.on && v.speed() < 0.5 && run.crew.iter().enumerate().any(|(i, m)| {
+        m.on && m.stand == Stand::Ground && m.pos.distance_squared(v.terminals()) < 1.6 * 1.6
+            && matches!(run.ware(i), Some(Ware::Battery | Ware::Wires))
+    });
+    let hood = if service && v.shut { 1.1 } else { rig.scale.z - 1. };
+    s.hood += (hood - s.hood) * ease(if service { 8. } else { 30. });
     for (l, t) in &leaves {
         let (a, k) = (t.translation.x / 10., l.0 as usize);
         s.doors[k] = if (a - s.doors[k]).abs() > 0.8 { a } else { s.doors[k] + (a - s.doors[k]) * ease(45.) };
@@ -713,13 +803,15 @@ pub(super) fn shine(
     let l = &mut scene.light;
     let tired = if v.on { 1. } else { 0.42 };
     l.fog = Vec4::new(900., 9000f32.lerp(6500., night), scene.clock, 0.);
-    l.day = Vec4::new(1. + night, 640. * tired, v.lamps[0], v.lamps[1]);
+    let high = run.cab.lights == 3;
+    let beam = run.cab.lights >= 2;
+    l.day = Vec4::new(1. + night, if high { 1120. } else { 640. } * tired, v.lamps[0], v.lamps[1]);
     let nose = s.at(Vec3::new(2.05, 0., 0.78));
-    let way = Vec2::from_angle(s.yaw);
+    let way = if beam { Vec2::from_angle(s.yaw) } else { Vec2::ZERO };
     l.beam[0] = Vec4::new(nose.x, nose.y, way.x, way.y);
-    l.decks = Vec4::new(nose.z - 15., 0., 0., 0.);
+    l.decks = Vec4::new(nose.z - 15., high as u8 as f32, 0., 0.);
     let tail = s.at(Vec3::new(-2.2, 0., 0.9));
-    l.beam[1] = tail.extend(if v.brake && v.on { 2.6 } else { 0.22 });
+    l.beam[1] = tail.extend(if v.brake && v.on { 2.6 } else if run.cab.lights != 0 { 0.22 } else { 0. });
     // плафон моргает на кочках
     let blink = if (s.hop.y.abs() > 0.5 || v.jolt.abs() > 5.) && (t * 47.).sin() > 0.2 { 0.35 } else { 1. };
     l.beam[2] = s.at(Vec3::new(-0.85, 0., 2.0)).extend((0.16 + 0.42 * night) * blink * tired);
@@ -741,8 +833,8 @@ pub(super) fn shine(
     // лампочки в ближних домах
     let eye = sight.cam.translation;
     let mut near: Vec<Vec4> = scene.road.sites.iter().map(land::bulb).map(|(at, z)| (at.extend(scene.road.up(at) + z) * METRE - scene.origin.extend(0.)).extend(0.95)).filter(|p| p.truncate().distance(eye) < 260. * METRE).collect();
+    let hall = hall_view::lamps(&run, scene.origin, eye, &mut near);
     near.sort_by(|a, b| a.truncate().distance(eye).total_cmp(&b.truncate().distance(eye)));
-    near.truncate(5);
     l.rooms(&near);
     let light = *l;
     let list = [&scene.ground, &scene.way, &scene.yard.1, &scene.yard.2, &scene.paint, &scene.bare, &scene.rust, &scene.pages].map(|h| h.clone());
@@ -753,8 +845,8 @@ pub(super) fn shine(
         }
     }
     // автоэкспозиция вытянула бы ночь в сумерки
-    // в заставке ночь — только у дома, и он должен звать
-    let home = if sight.film == Some(false) { 0.6 * night } else { 0. };
+    // Глаза привыкают к освещённому двору. Заставку снимаем уже с этой экспозицией.
+    let home = 0.6 * night * if sight.film == Some(false) { 1. } else { hall };
     look.dim = 0.35 + 0.85 * night - home + 0.35 * smooth(scene.sand / 0.2);
     clear.0 = Color::linear_rgb(scene.air.x * 0.5, scene.air.y * 0.5, scene.air.z * 0.5);
 }
@@ -833,11 +925,11 @@ pub(super) fn place(
             let at = match k {
                 0 => s.tf * Transform::from_translation(mid * METRE),
                 _ => {
-                    let h = &DOORS[k - 1];
-                    if !v.doors[k - 1].on {
+                    let (at, present) = super::cabin_view::Detail::Mirror(k - 1).place(&run, &s, body);
+                    if !present {
                         continue;
                     }
-                    hang(h.hinge, h.turn(s.doors[k - 1])).with_scale(Vec3::ONE) * Transform::from_translation((mid - h.hinge) * METRE)
+                    at
                 }
             };
             mirrors.set(k, at, size * METRE, through(scene.light.sand, cam.translation, at.translation));
@@ -872,7 +964,8 @@ pub(super) fn place(
                 let flutter = if v.shut { 0. } else { 0.05 * (scene.clock * 31.).sin() * (s.speed / 9.).min(1.) };
                 (hang(HOOD, hull::lift((s.hood + flutter).max(0.))), true)
             }
-            Part::Glove => (hang(GLOVE_LID, hull::lift(s.glove)), true),
+            Part::Glove => (hang(GLOVE_LID, hull::lift(s.glove + super::cabin_view::bounce(run.cab.flex[0]))), run.cab.lid),
+            Part::Panel(d) => d.place(&run, &s, body),
             Part::Key => (hang(KEY, Quat::from_rotation_x(s.key)), true),
             Part::Needle(i) => (hang(hull::DIALS[i as usize], hull::needle(i as usize, s.needles[i as usize])), true),
             Part::Flap => (hang(FLAP, Quat::from_rotation_z(s.flap)), true),
@@ -920,6 +1013,14 @@ pub(super) fn place(
                 let busy = run.crew.iter().any(|m| m.on && m.grip == Some(Hold::Nuts(w)));
                 (s.wrench(v, w as usize), busy)
             }
+            Part::Leads => {
+                let end = v.wired.and_then(|_| run.road.donor_at(v.terminals())).map(|p| v.inside(p));
+                if let (Some(end), Some(m)) = (end, mesh) && scene.lead_end.is_none_or(|was| was.distance_squared(end) > 0.0001) {
+                    let _ = meshes.insert(m.0.id(), leads(end).mesh());
+                    scene.lead_end = Some(end);
+                }
+                (s.tf.with_scale(Vec3::splat(METRE)), end.is_some())
+            }
             Part::Scars => {
                 if std::mem::take(&mut scene.fresh) && let Some(m) = mesh {
                     let _ = meshes.insert(m.0.id(), wounds(&scene.scars).mesh());
@@ -949,7 +1050,15 @@ pub(super) fn place(
                 let p = s.at(if front { Vec3::new(2.09, 0.57 * side, 0.75) } else { Vec3::new(-2.09, 0.749 * side, 0.9) });
                 let see = (cam.translation - p).normalize_or_zero();
                 let open = (see.dot(s.tf.rotation * Vec3::X) * if front { 1. } else { -1. }).clamp(0., 1.);
-                let (c, a, wide) = if front { (Vec3::new(1.3, 1.06, 0.74), open * open * (1. - v.lamps[k as usize]) * if v.on { 0.7 } else { 0.25 }, 0.62) } else if v.brake && v.on { (Vec3::new(1.9, 0.11, 0.04), open.sqrt() * 0.85, 1.15) } else { (Vec3::new(0.8, 0.03, 0.012), open.sqrt() * 0.6, 0.6) };
+                let (c, a, wide) = if front {
+                    let (glow, size) = [(0., 0.), (0.36, 0.24), (0.7, 0.62), (1., 1.04)][run.cab.lights as usize];
+                    let level = glow * if v.on { 1. } else { 0.42 };
+                    (Vec3::new(1.3, 1.06, 0.74), open * open * (1. - v.lamps[k as usize]) * level, size)
+                } else if v.brake && v.on {
+                    (Vec3::new(1.9, 0.11, 0.04), open.sqrt() * 0.85, 1.15)
+                } else {
+                    (Vec3::new(0.8, 0.03, 0.012), open.sqrt() * if run.cab.lights == 0 { 0. } else { 0.6 }, 0.6)
+                };
                 let a = a * through(p);
                 color(c, a, art);
                 (Transform::from_translation(p + see * 2.).with_rotation(crate::space::face(&cam, 1.)).with_scale(Vec3::splat(wide)), a > 0.01)
@@ -964,7 +1073,13 @@ pub(super) fn place(
                 // горит только для того, кто за рулём: остальным скажет он
                 let lit = if inside && run.crew[sight.who].stand == Stand::Seat(0) {
                     // ручник — не беда: горит ровно
-                    if k == manual::Sign::Brake as usize { v.hand as u8 as f32 } else { manual::blink(sight.lamps[k]) }
+                    if k == manual::Sign::Brake as usize {
+                        v.hand as u8 as f32
+                    } else if k == manual::Sign::Battery as usize && v.flash > 0. {
+                        1.6
+                    } else {
+                        manual::blink(sight.lamps[k])
+                    }
                 } else {
                     0.
                 };
@@ -1019,6 +1134,19 @@ pub(super) fn place(
     }
 }
 
+/// На вид не влияют остаток жидкости, патронов, прочность петель и номер рейса.
+fn model_key(ware: Ware) -> Ware {
+    match ware {
+        Ware::Can(_) => Ware::Can(1.),
+        Ware::Water(_) => Ware::Water(1.),
+        Ware::Door(n, _) => Ware::Door(n, 0.),
+        Ware::Gun(gun, _) => Ware::Gun(gun, 0),
+        Ware::Case(_, n) => Ware::Case(1, n),
+        Ware::Mirror(_) => Ware::Mirror(0),
+        other => other,
+    }
+}
+
 /// Вещи: лежат, катятся, едут в кузове, в руках.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn things(
@@ -1043,12 +1171,17 @@ pub(super) fn things(
             scene.kit.guns.push((gun, meshes.add(mesh), (lo + hi) * 0.5));
         }
     }
-    // список вещей только растёт: оторвали дверь — появилась ещё одна
-    for t in &run.things[scene.things.len()..] {
+    scene.trim_things(&mut commands, run.things.len());
+    for (i, t) in run.things.iter().enumerate() {
+        let model = model_key(t.ware);
+        // При откате предсказанной покупки или удара меняются только затронутые вещи.
+        if let Some((shown, parts)) = scene.things.get(i) && *shown == model && (t.bolts <= 0. || parts.len() == 3) {
+            continue;
+        }
         let kit = &scene.kit;
         let gone = || (Transform::default(), Visibility::Hidden, NoFrustumCulling, scope.clone());
         let mut spawn = |m: &Handle<Mesh>, sheet: &Handle<Sheet3d>| commands.spawn((Mesh2d(m.clone()), MeshMaterial2d(sheet.clone()), gone())).id();
-        let all = match t.ware {
+        let all = match model {
             Ware::Can(_) => vec![spawn(&kit.can, &scene.bare)],
             Ware::Water(_) => vec![spawn(&kit.water, &scene.bare)],
             Ware::Jack => vec![spawn(&kit.jack, &scene.bare)],
@@ -1061,13 +1194,24 @@ pub(super) fn things(
             Ware::Wheel(Tyre::Whole) => vec![spawn(&kit.whole, &scene.bare)],
             Ware::Wheel(Tyre::Flat) => vec![spawn(&kit.flat, &scene.bare), spawn(&kit.rim, &scene.bare)],
             Ware::Wheel(Tyre::Rim) => vec![spawn(&kit.rim, &scene.bare)],
-            Ware::Door(k, _) => vec![spawn(&kit.doors[k as usize], &scene.paint), spawn(&kit.panes[k as usize], &scene.paint)],
+            Ware::Door(k, _) => {
+                let mut door = vec![spawn(&kit.doors[k as usize], &scene.paint), spawn(&kit.panes[k as usize], &scene.paint)];
+                if k < 2 { door.push(spawn(&kit.mirror, &scene.bare)); }
+                door
+            }
+            Ware::Case(_, n) => vec![spawn(&kit.cases[n as usize - 1], &scene.bare)],
+            Ware::Battery | Ware::Hose | Ware::Wires | Ware::Food | Ware::Trinket | Ware::Mirror(_) | Ware::Lid =>
+                vec![spawn(&scene.sample(model).expect("модель предмета"), &scene.bare)],
             Ware::Gun(gun, _) => {
                 let mesh = kit.guns.iter().find(|g| g.0 == gun).map(|g| g.1.clone()).unwrap_or_default();
                 kit.skins.iter().map(|skin| commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(skin.clone()), gone())).id()).collect()
             }
         };
-        scene.things.push(all);
+        if let Some(old) = scene.things.get_mut(i) {
+            for e in std::mem::replace(old, (model, all)).1 { commands.entity(e).despawn(); }
+        } else {
+            scene.things.push((model, all));
+        }
     }
     // чужую книгу видно раскрытой, а на какой странице — знает только тот, кто листает
     if let Some(i) = run.things.iter().find_map(|t| if let (Ware::Book, At::Hands(i)) = (t.ware, t.at) { Some(i as usize) } else { None }) {
@@ -1078,7 +1222,7 @@ pub(super) fn things(
         }
     }
     let size = Vec3::splat(METRE / U);
-    for (k, (t, all)) in run.things.iter().zip(&scene.things).enumerate() {
+    for (k, (t, (_, all))) in run.things.iter().zip(&scene.things).enumerate() {
         let on_side = Quat::from_rotation_x(FRAC_PI_2);
         // как стоит сама по себе: середина низа в нуле
         let rest = match t.ware {
@@ -1087,6 +1231,13 @@ pub(super) fn things(
             Ware::Wheel(_) if t.vel.length() > 0.7 && t.at == At::World => Transform::from_xyz(0., 0., super::van::RIM * METRE).with_rotation(Quat::from_rotation_y(t.roll)).with_scale(size),
             Ware::Wheel(_) => Transform::from_xyz(0., 0., THICK * METRE).with_rotation(on_side).with_scale(size),
             Ware::Door(k, _) => Transform::from_scale(size) * scene.kit.lying[k as usize],
+            // Кофр переваливается вокруг середины. У самой земли доворачивается на донышко.
+            Ware::Case(..) if t.z > 0. && !t.still && matches!(t.at, At::World | At::Cargo) => {
+                let lift = (t.z / 0.22).min(1.);
+                let tilt = Quat::from_rotation_y((t.roll * 0.5).sin() * 0.68 * lift) * Quat::from_rotation_x((t.roll * 0.37).sin() * 0.28 * lift);
+                let pivot = Vec3::Z * (0.13 * METRE);
+                Transform::from_translation(pivot - tilt * pivot).with_rotation(tilt).with_scale(size)
+            }
             Ware::Gun(gun, _) => {
                 // боком на земле
                 let mid = scene.kit.guns.iter().find(|g| g.0 == gun).map_or(Vec3::ZERO, |g| g.2);
@@ -1119,6 +1270,11 @@ pub(super) fn things(
         };
         for (n, &e) in all.iter().enumerate() {
             let nuts = t.ware == Ware::Wheel(Tyre::Whole) && n > 0;
+            let place = match t.ware {
+                // У оторванной двери остаётся своё, по-прежнему отрегулированное зеркало.
+                Ware::Door(k, _) if n == 2 => place.zip(super::cabin_view::mirror(t.mirror, k as usize, 0.)).map(|(door, mirror)| door * mirror),
+                _ => place,
+            };
             let shape = match t.ware {
                 Ware::Book => (n == 1) == matches!(t.at, At::Hands(_)),
                 _ => !nuts || t.bolts > 0.,
@@ -1217,7 +1373,7 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
     }
     // песок летит впереди бури и обгоняет машину
     let near = ((240. - run.gap()) / 240.).clamp(0., 1.);
-    if near > 0. {
+    if near > 0. && !hall::Yard::finish(&run.road).crossed(v.pos) {
         for _ in 0..due(8, 70. * near * near) {
             let (x, y, z) = (scene.any(-16., 10.), scene.any(-13., 13.), scene.any(0.1, 4.5));
             let at = v.pos + nose * x + nose.perp() * y;
@@ -1315,9 +1471,41 @@ pub(super) fn specks(time: Res<Time>, sight: Res<Sight>, run: Res<Run>, mut scen
     }
 }
 
+impl Scene {
+    /// Витрина казино использует те же модели, что и кузов или лапы.
+    pub(super) fn sample(&self, w: Ware) -> Option<Handle<Mesh>> {
+        let kit = &self.kit;
+        Some(match w {
+            Ware::Can(_) => kit.can.clone(),
+            Ware::Water(_) => kit.water.clone(),
+            Ware::Jack => kit.jack.clone(),
+            Ware::Medkit => kit.medkit.clone(),
+            Ware::Ammo => kit.ammo.clone(),
+            Ware::Wheel(_) => kit.whole.clone(),
+            Ware::Door(n, _) => kit.doors[n as usize].clone(),
+            _ => kit.stock.iter().find(|(ware, _)| *ware == w)?.1.clone(),
+        })
+    }
+
+    pub(super) fn showroom_gun(&self, gun: Weapon) -> Option<(Handle<Mesh>, Handle<Clay>, Vec3)> {
+        let (_, mesh, center) = self.kit.guns.iter().find(|g| g.0 == gun)?;
+        Some((mesh.clone(), self.kit.skins.first()?.clone(), *center))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrected_purchases_replace_the_mesh_but_consuming_supplies_does_not() {
+        assert_ne!(model_key(Ware::Battery), model_key(Ware::Wires));
+        assert_ne!(model_key(Ware::Door(0, 0.)), model_key(Ware::Door(2, 0.)));
+        assert_ne!(model_key(Ware::Case(1, 1)), model_key(Ware::Case(1, 2)));
+        assert_eq!(model_key(Ware::Case(1, 1)), model_key(Ware::Case(2, 1)));
+        assert_eq!(model_key(Ware::Can(0.3)), model_key(Ware::Can(1.)));
+        assert_eq!(model_key(Ware::Gun(Weapon::Pistol, 8)), model_key(Ware::Gun(Weapon::Pistol, 4)));
+    }
 
     /// Чистое стекло прозрачно, заляпанное закрывает почти всё, и между ними — постепенно.
     #[test]

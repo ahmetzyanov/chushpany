@@ -1,4 +1,4 @@
-//! Заставка «Не глуши»: дом, лица, буря — и свои глаза. Клавишам она не учит: этому учит сам заезд (`Run::gather`, `Run::need`).
+//! Заставка «Не глуши»: казино, груз, лица, буря — и свои глаза. Клавишам она не учит: этому учит сам заезд (`Run::gather`, `Run::need`).
 //! Не ролик, а тот же заезд понарошку: на время кадра `Run` подменяют отснятым (`roll`), правила, картинка и звук работают
 //! как в игре, а в конце кадра настоящий возвращается (`cut`). Последний кадр снят ровно оттуда, где начинается игра:
 //! склейки между заставкой и управлением нет.
@@ -11,18 +11,25 @@ use crate::{
 };
 
 /// Кадры по порядку и сколько каждый идёт, с.
-const SHOTS: [(Shot, f32); 4] = [(Shot::Home, 3.4), (Shot::Faces, 3.), (Shot::Wall, 3.8), (Shot::Eyes, 2.8)];
+const SHOTS: [(Shot, f32); 6] = [
+    (Shot::Hall, 3.), (Shot::Cases, 2.4), (Shot::Faces, 2.2),
+    (Shot::Mirror, 1.3), (Shot::Wall, 1.7), (Shot::Eyes, 2.4),
+];
 /// Вся заставка и сколько темнеет перед стартом, если её оборвали, с.
 pub const LONG: f32 = 13.;
 const FADE: f32 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shot {
-    /// Конец дороги: ночь, тихо, гирлянда и окна. Туда и едем.
-    Home,
+    /// Неоновая семёрка над дорогой, за воротами светится зал.
+    Hall,
+    /// Пломбы в кузове. Водитель захлопывает створку.
+    Cases,
     /// Экипаж оборачивается, один за другим. На что — ещё не видно.
     Faces,
-    /// На это: стена во всё небо, а под ней фургон.
+    /// Буря за спиной видна в водительском зеркале.
+    Mirror,
+    /// Стена во всё небо, а под ней фургон.
     Wall,
     /// Своими глазами: оторвался от бури, обернулся к фургону — и дальше голова уже твоя.
     Eyes,
@@ -132,7 +139,7 @@ pub(super) fn roll(
 
     let its = shot.play(film, me, u);
     film.run.tick(&its, &mut film.rng, dt);
-    if shot != Shot::Home {
+    if shot != Shot::Hall {
         gust(&mut scene, &film.run.van, dt);
     }
 
@@ -189,22 +196,30 @@ impl Shot {
     /// Сколько светлеет в начале кадра и темнеет в конце, с. Внутри одной сцены склейки прямые.
     fn fades(self) -> (f32, f32) {
         match self {
-            Shot::Home => (0.9, 0.4),
-            Shot::Faces => (0.35, 1e-3),
+            Shot::Hall => (0.6, 0.26),
+            Shot::Cases => (0.14, 1e-3),
             _ => (1e-3, 1e-3),
         }
     }
 
-    /// Все кадры, кроме первого, — настоящее начало заезда как есть.
+    /// В кадре двигаем только копию экипажа и железа.
     fn stage(self, real: &Run) -> Run {
         let mut run = real.clone();
-        if self == Shot::Home {
+        if self == Shot::Hall {
             // фургона в кадре нет: он сзади и ещё далеко, но по нему считают, что уже ночь
             run.van = Van::new(&run.road, run.road.len - 75., run.hinges);
             run.storm = -3000.;
             run.foes.clear();
             // пешие отстали бы на всю дорогу, и их занесло бы песком
             run.crew.iter_mut().for_each(|m| (m.stand, m.pos) = (Stand::Aboard, Vec2::new(-0.6, 0.)));
+        } else if self == Shot::Cases {
+            for d in &mut run.van.doors[2..] {
+                (d.angle, d.latched) = (1.66, false);
+            }
+            for (n, m) in run.crew.iter_mut().filter(|m| m.on).take(2).enumerate() {
+                m.stand = Stand::Ground;
+                m.pos = run.van.world(Vec2::new(-2.92, if n == 0 { 0.78 } else { -0.78 }));
+            }
         }
         run
     }
@@ -219,6 +234,22 @@ impl Shot {
 
     /// Кто куда глядит на секунде `u`: к фургону, на бурю и обратно. Каждый оборачивается в свой срок.
     fn play(self, film: &mut Film, me: usize, u: f32) -> Vec<Intent> {
+        if self == Shot::Cases {
+            // Щелчок идёт через настоящую петлю: скорость, защёлка и звук как в игре.
+            for (k, start) in [(3, 1.07), (2, 1.36)] {
+                if film.u < start && u >= start {
+                    let d = &mut film.run.van.doors[k];
+                    let mut leaf = d.leaf();
+                    leaf.click();
+                    d.set(leaf);
+                    if let Some(m) = film.run.crew.iter_mut().filter(|m| m.on).nth(k - 2) {
+                        m.grip = Some(Hold::Handle(k as u8));
+                    }
+                }
+            }
+        } else if self == Shot::Mirror {
+            film.run.storm = film.run.van.spot.d - 105. + u * 27.;
+        }
         film.u = u;
         let yaw = film.run.van.yaw;
         // насколько обернулся к буре: не раньше `at`
@@ -232,8 +263,8 @@ impl Shot {
                 // через то плечо, что ближе к дороге
                 let side = if order % 2 == 0 { -1. } else { 1. };
                 let k = match self {
-                    Shot::Home => 0.,
-                    Shot::Faces => turn(0.55 + 0.17 * late, 0.5),
+                    Shot::Hall | Shot::Mirror | Shot::Cases => 0.,
+                    Shot::Faces => turn(0.34 + 0.15 * late, 0.5),
                     Shot::Wall => 1.,
                     Shot::Eyes if i == me => 1. - turn(0.75, 1.),
                     Shot::Eyes => 1. - turn(0.35 + 0.15 * late, 0.5),
@@ -241,7 +272,12 @@ impl Shot {
                 if i == me {
                     film.look = look(k, side);
                 }
-                Intent { aim: paintball::pack(look(k, side)), ..default() }
+                let action_held = self == Shot::Cases && match order {
+                    1 => (1.36..1.68).contains(&u),
+                    2 => (1.07..1.39).contains(&u),
+                    _ => false,
+                };
+                Intent { aim: paintball::pack(look(k, side)), action_held, ..default() }
             })
             .collect()
     }
@@ -250,11 +286,16 @@ impl Shot {
     fn camera(self, u: f32) -> Option<(Vec3, Vec3, f32)> {
         let v = Vec3::new;
         Some(match self {
+            Shot::Cases => {
+                // Объектив проходит между створками прежде, чем захлопнется первая.
+                let k = smooth((u - 0.32) / 0.87);
+                (v(-1.87 - 1.74 * k, -0.09 + 0.1 * k, 1.17 + 0.04 * k), v(-0.85 - 1.18 * k, 0., 0.76 + 0.46 * k), 0.75 + 0.17 * k)
+            }
             // снизу и со стороны бури: лица, за ними фургон и последний свет
             Shot::Faces => (v(-8.6 + 0.28 * u, 0.7, 0.62), v(-2., -0.1, 1.25), 0.60),
             // от земли, из-за спин: стена уходит за верх кадра. Со стороны, где нет проводов
             Shot::Wall => {
-                let k = smooth(u / 3.8);
+                let k = smooth(u / 1.7);
                 (v(-0.6 + 1.4 * k, 4.3 + 0.7 * k, 0.45 + 0.9 * k), v(-12., -1.6, 3.9 + 0.5 * k), 1.02)
             }
             _ => return None,
@@ -263,17 +304,22 @@ impl Shot {
 }
 
 /// Кадр не из глаз: камера стоит там, где скажут.
-pub(super) fn lens((time, prefs): (Res<Time>, Res<crate::settings::Settings>), run: Res<Run>, film: Res<Film>, scene: Res<Scene>, mut sight: ResMut<Sight>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+pub(super) fn lens((time, prefs): (Res<Time>, Res<crate::settings::Settings>), run: Res<Run>, film: Res<Film>, scene: Res<Scene>, mut mirrors: ResMut<crate::mirrors::Mirrors>, mut sight: ResMut<Sight>, mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
     let (Some(k), true, Ok((mut tf, mut lens))) = (film.shot, film.out, cams.single_mut()) else { return };
     let (u, shot) = (film.u.max(0.), SHOTS[k].0);
-    let (eye, to, fov) = if shot == Shot::Home {
-        // от гирлянды вниз, к окнам
-        let len = run.road.len;
-        let at = |d: f32, lane: f32, z: f32| scene.on(run.road.pose(0, len + d, lane).0.extend(z));
-        let k = smooth(u / 3.4);
-        (at(-27. + 6. * k, 0.9, 2. - 0.6 * k), at(12., 0.9, 5.4 - 2.4 * k), 0.62)
+    let (eye, to, fov) = if shot == Shot::Hall {
+        let yard = hall::Yard::finish(&run.road);
+        let at = |x, y, z| scene.on(yard.on(x, y).extend(z));
+        let k = smooth(u / 3.);
+        (at(-17. + 5. * k, -4. - 0.6 * k, 2.36 - k), at(1. + 2. * k, 1., 4.5 + 0.3 * k), 0.77 + 0.14 * k)
+    } else if shot == Shot::Mirror && prefs.val(crate::settings::Opt::Mirror) > 0 {
+        let (p, size) = crate::zhiguli_car::Body::Gazelle.mirrors()[1];
+        let at = scene.van.tf * Transform::from_translation(p * METRE);
+        mirrors.back = crate::mirrors::Back { gap: run.gap(), night: run.night(), flash: scene.bolt.x };
+        mirrors.set(1, at, size * METRE, 1.);
+        (scene.van.at(p + Vec3::new(-0.55 + u * 0.07, 0.04, 0.015)), at.translation, 0.62)
     } else {
-        let Some((eye, to, fov)) = shot.camera(u) else { return };
+        let Some((eye, to, fov)) = (if shot == Shot::Mirror { Shot::Wall.camera(0.) } else { shot.camera(u) }) else { return };
         let on = |p: Vec3| scene.van.base.transform_point(p * METRE);
         (on(eye), on(to), fov)
     };
@@ -313,7 +359,12 @@ mod tests {
                     assert!(film.run.crew.iter().all(|m| m.on && !m.down && !m.away), "{shot:?} на {n}: кто-то упал");
                     let back = |m: &Mate| wrap(m.look.x - film.run.van.yaw).abs();
                     match shot {
-                        Shot::Home => assert!(film.run.night() > 0.95 && film.run.gap() > 1000.),
+                        Shot::Hall => assert!(film.run.night() > 0.95 && film.run.gap() > 1000.),
+                        Shot::Cases => {
+                            assert!(film.run.van.doors[2..].iter().all(|d| d.latched));
+                            assert_eq!(film.run.manifest().boxes(), 3);
+                        }
+                        Shot::Mirror => assert!(film.run.gap() < 80.),
                         Shot::Faces | Shot::Wall => assert!(film.run.crew.iter().all(|m| back(m) > 3.), "{shot:?} на {n}: не обернулся"),
                         Shot::Eyes => {
                             assert!(film.look.distance(Vec2::new(film.run.van.yaw, -0.05)) < 1e-3 && film.run.crew.iter().all(|m| back(m) < 0.05));

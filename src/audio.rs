@@ -554,7 +554,7 @@ type LoopJob = std::pin::Pin<Box<dyn Future<Output = Vec<i16>> + Send>>;
 /// Петли считаются понемногу каждый кадр и остаются в памяти: сперва нужная, потом заранее остальные.
 /// Целиком петля — полсекунды и больше, в браузере это замерший экран.
 #[derive(Resource, Default)]
-struct MusicBank {
+pub(crate) struct MusicBank {
     ready: [Option<Handle<Pcm>>; 3],
     job: Option<(Track, SyncCell<LoopJob>)>,
 }
@@ -563,6 +563,11 @@ struct MusicBank {
 const SYNTH_BUDGET: Duration = Duration::from_millis(4);
 
 impl MusicBank {
+    /// Магнитола использует те же отсчёты, даже если фоновую петлю приглушили.
+    pub(crate) fn samples(&self, track: usize, sources: &Assets<Pcm>) -> Option<Arc<[i16]>> {
+        sources.get(self.ready.get(track)?.as_ref()?).map(|p| p.data.clone())
+    }
+
     fn work(&mut self, want: Track, sources: &mut Assets<Pcm>) {
         if self.job.is_none() {
             let next = [want, Track::Yard, Track::Basement, Track::Rush].into_iter().find(|t| self.ready[*t as usize].is_none());

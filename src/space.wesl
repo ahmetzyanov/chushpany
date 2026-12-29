@@ -124,10 +124,14 @@ fn bulb(p: vec3<f32>, n: vec3<f32>, at: vec3<f32>, to: vec2<f32>, dirt: f32) -> 
     let side = (l.y * to.x - l.x * to.y) / along;
     let up = l.z / along - light.storm.w;
     let fan = exp(-side * side * 3.6) * smoothstep(0.075, -0.045, up) * smoothstep(-1.6, -0.25, up);
-    let spot = exp(-side * side * 34.0 - (up + 0.02) * (up + 0.02) * 420.0);
+    // На открытой дороге decks.y — дальний свет. Пятно выше и уже,
+    // поэтому в пыли лучше видно и сам луч перед водителем.
+    let high = light.decks.y;
+    let pitch = up + mix(0.02, -0.01, high);
+    let spot = exp(-side * side * mix(34.0, 54.0, high) - pitch * pitch * mix(420.0, 130.0, high));
     let open = 1.0 - dirt;
     // грязь съедает сначала дальнее пятно, потом и веер
-    let e = (fan * 0.5 * (0.05 + 0.95 * open) + spot * 2.6 * open * open) / (1.0 + far / (light.day.y * light.day.y));
+    let e = (fan * 0.5 * (0.05 + 0.95 * open) + spot * mix(2.6, 4.6, high) * open * open) / (1.0 + far / (light.day.y * light.day.y));
     let facing = select(0.42 + 0.58 * max(-dot(n, l), 0.0), 1.0, dot(n, n) < 0.5) * select(1.0, 0.25, dot(n, l) > 0.25);
     return e * facing;
 }

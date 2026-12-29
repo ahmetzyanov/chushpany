@@ -479,10 +479,14 @@ impl Mix {
     }
 }
 
+/// Темп и число тактов в порядке Track. Магнитола считает время и без аудиоустройства.
+pub const PLAYLIST: [(f32, usize); 3] = [(108., 16), (92., 16), (148., 24)];
+
 /// Двор: синкопированный бит, далёкий аккорд над гаражами, ответ на октаву выше.
 pub async fn yard() -> Vec<i16> {
-    let mut m = Mix::new(108.0, 16, 1);
-    for bar in 0..16 {
+    let (tempo, bars) = PLAYLIST[0];
+    let mut m = Mix::new(tempo, bars, 1);
+    for bar in 0..bars {
         let start = bar as f32 * 4.0;
         if bar % 2 == 0 {
             m.haze(bar, [[50, 57, 65], [46, 53, 62], [50, 57, 65], [51, 58, 67]][bar / 2 % 4]).await;
@@ -512,8 +516,9 @@ pub async fn yard() -> Vec<i16> {
 
 /// Подвал: медленный полутемп, гул за стеной, редкие удары по железу.
 pub async fn basement() -> Vec<i16> {
-    let mut m = Mix::new(92.0, 16, 2);
-    for bar in 0..16 {
+    let (tempo, bars) = PLAYLIST[1];
+    let mut m = Mix::new(tempo, bars, 2);
+    for bar in 0..bars {
         if bar % 2 == 0 {
             m.haze(bar, [[45, 52, 60], [41, 48, 57], [45, 52, 60], [46, 53, 62]][bar / 2 % 4]).await;
         }
@@ -534,8 +539,9 @@ pub async fn basement() -> Vec<i16> {
 
 /// Мини-игры: прямая бочка, рубленый ковбелл, остановки перед возвратом баса.
 pub async fn rush() -> Vec<i16> {
-    let mut m = Mix::new(148.0, 24, 3);
-    for bar in 0..24 {
+    let (tempo, bars) = PLAYLIST[2];
+    let mut m = Mix::new(tempo, bars, 3);
+    for bar in 0..bars {
         let stop = bar % 8 == 7;
         let half = (12..16).contains(&bar);
         let kicks: &[_] = if stop { &[0, 4] } else if half { &[0, 6, 11] } else { &[0, 4, 8, 12] };

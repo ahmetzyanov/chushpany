@@ -1,4 +1,4 @@
-//! Игровой автомат: монета, три барабана и надежда. Стоит в каждом доме у дороги (`neglushi_sites.rs`).
+//! Игровой автомат: монета, три барабана и надежда. Изредка встречается у дороги (`neglushi_sites.rs`).
 use super::crew::{At, Thing};
 use super::*;
 
@@ -83,7 +83,8 @@ impl Run {
                 continue;
             }
             let (coins, ware) = prize(s.reels);
-            self.crew[s.who as usize].coins += coins as u16;
+            let wallet = &mut self.crew[s.who as usize].coins;
+            *wallet = wallet.saturating_add(coins as u32);
             if let Some(w) = ware {
                 // вываливается из лотка вбок, где свободно: не под ноги и не между глазом и автоматом
                 let (at, face) = self.road.slots[k];

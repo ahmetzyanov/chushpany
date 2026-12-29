@@ -169,8 +169,11 @@ pub(super) enum Clank {
     WheelOff(u8),
     Stall,
     Steam,
-    Start,
-    /// Заглушили ключом: ни удара, ни мёртвого аккумулятора.
+    /// Мотор схватил. Впервые за смену — ещё и титр.
+    Start(bool),
+    /// Втягивающее щёлкнуло, стартер уже не крутит.
+    Click,
+    /// Заглушили ключом, без потери здоровья.
     Off,
     Dry,
     /// Дёрнули ручник.
@@ -216,8 +219,16 @@ pub(super) struct Van {
     pub heat: f32,
     /// Перегрелся: столько ещё не заведётся.
     pub lock: f32,
-    /// Мёртвый аккумулятор: заводится только на ходу.
+    /// Штатный стартер уже отработал единственный пуск за смену.
     pub dead: bool,
+    /// Ещё один пуск от установленного аккумулятора.
+    pub battery: bool,
+    /// Механик во дворе и провода от донора. Обе помощи снимаются при запуске или отъезде.
+    pub external: bool,
+    /// Номер подключённого комплекта в инвентаре. Достал его снова — снял с клемм.
+    pub wired: Option<u16>,
+    /// На сколько секунд вспыхнула лампа после щелчка ключом.
+    pub flash: f32,
     /// Доля бака.
     pub fuel: f32,
     /// Капот: угол и защёлкнут ли.
@@ -300,6 +311,10 @@ impl Van {
             heat: 0.,
             lock: 0.,
             dead: false,
+            battery: false,
+            external: false,
+            wired: None,
+            flash: 0.,
             fuel: 1.,
             hood: 0.,
             shut: true,
@@ -383,7 +398,8 @@ impl Van {
     pub fn alarms(&self) -> [bool; 7] {
         let wheel = self.wheels.iter().any(|w| w.tyre != Some(Tyre::Whole) || w.nuts < 0.35);
         let door = self.doors.iter().any(|d| !d.on || !d.latched && self.speed() > 2.);
-        [wheel, self.heat > STEAM * 0.6 || self.lock > 0., self.fuel < 0.15, self.dead, !self.shut, door, self.hand]
+        let flat = self.flash > 0. || !self.on && !self.powered();
+        [wheel, self.heat > STEAM * 0.6 || self.lock > 0., self.fuel < 0.15, flat, !self.shut, door, self.hand]
     }
     /// Скольких бед сейчас хватает: больше двух разом генератор не добавляет.
     pub fn woes(&self) -> usize {
@@ -548,6 +564,12 @@ impl Van {
         self.pos += self.vel * h;
         self.yaw = wrap(self.yaw + self.spin * h);
         self.spot = road.find(self.pos);
+        if self.external && !hall::Yard::start(road).crossed(self.pos) {
+            self.external = false;
+        }
+        if self.wired.is_some() && (self.speed() > 0.5 || !road.donor(self.terminals())) {
+            self.wired = None;
+        }
         self.settle(road);
         // кузов на мягких рессорах: кренится поздно и качается дальше сам
         // под каждым колесом своя высота: бугор слева валит вправо, передним — задирает нос
@@ -604,6 +626,7 @@ impl Van {
     /// Мотор и капот. Остывает на ходу, стоя греется.
     pub fn engine(&mut self, h: f32, out: &mut Vec<Clank>) {
         let v = self.speed();
+        self.flash = (self.flash - h).max(0.);
         self.lock = (self.lock - h).max(0.);
         let ford = matches!(self.spot.ground, Ground::Water(_));
         let was = self.heat;
@@ -656,13 +679,33 @@ impl Van {
         }
     }
 
-    /// Повернули ключ до упора. Свежий аккумулятор заводит сразу, мёртвый — только с толкача.
+    pub fn terminals(&self) -> Vec2 {
+        self.world(super::push::TERMINALS.truncate())
+    }
+
+    pub fn powered(&self) -> bool {
+        !self.dead || self.external || self.wired.is_some() || self.battery || self.speed() >= CATCH
+    }
+
+    /// Пустой бак и перегрев блокируют даже внешний пуск. Накат и провода
+    /// позволяют приберечь установленный аккумулятор до следующей остановки.
     pub fn crank(&mut self, out: &mut Vec<Clank>) -> bool {
-        if self.on || self.fuel <= 0. || self.lock > 0. || (self.dead && self.speed() < CATCH) {
+        if self.on {
             return false;
         }
-        (self.on, self.dead) = (true, false);
-        out.push(Clank::Start);
+        if !self.powered() {
+            self.flash = 0.35;
+            out.push(Clank::Click);
+            return false;
+        }
+        if self.fuel <= 0. || self.lock > 0. || self.heat >= STALL {
+            return false;
+        }
+        if self.dead && !self.external && self.wired.is_none() && self.speed() < CATCH {
+            self.battery = false;
+        }
+        out.push(Clank::Start(!self.dead));
+        (self.on, self.dead, self.wired, self.external, self.flash) = (true, true, None, false, 0.);
         true
     }
 

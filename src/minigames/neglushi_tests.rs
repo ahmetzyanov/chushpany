@@ -3,6 +3,9 @@ use super::van::*;
 use super::*;
 use crate::common::GameRng;
 
+#[path = "neglushi_push_tests.rs"]
+mod push_tests;
+
 const DT: f32 = 1. / 60.;
 
 struct Play {
@@ -573,9 +576,9 @@ fn second_helper_lets_go() {
     p.put(3, Vec2::new(-14., 0.8));
     p.run.fall(1, Vec2::ZERO);
     let [used, spare] = [2, 3].map(|i| p.give(i, Ware::Medkit));
-    p.grab(2, Hold::Mate(1));
+    p.grab(2, Hold::Heal(1));
     p.wait(0.2);
-    p.grab(3, Hold::Mate(1));
+    p.grab(3, Hold::Heal(1));
     p.its[2].action_held = true;
     p.wait(4.);
     assert_eq!((p.run.crew[1].down, p.run.crew[1].stand), (false, Stand::Ground));
@@ -706,10 +709,11 @@ fn hand_works_by_itself() {
     p.hold(0, Hold::Key, 1.);
     assert!(p.run.van.on);
     p.click(0, Hold::Key);
-    assert!(!p.run.van.on && !p.run.van.dead && p.run.van.health == 100., "заглушить можно без потерь");
+    assert!(!p.run.van.on && p.run.van.dead && p.run.van.health == 100., "заглушить можно без потерь");
     p.hold(0, Hold::Key, 1.);
-    assert!(p.run.van.on, "второй раз не завёлся");
+    assert!(!p.run.van.on && p.run.van.flash > 0., "штатный стартер уже отработал");
     p.hold(1, Hold::Glove, 1.);
+    p.click(1, Hold::Panel(cabin::Control::Pistol));
     assert_eq!(p.run.ware(1), Some(Ware::Gun(Weapon::Pistol, 8)));
     (p.run.van.glass, p.run.van.shut, p.run.van.hood) = (1., false, 1.);
     p.run.crew[1] = Mate::new(true, Stand::Hang(0), Vec2::ZERO, p.run.van.yaw);
@@ -770,6 +774,7 @@ fn small_jobs() {
     assert!(p.run.van.on, "не завёл: {}", p.run.van.key);
     p.grab(1, Hold::Glove);
     p.work(1, 1.5, |_| Vec2::new(0., -2.));
+    p.click(1, Hold::Panel(cabin::Control::Pistol));
     assert!(matches!(p.run.ware(1), Some(Ware::Gun(Weapon::Pistol, 8))), "{:?}", p.run.ware(1));
     p.run.crew[1].item = None;
     p.run.van.lamps = [1.; 2];
@@ -812,10 +817,10 @@ fn mates_lift_and_pull_in() {
     p.tick();
     // с аптечкой — просто держит; отпустил раньше — всё сначала
     p.give(2, Ware::Medkit);
-    p.hold(2, Hold::Mate(1), 1.5);
+    p.hold(2, Hold::Heal(1), 1.5);
     p.tick();
     assert!(p.run.crew[1].down && p.run.medkit(2).is_some() && p.run.crew[2].work == 0.);
-    p.hold(2, Hold::Mate(1), 2.2);
+    p.hold(2, Hold::Heal(1), 2.2);
     assert!(!p.run.crew[1].down && p.run.medkit(2).is_none() && p.run.crew[2].item.is_none());
     p.run.van.doors[2] = Door { angle: 1.5, latched: false, ..Door::new(100.) };
     p.run.crew[1].stand = Stand::Hang(2);
@@ -884,19 +889,32 @@ fn click_puts_things_down() {
     assert_eq!(p.run.crew[0].item, Some(k));
 }
 
-/// Одна аптечка — в кузове с самого начала, ещё несколько — по домам.
+/// Одна аптечка уже в кузове. В аптеках запас, в домах и магазинах бывают одиночные.
 #[test]
 fn medkits_are_around() {
-    let mut all = 0;
+    use road::Place;
+    let mut occasional = [false; 2];
     for seed in 0..12 {
         let p = Play::on(1, seed);
-        let count = |f: fn(&At) -> bool| p.run.things.iter().filter(|t| t.ware == Ware::Medkit && f(&t.at)).count();
-        assert_eq!(count(|a| *a == At::Cargo), 1);
-        let n = count(|a| *a == At::World);
-        println!("дорога {seed}: {n}");
-        all += n;
+        let kits = || p.run.things.iter().filter(|t| t.ware == Ware::Medkit);
+        assert_eq!(kits().filter(|t| t.at == At::Cargo).count(), 1);
+        let mut total = 0;
+        for site in &p.run.road.sites {
+            let n = kits().filter(|t| t.at == At::World && site.holds(t.pos)).count();
+            match site.place {
+                Place::Pharmacy => assert_eq!(n, 3),
+                Place::House | Place::Shop => {
+                    assert!(n <= 1);
+                    occasional[n] = true;
+                }
+                _ => assert_eq!(n, 0),
+            }
+            total += n;
+        }
+        assert_eq!(total, kits().filter(|t| t.at == At::World).count());
+        assert!(total > 0);
     }
-    assert!((18..=54).contains(&all), "{all}");
+    assert_eq!(occasional, [true, true]);
 }
 
 /// Незащёлкнутая задняя дверь в крутом повороте отпускает и груз, и людей.
@@ -925,16 +943,20 @@ fn hard_turn_empties_the_van() {
 #[test]
 fn torn_door_comes_back() {
     let mut p = Play::new(2);
-    p.run.van.doors[0].on = false;
-    p.run.things.push(Thing::new(Ware::Door(0, 0.), At::Hands(0), Vec2::ZERO));
-    let k = p.run.things.len() as u16 - 1;
+    let angle = Some(Vec2::new(0.16, -0.11));
+    p.run.cab.mirror[0] = angle;
+    p.run.van.doors[0].hinge = 0.;
+    p.tick();
+    let k = p.run.things.iter().position(|t| matches!(t.ware, Ware::Door(0, _))).unwrap();
+    assert_eq!((p.run.cab.mirror[0], p.run.things[k].mirror), (None, angle));
     p.put(0, Vec2::new(0.6, 1.6));
-    p.run.crew[0].item = Some(k);
+    p.run.pick(0, k as u16);
     p.put(1, Vec2::new(1.35, 1.6));
     p.grab(0, Hold::Fit(0));
     p.grab(1, Hold::Pins(0));
     p.work(1, 8., updown);
     assert!(p.run.van.doors[0].on && p.run.crew[0].item.is_none());
+    assert_eq!(p.run.cab.mirror[0], angle);
 }
 
 /// Пули: шина, дверь, кузов, люди внутри за железом и снаружи.
@@ -1213,7 +1235,7 @@ fn road_can_be_driven_to_the_end() {
     for seed in 0..10 {
         let mut p = Play::on(1, seed);
         let mut stuck = 0;
-        while p.run.verdict().is_none() && p.run.t < 1500. {
+        while p.run.van.spot.d < p.run.road.len && p.run.verdict().is_none() && p.run.t < 1500. {
             // беды разбирает команда, здесь проверяется сама дорога
             let v = &mut p.run.van;
             (v.fuel, v.heat, v.health, v.shut, v.lock, v.dead) = (1., 0., 100., true, 0., false);
@@ -1234,7 +1256,8 @@ fn road_can_be_driven_to_the_end() {
             p.run.tick(&its, &mut p.rng, DT);
         }
         println!("{seed}: {:?} за {:.0} с, метр {:.0} из {:.0}, фары {:?}", p.run.verdict(), p.run.t, p.run.van.spot.d, p.run.road.len, p.run.van.lamps);
-        assert_eq!(p.run.verdict(), Some(true), "зерно {seed}: встал на {:?}", p.run.van.spot);
+        assert!(p.run.van.spot.d >= p.run.road.len, "зерно {seed}: встал на {:?}", p.run.van.spot);
+        assert_eq!(p.run.verdict(), None, "ворота не завершают смену");
     }
 }
 
@@ -1532,7 +1555,7 @@ fn coins_go_to_the_machine() {
 /// У каждого со старта от нуля до десяти монет, и не у всех поровну.
 #[test]
 fn purses_differ() {
-    let all: Vec<u16> = (0..20).flat_map(|s| Play::on(8, s).run.crew.iter().map(|m| m.coins).collect::<Vec<_>>()).collect();
+    let all: Vec<u32> = (0..20).flat_map(|s| Play::on(8, s).run.crew.iter().map(|m| m.coins).collect::<Vec<_>>()).collect();
     assert!(all.iter().all(|&c| c <= 10) && all.contains(&0) && all.contains(&10));
 }
 
@@ -1556,3 +1579,6 @@ fn prize_does_not_block_the_machine() {
         assert_eq!((p.run.mags, p.run.things[n].at), (mags + 1, At::Gone), "{k}: патроны не взялись");
     }
 }
+
+#[path = "neglushi_casino_tests.rs"]
+mod casino_tests;

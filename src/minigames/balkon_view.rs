@@ -42,6 +42,10 @@ pub(in crate::minigames) const SUN: Vec2 = Vec2::new(0.72, -0.55);
 /// Фонари вплотную к забору: на дороге в них не упираются.
 const LAMPS: [Vec2; 4] = [Vec2::new(-139., 110.), Vec2::new(139., 210.), Vec2::new(-139., 340.), Vec2::new(139., 40.)];
 
+/// Точки опоры кистей в мире уже с учётом качания и сглаживания картинки.
+#[derive(Component, Clone, Default)]
+pub(crate) struct HandTargets(pub Option<[Vec3; 2]>);
+
 /// Взгляд этого экрана: на игру не влияет.
 #[derive(Resource, Clone, Default)]
 struct Sight {
@@ -118,6 +122,8 @@ pub(crate) trait Stage: Resource {
     fn throw_arm(&self, _i: usize) -> (Vec3, f32) {
         (Vec3::ZERO, 0.)
     }
+    /// Привязка лап к точкам мира поверх шага и поворота корпуса.
+    fn adjust(&self, _i: usize, _model: &Model, _base: &mut Transform, _pose: &mut Pose) {}
     /// Куда целится; `None` — смотрит, куда бежит.
     fn aim(&self, i: usize) -> Option<Vec3>;
     fn vel(&self, i: usize) -> Vec2;
@@ -493,6 +499,7 @@ pub(super) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<Sight>();
     r.res::<Troupe>();
     r.res::<Cast>();
+    r.comp::<HandTargets>();
     r.comp::<Skin>();
     r.comp::<Trunk>();
     r.comp::<Tag>();
@@ -1662,7 +1669,7 @@ pub(crate) fn act<A: Stage>(
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
-    critters: Query<(Entity, &Critter, &Transform, Has<crate::common::YouMarker>), Without<Camera2d>>,
+    critters: Query<(Entity, &Critter, &Transform, Has<crate::common::YouMarker>, Option<&HandTargets>), Without<Camera2d>>,
     roster: Res<Roster>,
     mut sfx: MessageWriter<Sfx>,
     mut spatial: MessageWriter<crate::audio::SfxAt>,
@@ -1683,7 +1690,7 @@ pub(crate) fn act<A: Stage>(
     let mut places = vec![None; troupe.gait.len()];
     let (hide, grip, down) = (troupe.hide, troupe.grip, troupe.daze.k);
     let me = roster.me();
-    for (e, c, tf, marked) in &critters {
+    for (e, c, tf, marked, targets) in &critters {
         let i = arena.figure(c.player);
         let visible = troupe.clear_of_camera(i, tf.translation, cam.translation);
         // своя дуга толчка — пятно поперёк глаз: вместо неё лапы
@@ -2005,6 +2012,11 @@ pub(crate) fn act<A: Stage>(
         if let Some(play) = gesture.filter(|p| p.what != Gesture::PlayDead || p.t < 0.21) {
             g.outside.0 = m.gesture(who, &mut pose, base, play, false);
             g.prop = g.outside.0.filter(|_| visible);
+        }
+        arena.adjust(i, m, &mut base, &mut pose);
+        if let Some(points) = targets.and_then(|t| t.0) {
+            let local = base.compute_affine().inverse();
+            m.reach(&mut pose, points.map(|p| Some(local.transform_point3(p))));
         }
         m.stow(who, &mut pose, g.inventory, look.2);
         g.outside.1 = Some(hook(m, &pose, base, (g.go, g.step), knock));
