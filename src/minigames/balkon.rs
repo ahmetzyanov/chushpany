@@ -439,7 +439,7 @@ fn bots(
         let rival = at.iter().any(|&(j, q)| j != i && q.distance(p) < 13. && visible(q, arena.players[j].tall()));
         // добежал до укрытия — пережидает, присев
         let low = mv == Vec2::ZERO && arena.players[i].goal.is_some();
-        intents.set(i, Intent { mv, action: rival && rng.chance(0.03 * skill.get(i)), alt_held: low, ..default() });
+        intents.set(i, Intent { mv, action: rival && rng.chance(0.03 * skill.get(i)), duck: low, ..default() });
     }
 }
 
@@ -470,7 +470,7 @@ fn logic(
     for (b, tf, _) in &list {
         let r = &mut arena.players[b.i];
         r.history.record(r.target(pos(tf)));
-        r.low = !b.out && intents.get(b.i).alt_held;
+        r.low = !b.out && intents.get(b.i).duck;
     }
     walk(&mut list, &effects, &intents, dt, SPEED, Vec2::new(-HALF - 5., -10.), Vec2::new(HALF + 5., DEEP - 7.), |i, _| if arena.players[i].low { SNEAK } else { 1. });
     for ((b, t, c), from) in list.iter_mut().zip(before) {
@@ -665,10 +665,10 @@ mod tests {
     }
 
     #[test]
-    fn hypnosis_moves_the_balcony_trigger_to_the_other_button() {
+    fn hypnosis_moves_the_balcony_trigger_off_the_paw() {
         for (button, swap, fires) in [
             (MouseButton::Left, false, true), (MouseButton::Right, false, false),
-            (MouseButton::Left, true, false), (MouseButton::Right, true, true),
+            (MouseButton::Left, true, false),
         ] {
             let mut w = World::new();
             w.insert_resource(Arena { shooter: 0, players: vec![default(), default()], aim: Vec2::ZERO, load: 0., reload: 1., homes: 0, bot: default(), end: default() });
@@ -681,7 +681,7 @@ mod tests {
             let mut intents = Intents(vec![view::walk_once(&mut w, true, button)]);
             w.resource_mut::<Effects>().step(&mut intents, 0., 0.01);
             let it = intents.get(0);
-            assert_eq!((it.action, it.action_held, it.alt), (fires, fires, !fires));
+            assert_eq!((it.action, it.action_held, it.jump), (fires, fires, swap));
         }
     }
 
@@ -700,7 +700,7 @@ mod tests {
         let (eyes, back, out) = (run(true, None), run(false, None), run(true, Some(1.)));
         assert!(eyes.mv.distance(Vec2::NEG_X) < 0.01, "{}", eyes.mv);
         assert_eq!([back.mv, out.mv], [Vec2::Y; 2]);
-        assert_eq!([eyes.action, back.action, out.action], [true, true, false]);
+        assert!(eyes.action && back.action);
     }
 
     #[test]

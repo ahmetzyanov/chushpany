@@ -7,6 +7,7 @@ pub(super) struct Role {
     pub swing: f32,
     /// Когда снова можно бить.
     ready: f32,
+    paw: DashQueue,
     pub beam: f32,
     pub copy: Option<(Vec3, Prop)>,
     spent: bool,
@@ -104,7 +105,7 @@ impl Walk {
         let now = self.time;
         v.role.moving = it.mv != Vec2::ZERO || !v.grounded;
         if !v.role.hunter {
-            if it.reload
+            if it.action
                 && !v.role.spent
                 && v.grounded
                 && let Some(prop) = v.mask
@@ -118,7 +119,7 @@ impl Walk {
         if now < self.hide || effects.has(i, Effect::Stun) {
             return None;
         }
-        let flash = it.reload && (v.role.beam == 0. || now >= v.role.beam + 6.);
+        let flash = it.ads && (v.role.beam == 0. || now >= v.role.beam + 6.);
         if flash {
             v.role.beam = now + 1.4;
         }
@@ -130,8 +131,10 @@ impl Walk {
                 }
             }
         }
+        let role = &mut self.visitors[i].role;
+        let swing = role.paw.take(it.action, Vec2::ZERO, role.ready - now, false);
         let me = &self.visitors[i];
-        if !it.alt || me.role.ready > now {
+        if swing.is_none() {
             return flash.then_some(Sfx::Click);
         }
 
@@ -318,15 +321,15 @@ impl Walk {
                 .map(|(_, p)| p)
                 .filter(|p| v.reaches(p.at, 145., -0.15) && self.map.sees(v.at, p.at, p.size().z))
                 .min_by(|a, b| a.at.distance_squared(v.at).total_cmp(&b.at.distance_squared(v.at)));
-            it.reload = t > self.hide + 1.5 && (v.role.beam == 0. || t > v.role.beam + 6.);
+            it.ads = t > self.hide + 1.5 && (v.role.beam == 0. || t > v.role.beam + 6.);
             if let Some(p) = seen {
                 direct = true;
-                it.alt = v.reaches(p.at, 25., 0.62);
+                it.action = v.reaches(p.at, 25., 0.62);
                 p.at.truncate()
             } else if let Some(noise) = self.last_signal(v.at, 7.) {
                 let near = v.at.distance_squared(noise) < 24. * 24.;
                 direct = near;
-                it.alt = near && v.reaches(noise, 25., 0.65) && self.map.sees(v.at, noise, 8.);
+                it.action = near && v.reaches(noise, 25., 0.65) && self.map.sees(v.at, noise, 8.);
                 noise.truncate()
             } else {
                 market::ROUTE[(i + ((t - self.hide) / 3.) as usize) % market::ROUTE.len()]
@@ -336,7 +339,7 @@ impl Walk {
             let escape = t >= self.hide && (effects.has(i, Effect::Marked) || v.mask.is_none());
             if escape && let Some(p) = threat {
                 direct = true;
-                it.reload = v.mask.is_some();
+                it.action = v.mask.is_some();
                 at + (at - p.at.truncate()).normalize_or(Vec2::Y) * 60.
             } else {
                 // Цели рядом с настоящими товарами, в каждом раунде другие.
@@ -363,7 +366,7 @@ impl Walk {
             v.think = t + 0.16;
         }
         it.mv = ((v.waypoint - at) * 0.3).clamp_length_max(0.85);
-        it.action = it.mv.length_squared() > 0.2 && v.grounded && !self.map.free(v.at + it.mv.extend(0.) * 4., v.size());
+        it.jump = it.mv.length_squared() > 0.2 && v.grounded && !self.map.free(v.at + it.mv.extend(0.) * 4., v.size());
         it
     }
 }
@@ -403,7 +406,7 @@ mod tests {
     }
 
     fn hit() -> Intent {
-        Intent { alt: true, ..default() }
+        Intent { action: true, ..default() }
     }
 
     #[test]
@@ -466,7 +469,7 @@ mod tests {
     fn belt_saves_the_hider() {
         let (mut w, mut fx) = (round(), Effects::new(3));
         fx.add(1, Effect::Safe, 5.);
-        w.play(0, Intent { reload: true, ..hit() }, &mut fx);
+        w.play(0, Intent { ads: true, ..hit() }, &mut fx);
         assert!(!w.visitors[1].role.hunter && w.visitors[1].mask.is_some() && !fx.has(1, Effect::Marked));
         assert!(fx.of(1).knock > 0. && fx.has(0, Effect::Stun));
     }
@@ -474,7 +477,7 @@ mod tests {
     #[test]
     fn flashlight_and_hits_respect_walls() {
         let (mut w, mut fx) = (round(), Effects::new(3));
-        let flash = Intent { reload: true, ..default() };
+        let flash = Intent { ads: true, ..default() };
         let a = w.visitors[0].at;
         Arc::make_mut(&mut w.map).blocks.push(Block { lo: a + Vec3::new(-10., 8., 0.), hi: a + Vec3::new(10., 9., 30.) });
         w.play(0, flash, &mut fx);
@@ -497,17 +500,17 @@ mod tests {
         let mut fx = Effects::new(3);
         let from = w.visitors[0].at;
         let spot = w.visitors[1].at;
-        assert!(!w.bot(0, &fx).alt);
+        assert!(!w.bot(0, &fx).action);
         w.visitors[1].role.moving = true;
-        assert!(w.bot(0, &fx).alt);
+        assert!(w.bot(0, &fx).action);
         w.visitors[1].role.moving = false;
         fx.add(1, Effect::Marked, 2.);
-        assert!(w.bot(0, &fx).alt);
+        assert!(w.bot(0, &fx).action);
         fx = Effects::new(3);
         w.pulse = Some((w.time, vec![spot]));
         w.visitors[1].at += Vec3::X * 80.;
         assert_eq!(w.last_signal(from, 3.), Some(spot));
-        assert!(w.bot(0, &fx).alt);
+        assert!(w.bot(0, &fx).action);
         assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Whoosh));
         w.time += 8.;
         assert_eq!(w.last_signal(from, 7.), None);
@@ -524,7 +527,7 @@ mod tests {
     #[test]
     fn one_decoy_takes_one_hit() {
         let (mut w, mut fx) = (round(), Effects::new(3));
-        let drop = Intent { reload: true, ..default() };
+        let drop = Intent { action: true, ..default() };
         assert_eq!(w.play(1, drop, &mut fx), Some(Sfx::Click));
         assert_eq!(w.play(0, hit(), &mut fx), Some(Sfx::Splat));
         assert_eq!(w.play(1, drop, &mut fx), None);

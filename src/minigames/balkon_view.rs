@@ -1362,7 +1362,6 @@ pub(super) fn display(clock: Res<RoundClock>, arena: Res<Arena>, roster: Res<Ros
 /// Мышь, стрелки и стик ведут прицел, а бегуну из глаз крутят голову. Дальше всё едет как обычное нажатие, в том числе по сети.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
-    effects: Res<Effects>,
     arena: Option<Res<Arena>>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
@@ -1383,16 +1382,11 @@ fn take_aim(
     let on = live && mine;
     let runner = live && !mine && !arena.players[me].done();
     let run = runner && inside.0;
-    if runner {
-        // толчок и мышью; правая — под гипнозом, когда действия поменялись местами
-        local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-        local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
-    }
     let window = windows.single_mut().ok();
     let mut cursor = None;
     if let Some((w, mut c)) = window {
-        // У стрелка свой прицел вместо курсора, бегуну от первого лица нужен захват мыши.
-        crate::cursor::sync(&mut c, run && w.focused, on, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        // У стрелка свой прицел вместо курсора, бегуну от первого лица нужен захват мыши, а со стороны курсор только сбивает.
+        crate::cursor::sync(&mut c, run && w.focused, on || runner, mouse.just_pressed(MouseButton::Left), &mut sight.held);
         if run && !sight.held {
             *filter = Vec2::ZERO;
         }
@@ -1421,20 +1415,7 @@ fn take_aim(
     let rate = if sight.zoom { 0.35 } else { 1.1 };
     sight.input = (sight.input + local.it.mv * rate * time.delta_secs()).clamp(Vec2::NEG_ONE, Vec2::ONE);
     let it = &mut local.it;
-    use crate::settings::Bind;
-    it.action |= prefs.active(Bind::Fire, &keys, &mouse, true);
-    it.action_held |= prefs.active(Bind::Fire, &keys, &mouse, false);
-    it.alt |= prefs.active(Bind::Aim, &keys, &mouse, true);
-    // У стрелка нет приседа. Ctrl и переключатель приседа не должны стрелять.
-    it.alt_held = prefs.active(Bind::Aim, &keys, &mouse, false) || prefs.active(Bind::Alt, &keys, &mouse, false);
-    for pad in &pads {
-        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-        it.alt |= pad.just_pressed(GamepadButton::LeftTrigger2);
-        it.alt_held |= pad.pressed(GamepadButton::LeftTrigger2) || pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
-    }
-    let zoom = if effects.has(me, Effect::Swap) { it.action } else { it.alt };
-    if zoom { sight.zoom = !sight.zoom; }
+    if prefs.pressed(crate::settings::Ctl::Aim, &keys, &mouse, &pads, true) { sight.zoom = !sight.zoom; }
     if roll != 0. { sight.zoom = roll > 0.; }
     (it.mv, it.aim) = (Vec2::ZERO, sight.aim());
 }
@@ -1961,9 +1942,10 @@ pub(crate) fn act<A: Stage>(
         g.sway.step(m.head(&pose), turn * ease(14.) / dt.max(0.001), g.go * (1. - g.low), dt);
         // стрелок наклоняется вслед за стволом, бегун — вперёд
         let lean = aim.filter(|_| armed).map_or(0., |a| (a.z.max(-0.65) * 0.35).lerp(-0.12, run) + g.kick * 0.09) - 0.2 * fast;
-        let mut base = Transform::from_translation(tf.translation + arena.lift(i)).with_rotation(Quat::from_rotation_z(yaw)) * stand * Transform::from_rotation(Quat::from_rotation_x(lean));
+        let lift = arena.lift(i) + Vec3::Z * effects.of(i).hop();
+        let mut base = Transform::from_translation(tf.translation + lift).with_rotation(Quat::from_rotation_z(yaw)) * stand * Transform::from_rotation(Quat::from_rotation_x(lean));
         if combat && rail.is_none() {
-            crate::minigames::moves::compress(&mut base, tf.translation + arena.lift(i), crouch, g.form);
+            crate::minigames::moves::compress(&mut base, tf.translation + lift, crouch, g.form);
         }
         g.nose = armed.then(|| {
             // какого бы роста ни был стрелок, ствол лежит на перилах
@@ -2380,7 +2362,9 @@ pub(super) fn walk_once(w: &mut World, inside: bool, button: MouseButton) -> Int
     keys.press(KeyCode::ArrowLeft);
     w.insert_resource(keys);
     let mut local = LocalInput::default();
-    local.it.mv = Vec2::Y;
+    // кнопки мыши читает общий ввод, вид — только взгляд
+    let read = |w: &World| crate::flow::keyboard_intent(w.resource(), &default(), w.resource());
+    local.it = Intent { mv: Vec2::Y, ..read(w) };
     w.insert_resource(local);
     let id = w.register_system(take_aim);
     w.run_system(id).unwrap();

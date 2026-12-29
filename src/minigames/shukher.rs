@@ -88,12 +88,33 @@ impl Market {
     }
 
     fn nearest(&self, p: Vec3) -> Prop {
+        self.model(p).map_or(Prop::Pot, |(_, kind)| kind)
+    }
+
+    /// В какую вещь превратится, стоя в `p`.
+    fn model(&self, p: Vec3) -> Option<(Vec3, Prop)> {
         self.goods
             .iter()
-            .map(|&(at, prop)| (at.distance_squared(p), prop))
-            .filter(|&(d, _)| d <= 27. * 27.)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(Prop::Pot, |(_, kind)| kind)
+            .filter(|x| x.0.distance_squared(p) <= 27. * 27.)
+            .min_by(|a, b| a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p)))
+            .copied()
+    }
+}
+
+impl Walk {
+    pub(crate) fn hunts(&self) -> bool {
+        self.visitors[self.local].role.hunter
+    }
+    /// Нужна ли сейчас эта кнопка: искатель вещью не станет, а прячущийся без фонаря.
+    pub(crate) fn uses(&self, c: crate::settings::Ctl) -> bool {
+        use crate::settings::Ctl;
+        let hunter = self.hunts();
+        match c {
+            Ctl::Mask => !hunter,
+            Ctl::Aim => hunter && self.time >= self.hide,
+            Ctl::Paw => if hunter { self.time >= self.hide } else { self.visitors[self.local].mask.is_some() },
+            _ => !hunter || self.time >= self.hide,
+        }
     }
 }
 
@@ -103,6 +124,7 @@ struct Visitor {
     face: Vec2,
     up: f32,
     grounded: bool,
+    hop: Early,
     mask: Option<Prop>,
     role: hunt::Role,
     waypoint: Vec2,
@@ -117,6 +139,7 @@ impl Visitor {
             face: Vec2::Y,
             up: 0.,
             grounded: true,
+            hop: default(),
             mask: None,
             role: default(),
             waypoint: Vec2::ZERO,
@@ -135,7 +158,7 @@ impl Visitor {
                 self.mask = next;
             }
         }
-        if self.grounded && it.action {
+        if self.grounded && it.jump {
             self.up = 87.;
             self.grounded = false;
         }
@@ -183,7 +206,7 @@ impl Visitor {
 struct Van;
 
 #[derive(Resource, Clone)]
-struct Walk {
+pub(crate) struct Walk {
     map: Arc<Market>,
     visitors: Vec<Visitor>,
     time: f32,
@@ -289,7 +312,7 @@ fn bots(mut walk: ResMut<Walk>, roster: Res<Roster>, mut effects: ResMut<Effects
         let mv = (goal - v.at.truncate()).clamp_length_max(1.);
         input.set(
             i,
-            Intent { mv, action: v.grounded && !walk.map.free(v.at + mv.extend(0.) * 3., v.size()), alt: (t % 9. > 6.) != v.mask.is_some(), ..default() },
+            Intent { mv, jump: v.grounded && !walk.map.free(v.at + mv.extend(0.) * 3., v.size()), alt: (t % 9. > 6.) != v.mask.is_some(), ..default() },
         );
     }
 }
@@ -318,8 +341,9 @@ fn logic(
         let mut it = input.get(i);
         if v.role.hunter {
             it.alt = false;
-            it.action &= walk.time >= walk.hide;
+            it.jump &= walk.time >= walk.hide;
         }
+        it.jump = v.hop.take(it.jump, v.grounded, time.delta_secs());
         v.input(&walk.map, it);
     }
     walk.remainder += time.delta_secs();
@@ -424,7 +448,7 @@ mod tests {
         assert!(map.free(v.at, BODY));
         for &goal in goals {
             let goal = Vec3::from(goal);
-            v.input(map, Intent { action: true, ..default() });
+            v.input(map, Intent { jump: true, ..default() });
             for _ in 0..110 {
                 let mv = (goal - v.at).truncate().clamp_length_max(1.);
                 v.step(map, mv);

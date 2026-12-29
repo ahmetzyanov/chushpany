@@ -525,7 +525,7 @@ fn bots(time: Res<Time>, roster: Res<Roster>, skill: Res<BotSkill>, mut sh: ResM
                     } else if mate_needs && p.tease_cd <= 0.0 && !dog_busy && sh.dog.teaser.is_none() {
                         goal = Some(dog_pos);
                         if to_dog < TEASE_R - 6.0 && rng.chance(0.08 + 0.4 * s) {
-                            it.alt = true;
+                            it.action = true;
                         }
                     } else {
                         // держимся неподалёку от собаки, но не вплотную
@@ -783,6 +783,7 @@ fn logic(
             sh.rot_t[team] = rng.range(8.0, 12.0);
             continue;
         }
+        let mut busy = true;
         if it.action {
             if sh.ps[i].carrying {
                 // бросить сосиску (можно передать напарнику)
@@ -799,9 +800,11 @@ fn logic(
                 sh.stock -= 1;
                 sh.ps[i].carrying = true;
                 sfx.write(Sfx::Cap);
+            } else {
+                busy = false;
             }
         }
-        // медленно таскать из чужой миски (держать Пробел)
+        // медленно таскать из чужой миски (держать лапу)
         let mut stealing = false;
         if !sh.ps[i].carrying && it.action_held {
             if let Some(v) = (0..sh.bowls.len()).find(|&t| t != team && sh.bowls[t].distance(pos) < BOWL_R && sh.score[t] > 0) {
@@ -821,8 +824,8 @@ fn logic(
         if !stealing {
             sh.ps[i].steal_t = 0.0;
         }
-        // дразнить собаку
-        if it.alt && sh.ps[i].tease_cd <= 0.0 && pos.distance(sh.dog.pos) < TEASE_R && sh.dog.mode != DogMode::Drag {
+        // пустой лапой у собаки — дразнить
+        if it.action && !busy && sh.ps[i].tease_cd <= 0.0 && pos.distance(sh.dog.pos) < TEASE_R && sh.dog.mode != DogMode::Drag {
             sh.ps[i].tease_cd = TEASE_CD;
             sh.ps[i].teases += 1;
             sh.dog.teaser = Some(i);

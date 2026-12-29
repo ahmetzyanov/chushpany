@@ -25,7 +25,8 @@ use crate::{
     net::LocalInput,
     palette,
     space::{self, Depth3d, Eyes, Inside, Lay, Light, Shape, Sheet3d, mark},
-    ui::{Icon, Modal, ico},
+    settings::Ctl,
+    ui::{Icon, Modal, Press, ico},
 };
 
 /// Высота глаз и забора.
@@ -44,8 +45,6 @@ pub(super) trait Scene: Stage {
     const FREE_LOOK: bool = false;
     /// Соседи проезжают сквозь нас: тех, кто вплотную к камере, прячем.
     const GHOSTS: bool = false;
-    /// Левая кнопка мыши — второе действие, даже когда мышь крутит камеру за спиной.
-    const CLICK: bool = false;
     fn waiting(&self) -> bool { false }
     fn eye_height(&self) -> f32 { EYE }
     fn chase(&self, _at: Vec3, _look: Vec2) -> Option<(Vec3, Vec3, f32)> {
@@ -250,18 +249,23 @@ pub(super) fn cooldowns(app: &mut App) {
     for game in [Game::Luzha, Game::Taburetki, Game::Musorovoz, Game::Futbol, Game::Kucha, Game::Shelkovitsa, Game::Pochta, Game::Nozhichki] {
         app.add_systems(OnEnter(game), move |mut commands: Commands, roster: Res<Roster>| {
             if roster.me().is_none() { return; }
-            let row = Node { position_type: PositionType::Absolute, right: Val::Px(28.), bottom: Val::Px(82.), column_gap: Val::Px(9.), ..default() };
+            let row = Node { position_type: PositionType::Absolute, right: Val::Px(28.), bottom: Val::Px(82.), column_gap: Val::Px(9.), align_items: AlignItems::FlexEnd, ..default() };
             commands.spawn((row, DespawnOnExit(game), ZIndex(-1))).with_children(|parent| {
                 for dash in [false, true] {
                     if dash && game == Game::Futbol { continue; }
                     if !dash && !matches!(game, Game::Luzha | Game::Taburetki | Game::Musorovoz | Game::Futbol) { continue; }
                     let tile = Node { width: Val::Px(48.), height: Val::Px(48.), border_radius: BorderRadius::all(Val::Px(12.)),
                         justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
-                    parent.spawn((tile, BackgroundColor(palette::INK.with_alpha(0.78)))).with_children(|c| {
-                        c.spawn(ico(if dash { Icon::Bolt } else { Icon::Push }, 26., palette::CREAM));
-                        let bar = Node { position_type: PositionType::Absolute, bottom: Val::Px(4.), height: Val::Px(3.),
-                            border_radius: BorderRadius::MAX, ..default() };
-                        c.spawn((Recharge(dash), bar, BackgroundColor(palette::CREAM)));
+                    // где умение одно, оно на лапе
+                    let key = if dash && !matches!(game, Game::Kucha | Game::Shelkovitsa | Game::Pochta) { Ctl::Fast } else { Ctl::Paw };
+                    parent.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(5.), ..default() }).with_children(|parent| {
+                        parent.spawn((crate::ui::hbox(0.), crate::flow::HudKey(key))).with_child(crate::ui::cue(Press::Do(key)));
+                        parent.spawn((tile, BackgroundColor(palette::INK.with_alpha(0.78)))).with_children(|c| {
+                            c.spawn(ico(if dash { Icon::Bolt } else { Icon::Push }, 26., palette::CREAM));
+                            let bar = Node { position_type: PositionType::Absolute, bottom: Val::Px(4.), height: Val::Px(3.),
+                                border_radius: BorderRadius::MAX, ..default() };
+                            c.spawn((Recharge(dash), bar, BackgroundColor(palette::CREAM)));
+                        });
                     });
                 }
             });
@@ -350,7 +354,7 @@ pub(super) fn decal(s: &mut Shape, at: Vec2, size: Vec2, turn: f32, z: f32, cut:
 
 // ---------------------------------------------------------------- мышь и камера
 
-/// Щелчок толкает и бьёт. Из глаз мышь крутит головой, а W ведёт туда, куда смотришь.
+/// Из глаз мышь крутит головой, а W ведёт туда, куда смотришь. Кнопки уже прочёл `flow::keyboard_intent`.
 #[allow(clippy::too_many_arguments)]
 fn take_aim<A: Scene>(
     arena: Option<Res<A>>,
@@ -371,17 +375,11 @@ fn take_aim<A: Scene>(
     let flying = arena.flight(me).is_some();
     let peek = live && (A::FREE_LOOK || flying || A::GAME.fixed_view().unwrap_or(inside.0));
     if let Ok((w, mut c)) = windows.single_mut() {
-        crate::cursor::sync(&mut c, peek && w.focused, false, mouse.just_pressed(MouseButton::Left), &mut sight.held);
+        // курсора в раунде нет: бьют туда, куда бегут, а не куда показывает мышь
+        crate::cursor::sync(&mut c, peek && w.focused, live, mouse.just_pressed(MouseButton::Left), &mut sight.held);
         if !sight.held {
             *filter = Vec2::ZERO;
         }
-    }
-    if live && A::CLICK {
-        local.it.alt |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-    }
-    if live && !A::FREE_LOOK && !flying {
-        local.it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-        local.it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
     }
     if !peek {
         return;
@@ -407,7 +405,7 @@ fn camera<A: Scene>(
     time: Res<Time>,
     roster: Res<Roster>,
     arena: Res<A>,
-    (view, inside): (Res<Eyes>, Res<Inside>),
+    (view, inside, effects): (Res<Eyes>, Res<Inside>, Res<Effects>),
     mut sight: ResMut<Sight>,
     mut troupe: ResMut<Troupe>,
     critters: Query<(&Critter, &Transform), Without<Camera2d>>,
@@ -452,7 +450,7 @@ fn camera<A: Scene>(
         sight.dip += (low - sight.dip) * ease(if low > sight.dip { 26. } else { 9. });
         // в подкате глаза у земли: насколько, едет в растяжке (`Moves::sink`)
         let slide = arena.moves(me).and_then(|_| critters.iter().find(|c| c.0.player == me)).map_or(0., |c| (c.1.scale.z - 1.) * 100.);
-        let eye = (p - flat * BACK).extend(arena.eye_height() + bob - sight.dip - slide) + arena.lift(me);
+        let eye = (p - flat * BACK).extend(arena.eye_height() + bob - sight.dip - slide + effects.of(me).hop()) + arena.lift(me);
         let dir = flat.extend(sight.look.y.tan() + sight.dip * 0.028);
         ((eye, eye + dir.normalize_or(Vec3::Y) * 100., view.fov.to_radians()), 1.)
     } else if let Some(w) = winner {

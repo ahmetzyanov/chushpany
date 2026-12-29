@@ -30,6 +30,8 @@ mod scenery;
 mod settings;
 mod sharp;
 mod space;
+#[cfg(windows)]
+mod sticky;
 mod synth;
 mod ui;
 mod update;
@@ -284,6 +286,10 @@ fn main() {
     }
     if cfg.screenshots.is_some() {
         app.add_systems(Update, screenshots);
+    }
+    #[cfg(windows)]
+    if !headless && !autoplay {
+        app.add_systems(Last, sticky::guard);
     }
     // без окна камера рисует в картинку: для снимков и для замера (`CHUSHPANY_PERF=1`, картинка 2560×1440 — как окно 1280×720 на ретине)
     if headless && (cfg.screenshots.is_some() || settings::perf_on()) {

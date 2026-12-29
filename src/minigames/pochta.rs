@@ -444,7 +444,7 @@ fn logic(
         let dir = if it.mv.length() > 0.2 { it.mv.normalize() } else { pl.face };
         let blocked = pl.dash > 0. || pl.lock > 0. || effects.has(pl.i, Effect::Stun);
         let cd = pl.cd;
-        if let Some(dir) = pl.queue.take(it.action, dir, cd, blocked) {
+        if let Some(dir) = pl.queue.take(it.action || it.alt, dir, cd, blocked) {
             pl.dash = DASH_T;
             pl.dash_dir = dir;
             pl.cd = COOLDOWN;

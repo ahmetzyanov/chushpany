@@ -711,7 +711,7 @@ mod tests {
         for key in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
             let mut keys = ButtonInput::default();
             keys.press(key);
-            let walk = Intent { aim: idle.aim, ..crate::flow::keyboard_intent(Game::Paintball, &default(), &keys, &default()) };
+            let walk = Intent { aim: idle.aim, ..crate::flow::keyboard_intent(&default(), &keys, &default()) };
             let mut expected = main.resource::<LobbySim>().clone();
             expected.step(|_| walk, Duration::from_nanos(DT_NS).as_secs_f32());
             let end = expected.players[0].pos;
@@ -773,7 +773,7 @@ mod tests {
             let moved = [KeyCode::KeyD, KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS].into_iter().any(|key| {
                 let mut keys = ButtonInput::default();
                 keys.press(key);
-                let it = crate::flow::keyboard_intent(g, &default(), &keys, &default());
+                let it = crate::flow::keyboard_intent(&default(), &keys, &default());
                 it.mv != Vec2::ZERO && first(Intent { aim: idle.aim, ..it }).distance(rest) > 0.01
             });
             assert!(moved, "{g:?}: стоит на месте");

@@ -938,7 +938,6 @@ impl Plugin for LobbyPlugin {
             .init_resource::<WardrobeUi>()
             .add_systems(Update, hover_wardrobe.run_if(in_state(AppState::Lobby)))
             .init_resource::<Toast>()
-            .init_resource::<Learned>()
             .add_systems(OnEnter(AppState::Lobby), enter)
             .add_systems(OnExit(AppState::Lobby), |mut b: ResMut<BoardUi>, mut w: ResMut<WardrobeUi>| {
                 b.open = false;
@@ -1433,10 +1432,6 @@ enum Show {
     Away(u8),
 }
 
-/// Игрок уже ходил и толкался (или стрелял): подсказка клавиш больше не нужна. Дальше — сидит за рулём и уже выходил из машины.
-#[derive(Resource, Default, Clone)]
-struct Learned(bool, bool, bool, bool);
-
 /// Значок поверх угла головы: `at` — (left, top, right, bottom), заданные стороны в пикселях.
 fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
     let v = |x: Option<f32>| x.map(Val::Px).unwrap_or(Val::Auto);
@@ -1456,9 +1451,10 @@ fn corner(at: [Option<f32>; 4], size: f32, display: Display) -> Node {
 }
 
 /// Клавиши подвала. Стволов и прицела тут нет: их клавиши — у самих стволов на экране.
-const KEYS: [(Ctl, &str); 7] = [(Ctl::Move, "ходить"), (Ctl::Run, "бежать"), (Ctl::Hop, "прыгнуть"), (Ctl::Slide, "присесть"), (Ctl::Fire, "толкнуть, стрелять"), (Ctl::View, "вид"), (Ctl::Gestures, "жесты")];
+/// Каждая пропадает сама, когда её освоили (`HudKey`): подвал и учит управлению всей ночи.
+const KEYS: [(Ctl, &str); 5] = [(Ctl::Paw, "толкнуть, стрелять"), (Ctl::Jump, "прыгнуть"), (Ctl::Fast, "бежать"), (Ctl::Duck, "присесть"), (Ctl::Gestures, "жесты")];
 /// То же за рулём.
-const WHEEL: [(Ctl, &str); 4] = [(Ctl::Move, "ехать"), (Ctl::Hop, "ручник"), (Ctl::Take, "выйти"), (Ctl::View, "вид")];
+const WHEEL: [(Ctl, &str); 2] = [(Ctl::Handbrake, "ручник"), (Ctl::Take, "выйти")];
 
 pub(crate) fn invite_corner() -> Node {
     Node { position_type: PositionType::Absolute, left: Val::Px(16.), top: Val::Px(14.), ..default() }
@@ -1498,18 +1494,10 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
         }
     });
     // слева снизу, пока не освоился, — клавиши
-    for (show, keys) in [(Show::Keys, &KEYS[..]), (Show::Wheel, &WHEEL), (Show::Passenger, &WHEEL[2..])] {
+    for (show, keys) in [(Show::Keys, &KEYS[..]), (Show::Wheel, &WHEEL), (Show::Passenger, &WHEEL[1..])] {
         commands.spawn((abs(Some(18.0), None, None, Some(18.0)), scope.clone(), show)).with_children(|p| {
-            if matches!(show, Show::Wheel) {
-                p.spawn(hbox(7.0)).with_children(|p| {
-                    p.spawn(cue(Press::Gas));
-                    p.spawn(hud_text("+", SMALL, HUD_TEXT));
-                    p.spawn(cue(Press::Brake));
-                    p.spawn(hud_text("бернаут", SMALL, HUD_TEXT));
-                });
-            }
             for &(key, what) in keys {
-                p.spawn(hbox(9.0)).with_children(|p| {
+                p.spawn((hbox(9.0), crate::flow::HudKey(key))).with_children(|p| {
                     p.spawn(cue(Press::Do(key)));
                     p.spawn(hud_text(what, SMALL, HUD_TEXT));
                 });
@@ -1703,25 +1691,18 @@ fn hud_heads(
 }
 
 /// Видимость кода, подсказок и значков на головах.
-fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Paused>, settings: Res<Settings>, mut learned: ResMut<Learned>, mut marks: Query<(&Show, &mut Node)>) {
-    let me = sim.player(net.slot);
-    if let Some(p) = me {
-        learned.0 |= p.moving;
-        learned.1 |= p.cd > 0.0 || p.hits > 0;
-    }
+fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Paused>, mut marks: Query<(&Show, &mut Node)>) {
     let ping = |slot: u8| net.pings.iter().find(|x| x.0 == slot).map_or(0, |x| x.1);
     let ride = sim.ride(net.slot);
     let driving = ride.is_some_and(|(_, e)| e.seat == crate::car_entry::Seat::Driver);
     let gate = ride.is_some_and(|r| sim.cars[r.0].gate());
-    learned.3 |= learned.2 && !driving;
-    learned.2 = driving;
     for (m, mut node) in &mut marks {
         let on = match *m {
             Show::Code => !paused.0,
-            Show::Keys => ride.is_none() && !settings.on(crate::settings::Opt::Skip) && !(learned.0 && learned.1),
+            Show::Keys => ride.is_none(),
             // у шлагбаума та же клавиша отмечается, а не выпускает
-            Show::Wheel => driving && !gate && !settings.on(crate::settings::Opt::Skip) && !learned.3,
-            Show::Passenger => ride.is_some() && !driving && !gate && !settings.on(crate::settings::Opt::Skip),
+            Show::Wheel => driving && !gate,
+            Show::Passenger => ride.is_some() && !driving && !gate,
             Show::Tick(s) => sim.player(s).is_some_and(|p| p.ready),
             Show::Lag(s) => (150..u16::MAX).contains(&ping(s)),
             Show::Away(s) => ping(s) == u16::MAX,
@@ -1994,7 +1975,7 @@ fn wardrobe(
                     });
                     wardrobe_row(p, 1, row == 1, (4, Vec2::new(92.0, 84.0)), HATS.len(), h, |p, i| look_node(p, &art, (c, i), SMALL_K, HAT_ROOM));
             });
-            hints(p, &[(Press::Nav("←→"), "листать"), (Press::Nav("↑↓"), "ряд"), (Press::Do(Ctl::Action), "готово")]);
+            hints(p, &[(Press::Nav("←→"), "листать"), (Press::Nav("↑↓"), "ряд"), (Press::Ok, "готово")]);
         });
     });
     ui.shown = Some(key);
@@ -2537,5 +2518,4 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.res::<LobbyFx>();
     r.res::<BoardUi>();
     r.res::<Toast>();
-    r.res::<Learned>();
 }

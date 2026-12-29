@@ -332,5 +332,23 @@ pub(super) fn paint(
             s.rod(a, a - dir * 32., (0.85, 0.), 5, color, mark::CAST, 0.);
         }
     }
+    // куда жать на скате: стрелки бегут к гребню, пока не проехал первые рампы
+    let me = eyes(&roster);
+    let r = &race.riders[me];
+    if r.checkpoint < 2 && r.finish.is_none() {
+        for f in &race.ramps[r.checkpoint].faces {
+            let (u, y) = (f.side * (r.pos.x - f.ridge.x), r.pos.y + 46. - f.ridge.y);
+            if !(6. ..f.width).contains(&u) || !(0. ..f.end - f.ridge.y).contains(&y) {
+                continue;
+            }
+            for k in 0..3 {
+                let u = u - 5. * k as f32 - (r.pos.y * 0.04).fract() * 5.;
+                let at = |u: f32, dy: f32| f.point(u, y + dy) + f.normal() * 0.6;
+                for dy in [-5., 5.] {
+                    s.rod(at(u, 0.), at(u + 4., dy), (0.9, 0.9), 5, MINT, mark::CAST, 0.);
+                }
+            }
+        }
+    }
     yard::show(s, &mut meshes, &painted);
 }

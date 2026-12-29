@@ -105,24 +105,26 @@ pub struct Intent {
     pub digital: bool,
     /// Отдельно от удержания, чтобы не потерять короткое нажатие между тактами.
     pub duck_press: bool,
-    /// Основное действие (Пробел / J): нажато в этом кадре.
+    /// Лапа (левая кнопка мыши): толкнуть, ударить, бросить, выстрелить. Нажата в этом кадре и удерживается.
     pub action: bool,
-    /// Основное действие удерживается.
     pub action_held: bool,
-    /// Второе действие (Shift / K): нажато в этом кадре. В подвале — взять, открыть (E).
+    /// Быстрее (Shift): нажато — рывок, удерживается — бег. В подвале и в «Шухере» нажатие — «взять» (E).
     pub alt: bool,
     pub alt_held: bool,
-    /// «Стрелка»: прыжок (с разбега — нырок) нажат; присед (с разбега — подкат, он есть и в «Футболе») зажат.
+    /// Прыжок (Пробел; с разбега — нырок): нажат и удерживается. За рулём — ручник.
     pub jump: bool,
+    pub jump_held: bool,
+    /// Ниже (Ctrl): присед, с разбега — подкат. Зажат.
     pub duck: bool,
-    /// Там же: перезарядка нажата (в «Сёрфе» и «На крыльях» — вернуться на трассу); взять основной ствол или пистолет (оба сразу — тот, что не в лапах); прицел у глаза удерживается.
+    /// Перезарядка нажата (в «Сёрфе» и «На крыльях» — вернуться на трассу); взять основной ствол или пистолет (оба сразу — тот, что не в лапах).
     pub reload: bool,
     pub main: bool,
     pub side: bool,
-    /// Там же: достать нож; покрутить то, что в лапах, — это видят все.
+    /// Достать нож; покрутить то, что в лапах, — это видят все.
     pub knife: bool,
     pub show: bool,
     pub gesture: Option<crate::emote::Gesture>,
+    /// Навести (правая кнопка мыши): прицел у глаза, фонарь. Удерживается.
     pub ads: bool,
     /// Прицел мышью, по осям −1..1, независимо от движения.
     pub aim: Vec2,
@@ -170,16 +172,32 @@ impl Intent {
             ..self
         }
     }
+    /// Игры в одну кнопку: лапа, прыжок и «быстрее» — одно и то же, промахнуться клавишей нельзя.
+    pub fn tap(&self) -> bool {
+        self.action || self.jump || self.alt
+    }
     /// Нажато ли или зажато хоть что-то, кроме хода.
     pub fn any(&self) -> bool {
-        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.duck || self.duck_press || self.reload || self.main || self.side || self.knife || self.show || self.ads
+        self.action || self.action_held || self.alt || self.alt_held || self.jump || self.jump_held || self.duck || self.duck_press || self.reload || self.main || self.side || self.knife || self.show || self.ads
     }
 }
 
 /// Сколько ждёт разовое нажатие до конца перезарядки или приземления.
-pub const ACTION_BUFFER: f32 = 0.09;
+/// Семь тактов: на глаз, крутить здесь.
+pub const ACTION_BUFFER: f32 = 7. / 60.;
 
-/// При рывке запоминаем и само нажатие, и направление в этот момент.
+/// Нажал чуть раньше, чем можно (прыжок до приземления), — сработает, как только станет можно, и ровно один раз.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Early(f32);
+
+impl Early {
+    pub fn take(&mut self, pressed: bool, ready: bool, dt: f32) -> bool {
+        self.0 = if pressed { ACTION_BUFFER } else { (self.0 - dt).max(0.) };
+        ready && std::mem::take(&mut self.0) > 0.
+    }
+}
+
+/// То же, когда известно, сколько осталось до перезарядки: лапа и рывок. При рывке запоминаем и направление в этот момент.
 /// Пока действует блокировка движения, ничего не ставим в очередь.
 #[derive(Clone, Copy, Default)]
 pub struct DashQueue(Option<Vec2>);
@@ -666,6 +684,9 @@ fn animate_critters(
                 body.y = hop[((t / 0.13) as usize) % 10];
             }
             _ => {}
+        }
+        if matches!(c.anim, Anim::Idle | Anim::Run | Anim::Carry) {
+            body.y += effects.of(c.player).hop();
         }
         // точка на теле с учётом «дыхания» (растяжение от ног)
         body += reach * 1.5;

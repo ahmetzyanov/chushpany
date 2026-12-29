@@ -39,11 +39,16 @@ struct Runner {
     last: u8,
     h: f32,
     vy: f32,
+    hop: Early,
     held: u8,
     trip: f32,
     next: usize,
     finish: Option<f32>,
 }
+
+/// Чем шагать дальше: стрелка влево или вправо у своих лап.
+#[derive(Component, Clone)]
+struct Foot(u8);
 
 #[derive(Component, Clone)]
 struct Hurdle {
@@ -77,7 +82,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(G), setup)
         .add_systems(Update, bots.in_set(GameSet::Bots).run_if(playing(G)))
         .add_systems(Update, (logic, finish).chain().in_set(GameSet::Logic).run_if(playing(G)))
-        .add_systems(Update, (hurdles, pace).in_set(GameSet::Visual).run_if(on_screen(G)));
+        .add_systems(Update, (hurdles, pace, feet).in_set(GameSet::Visual).run_if(on_screen(G)));
 }
 
 fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: ResMut<HudLine>) {
@@ -100,8 +105,21 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(START_X, y));
         commands
             .entity(e)
-            .insert((Runner { i, lane_y: y, d: 0.0, v: 0.0, last: 0, h: 0.0, vy: 0.0, held: 0, trip: 0.0, next: 0, finish: None }, scope.clone()))
+            .insert((Runner { i, lane_y: y, d: 0.0, v: 0.0, last: 0, h: 0.0, vy: 0.0, hop: default(), held: 0, trip: 0.0, next: 0, finish: None }, scope.clone()))
             .remove::<YSort>();
+        if roster.me() == Some(i) {
+            for foot in [1, 2] {
+                let side = if foot == 1 { -1. } else { 1. };
+                commands.entity(e).with_children(|c| {
+                    c.spawn((Foot(foot), Transform::from_xyz(side * 13., 5., 1.), Visibility::Hidden)).with_children(|c| {
+                        for up in [-1., 1.] {
+                            let tf = Transform::from_xyz(0., up * 1.7, 0.).with_rotation(Quat::from_rotation_z(-side * up * 0.75));
+                            c.spawn((Sprite::from_color(palette::LAMP, Vec2::new(5.5, 1.8)), tf));
+                        }
+                    });
+                });
+            }
+        }
         commands.entity(e).entry::<Transform>().and_modify(move |mut t| t.translation.z = 10.0 + (n - i) as f32 * 0.1);
     }
     commands.insert_resource(St { knocked: vec![[false; 4]; n], finished: 0, end: End::default() });
@@ -144,7 +162,8 @@ fn logic(
                 r.last = foot;
             }
             r.held = foot;
-            if it.action && r.h <= 0.0 {
+            let r = &mut **r;
+            if r.hop.take(it.jump, r.h <= 0.0, dt) {
                 r.vy = JUMP_V;
                 sfx.write(Sfx::Jump);
             }
@@ -215,6 +234,14 @@ fn hurdles(st: Option<Res<St>>, mut q: Query<(&Hurdle, &mut Transform)>) {
     }
 }
 
+/// До первого бордюра показывает, какой лапой шагать: левая и правая вспыхивают по очереди.
+fn feet(q: Query<&Runner>, mut marks: Query<(&Foot, &ChildOf, &mut Visibility)>) {
+    for (foot, up, mut vis) in &mut marks {
+        let on = q.get(up.parent()).is_ok_and(|r| r.next == 0 && r.trip <= 0. && r.finish.is_none() && r.last != foot.0 && (r.last != 0 || foot.0 == 2));
+        vis.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
 /// Ноги перебирают в темпе скорости, на разгоне из-под них летит пыль.
 fn pace(mut commands: Commands, time: Res<Time>, mut acc: Local<f32>, mut q: Query<(&Runner, &Transform, &mut Critter)>) {
     let dt = time.delta_secs();
@@ -263,7 +290,7 @@ fn bots(effects: Res<Effects>, time: Res<Time>, roster: Res<Roster>, skill: Res<
                 // ошибка на этот бордюр; иногда прыгает слишком рано
                 let err = *b.jump_err.get_or_insert_with(|| if rng.chance(0.02 + (1.0 - sk) * 0.12) { 0.35 } else { rng.range(-1.0, 1.0) * (0.02 + (1.0 - sk) * 0.08) });
                 if to <= air * 0.5 + err && r.h <= 0.0 {
-                    it.action = true;
+                    it.jump = true;
                     b.jumped = r.next + 1;
                     b.jump_err = None;
                 }
@@ -277,6 +304,7 @@ fn bots(effects: Res<Effects>, time: Res<Time>, roster: Res<Roster>, skill: Res<
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Runner>();
     r.comp::<Hurdle>();
+    r.comp::<Foot>();
     r.res::<St>();
     r.res::<Brains>();
 }
@@ -296,7 +324,7 @@ fn same_step_covers_more_or_less_ground_with_speed_items() {
     let mut intents = Intents(vec![Intent { mv: Vec2::X * 0.31, ..default() }; 3]);
     let ids = [0, 1, 2].map(|i| {
         effects.of_mut(i).unwrap().control = crate::effects::Control::Stride;
-        let runner = Runner { i, lane_y: 0., d: 0., v: 0., last: 0, h: 0., vy: 0., held: 0, trip: 0., next: 0, finish: None };
+        let runner = Runner { i, lane_y: 0., d: 0., v: 0., last: 0, h: 0., vy: 0., hop: default(), held: 0, trip: 0., next: 0, finish: None };
         w.spawn((runner, Transform::default(), Critter::test(i))).id()
     });
     effects.step(&mut intents, 0., 0.05);

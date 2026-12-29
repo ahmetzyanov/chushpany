@@ -113,7 +113,7 @@ fn logic(clock: Res<RoundClock>, intents: Res<Intents>, mut st: ResMut<Swing>, m
     }
     let q = st.quality(t);
     for i in 0..st.players.len() {
-        if intents.get(i).action && st.players[i].jump.is_none() && t <= st.peak + PERIOD * 0.25 {
+        if intents.get(i).tap() && st.players[i].jump.is_none() && t <= st.peak + PERIOD * 0.25 {
             let start = st.grip(i, t) - Vec2::Y * 17.0;
             st.players[i].jump = Some((t, start, q));
             if q >= GREEN {

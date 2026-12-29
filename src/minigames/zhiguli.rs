@@ -180,7 +180,7 @@ impl Pedals {
 impl From<Intent> for Pedals {
     fn from(it: Intent) -> Self {
         let k = if it.digital && it.mv.x != 0. && it.mv.y != 0. { std::f32::consts::SQRT_2 } else { 1. };
-        Pedals { wheel: (-it.mv.x * k).clamp(-1., 1.), gas: (it.mv.y * k).clamp(-1.3, 1.3), hand: it.action_held }
+        Pedals { wheel: (-it.mv.x * k).clamp(-1., 1.), gas: (it.mv.y * k).clamp(-1.3, 1.3), hand: it.jump_held }
     }
 }
 
@@ -613,7 +613,7 @@ fn hitboxes(mut wires: Wires, race: Res<Race>) {
 fn bots(roster: Res<Roster>, skill: Res<BotSkill>, race: Res<Race>, mut intents: ResMut<Intents>) {
     for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
         let u = race.cars[i].pilot(race.road, i, skill.get(i), &race.cars);
-        intents.set(i, Intent { mv: Vec2::new(-u.wheel, u.gas), action_held: u.hand, ..default() });
+        intents.set(i, Intent { mv: Vec2::new(-u.wheel, u.gas), jump_held: u.hand, ..default() });
     }
 }
 

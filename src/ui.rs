@@ -540,10 +540,8 @@ pub enum Device {
 /// Что предлагает нажать подсказка. Какая это клавиша или кнопка, решает `dress_cues`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Press {
-    /// В игре: клавиши из настроек или стик, A, X.
+    /// В игре: клавиша из настроек или кнопка геймпада.
     Do(Ctl),
-    Gas,
-    Brake,
     Pause,
     /// В меню.
     Ok,
@@ -559,7 +557,7 @@ pub struct Cue {
     pub scale: f32,
     /// Нажата: утоплена и золотая.
     pub down: bool,
-    /// Подлянка поменяла управление: красная, направления наоборот.
+    /// Подлянка поменяла управление: красная.
     pub odd: bool,
 }
 
@@ -575,7 +573,6 @@ const MOUSE_SIZE: Vec2 = Vec2::new(25., 33.);
 
 #[derive(Resource)]
 pub struct MouseIcons {
-    idle: Handle<Image>,
     lit: Handle<Image>,
     swapped: Handle<Image>,
     down: Handle<Image>,
@@ -610,8 +607,8 @@ fn mouse_image(button: Color) -> Image {
 }
 
 pub fn install_mouse(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let [idle, lit, swapped, down] = [KEY, T_ORANGE, T_RED, T_GOLD].map(|color| images.add(mouse_image(color)));
-    commands.insert_resource(MouseIcons { idle, lit, swapped, down });
+    let [lit, swapped, down] = [T_ORANGE, T_RED, T_GOLD].map(|color| images.add(mouse_image(color)));
+    commands.insert_resource(MouseIcons { lit, swapped, down });
 }
 
 /// Рисует подсказки под текущий ввод и настройки.
@@ -627,49 +624,22 @@ pub fn dress_cues(mut commands: Commands, device: Res<Device>, settings: Res<Set
     }
 }
 
-/// Мышь: водить (стрелки по бокам) или щёлкать (горит кнопка, у прицела правая; под гипнозом — другая).
-fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, mouse: &MouseIcons, button: Option<MouseButton>) {
-    let look = button.is_none();
+/// Мышь с горящей кнопкой.
+fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, mouse: &MouseIcons, button: MouseButton) {
     let k = it.scale;
-    let lit = if it.odd { T_RED } else { T_ORANGE };
-    let side = |p: &mut ChildSpawnerCommands, turn: f32| {
-        if look {
-            p.spawn((ico(Icon::Arrow, 14.0 * k, lit), UiTransform::from_rotation(Rot2::degrees(turn))));
-        }
-    };
-    side(p, 270.0);
-    let image = if look { &mouse.idle } else if it.down { &mouse.down } else if it.odd { &mouse.swapped } else { &mouse.lit };
+    let image = if it.down { &mouse.down } else if it.odd { &mouse.swapped } else { &mouse.lit };
     let body = Node { width: Val::Px(MOUSE_SIZE.x * k), height: Val::Px(MOUSE_SIZE.y * k), flex_shrink: 0., ..default() };
-    p.spawn((body, ImageNode { flip_x: button == Some(MouseButton::Right), ..ImageNode::new(image.clone()) }));
-    side(p, 90.0);
+    p.spawn((body, ImageNode { flip_x: button == MouseButton::Right, ..ImageNode::new(image.clone()) }));
 }
 
 fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &MouseIcons) {
-    if let Press::Do(ctl @ (Ctl::Look | Ctl::Fire | Ctl::Hit | Ctl::Scope)) = it.press {
-        if ctl == Ctl::Hit {
-            key(p, s.name(if it.odd { Bind::Alt } else { Bind::Action }), it.scale, it.down, it.odd);
-        }
-        let bind = if it.odd != (ctl == Ctl::Scope) { Bind::Aim } else { Bind::Fire };
-        match s.keys[bind as usize].iter().flatten().next() {
-            _ if ctl == Ctl::Look => draw_mouse(p, it, mouse, None),
-            Some(crate::settings::Button::Mouse(button @ (MouseButton::Left | MouseButton::Right))) => draw_mouse(p, it, mouse, Some(*button)),
-            _ => key(p, s.name(bind), it.scale, it.down, it.odd),
-        }
-        return;
-    }
     let names: Vec<String> = match it.press {
-        Press::Do(Ctl::Move) if it.odd => [Bind::Down, Bind::Right, Bind::Up, Bind::Left].map(|b| s.name(b)).into(),
-        Press::Do(Ctl::Duck | Ctl::Slide) => vec![s.name(Bind::Duck)],
-        Press::Do(Ctl::View) => vec![s.name(Bind::View)],
-        Press::Do(Ctl::Reload) => vec![s.name(Bind::Reload)],
-        Press::Do(Ctl::Take) => vec![s.name(Bind::Take)],
         Press::Do(Ctl::Swap) => [Bind::Main, Bind::Side, Bind::Knife].map(|b| s.name(b)).into(),
-        Press::Do(Ctl::Main) => vec![s.name(Bind::Main)],
-        Press::Do(Ctl::Side) => vec![s.name(Bind::Side)],
-        Press::Do(Ctl::Knife) => vec![s.name(Bind::Knife)],
-        Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
-        Press::Gas => vec![s.name(Bind::Up)],
-        Press::Brake => vec![s.name(Bind::Down)],
+        Press::Do(ctl) => match s.keys[ctl.bind() as usize].iter().flatten().next() {
+            // одно действие — один колпачок: запасная клавиша видна в настройках
+            Some(crate::settings::Button::Mouse(button @ (MouseButton::Left | MouseButton::Right))) => return draw_mouse(p, it, mouse, *button),
+            _ => vec![s.name(ctl.bind())],
+        },
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],
         Press::Back => vec!["Esc".into()],
@@ -686,41 +656,26 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
     let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(x * k), top: Val::Px(y * k), width: Val::Px(w * k), height: Val::Px(h * k), ..default() };
     let holder = |w: f32, h: f32, m: f32| Node { width: Val::Px(w * k), height: Val::Px(h * k), margin: UiRect::vertical(Val::Px(m * k)), flex_shrink: 0.0, ..default() };
     let round = |face: Color, side: Color| Cap { width: 31.0, height: 35.0, radius: 16.0, lip: 4.0, face, side };
+    let grey = round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79));
     let (cap, letter) = match it.press {
-        Press::Do(Ctl::Hit) if it.odd => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
-        Press::Do(Ctl::Slide) => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
-        Press::Do(Ctl::Action | Ctl::Jump | Ctl::Hit | Ctl::Hop) | Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
-        Press::Do(Ctl::Alt | Ctl::Duck | Ctl::Reload | Ctl::Take) => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
-        Press::Do(Ctl::Gestures) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LB"),
-        Press::Gas => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RT"),
-        Press::Do(Ctl::Fire | Ctl::Scope) => {
-            let rt = (it.press == Press::Do(Ctl::Fire)) != it.odd;
-            (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, if rt { "RT" } else { "LT" })
-        }
-        Press::Brake => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
-        Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),
-        Press::Do(Ctl::Knife) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "R"),
-        // левый стик нажать
-        Press::Do(Ctl::Run) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "L"),
-        Press::Do(Ctl::View) => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),
+        Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
-        Press::Pause => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), ""),
-        Press::Do(ctl) => {
-            // стик и стрелки вокруг него: куда толкать
-            p.spawn(holder(44.0, 44.0, -4.0)).with_children(|p| {
-                for (dir, turn, x, y) in [(Ctl::Up, 0.0, 14.0, -3.5), (Ctl::Right, 90.0, 31.5, 14.0), (Ctl::Down, 180.0, 14.0, 31.5), (Ctl::Left, 270.0, -3.5, 14.0)] {
-                    if ctl == dir || matches!(ctl, Ctl::Move | Ctl::Look) {
-                        p.spawn((Ico(Icon::Arrow, lit), at(x, y, 16.0, 16.0), UiTransform::from_rotation(Rot2::degrees(turn))));
-                    }
-                }
-                p.spawn((Ico(Icon::Stick, white), at(8.0, 8.0, 29.0, 29.0), UiTransform::from_rotation(Rot2::degrees(if it.odd { 180.0 } else { 0.0 }))));
-                if ctl == Ctl::Look {
-                    // правый стик
-                    p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..at(8.0, 8.0, 29.0, 29.0) }).with_child((Text::new("R"), display(13.0 * k), TextColor(white)));
-                }
-            });
-            return;
-        }
+        Press::Pause => (grey, ""),
+        Press::Do(ctl) => match ctl.pad()[0] {
+            GamepadButton::South => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+            GamepadButton::East => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
+            GamepadButton::West => (round(c(0x7c, 0xc3, 0xdd), c(0x3a, 0x7f, 0x9b)), "X"),
+            GamepadButton::North => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),
+            // правый стик нажать
+            GamepadButton::RightThumb => (grey, "R"),
+            GamepadButton::Select => (Cap { height: 28.0, ..grey }, "≡"),
+            side => (Cap { radius: 9.0, ..grey }, match side {
+                GamepadButton::RightTrigger2 => "RT",
+                GamepadButton::LeftTrigger2 => "LT",
+                GamepadButton::RightTrigger => "RB",
+                _ => "LB",
+            }),
+        },
         Press::Nav(arrows) => {
             p.spawn(holder(40.0, 40.0, -3.0)).with_children(|p| {
                 p.spawn((Ico(Icon::Dpad, white), at(0.0, 0.0, 40.0, 40.0)));
@@ -733,8 +688,7 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
             return;
         }
     };
-    // курок прицела гипноз не трогает: меняются только кнопки мыши
-    let ring = Outline::new(Val::Px(2.5 * k), Val::Px(k), if it.odd && it.press != Press::Do(Ctl::Scope) { T_RED } else { Color::NONE });
+    let ring = Outline::new(Val::Px(2.5 * k), Val::Px(k), if it.odd { T_RED } else { Color::NONE });
     p.spawn((cap.side(k, it.down), ring)).with_children(|p| {
         p.spawn(cap.face(k)).with_children(|p| match letter {
             "" => {
@@ -924,7 +878,7 @@ mod tests {
     #[test]
     fn mouse_tracks_button_and_binding() {
         let mut app = cue_app();
-        let e = app.world_mut().spawn(cue(Press::Do(Ctl::Fire))).id();
+        let e = app.world_mut().spawn(cue(Press::Do(Ctl::Paw))).id();
         let icon = |app: &mut App| {
             app.update();
             let world = app.world();
@@ -935,9 +889,9 @@ mod tests {
         assert_eq!(icon(&mut app), (false, false));
         app.world_mut().get_mut::<Cue>(e).unwrap().down = true;
         assert_eq!(icon(&mut app), (false, true));
-        app.world_mut().get_mut::<Cue>(e).unwrap().press = Press::Do(Ctl::Scope);
+        app.world_mut().get_mut::<Cue>(e).unwrap().press = Press::Do(Ctl::Aim);
         assert_eq!(icon(&mut app), (true, true));
-        app.world_mut().resource_mut::<Settings>().keys.swap(Bind::Fire as usize, Bind::Aim as usize);
+        app.world_mut().resource_mut::<Settings>().keys.swap(Bind::Paw as usize, Bind::Aim as usize);
         assert_eq!(icon(&mut app), (false, true));
     }
 
@@ -950,9 +904,9 @@ mod tests {
             app.update();
             app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect()
         };
-        assert_eq!(labels(&mut app), ["W", "Пробел"]);
-        app.world_mut().resource_mut::<Settings>().keys[Bind::Action as usize][0] = Some(crate::settings::Button::Key(KeyCode::KeyE));
-        assert_eq!(labels(&mut app), ["W", "E"]);
+        assert_eq!(labels(&mut app), ["Пробел"]);
+        app.world_mut().resource_mut::<Settings>().keys[Bind::Jump as usize][0] = Some(crate::settings::Button::Key(KeyCode::KeyE));
+        assert_eq!(labels(&mut app), ["E"]);
         *app.world_mut().resource_mut::<Device>() = Device::Pad;
         assert_eq!(labels(&mut app), ["A"]);
         assert_eq!(app.world().get::<Children>(e).unwrap().len(), 1);

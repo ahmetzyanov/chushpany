@@ -52,6 +52,8 @@ struct St {
     hits: Vec<u32>,
     /// Сколько держит мяч.
     hold: Vec<f32>,
+    /// Бросок помнит нажатие отдельно от толчка: иначе одно нажатие и толкнёт, и бросит.
+    throw: Vec<DashQueue>,
     winner: Option<u8>,
     end: End,
 }
@@ -104,7 +106,7 @@ fn setup(turn: Res<crate::flow::MatchState>, mut y: Yard, mut rng: ResMut<GameRn
     for x in [-30., 30.].into_iter().take(if n <= 3 { 1 } else { 2 }) {
         y.commands.spawn((BallC { st: Ball::Free, vel: Vec2::ZERO, stuck: 0. }, Transform::from_xyz(x, -52., 0.), DespawnOnExit(G)));
     }
-    y.commands.insert_resource(St { team, face, span: Vec2::new(-100., 100.), out_at: vec![None; n], hits: vec![0; n], hold: vec![0.; n], winner: None, end: End::default() });
+    y.commands.insert_resource(St { team, face, span: Vec2::new(-100., 100.), out_at: vec![None; n], hits: vec![0; n], hold: vec![0.; n], throw: vec![default(); n], winner: None, end: End::default() });
     y.commands.insert_resource(Brains(vec![Brain::default(); n]));
 }
 
@@ -147,7 +149,7 @@ fn logic(
             sfx.write(Sfx::Whoosh);
         }
     }
-    // Пробел с мячом — бросок, без мяча — толчок
+    // Лапа с мячом — бросок, без мяча — толчок
     let mut push_in = intents.clone();
     for (i, it) in push_in.0.iter_mut().enumerate() {
         it.action &= !holding.get(i).copied().unwrap_or(false);
@@ -178,7 +180,8 @@ fn logic(
                 }
                 let it = intents.get(h);
                 let hp = pos(&list[h].1);
-                if it.action && st.hold[h] > 0.2 {
+                let ready = 0.2 - st.hold[h];
+                if st.throw[h].take(it.action, Vec2::ZERO, ready, false).is_some() {
                     let t = st.team[h];
                     let base = if it.mv.length() > 0.3 { it.mv.normalize() } else { Vec2::X * -side(t) };
                     let enemies: Vec<Vec2> = (0..n).filter(|&j| st.team[j] != t && !list[j].0.out).map(|j| pos(&list[j].1)).collect();
@@ -423,7 +426,7 @@ fn hit_is_centered_on_the_player_in_both_directions() {
         w.insert_resource(RoundClock { limit: 35., ..default() });
         w.insert_resource(Intents(vec![default(); 2]));
         w.insert_resource(Effects::new(2));
-        w.insert_resource(St { team: vec![0, 1], face: vec![Vec2::X, -Vec2::X], span: Vec2::ZERO, out_at: vec![None; 2], hits: vec![0; 2], hold: vec![0.; 2], winner: None, end: default() });
+        w.insert_resource(St { team: vec![0, 1], face: vec![Vec2::X, -Vec2::X], span: Vec2::ZERO, out_at: vec![None; 2], hits: vec![0; 2], hold: vec![0.; 2], throw: vec![default(); 2], winner: None, end: default() });
         for (i, x) in [-32., 32.].into_iter().enumerate() {
             w.spawn((Body::new(i), Transform::from_xyz(x, -50., 0.), Critter::test(i)));
         }

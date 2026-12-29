@@ -115,6 +115,7 @@ pub(super) struct Pl {
     dash: f32,
     dash_dir: Vec2,
     queue: DashQueue,
+    paw: DashQueue,
     cd: f32,
     /// Потеря управления после удара/промаха.
     lock: f32,
@@ -185,7 +186,7 @@ impl Pl {
     }
 
     fn new(i: usize, face: Vec2) -> Self {
-        Pl { i, vel: Vec2::ZERO, dash: 0.0, queue: default(), dash_dir: face, cd: 0.5, lock: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
+        Pl { i, vel: Vec2::ZERO, dash: 0.0, queue: default(), paw: default(), dash_dir: face, cd: 0.5, lock: 0.0, push_cd: 0.0, face, out: false, trail: Trail::default() }
     }
 }
 
@@ -300,13 +301,15 @@ fn logic(
             c.facing_left = v.x < 0.0;
         }
     }
-    // толчок — Пробел: ближайший перед мордой отлетает и замирает
+    // толчок — лапа: ближайший перед мордой отлетает и замирает
     let n = list.len();
     for a in 0..n {
-        let pl = &list[a].0;
-        if pl.out || effects.has(pl.i, Effect::Stun) || pl.push_cd > 0.0 || !intents.get(pl.i).action {
+        let pl = &mut *list[a].0;
+        let (cd, blocked) = (pl.push_cd, pl.out || effects.has(pl.i, Effect::Stun));
+        if pl.paw.take(intents.get(pl.i).action, Vec2::ZERO, cd, blocked).is_none() {
             continue;
         }
+        let pl = &list[a].0;
         let (pa, face, lag) = (list[a].1.translation.truncate(), pl.face, intents.get(pl.i).lag);
         let hit = (0..n)
             .filter(|&b| b != a && !list[b].0.out)

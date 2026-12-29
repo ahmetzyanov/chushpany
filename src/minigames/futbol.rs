@@ -220,19 +220,24 @@ fn logic(
         }
         tf.scale.z = 1.0 + m.sink * 0.01;
     }
-    // Пробел у мяча — удар, иначе толчок. Жмут двое — бьёт ближний, второй толкается. Подкат бьёт сам, если мяч не за спиной
+    // Лапа у мяча — удар, иначе толчок. Жмут двое — бьёт ближний, второй толкается. Подкат бьёт сам, если мяч не за спиной
     let slides = |st: &St, j: usize| (st.moves[j].act == Act::Slide).then_some(st.moves[j].dir);
+    let mut push_in = intents.clone();
+    for (b, _, _) in list.iter_mut() {
+        let mut it = intents.get(b.i);
+        it.action = super::kit::swings(b, &effects, &intents);
+        push_in.set(b.i, it);
+    }
     let kicker = (0..n)
         .filter(|&j| !effects.has(j, Effect::Stun))
         .filter(|&j| match slides(&st, j) {
             Some(dir) => !(ball.lock > 0.0 && ball.last == Some(j)) && (p - pos(&list[j].1)).dot(dir) > -BODY_BACK,
-            None => intents.get(j).action && list[j].0.push_cd <= 0.0,
+            None => push_in.get(j).action,
         })
         .map(|j| (j, pos(&list[j].1).distance(p)))
         .filter(|x| x.1 < KICK_R)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|x| x.0);
-    let mut push_in = intents.clone();
     if let Some(h) = kicker {
         let (it, slide) = (intents.get(h), slides(&st, h));
         let dir = slide.unwrap_or_else(|| it.direction(list[h].0.face));

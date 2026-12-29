@@ -46,6 +46,7 @@ struct Jumper {
     x: f32,
     h: f32,
     vy: f32,
+    hop: Early,
 }
 
 #[derive(Component, Clone)]
@@ -86,7 +87,7 @@ fn setup(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mut hud: Re
     for i in 0..n {
         let x = ((i as f32 - (n as f32 - 1.0) / 2.0) * spacing).round();
         let e = spawn_critter(&mut commands, &art, &roster, i, Vec2::new(x, GROUND));
-        commands.entity(e).insert((Jumper { i, x, h: 0.0, vy: 0.0 }, scope.clone())).remove::<YSort>();
+        commands.entity(e).insert((Jumper { i, x, h: 0.0, vy: 0.0, hop: default() }, scope.clone())).remove::<YSort>();
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.facing_left = i % 2 == 1);
     }
     for k in 0..SEGMENTS {
@@ -121,7 +122,8 @@ fn logic(
             continue;
         }
         let it = intents.get(j.i);
-        if it.action && j.h <= 0.0 {
+        let j = &mut **j;
+        if j.hop.take(it.tap(), j.h <= 0.0, dt) {
             j.vy = JUMP_V;
             sfx.write(Sfx::Jump);
         }
@@ -228,7 +230,7 @@ fn bots(clock: Res<RoundClock>, roster: Res<Roster>, skill: Res<BotSkill>, st: R
             }
             if b.turn != turn && j.h <= 0.0 && to_bottom <= air * 0.5 + b.err {
                 b.turn = turn;
-                it.action = true;
+                it.jump = true;
             }
         }
         intents.set(i, it);

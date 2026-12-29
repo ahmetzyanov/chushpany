@@ -274,7 +274,7 @@ fn bots(
                         // нижние места занимают не сразу (все хотят быть наверху), верхнее — наперегонки
                         let rate = if slots == 1 { 0.8 + sk * 2.5 } else { rng.range(0.25, 0.8) };
                         if rng.chance(rate * dt) {
-                            it.action = true;
+                            it.jump = true;
                         }
                     }
                 } else if st.phase == Phase::Grab && st.stack.len() >= 2 {
@@ -418,7 +418,7 @@ fn logic(
     if !ending && st.phase == Phase::Build && st.in_window {
         for i in 0..n {
             let it = intents.get(i);
-            if !it.action || st.stack.len() >= st.need {
+            if !it.jump || st.stack.len() >= st.need {
                 continue;
             }
             let p = &st.ps[i];
@@ -446,11 +446,11 @@ fn logic(
         let weight = 1.0 + (len - 1 - lvl) as f32 * 0.5;
         sway_push += it.mv.x * weight;
     }
-    // спрыгнуть со стопки (Shift) — если не верхний, всё рушится
+    // слезть со стопки (Ctrl) — если не верхний, всё рушится
     if !ending && st.phase == Phase::Build {
         let mut leave: Option<(usize, usize)> = None;
         for (lvl, &m) in st.stack.iter().enumerate() {
-            if m < n && st.ps[m].st == PS::Stack && intents.get(m).alt {
+            if m < n && st.ps[m].st == PS::Stack && intents.get(m).duck_press {
                 leave = Some((lvl, m));
                 break;
             }

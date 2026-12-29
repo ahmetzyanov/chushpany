@@ -50,7 +50,6 @@ pub(super) fn countdown(walk: Res<Walk>, mut hud: crate::ui::HudCountdown) {
 
 impl Scene for Walk {
     const FREE_LOOK: bool = true;
-    const CLICK: bool = true;
     fn waiting(&self) -> bool {
         self.visitors[self.local].role.hunter && self.time < self.hide
     }
@@ -143,6 +142,10 @@ pub(super) fn paint(
         {
             prop.draw(&mut s, v.at);
         }
+    }
+    // чем станешь по E — видно по стрелке над вещью, а не по подписи
+    if !me.role.hunter && me.mask.is_none() && let Some((at, prop)) = walk.map.model(me.at) {
+        yard::pin(&mut s, at + Vec3::Z * (prop.size().z + 3.), 0.8, GOLD, walk.time);
     }
     animate(&mut s, &walk);
     yard::show(s, &mut meshes, &painted);

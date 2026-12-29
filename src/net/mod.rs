@@ -299,6 +299,7 @@ fn to_intent(i: &NetInput) -> Intent {
         aim: Vec2::new(i.aim[0] as f32, i.aim[1] as f32) / 32767.,
         digital: i.digital,
         duck_press: i.duck_press,
+        jump_held: i.jump_held,
         look: i.held >> 2,
         lag: 0,
     }
@@ -312,7 +313,7 @@ fn to_net(it: &Intent) -> NetInput {
     let more = [(it.jump, BTN_JUMP), (it.duck, BTN_DUCK), (it.reload && !swap, BTN_RELOAD), (it.main, BTN_MAIN), (it.side, BTN_SIDE), (it.ads, BTN_ADS), (it.knife, BTN_KNIFE), (it.show && !swap, BTN_SHOW)];
     let pressed = more.into_iter().filter(|b| b.0).fold(bits(it.action, it.alt), |all, b| all | b.1);
     let aim = it.aim.to_array().map(|v| (v.clamp(-1., 1.) * 32767.).round() as i16);
-    NetInput { mx: q(it.mv.x), my: q(it.mv.y), digital: it.digital, duck_press: it.duck_press, aim,
+    NetInput { mx: q(it.mv.x), my: q(it.mv.y), digital: it.digital, duck_press: it.duck_press, jump_held: it.jump_held, aim,
         held: bits(it.action_held, it.alt_held) | it.look << 2, pressed, seq: 0, view: 0 }
 }
 
@@ -952,9 +953,9 @@ mod tests {
         assert!((back.mv - Vec2::new(0.6, -0.8)).length() < 0.01, "{:?}", back.mv);
         assert!(back.action && back.action_held && !back.alt && back.alt_held);
         // прыжок и присед доезжают; сервер повторил опоздавшее — присед держится, прыжок второй раз не играет
-        let sent = NetInput { seq: 7, ..to_net(&Intent { jump: true, duck: true, duck_press: true, digital: true, ..default() }) };
+        let sent = NetInput { seq: 7, ..to_net(&Intent { jump: true, jump_held: true, duck: true, duck_press: true, digital: true, ..default() }) };
         let back = to_intent(&sent);
-        assert!(back.jump && back.duck && back.duck_press && back.digital && !back.action && !back.alt);
+        assert!(back.jump && back.jump_held && back.duck && back.duck_press && back.digital && !back.action && !back.alt);
         assert!(!back.held().duck_press);
         let mut again = [(3, NetInput { pressed: 0, duck_press: false, ..sent })];
         keep_held(&mut again, &[(3, sent)]);

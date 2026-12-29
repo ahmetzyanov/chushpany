@@ -135,7 +135,8 @@ fn logic(
     }
     walk(&mut list, &effects, &intents, dt, SPEED, MIN, MAX, |_, _| 1.0);
     for (b, tf, c) in list.iter_mut() {
-        if !intents.get(b.i).action || b.cd > 0.0 {
+        let b = &mut **b;
+        if b.paw.take(intents.get(b.i).action, Vec2::ZERO, b.cd, false).is_none() {
             continue;
         }
         b.cd = WHACK_CD;

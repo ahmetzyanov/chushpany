@@ -256,7 +256,7 @@ fn logic(time: Res<Time>, clock: Res<RoundClock>, intents: Res<Intents>, mut st:
     }
     let delta = clock.elapsed - st.beat;
     for (i, p) in st.players.iter_mut().enumerate() {
-        if p.finish.is_none() && !p.pressed && intents.get(i).action {
+        if p.finish.is_none() && !p.pressed && intents.get(i).tap() {
             p.pressed = true;
             if delta.abs() <= WIN {
                 p.steps += 1.0;

@@ -289,7 +289,7 @@ pub(super) fn setup(
         let anchor = Node { top: Val::Percent(68.), height: Val::Auto, ..full() };
         commands.spawn((anchor, ZIndex(-1), scope.clone())).with_children(|c| {
             c.spawn((Hud::Prompt(ready), panel, ui::Scrap, tilt, Visibility::Hidden)).with_children(|c| {
-                c.spawn((Hud::Button, cue_big(Press::Do(Ctl::Fire), 1.3), UiTransform::default()));
+                c.spawn((Hud::Button, cue_big(Press::Do(Ctl::Paw), 1.3), UiTransform::default()));
                 c.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.), ..default() }).with_children(|c| {
                     c.spawn(ui::big(if ready { "Отпусти — бросить" } else { "Держи — отодрать" }, 20., accent));
                     if !ready {
@@ -322,7 +322,6 @@ pub(super) fn setup(
 /// Мышь крутит головой, левая кнопка отдирает, бросает и толкает. Взгляд и ход едут вместе (`pack`).
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
-    effects: Res<Effects>,
     arena: Option<Res<Arena>>,
     roster: Res<Roster>,
     state: Res<State<AppState>>,
@@ -348,20 +347,6 @@ fn take_aim(
     }
     let it = &mut local.it;
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, time.delta_secs());
-    it.action |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire, &keys, &mouse, false);
-    let swap = effects.has(eyes(&roster), Effect::Swap);
-    if swap {
-        it.alt |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, true);
-        it.alt_held |= prefs.active(crate::settings::Bind::Aim, &keys, &mouse, false);
-    }
-    for pad in &pads {
-        it.alt |= swap && pad.just_pressed(GamepadButton::LeftTrigger2);
-        it.alt_held |= swap && pad.pressed(GamepadButton::LeftTrigger2);
-        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-        it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
-    }
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(-PITCH, PITCH));
     it.aim = pack(sight.look);
 }

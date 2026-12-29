@@ -50,27 +50,28 @@ impl Button {
     }
 }
 
+/// Одна кнопка — одно движение тела, во всех играх одинаковое (docs/CONTROLS.html).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bind {
     Up,
     Down,
     Left,
     Right,
-    Action,
-    Alt,
-    Pause,
-    Take,
-    View,
-    Fire,
-    Aim,
+    Paw,
+    Jump,
+    Fast,
     Duck,
+    Aim,
+    Take,
     Reload,
     Swap,
     Main,
     Side,
     Knife,
     Inspect,
+    View,
     Gestures,
+    Pause,
 }
 impl Bind {
     pub const ALL: [Self; 19] = [
@@ -78,21 +79,21 @@ impl Bind {
         Self::Down,
         Self::Left,
         Self::Right,
-        Self::Action,
-        Self::Alt,
-        Self::Pause,
-        Self::Take,
-        Self::View,
-        Self::Fire,
-        Self::Aim,
+        Self::Paw,
+        Self::Jump,
+        Self::Fast,
         Self::Duck,
+        Self::Aim,
+        Self::Take,
         Self::Reload,
         Self::Swap,
         Self::Main,
         Self::Side,
         Self::Knife,
         Self::Inspect,
+        Self::View,
         Self::Gestures,
+        Self::Pause,
     ];
     pub fn label(self) -> &'static str {
         [
@@ -100,85 +101,97 @@ impl Bind {
             "Вниз",
             "Влево",
             "Вправо",
-            "Действие / прыжок",
-            "Второе действие / бег",
-            "Пауза",
-            "Взять / открыть",
-            "Сменить вид",
-            "Выстрел / удар",
-            "Прицел",
+            "Лапа: толкнуть / огонь",
+            "Прыжок / ручник",
+            "Быстрее: бег / рывок",
             "Присесть / подкат",
+            "Прицел / фонарь",
+            "Взять / открыть",
             "Перезарядка",
             "Сменить оружие",
             "Основное",
             "Пистолет",
             "Нож",
             "Осмотреть",
+            "Сменить вид",
             "Колесо жестов",
+            "Пауза",
         ][self as usize]
     }
+    /// Имя в файле настроек. «action», «alt» и «fire» остались с тех пор, когда у игр было две раскладки.
     fn key(self) -> &'static str {
-        ["up", "down", "left", "right", "action", "alt", "pause", "take", "view", "fire", "aim", "duck", "reload", "swap", "main", "side", "knife", "inspect", "gestures"]
+        ["up", "down", "left", "right", "fire", "action", "alt", "duck", "aim", "take", "reload", "swap", "main", "side", "knife", "inspect", "view", "gestures", "pause"]
             [self as usize]
     }
 }
 
-/// Кнопка в подсказках мини-игр: имя берётся из текущих клавиш.
+/// Кнопка в подсказках: какая это клавиша, решают настройки. WASD, мыши и перезарядки тут нет нарочно: их не подписываем.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ctl {
-    Up,
-    Down,
-    Left,
-    Right,
-    Move,
-    Action,
-    Alt,
-    /// Прыжок «По крышам»: на клавиатуре и вверх, и действие, на геймпаде — только A.
+    Paw,
     Jump,
-    /// Присесть («Балкон»): Ctrl, в браузере и на геймпаде — второе действие.
+    Fast,
     Duck,
-    /// Крутить головой («Стрелка»): мышь, на геймпаде правый стик.
-    Look,
-    /// Стрелять туда, куда смотришь: левая кнопка мыши (или действие), на геймпаде A.
-    Fire,
-    /// Ударить («Балкон»): действие или левая кнопка мыши, на геймпаде A.
-    Hit,
-    /// «Стрелка»: прыжок и присед с подкатом.
-    Hop,
-    Slide,
-    /// Целиться («Стрелка»): правая кнопка мыши, на геймпаде левый курок.
-    Scope,
-    /// «Стрелка»: бег, магазин, ствол: основной или пистолет.
-    Run,
-    Reload,
+    Aim,
+    Take,
+    /// Тот же прыжок за рулём и то же «взять» в «Шухере»: осваивают их отдельно.
+    Handbrake,
+    Mask,
+    /// «Сёрф» и «На крыльях»: вернуться на трассу.
+    Reset,
+    /// Ствол: все три сразу и порознь — у самих стволов.
     Swap,
-    /// То же порознь — на карточках стволов.
     Main,
     Side,
     Knife,
-    /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
-    /// Взять, повернуть, открыть (подвал): E, на геймпаде X.
-    Take,
     Gestures,
 }
 
 impl Ctl {
-    pub fn binds(self) -> &'static [Bind] {
+    pub fn bind(self) -> Bind {
         match self {
-            Ctl::Gestures => &[Bind::Gestures],
-            Ctl::Up => &[Bind::Up],
-            Ctl::Down => &[Bind::Down],
-            Ctl::Left => &[Bind::Left],
-            Ctl::Right => &[Bind::Right],
-            Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
-            Ctl::Action | Ctl::Fire | Ctl::Hit | Ctl::Hop => &[Bind::Action],
-            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Knife | Ctl::Take => &[],
-            Ctl::Alt | Ctl::Duck | Ctl::Run => &[Bind::Alt],
-            Ctl::Jump => &[Bind::Up, Bind::Action],
+            Self::Paw => Bind::Paw,
+            Self::Jump | Self::Handbrake => Bind::Jump,
+            Self::Fast => Bind::Fast,
+            Self::Duck => Bind::Duck,
+            Self::Aim => Bind::Aim,
+            Self::Take | Self::Mask => Bind::Take,
+            Self::Reset => Bind::Reload,
+            Self::Swap => Bind::Swap,
+            Self::Main => Bind::Main,
+            Self::Side => Bind::Side,
+            Self::Knife => Bind::Knife,
+            Self::View => Bind::View,
+            Self::Gestures => Bind::Gestures,
         }
     }
+    /// То же на геймпаде; в подсказке — первая.
+    pub fn pad(self) -> &'static [GamepadButton] {
+        use GamepadButton::*;
+        match self {
+            Self::Paw => &[RightTrigger2],
+            Self::Jump | Self::Handbrake => &[South],
+            Self::Fast => &[RightTrigger, LeftThumb],
+            Self::Duck => &[East],
+            Self::Aim => &[LeftTrigger2],
+            Self::Take | Self::Mask | Self::Reset => &[West],
+            Self::Swap | Self::Main | Self::Side => &[North],
+            Self::Knife => &[RightThumb],
+            Self::View => &[Select],
+            Self::Gestures => &[LeftTrigger],
+        }
+    }
+    /// Что осваивают нажатиями. Вид и возврат на трассу подписаны только в паузе.
+    pub const SKILLS: [Self; 10] = [Self::Paw, Self::Jump, Self::Fast, Self::Duck, Self::Aim, Self::Take, Self::Handbrake, Self::Mask, Self::Swap, Self::Gestures];
+    fn skill(self) -> Option<usize> {
+        let whole = if matches!(self, Self::Main | Self::Side | Self::Knife) { Self::Swap } else { self };
+        Self::SKILLS.iter().position(|c| *c == whole)
+    }
 }
+
+/// Столько нажатий (или секунд удержания) — и подсказка больше не нужна, ни в этом раунде, ни в следующих.
+const LEARNED: u8 = 3;
 
 type Keys = [[Option<Button>; 2]; Bind::ALL.len()];
 const CTRL_DUCK: [Option<Button>; 2] = [Some(Button::Key(KeyCode::ControlLeft)), Some(Button::Key(KeyCode::KeyC))];
@@ -186,28 +199,29 @@ const CTRL_DUCK: [Option<Button>; 2] = [Some(Button::Key(KeyCode::ControlLeft)),
 const fn duck_keys(web: bool) -> [Option<Button>; 2] {
     if web { [CTRL_DUCK[1], None] } else { CTRL_DUCK }
 }
-/// Есть в сохранённых настройках — прежний Ctrl у приседа уже заменён (см. `parse`).
-const KEYS_MARK: &str = "keys=2";
+/// Номер раскладки в сохранённых настройках; старым один раз ставим нынешнюю (см. `parse`).
+/// 2 — Ctrl у приседа в браузере заменён, 3 — раскладка одна на все игры, J — лапа.
+const KEYS_VERSION: u8 = 3;
 const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::KeyW)), Some(Button::Key(KeyCode::ArrowUp))],
     [Some(Button::Key(KeyCode::KeyS)), Some(Button::Key(KeyCode::ArrowDown))],
     [Some(Button::Key(KeyCode::KeyA)), Some(Button::Key(KeyCode::ArrowLeft))],
     [Some(Button::Key(KeyCode::KeyD)), Some(Button::Key(KeyCode::ArrowRight))],
-    [Some(Button::Key(KeyCode::Space)), Some(Button::Key(KeyCode::KeyJ))],
+    [Some(Button::Mouse(MouseButton::Left)), Some(Button::Key(KeyCode::KeyJ))],
+    [Some(Button::Key(KeyCode::Space)), None],
     [Some(Button::Key(KeyCode::ShiftLeft)), Some(Button::Key(KeyCode::KeyK))],
-    [Some(Button::Key(KeyCode::Escape)), Some(Button::Key(KeyCode::KeyP))],
-    [Some(Button::Key(KeyCode::KeyE)), None],
-    [Some(Button::Key(KeyCode::KeyV)), None],
-    [Some(Button::Mouse(MouseButton::Left)), None],
-    [Some(Button::Mouse(MouseButton::Right)), None],
     duck_keys(cfg!(target_arch = "wasm32")),
+    [Some(Button::Mouse(MouseButton::Right)), None],
+    [Some(Button::Key(KeyCode::KeyE)), None],
     [Some(Button::Key(KeyCode::KeyR)), None],
     [Some(Button::Key(KeyCode::KeyQ)), None],
     [Some(Button::Key(KeyCode::Digit1)), None],
     [Some(Button::Key(KeyCode::Digit2)), None],
     [Some(Button::Key(KeyCode::Digit3)), None],
     [Some(Button::Key(KeyCode::KeyF)), None],
+    [Some(Button::Key(KeyCode::KeyV)), None],
     [Some(Button::Key(KeyCode::KeyG)), None],
+    [Some(Button::Key(KeyCode::Escape)), Some(Button::Key(KeyCode::KeyP))],
 ];
 
 /// Клавиши, которые можно назначить, и как они подписаны.
@@ -304,11 +318,13 @@ pub struct Settings {
     pub id: String,
     /// Вид из гардероба: ключи чушпана и шапки («enot,ush»), не номера — порядок в `art_data` может смениться.
     pub look: String,
+    /// Сколько раз нажал каждую из `Ctl::SKILLS`, не больше `LEARNED`.
+    learned: [u8; Ctl::SKILLS.len()],
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { values: default(), keys: DEFAULT_KEYS, last_hand: 0, name: String::new(), id: String::new(), look: String::new() }
+        Settings { values: default(), keys: DEFAULT_KEYS, last_hand: 0, name: String::new(), id: String::new(), look: String::new(), learned: default() }
     }
 }
 
@@ -333,11 +349,24 @@ impl Settings {
             }
         })
     }
+    /// Подсказка к этой кнопке больше не нужна.
+    pub fn knows(&self, c: Ctl) -> bool {
+        self.on(Opt::Skip) || c.skill().is_none_or(|i| self.learned[i] >= LEARNED)
+    }
+    pub fn learn(&mut self, c: Ctl) {
+        if let Some(i) = c.skill() {
+            self.learned[i] = (self.learned[i] + 1).min(LEARNED);
+        }
+    }
+    /// Нажато клавишей, мышью или на геймпаде.
+    pub fn pressed(&self, c: Ctl, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, edge: bool) -> bool {
+        self.active(c.bind(), keys, mouse, edge) || pads.iter().any(|p| if edge { p.any_just_pressed(c.pad().iter().copied()) } else { p.any_pressed(c.pad().iter().copied()) })
+    }
     pub fn name(&self, b: Bind) -> String {
         self.keys[b as usize].iter().flatten().next().map(|k| k.label()).unwrap_or("—").into()
     }
     fn to_text(&self) -> String {
-        let mut s = format!("name={}\nid={}\nlook={}\n{KEYS_MARK}\n", self.name, self.id, self.look);
+        let mut s = format!("name={}\nid={}\nlook={}\nkeys={KEYS_VERSION}\nlearned={}\n", self.name, self.id, self.look, self.learned.map(|n| n.to_string()).join(","));
         self.save_options(&mut s);
         for b in Bind::ALL {
             let ks: Vec<String> = self.keys[b as usize].iter().map(|k| k.map(Button::encode).unwrap_or_default()).collect();
@@ -359,6 +388,7 @@ impl Settings {
                 "name" => s.name = v.chars().take(12).collect(),
                 "id" if v.bytes().all(|b| b.is_ascii_hexdigit()) => s.id = v.to_string(),
                 "look" => s.look = v.to_string(),
+                "learned" => s.learned.iter_mut().zip(v.split(',')).for_each(|(n, v)| *n = v.parse().unwrap_or(0).min(LEARNED)),
                 _ => {
                     if let Some(b) = Bind::ALL.iter().find(|b| b.key() == k) {
                         let mut slots = v.split(',');
@@ -369,9 +399,21 @@ impl Settings {
                 }
             }
         }
-        // раньше Ctrl стоял на приседе и в браузере: старым настройкам один раз ставим нынешние клавиши (на компьютере они те же)
-        if s.keys[Bind::Duck as usize] == CTRL_DUCK && !text.lines().any(|l| l == KEYS_MARK) {
+        let version = text.lines().find_map(|l| l.strip_prefix("keys=")?.parse().ok()).unwrap_or(0);
+        // раньше Ctrl стоял на приседе и в браузере
+        if version < 2 && s.keys[Bind::Duck as usize] == CTRL_DUCK {
             s.keys[Bind::Duck as usize] = duck;
+        }
+        // раньше J прыгала вместе с Пробелом, а колёсико стволы не меняло; своё назначение не трогаем
+        if version < 3 {
+            let [key_j, space] = [KeyCode::KeyJ, KeyCode::Space].map(|k| Some(Button::Key(k)));
+            if s.keys[Bind::Jump as usize] == [space, key_j] {
+                s.keys[Bind::Jump as usize] = DEFAULT_KEYS[Bind::Jump as usize];
+            }
+            if s.keys[Bind::Paw as usize] == [Some(Button::Mouse(MouseButton::Left)), None] && !s.keys.iter().flatten().any(|k| *k == key_j) {
+                s.keys[Bind::Paw as usize][1] = key_j;
+            }
+            s.change(Opt::Wheel, 1);
         }
         s
     }
@@ -657,21 +699,17 @@ pub fn hold(state: &mut (bool, bool), down: bool, toggle: bool) -> bool {
 }
 
 impl Settings {
-    pub fn aim(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool) -> bool {
-        self.active(if swap { Bind::Fire } else { Bind::Aim }, keys, mouse, false) || pads.iter().any(|p| p.pressed(if swap { GamepadButton::RightTrigger2 } else { GamepadButton::LeftTrigger2 }))
-    }
-    pub fn aim_or_stab(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, swap: bool, knife: bool, zoom: &mut (bool, bool)) -> bool {
-        let bind = if swap { Bind::Fire } else { Bind::Aim };
-        let down = self.aim(keys, mouse, pads, swap);
+    pub fn aim_or_stab(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>, knife: bool, zoom: &mut (bool, bool)) -> bool {
+        let down = self.pressed(Ctl::Aim, keys, mouse, pads, false);
         // Укол не защёлкивается вместе с прицелом. Учитываем и клик, закончившийся за один кадр.
         if knife {
             *zoom = (down, false);
-            return down || self.active(bind, keys, mouse, true) || pads.iter().any(|p| p.just_pressed(if swap { GamepadButton::RightTrigger2 } else { GamepadButton::LeftTrigger2 }));
+            return down || self.pressed(Ctl::Aim, keys, mouse, pads, true);
         }
         hold(zoom, down, self.on(Opt::Zoom))
     }
     pub fn view(&self, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) -> bool {
-        self.active(Bind::View, keys, mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::North))
+        self.pressed(Ctl::View, keys, mouse, pads, false)
     }
     pub fn zoom_speed(&self, ads: f32, scope: bool) -> f32 {
         1. + ads * (self.factor(if scope { Opt::Scope } else { Opt::Ads }) - 1.)
@@ -766,7 +804,7 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let mut s = Settings::from_text("volume=0.3\nmusic=0.1\nsfx=1\nfps=1\nvsync=0\nfps_cap=120\nname=Ёжик\nid=00ff\nlook=krysa,pom\naction=KeyL,");
-        assert_eq!(Ctl::Jump.binds().iter().map(|&b| s.name(b)).collect::<Vec<_>>(), ["W", "L"]);
+        assert_eq!(s.name(Bind::Jump), "L");
         assert_eq!((s.val(Opt::Volume), s.fps_cap(), s.on(Opt::Sync)), (30, 120, false));
         assert!(!s.on(Opt::Adaptive));
         s.keys[Bind::Aim as usize][1] = Some(Button::Mouse(MouseButton::Back));
@@ -786,6 +824,24 @@ mod tests {
         assert_eq!((s.id.as_str(), s.name.as_str(), s.look.as_str()), ("00ff", "Ёжик", "krysa,pom"));
         assert_eq!(s.values, Settings::default().values);
         assert_eq!(Settings::from_text("fps_cap=75").fps_cap(), 0);
+    }
+    /// Старая раскладка по умолчанию сменилась новой, своё назначение осталось; освоенное хранится и второй раз не сбрасывается.
+    #[test]
+    fn old_keys_move_to_the_single_layout() {
+        let names = |s: &Settings, b: Bind| s.keys[b as usize].map(|k| k.map_or("", Button::label));
+        let old = Settings::from_text("keys=2\nopt.Wheel=0\naction=Space,KeyJ\nalt=ShiftLeft,KeyK\nfire=ЛКМ,\n");
+        assert_eq!([Bind::Paw, Bind::Jump, Bind::Fast].map(|b| names(&old, b)), [["ЛКМ", "J"], ["Пробел", ""], ["Shift", "K"]]);
+        assert!(old.on(Opt::Wheel) && old == Settings::default());
+        let own = Settings::from_text("keys=2\naction=KeyL,KeyJ\nfire=ЛКМ,\n");
+        assert_eq!([Bind::Paw, Bind::Jump].map(|b| names(&own, b)), [["ЛКМ", ""], ["L", "J"]]);
+        let mut s = own;
+        s.change(Opt::Wheel, 0);
+        for n in 0..5 {
+            assert_eq!(s.knows(Ctl::Side), n >= 3);
+            s.learn(Ctl::Swap);
+        }
+        assert!(!s.knows(Ctl::Jump) && s.knows(Ctl::View));
+        assert_eq!(Settings::from_text(&s.to_text()), s);
     }
     #[test]
     fn web_duck_is_not_ctrl() {
@@ -821,14 +877,14 @@ mod tests {
                 s.change(Opt::Zoom, 1);
             }
             let (keys, mut mouse, mut zoom) = (ButtonInput::default(), ButtonInput::default(), (false, true));
-            let stab = |mouse: &ButtonInput<MouseButton>, zoom: &mut (bool, bool)| s.aim_or_stab(&keys, mouse, &pads, false, true, zoom);
+            let stab = |mouse: &ButtonInput<MouseButton>, zoom: &mut (bool, bool)| s.aim_or_stab(&keys, mouse, &pads, true, zoom);
             assert!(!stab(&mouse, &mut zoom));
             mouse.press(MouseButton::Right);
             assert!(stab(&mouse, &mut zoom));
             mouse.clear();
             mouse.release(MouseButton::Right);
             assert!(!stab(&mouse, &mut zoom));
-            assert!(!s.aim_or_stab(&keys, &mouse, &pads, false, false, &mut zoom));
+            assert!(!s.aim_or_stab(&keys, &mouse, &pads, false, &mut zoom));
         }).unwrap();
     }
 

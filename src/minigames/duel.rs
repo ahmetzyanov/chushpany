@@ -133,7 +133,7 @@ fn logic(
         Phase::Wait => {
             for (s, tf, c) in list.iter_mut() {
                 let i = s.0;
-                if intents.get(i).action && !st.foul[i] {
+                if intents.get(i).tap() && !st.foul[i] {
                     // фальстарт
                     st.foul[i] = true;
                     st.score[i] -= 1;
@@ -151,7 +151,7 @@ fn logic(
         Phase::Fire => {
             for (s, tf, c) in list.iter_mut() {
                 let i = s.0;
-                if intents.get(i).action && !st.foul[i] && st.took[i].is_none() {
+                if intents.get(i).tap() && !st.foul[i] && st.took[i].is_none() {
                     st.took[i] = Some(st.t);
                     c.anim = Anim::Win;
                     let from = pos(tf) + Vec2::Y * 12.;

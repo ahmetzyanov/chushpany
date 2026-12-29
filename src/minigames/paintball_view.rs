@@ -436,7 +436,7 @@ pub(crate) fn sights(commands: &mut Commands, images: &mut Assets<Image>, art: &
                     ui::key(c, "B".into(), 0.8, false, false);
                     c.spawn(ico(Icon::Undo, 20., palette::CREAM));
                 }
-                c.spawn(ui::cue_big(Press::Do(key), 0.8));
+                c.spawn((ui::hbox(0.), crate::flow::HudKey(key))).with_child(ui::cue_big(Press::Do(key), 0.8));
                 let r = gun_rect(gun);
                 let pic = Node { width: Val::Px(52. * r.width() / r.height()), height: Val::Px(52.), ..default() };
                 c.spawn(Node { width: Val::Px(140.), justify_content: JustifyContent::FlexEnd, ..default() })
@@ -454,7 +454,7 @@ pub(crate) fn sights(commands: &mut Commands, images: &mut Assets<Image>, art: &
 
 // ---------------------------------------------------------------- управление
 
-/// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет, правая вскидывает ствол к глазу. Дальше взгляд и ход едут вместе (`pack`).
+/// Мышь (или правый стик, или стрелки) крутит головой, «навести» вскидывает ствол к глазу. Дальше взгляд и ход едут вместе (`pack`).
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
     arena: Option<Res<Arena>>,
@@ -466,7 +466,7 @@ fn take_aim(
     (mut wheel, mut zoom): (MessageReader<bevy::input::mouse::MouseWheel>, Local<(bool, bool)>),
     (mouse, motion, keys): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<ButtonInput<KeyCode>>),
     pads: Query<&Gamepad>,
-    (inside, effects, troupe): (Res<Inside>, Res<Effects>, Res<Troupe>),
+    (inside, troupe): (Res<Inside>, Res<Troupe>),
     bodies: Query<(&Body, &Transform)>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut local: ResMut<LocalInput>,
@@ -481,14 +481,12 @@ fn take_aim(
             *filter = Vec2::ZERO;
         }
     }
-    // под гипнозом кнопки мыши меняются местами: стреляет правая — она же второе действие, целится левая
-    let swap = effects.has(me, Effect::Swap);
     let roll = wheel.read().map(|m| m.y).sum::<f32>();
     let aiming = on;
     if !aiming {
         *zoom = default();
     }
-    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, swap, arena.players[me].arms.gun() == Weapon::Knife, &mut zoom);
+    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, arena.players[me].arms.gun() == Weapon::Knife, &mut zoom);
     if !on {
         return;
     }
@@ -508,18 +506,8 @@ fn take_aim(
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, dt)
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
-    // Отправляем обе физические кнопки отдельно от бега. Перестановка в Effects
-    // одинакова для человека, сетевого игрока и бота. Учитываем режим прицела «по нажатию».
-    use crate::settings::Bind;
-    it.action |= prefs.active(Bind::Fire, &keys, &mouse, true);
-    it.alt |= prefs.active(Bind::Aim, &keys, &mouse, true);
-    for pad in &pads {
-        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.alt |= pad.just_pressed(GamepadButton::LeftTrigger2);
-    }
-    let fire = prefs.active(if swap { Bind::Aim } else { Bind::Fire }, &keys, &mouse, false)
-        || pads.iter().any(|p| p.pressed(if swap { GamepadButton::LeftTrigger2 } else { GamepadButton::RightTrigger2 }));
-    (it.action_held, it.ads) = if swap { (sight.zoom, fire) } else { (fire, sight.zoom) };
+    // прицел может быть переключателем, а нож под ним колет
+    it.ads = sight.zoom;
     it.alt_held &= !sight.zoom;
     sight.look = Vec2::new(wrap(sight.look.x + turn.x), (sight.look.y + turn.y).clamp(troupe.floor(), PITCH));
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
@@ -1219,7 +1207,8 @@ fn right_button_aims() {
         mouse.press(button);
         w.insert_resource(mouse);
         // Shift зажат
-        w.insert_resource(LocalInput { it: Intent { alt_held: true, ..default() }, ..default() });
+        let it = Intent { alt_held: true, ..crate::flow::keyboard_intent(w.resource(), w.resource(), w.resource()) };
+        w.insert_resource(LocalInput { it, ..default() });
         let id = w.register_system(take_aim);
         w.run_system(id).unwrap();
         let mut intents = Intents(vec![w.resource::<LocalInput>().it]);
@@ -1233,6 +1222,7 @@ fn right_button_aims() {
     assert_eq!(run(MouseButton::Right, 0.), (true, false, false));
     assert_eq!(run(MouseButton::Left, 0.), (false, true, true));
     assert_eq!(run(MouseButton::Middle, 1.), (false, false, true));
-    assert_eq!(run(MouseButton::Right, 1.), (false, true, true));
-    assert_eq!(run(MouseButton::Left, 1.), (true, false, false));
+    // гипноз меняет лапу с прыжком, прицел не трогает
+    assert_eq!(run(MouseButton::Right, 1.), (true, false, false));
+    assert_eq!(run(MouseButton::Left, 1.), (false, false, true));
 }

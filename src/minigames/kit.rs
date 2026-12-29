@@ -54,6 +54,8 @@ pub(super) struct Body {
     pub dash_dir: Vec2,
     pub dashed: bool,
     pub(super) queue: DashQueue,
+    /// То же для лапы.
+    pub(super) paw: DashQueue,
     pub cd: f32,
     pub push_cd: f32,
     /// Где стоял в последних тактах и насколько в прошлом видит чужих сам: толчки честны при пинге.
@@ -65,12 +67,12 @@ impl Body {
     pub fn new(i: usize) -> Self {
         Body { i, face: Vec2::X, cd: 0.5, ..default() }
     }
-    /// Рывок по действию, если перезарядился. true — рванул.
+    /// Рывок — единственное умение, им же и сбивают: годятся и лапа, и «быстрее». true — рванул.
     pub fn try_dash(&mut self, intents: &Intents) -> bool {
         let it = intents.get(self.i);
-        self.dash_on(it.action, it.mv, it.facing())
+        self.dash_on(it.action || it.alt, it.mv, it.facing())
     }
-    /// Рывок по второй кнопке (Shift) — там, где Пробел толкает.
+    /// Рывок там, где лапа толкает сама по себе.
     pub fn try_dash_alt(&mut self, intents: &Intents) -> bool {
         let it = intents.get(self.i);
         self.dash_on(it.alt, it.mv, it.facing())
@@ -116,7 +118,7 @@ pub(super) fn walk(list: &mut Bodies, effects: &Effects, intents: &Intents, dt: 
         b.lag = intents.get(b.i).lag;
         let dazed = effects.has(b.i, Effect::Stun);
         if b.out || dazed {
-            b.queue = default();
+            (b.queue, b.paw) = default();
         }
         if b.out {
             continue;
@@ -180,7 +182,7 @@ pub(super) fn shoves(list: &mut Bodies) -> Vec<(usize, usize)> {
     hits
 }
 
-/// Толчок без разбега (Пробел): ближайший перед мордой отлетает и на `STUN` замирает, свой (`team`, если есть
+/// Толчок без разбега (лапа): ближайший перед мордой отлетает и на `STUN` замирает, свой (`team`, если есть
 /// команды) — вдвое короче. Кто в домике, того с места не сдвинуть. Промах тоже тратит перезарядку.
 /// Возвращает пары (кто, кого).
 pub(super) fn pushes(list: &mut Bodies, effects: &mut Effects, intents: &Intents, team: &[u8]) -> Vec<(usize, usize)> {
@@ -192,14 +194,20 @@ pub(super) fn pushes(list: &mut Bodies, effects: &mut Effects, intents: &Intents
     pushes_facing(list, effects, intents, team)
 }
 
+/// Машет ли лапой в этом такте: нажал сейчас или чуть раньше, чем она перезарядилась.
+pub(super) fn swings(b: &mut Body, effects: &Effects, intents: &Intents) -> bool {
+    let blocked = b.out || effects.has(b.i, Effect::Stun);
+    b.paw.take(intents.get(b.i).action, Vec2::ZERO, b.push_cd, blocked).is_some()
+}
+
 /// Для режимов с собственным выбором направления, например в «Петарде» смотрят вдоль ствола.
 pub(super) fn pushes_facing(list: &mut Bodies, effects: &mut Effects, intents: &Intents, team: &[u8]) -> Vec<(usize, usize)> {
     let mut hits = vec![];
     for a in 0..list.len() {
-        let b = &list[a].0;
-        if b.out || effects.has(b.i, Effect::Stun) || b.push_cd > 0.0 || !intents.get(b.i).action {
+        if !swings(&mut list[a].0, effects, intents) {
             continue;
         }
+        let b = &list[a].0;
         let (pa, face, lag) = (pos(&list[a].1), b.face, intents.get(b.i).lag);
         let target = (0..list.len())
             .filter(|&v| v != a && !list[v].0.out)
@@ -213,7 +221,7 @@ pub(super) fn pushes_facing(list: &mut Bodies, effects: &mut Effects, intents: &
             && !effects.guard(list[v].0.i)
         {
             let victim = &mut list[v].0;
-            victim.queue = default();
+            (victim.queue, victim.paw) = default();
             victim.knock = d.normalize_or(face) * KNOCK;
             victim.dash = 0.0;
             let mate = team.get(who).is_some_and(|t| *t == team[victim.i]);
@@ -319,6 +327,28 @@ mod tests {
             assert_eq!(shoves(&mut list), [(0, 1)]);
             assert!(shoves(&mut list).is_empty());
         }
+    }
+
+    /// Лапа, нажатая за шесть тактов до готовности, бьёт сама и один раз; за девять — рано, пропадает.
+    #[test]
+    fn early_paw_waits_and_hits_once() {
+        let run = |ticks: f32| {
+            let dt = 1. / 60.;
+            let mut b = Body { push_cd: (ticks - 0.5) * dt, ..Body::new(0) };
+            let (effects, mut intents) = (Effects::new(1), Intents::default());
+            intents.set(0, Intent { action: true, ..default() });
+            (0..20).filter(|_| {
+                let hit = swings(&mut b, &effects, &intents);
+                intents.set(0, default());
+                b.push_cd = if hit { PUSH_CD } else { (b.push_cd - dt).max(0.) };
+                hit
+            }).count()
+        };
+        assert_eq!([0.5, 6., 9.].map(run), [1, 1, 0]);
+        // прыжок до приземления
+        let mut hop = Early::default();
+        assert!(!hop.take(true, false, 0.05) && !hop.take(false, false, 0.05));
+        assert!(hop.take(false, true, 0.) && !hop.take(false, true, 0.));
     }
 
     #[test]

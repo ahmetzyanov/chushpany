@@ -183,6 +183,7 @@ struct Real {
     fell: Vec2,
     blow: Blow,
     ready: f32,
+    paw: DashQueue,
     /// Насколько ведёт себя не как болванчик. Копится у всех одинаково, боты смотрят только на тех, кого видят.
     odd: f32,
     still: f32,
@@ -354,7 +355,12 @@ impl Yard {
             return;
         }
         let n = self.reals.len();
-        let ready: Vec<usize> = (0..n).filter(|&i| self.reals[i].out.is_none() && now >= self.reals[i].ready && intents.get(i).action).collect();
+        let ready: Vec<usize> = (0..n)
+            .filter(|&i| {
+                let r = &mut self.reals[i];
+                r.paw.take(intents.get(i).action, Vec2::ZERO, r.ready - now, r.out.is_some()).is_some()
+            })
+            .collect();
         // из глаз бьёт туда, куда смотрит; до удара взгляд не видно: болванчики головой не крутят
         for &i in &ready {
             self.dolls[i].face = intents.get(i).facing().unwrap_or(self.dolls[i].face);

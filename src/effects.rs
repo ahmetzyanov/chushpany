@@ -23,7 +23,7 @@ pub enum Effect {
     Slow,
     /// Ведро на голове: вперёд — это назад.
     Flip,
-    /// Гипноз: «рывок» и «толкнуть» поменялись.
+    /// Гипноз: лапа и прыжок поменялись.
     Swap,
     /// Всем видно, кто это. На управление не влияет.
     Marked,
@@ -74,6 +74,7 @@ const TIMERS: usize = Effect::ALL.len() * 2;
 pub const PACKED: usize = TIMERS + 7;
 /// Передышка после стана: новый не берёт, иначе из толкучки не встать.
 const REST: f32 = 0.6;
+const HOP: f32 = 0.36;
 /// Сколько домик дрожит от удара, который не взял.
 pub const KNOCK: f32 = 0.35;
 
@@ -124,6 +125,9 @@ pub struct Held {
     /// Домик только что выдержал удар: столько ещё дрожит.
     pub knock: f32,
     later: Vec<(Effect, f32, When)>,
+    /// Прыжок в этой игре ничего не решает, но кнопка не молчит: чушпан подскакивает, на исход это не влияет.
+    pub(crate) hops: bool,
+    hop: f32,
 }
 
 impl Held {
@@ -169,6 +173,11 @@ impl Held {
     /// То же в секундах; на весь раунд — бесконечность.
     pub fn secs(&self, e: Effect) -> f32 {
         self.timers[e as usize].left
+    }
+    /// Насколько сейчас подскочил.
+    pub fn hop(&self) -> f32 {
+        let k = self.hop / HOP;
+        28. * k * (1. - k)
     }
     pub fn waiting(&self, e: Effect) -> bool {
         self.later.iter().any(|l| l.0 == e)
@@ -260,7 +269,7 @@ impl Held {
             }
             self.play = play.advance(dt);
         }
-        (self.rest, self.knock) = (less(self.rest), less(self.knock));
+        (self.rest, self.knock, self.hop) = (less(self.rest), less(self.knock), less(self.hop));
         if stunned && !self.has(Effect::Stun) {
             self.rest = REST;
         }
@@ -289,16 +298,11 @@ impl Held {
             return false;
         }
         if self.has(Effect::Swap) {
-            std::mem::swap(&mut it.action, &mut it.alt);
-            if self.control == Control::Paintball {
-                // Удержание второго действия — спринт, у прицела своя кнопка.
-                std::mem::swap(&mut it.action_held, &mut it.ads);
-            } else {
-                std::mem::swap(&mut it.action_held, &mut it.alt_held);
-            }
+            std::mem::swap(&mut it.action, &mut it.jump);
+            std::mem::swap(&mut it.action_held, &mut it.jump_held);
         }
         let first = match self.control {
-            Control::Pull => it.action,
+            Control::Pull => it.tap(),
             Control::Shooter => false,
             Control::Stride => it.mv.x.abs() > 0.3,
             Control::Arrows => it.mv.length() >= 0.6,
@@ -314,6 +318,9 @@ impl Held {
         if self.has(Effect::Stun) {
             *it = Intent::default();
         } else {
+            if self.hops && it.jump && self.hop == 0. {
+                self.hop = HOP;
+            }
             if matches!(self.control, Control::Walk | Control::Paintball) {
                 it.mv *= self.pace();
             }
@@ -351,7 +358,7 @@ impl Held {
 #[derive(Resource, Default, Clone)]
 pub struct Effects(Vec<Held>);
 
-pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; Effect::ALL.len()], play: None, cigar: 0., beer: 0., beers: 0, tough: false, control: Control::Walk, paused: false, paused_for: 0., rest: 0.0, knock: 0.0, later: vec![] };
+pub static NONE: Held = Held { timers: [Timer { left: 0.0, full: 0.0 }; Effect::ALL.len()], play: None, cigar: 0., beer: 0., beers: 0, tough: false, control: Control::Walk, paused: false, paused_for: 0., rest: 0.0, knock: 0.0, later: vec![], hops: false, hop: 0. };
 
 impl Effects {
     /// Новый матч или раунд: ни на ком ничего.
@@ -597,15 +604,15 @@ mod tests {
     }
 
     #[test]
-    fn first_pull_is_an_action_even_under_hypnosis() {
+    fn any_button_pulls_and_running_does_not() {
         let mut h = Held { control: Control::Pull, ..default() };
         h.later(Stun, 1., When::Step);
         h.add(Swap, 5.);
-        let mut wrong = Intent { action: true, mv: Vec2::Y, ..default() };
+        let mut wrong = Intent { mv: Vec2::Y, ..default() };
         assert!(!h.step(&mut wrong, 0., 0.1));
-        let mut pull = Intent { alt: true, ..default() };
+        let mut pull = Intent { jump: true, ..default() };
         assert!(h.step(&mut pull, 0.1, 0.1));
-        assert!(!pull.action);
+        assert!(!pull.tap());
     }
 
     #[test]
@@ -631,11 +638,11 @@ mod tests {
         let input = Intent { mv: Vec2::X, action: true, action_held: true, ..default() };
         let mut it = input;
         h.step(&mut it, 0.0, 2.5);
-        assert!(it.alt && it.alt_held && !it.action && !it.action_held);
+        assert!(it.jump && it.jump_held && !it.action && !it.action_held);
         assert_eq!(it.mv, Vec2::X * SLOW);
         it = input;
         h.step(&mut it, 2.5, 0.1);
-        assert!(it.action && it.action_held && !it.alt && !it.alt_held);
+        assert!(it.action && it.action_held && !it.jump && !it.jump_held);
         assert_eq!(it.mv, Vec2::X);
     }
 

@@ -1,6 +1,7 @@
 //! Порядок совпадает с ячейками badges.svg. По сети передаём индекс на общей полке.
 use super::{Effects, Game, GameRng, PendingPranks, Roster};
 use crate::effects::{Effect, When};
+use crate::settings::Ctl;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShopItem {
@@ -65,7 +66,8 @@ impl ShopItem {
             Blat | Influence => options.len() > 1,
             Energy | Brick => !options.iter().any(|g| matches!(g, Game::Domofon | Game::Melki)),
             Bucket => !options.contains(&Game::Kanat),
-            Hypnosis => !options.iter().any(|g| matches!(g, Game::Palych | Game::Domofon | Game::Melki | Game::Zelenka | Game::Surf | Game::Glide)),
+            // меняет местами лапу и прыжок: без них или где они заодно — деньги на ветер
+            Hypnosis => options.iter().all(|g| !g.any_button() && g.info().controls.iter().any(|c| matches!(c.0, Ctl::Paw | Ctl::Jump | Ctl::Handbrake))),
             _ => true,
         }
     }

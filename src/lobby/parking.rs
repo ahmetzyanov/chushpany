@@ -353,7 +353,7 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
         // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа,
         // а обе педали сразу — вместо бега
         c.both = e.seated() && it.alt_held;
-        c.car.pedals = if e.seated() { Intent { mv: way, digital: it.digital, action_held: it.duck, ..default() }.into() } else { PARKED };
+        c.car.pedals = if e.seated() { Intent { mv: way, digital: it.digital, jump_held: it.jump_held, ..default() }.into() } else { PARKED };
     }
     *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
@@ -363,6 +363,9 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
 
 impl LobbySim {
     /// Машина, в которой сидит (или садится, или вылезает) игрок.
+    pub(crate) fn driving(&self, slot: u8) -> bool {
+        self.ride(slot).is_some_and(|(_, e)| e.seat == crate::car_entry::Seat::Driver)
+    }
     pub(super) fn ride(&self, slot: u8) -> Option<(usize, Entry)> {
         self.cars.iter().enumerate().find_map(|(k, c)| Some((k, c.entry(slot)?)))
     }
@@ -1154,7 +1157,7 @@ mod tests {
             let (feet, _) = sim.target_body(&sim.players[i]);
             assert!(sim.cars[0].local(feet.truncate()).y * side > BODY_HALF.y);
 
-            press(&mut sim, Intent { duck: true, ..default() });
+            press(&mut sim, Intent { jump_held: true, ..default() });
             assert_eq!(sim.cars[0].car.pedals.hand, i == 0, "ручник — только у водителя");
             press(&mut sim, Intent { alt: true, ..default() });
             assert!(sim.ride(slot).unwrap().1.exiting && !sim.players[i].up, "вылезает с оружием наперевес");

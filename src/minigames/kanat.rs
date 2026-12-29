@@ -91,7 +91,7 @@ fn logic(
     let n = st.team.len();
     for i in 0..n {
         st.power[i] *= (-DECAY * dt).exp_x();
-        if intents.get(i).action {
+        if intents.get(i).tap() {
             st.power[i] += effects.of(i).item_pace();
             st.presses[i] += 1;
         }

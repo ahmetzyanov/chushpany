@@ -24,6 +24,12 @@ struct Runner {
     dead: bool,
     falling: bool,
     finish: Option<f32>,
+    hop: Early,
+}
+
+/// Бегут только вбок: зажатое заодно «вверх» или «вниз» скорость не отнимает.
+fn run(it: &Intent) -> f32 {
+    if it.digital && it.mv.x != 0. { it.mv.length() * it.mv.x.signum() } else { it.mv.x }
 }
 
 impl Runner {
@@ -40,10 +46,10 @@ impl Runner {
         }
     }
     fn step(&mut self, it: Intent, dt: f32) {
-        if it.action && self.h == 0. && self.vy == 0. {
+        if it.jump && self.h == 0. && self.vy == 0. {
             self.vy = 150.;
         }
-        self.x = (self.x + it.mv.x * SPEED * dt).max(0.);
+        self.x = (self.x + run(&it) * SPEED * dt).max(0.);
         self.h += self.vy * dt - 160. * dt * dt;
         self.vy -= 320. * dt;
         if self.h <= 0. {
@@ -63,8 +69,8 @@ impl Runner {
         });
         Intent {
             mv: Vec2::X * (0.86 + skill * 0.14),
-            action: jump && self.h == 0.,
-            alt_held: true,
+            jump: jump && self.h == 0.,
+            action_held: true,
             ..default()
         }
     }
@@ -226,8 +232,9 @@ fn logic(
         if !r.running() {
             continue;
         }
-        let it = intents.get(i);
-        if it.action && r.h == 0. {
+        let mut it = intents.get(i);
+        it.jump = r.hop.take(it.jump, r.h == 0. && r.vy == 0., dt);
+        if it.jump {
             sfx.write(Sfx::Jump);
         }
         r.step(it, dt);
@@ -236,12 +243,12 @@ fn logic(
             continue;
         }
         if r.x >= FINISH {
-            r.finish = Some(clock.elapsed - (r.x - FINISH) / (it.mv.x * SPEED));
+            r.finish = Some(clock.elapsed - (r.x - FINISH) / (run(&it) * SPEED));
             sfx.write(Sfx::Win);
             continue;
         }
         r.reload -= dt;
-        if (it.alt || it.alt_held) && r.reload <= 0. {
+        if (it.action || it.action_held) && r.reload <= 0. {
             shots.push(Shot {
                 x: r.x + 6.,
                 h: r.h + 6.,

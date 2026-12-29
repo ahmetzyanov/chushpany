@@ -199,9 +199,9 @@ impl MatchState {
         let peek = self.can_peek(roster);
         let controls: &[(Ctl, &'static str)] = if self.current() == Game::Balkon {
             if roster.me() == Some(crate::minigames::balkon::on_duty(roster, self)) {
-                &[(Ctl::Look, "целиться"), (Ctl::Hit, "стрелять"), (Ctl::Scope, "приблизить")]
+                &[(Ctl::Paw, "стрелять"), (Ctl::Aim, "приблизить")]
             } else {
-                &[(Ctl::Move, "бегать"), (Ctl::Hit, "толкнуть"), (Ctl::Duck, "присесть"), (Ctl::View, "вид")]
+                &[(Ctl::Paw, "толкнуть"), (Ctl::Duck, "присесть"), (Ctl::View, "вид")]
             }
         } else {
             self.current().info().controls
@@ -251,7 +251,7 @@ pub(crate) fn read_input(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    (board, wardrobe): (Res<BoardUi>, Res<WardrobeUi>),
+    (board, wardrobe, modals): (Res<BoardUi>, Res<WardrobeUi>, Query<(), With<Modal>>),
     sui: Res<SettingsUi>,
     paused: Res<Paused>,
     mut local: ResMut<LocalInput>,
@@ -262,13 +262,10 @@ pub(crate) fn read_input(
     mut device: ResMut<Device>,
 ) {
     let kj = |b: Bind| settings.active(b, &keys, &mouse, true);
-    // в подвале ходят и стреляют, как в «Стрелке»
-    let game = if *state.get() == AppState::Lobby { Game::Paintball } else { *game.get() };
-    let mut it = keyboard_intent(game, &settings, &keys, &mouse);
+    let mut it = keyboard_intent(&settings, &keys, &mouse);
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
-    let mut take = kj(Bind::Take);
     let mut pad_pause = false;
     for pad in &pads {
         let s = pad.left_stick();
@@ -285,44 +282,29 @@ pub(crate) fn read_input(
             it.mv = v.clamp_length_max(1.0);
             stick = v;
         }
+        let press = |c: Ctl| pad.any_just_pressed(c.pad().iter().copied());
+        let hold = |c: Ctl| pad.any_pressed(c.pad().iter().copied());
+        (it.action, it.action_held) = (it.action | press(Ctl::Paw), it.action_held | hold(Ctl::Paw));
+        (it.jump, it.jump_held) = (it.jump | press(Ctl::Jump), it.jump_held | hold(Ctl::Jump));
+        (it.alt, it.alt_held) = (it.alt | press(Ctl::Fast), it.alt_held | hold(Ctl::Fast));
+        (it.duck_press, it.duck) = (it.duck_press | press(Ctl::Duck), it.duck | hold(Ctl::Duck));
+        it.ads |= hold(Ctl::Aim);
+        it.reload |= press(Ctl::Reset);
+        (it.main, it.side) = (it.main | press(Ctl::Swap), it.side | press(Ctl::Swap));
+        it.knife |= press(Ctl::Knife);
         pad_confirm |= pad.just_pressed(GamepadButton::South);
-        take |= pad.just_pressed(GamepadButton::West);
-        if game == Game::Paintball {
-            // стреляют курком (`paintball_view::take_aim`)
-            it.jump |= pad.just_pressed(GamepadButton::South);
-            it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
-            it.duck |= pad.pressed(GamepadButton::East);
-            it.reload |= pad.just_pressed(GamepadButton::West);
-            let other = pad.just_pressed(GamepadButton::RightTrigger);
-            (it.main, it.side) = (it.main | other, it.side | other);
-            it.knife |= pad.just_pressed(GamepadButton::RightThumb);
-        } else {
-            it.action |= pad.just_pressed(GamepadButton::South);
-            it.action_held |= pad.pressed(GamepadButton::South);
-            it.alt |= pad.just_pressed(GamepadButton::West) || pad.just_pressed(GamepadButton::RightTrigger);
-            it.alt_held |= pad.pressed(GamepadButton::West) || pad.pressed(GamepadButton::RightTrigger);
-            it.duck |= game == Game::Futbol && pad.pressed(GamepadButton::East);
-            it.reload |= game == Game::Shukher && pad.just_pressed(GamepadButton::LeftTrigger);
-            it.reload |= matches!(game, Game::Surf | Game::Glide) && pad.just_pressed(GamepadButton::West);
-        }
-        if pad.just_pressed(GamepadButton::East) {
-            it.duck_press |= matches!(game, Game::Paintball | Game::Futbol);
-            pad_back = true;
-        }
+        pad_back |= pad.just_pressed(GamepadButton::East);
         pad_pause |= pad.just_pressed(GamepadButton::Start);
     }
-    if paused.0 || sui.open || board.open || wardrobe.open || !matches!(state.get(), AppState::Lobby | AppState::MiniGame) {
+    let take = settings.pressed(Ctl::Take, &keys, &mouse, &pads, true);
+    // открыто окно поверх игры — чушпан стоит
+    let busy = board.open || wardrobe.open || sui.open || paused.0 || !modals.is_empty();
+    if busy || !matches!(state.get(), AppState::Lobby | AppState::MiniGame) {
         *toggles = default();
     } else {
-        if game == Game::Paintball {
-            it.alt_held = crate::settings::hold(&mut toggles[0], it.alt_held, settings.on(Opt::Sprint)) ^ settings.on(Opt::AutoRun);
-        }
-        if matches!(game, Game::Paintball | Game::Futbol) {
-            if settings.on(Opt::Crouch) { it.duck_press = false; }
-            it.duck = crate::settings::hold(&mut toggles[1], it.duck, settings.on(Opt::Crouch));
-        } else if game == Game::Balkon {
-            it.alt_held = crate::settings::hold(&mut toggles[1], it.alt_held, settings.on(Opt::Crouch));
-        }
+        it.alt_held = crate::settings::hold(&mut toggles[0], it.alt_held, settings.on(Opt::Sprint)) ^ settings.on(Opt::AutoRun);
+        if settings.on(Opt::Crouch) { it.duck_press = false; }
+        it.duck = crate::settings::hold(&mut toggles[1], it.duck, settings.on(Opt::Crouch));
     }
     let touched = stick.length() > 0.5 || pads.iter().any(|p| p.get_just_pressed().next().is_some());
     let mut now = last_device(*device, !pads.is_empty(), touched, keys.get_just_pressed().next().is_some());
@@ -335,7 +317,7 @@ pub(crate) fn read_input(
     m.down |= kj(Bind::Down) || kjc(KeyCode::ArrowDown) || edge(-stick.y, -ps.y);
     m.left |= kj(Bind::Left) || kjc(KeyCode::ArrowLeft) || edge(-stick.x, -ps.x);
     m.right |= kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x);
-    m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm;
+    m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Jump) || pad_confirm;
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
     m.pause |= kj(Bind::Pause) || kjc(KeyCode::Escape) || pad_pause;
     // Не переключаем уже открытую паузу, если keydown пришёл кадром раньше.
@@ -345,8 +327,8 @@ pub(crate) fn read_input(
     }
     m.quit |= kjc(KeyCode::KeyQ);
     m.take |= take;
-    // в подвале нажатие «второго» — взять; бегут, пока оно зажато
-    if *state.get() == AppState::Lobby {
+    // в подвале и в «Шухере» нажатие `alt` — взять, стать вещью; бегут, пока зажато «быстрее»
+    if *state.get() == AppState::Lobby || *game.get() == Game::Shukher {
         it.alt = take;
     }
     *prev_stick = stick;
@@ -360,16 +342,12 @@ pub(crate) fn read_input(
             let a = rng.0.range(0.0, std::f32::consts::TAU);
             monkey.0.mv = if taps { rng.0.pick(&[Vec2::ZERO, Vec2::X, -Vec2::X]).unwrap() } else if rng.0.chance(0.2) { Vec2::ZERO } else { Vec2::from_angle(a) };
             monkey.0.action_held = rng.0.chance(0.3);
-            monkey.0.alt_held = rng.0.chance(if game == Game::Futbol { 0.6 } else { 0.1 });
-            if matches!(game, Game::Paintball | Game::Futbol) {
-                (monkey.0.duck, monkey.0.ads) = (rng.0.chance(0.3), rng.0.chance(0.2));
-            }
+            monkey.0.alt_held = rng.0.chance(if *game.get() == Game::Futbol { 0.6 } else { 0.1 });
+            (monkey.0.jump_held, monkey.0.duck, monkey.0.ads) = (rng.0.chance(0.1), rng.0.chance(0.3), rng.0.chance(0.2));
         }
-        it = Intent { action: rng.0.chance(0.05), alt: rng.0.chance(0.01), ..monkey.0 };
-        if game == Game::Paintball {
-            (it.jump, it.reload, it.main, it.side) = (rng.0.chance(0.02), rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
-            (it.knife, it.show) = (rng.0.chance(0.005), rng.0.chance(0.01));
-        }
+        it = Intent { action: rng.0.chance(0.05), jump: rng.0.chance(0.02), alt: rng.0.chance(0.01), ..monkey.0 };
+        (it.reload, it.main, it.side) = (rng.0.chance(0.005), rng.0.chance(0.005), rng.0.chance(0.005));
+        (it.knife, it.show) = (rng.0.chance(0.005), rng.0.chance(0.01));
         // CHUSHPANY_PAD=1: подсказки как с геймпадом — посмотреть на них без геймпада
         if std::env::var_os("CHUSHPANY_PAD").is_some() {
             now = Device::Pad;
@@ -382,8 +360,7 @@ pub(crate) fn read_input(
         }
     }
     device.set_if_neq(now);
-    // открыто окно поверх игры — чушпан стоит
-    if board.open || wardrobe.open || sui.open || paused.0 {
+    if busy {
         *local = LocalInput::default();
     } else {
         local.it = it.after(local.it);
@@ -399,55 +376,30 @@ fn last_device(was: Device, connected: bool, pad: bool, key: bool) -> Device {
     }
 }
 
-// На крышах вертикаль не участвует в движении: при W+D скорость бега сохраняется.
-pub(crate) fn keyboard_intent(game: Game, settings: &Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Intent {
+/// Клавиша всегда значит одно и то же движение, в какой бы игре ни нажали (docs/CONTROLS.html).
+/// Для новой игры сюда ничего не дописывают: берут готовое поле.
+pub(crate) fn keyboard_intent(settings: &Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Intent {
     let k = |b: Bind| settings.active(b, keys, mouse, false);
     let kj = |b: Bind| settings.active(b, keys, mouse, true);
-    let mut mv = Vec2::ZERO;
-    if k(Bind::Left) {
-        mv.x -= 1.0;
-    }
-    if k(Bind::Right) {
-        mv.x += 1.0;
-    }
-    if game != Game::Raid && k(Bind::Up) {
-        mv.y += 1.0;
-    }
-    if game != Game::Raid && k(Bind::Down) {
-        mv.y -= 1.0;
-    }
-    // подкат
-    let duck = matches!(game, Game::Paintball | Game::Futbol) && k(Bind::Duck);
-    let duck_press = matches!(game, Game::Paintball | Game::Futbol) && kj(Bind::Duck);
-    if game == Game::Paintball {
-        // стреляют мышью, а пробел — прыжок
-        return Intent {
-            mv: mv.clamp_length_max(1.0), digital: true, duck_press,
-            alt_held: k(Bind::Alt),
-            jump: kj(Bind::Action),
-            duck,
-            reload: kj(Bind::Reload),
-            // Q — тот, что не в лапах
-            main: kj(Bind::Main) || kj(Bind::Swap),
-            side: kj(Bind::Side) || kj(Bind::Swap),
-            knife: kj(Bind::Knife),
-            show: kj(Bind::Inspect),
-            ..default()
-        };
-    }
+    let axis = |plus: Bind, minus: Bind| (k(plus) as i8 - k(minus) as i8) as f32;
     Intent {
-        mv: mv.clamp_length_max(1.0), digital: true, duck_press,
-        action: kj(Bind::Action) || (game == Game::Raid && kj(Bind::Up)),
-        action_held: k(Bind::Action),
-        alt: kj(Bind::Alt),
-        // «Балкон»: приседают той же клавишей, а в браузере — ещё и вторым действием
-        alt_held: match game {
-            Game::Balkon => k(Bind::Duck) || cfg!(target_arch = "wasm32") && k(Bind::Alt),
-            _ => k(Bind::Alt),
-        },
-        duck,
-        // Вернуться на трассу или применить способность в «Шухере»
-        reload: matches!(game, Game::Surf | Game::Glide | Game::Shukher) && kj(Bind::Reload),
+        mv: Vec2::new(axis(Bind::Right, Bind::Left), axis(Bind::Up, Bind::Down)).clamp_length_max(1.0),
+        digital: true,
+        action: kj(Bind::Paw),
+        action_held: k(Bind::Paw),
+        jump: kj(Bind::Jump),
+        jump_held: k(Bind::Jump),
+        alt: kj(Bind::Fast),
+        alt_held: k(Bind::Fast),
+        duck: k(Bind::Duck),
+        duck_press: kj(Bind::Duck),
+        ads: k(Bind::Aim),
+        reload: kj(Bind::Reload),
+        // Q — тот, что не в лапах
+        main: kj(Bind::Main) || kj(Bind::Swap),
+        side: kj(Bind::Side) || kj(Bind::Swap),
+        knife: kj(Bind::Knife),
+        show: kj(Bind::Inspect),
         ..default()
     }
 }
@@ -571,7 +523,9 @@ impl Plugin for FlowPlugin {
             .add_systems(Update, intro_update.after(after_input()).run_if(in_state(AppState::Intro)))
             .add_systems(OnEnter(AppState::MiniGame), enter_minigame)
             .add_systems(Update, (minigame_clock.in_set(GameSet::Input), round_over.after(GameSet::Logic), hud_update).run_if(in_state(AppState::MiniGame)))
-            .add_systems(Update, hud_keys.after(GameSet::Logic).before(GameSet::Visual).run_if(in_state(AppState::MiniGame)))
+            .add_systems(PreUpdate, learn_keys.after(read_input))
+            .add_systems(Update, hud_keys.after(GameSet::Logic).before(GameSet::Visual).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Lobby))))
+            .add_systems(EachFrame, hud_float.run_if(in_state(AppState::MiniGame)))
             .add_systems(Update, pause_update.after(after_input()).run_if(in_state(AppState::MiniGame).or_else(in_state(AppState::Intro)).or_else(in_state(AppState::Lobby)).or_else(in_state(AppState::Vote)).or_else(in_state(AppState::View))))
             // окно настроек после экранов: нажатие, что его закрыло, экран под ним уже не увидит
             .add_systems(Update, settings_update.after(menu_update).after(pause_update).before(GameSet::Visual))
@@ -787,8 +741,12 @@ fn fit_nicks(mut nicks: Query<(&NickWidth, &ComputedTextBlock, &mut UiTransform)
     }
 }
 
-/// Управление мини-игры в ряд: [клавиша] что делает.
+/// Управление мини-игры в ряд: [клавиша] что делает. Целиком — только в паузе.
 fn controls_list(p: &mut ChildSpawnerCommands, keys: impl Iterator<Item = (Ctl, &'static str)>) {
+    let mut keys = keys.peekable();
+    if keys.peek().is_none() {
+        return;
+    }
     p.spawn(Node { justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..hbox(18.0) }).with_children(|p| {
         for (c, what) in keys {
             p.spawn(hbox(6.0)).with_children(|p| {
@@ -1121,9 +1079,12 @@ fn spawn_help(commands: &mut Commands) {
                 hints(
                     p,
                     &[
-                        (Press::Do(Ctl::Move), "бегать"),
-                        (Press::Do(Ctl::Action), "действие"),
-                        (Press::Do(Ctl::Alt), "второе действие"),
+                        (Press::Do(Ctl::Paw), "лапа"),
+                        (Press::Do(Ctl::Jump), "прыжок"),
+                        (Press::Do(Ctl::Fast), "быстрее"),
+                        (Press::Do(Ctl::Duck), "ниже"),
+                        (Press::Do(Ctl::Aim), "навести"),
+                        (Press::Do(Ctl::Take), "взять"),
                         (Press::Pause, "пауза"),
                     ],
                 );
@@ -1976,7 +1937,9 @@ fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effe
     *effects = Effects::new(roster.len());
     use crate::effects::Control;
     let shooter = (g == Game::Balkon).then(|| crate::minigames::balkon::on_duty(roster, mstate));
+    let hops = !g.any_button() && !g.info().controls.iter().any(|c| matches!(c.0, Ctl::Jump | Ctl::Handbrake));
     for i in roster.ids() {
+        effects.of_mut(i).unwrap().hops = hops && shooter != Some(i);
         effects.of_mut(i).unwrap().control = match g {
             Game::Balkon if shooter == Some(i) => Control::Shooter,
             Game::Kanat => Control::Pull,
@@ -1996,7 +1959,7 @@ fn apply_round_pranks(mstate: &mut MatchState, pending: &mut PendingPranks, effe
 fn enter_intro(
     mut commands: Commands,
     art: Res<Art>,
-    cfg: Res<Config>,
+    (cfg, settings): (Res<Config>, Res<Settings>),
     mut mstate: ResMut<MatchState>,
     roster: Res<Roster>,
     mut clock: ResMut<RoundClock>,
@@ -2049,9 +2012,10 @@ fn enter_intro(
             });
             p.spawn(title(info.title, 48.0));
             if first {
-                // правило — одна фраза; клавиши — клавишами; беда — значком
-                p.spawn(text_center(info.rules, 16.0, CHALK));
-                controls_list(p, mstate.keys(&roster));
+                // Цель — и есть инструкция: клавиши общие для всех игр. Подписана только та, что есть лишь здесь.
+                p.spawn(text_center(info.rules, 24.0, CHALK));
+                let own = mstate.keys(&roster).filter(|(c, _)| matches!(c, Ctl::Handbrake | Ctl::Mask) && !settings.knows(*c));
+                controls_list(p, own);
                 // Журнал ларька: своё золотом, что в тебя — красным.
                 if !mstate.log.is_empty() {
                     let me = roster.me();
@@ -2226,91 +2190,141 @@ fn prank_icons(
 
 // ================================================================= идёт раунд: подлянки на виду
 
-/// Подсказка внизу слева. Понажимал — уезжает вниз; подлянка поменяла управление — возвращается красной.
+/// Клавиша на экране: у значка умения, у ствола, в подвале. Освоил движение — пропала насовсем (`Settings::learn`);
+/// под гипнозом возвращается красной и показывает кнопку, которая теперь за неё.
 #[derive(Component, Clone)]
-struct HudKey {
-    press: Press,
-    /// Насколько освоена: каждое нажатие и секунда удержания — шаг к `HUD_LEARNED`.
-    used: f32,
-    held: bool,
-    /// 0 — на месте, 1 — уехала.
-    gone: f32,
+pub(crate) struct HudKey(pub Ctl);
+/// Для движений без значка — одна клавиша со словом над своим чушпаном: первая неосвоенная. Третье — сколько уже висела.
+#[derive(Component, Clone)]
+struct HudFloat(Vec<(Ctl, &'static str, f32)>);
+
+/// Не нажал за столько секунд — значит, пока не нужно: до конца раунда не напоминаем.
+const HUD_NAG: f32 = 6.0;
+
+/// Что нажимать вместо `c` под гипнозом: лапа и прыжок меняются местами. Второе — поменялось ли.
+fn pranked(c: Ctl, swap: bool) -> (Ctl, bool) {
+    match c {
+        Ctl::Paw if swap => (Ctl::Jump, true),
+        Ctl::Jump | Ctl::Handbrake if swap => (Ctl::Paw, true),
+        c => (c, false),
+    }
 }
 
-const HUD_LEARNED: f32 = 3.0;
-
-/// Что нажимать вместо `press` под подлянкой: ведро разворачивает бег, гипноз меняет местами действия.
-/// Второе — поменялось ли.
-fn pranked(press: Press, flip: bool, swap: bool, jump: bool) -> (Press, bool) {
-    let now = match press {
-        Press::Do(Ctl::Left) if flip => Press::Do(Ctl::Right),
-        Press::Do(Ctl::Right) if flip => Press::Do(Ctl::Left),
-        Press::Do(Ctl::Up) if flip => Press::Do(Ctl::Down),
-        Press::Do(Ctl::Down) if flip => Press::Do(Ctl::Up),
-        Press::Do(Ctl::Action | Ctl::Jump) if swap => Press::Do(Ctl::Alt),
-        Press::Do(Ctl::Alt | Ctl::Duck) if swap => Press::Do(if jump { Ctl::Jump } else { Ctl::Action }),
-        p => p,
-    };
-    // стрельба мышью: горит другая кнопка (`ui::draw_mouse`)
-    (now, now != press || (flip && press == Press::Do(Ctl::Move)) || (swap && matches!(press, Press::Do(Ctl::Fire | Ctl::Hit | Ctl::Scope))))
+/// Считает нажатия, пока игрок управляет чушпаном. Держал секунду — ещё одно.
+#[allow(clippy::too_many_arguments)]
+fn learn_keys(
+    time: Res<Time<Real>>,
+    (keys, mouse, pads): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Query<&Gamepad>),
+    (state, game): (Res<State<AppState>>, Res<State<Game>>),
+    (sim, net): (Option<Res<crate::lobby::LobbySim>>, Res<Net>),
+    modals: Query<(), With<Modal>>,
+    mut settings: ResMut<Settings>,
+    mut held: Local<[Option<f32>; Ctl::SKILLS.len()]>,
+) {
+    let lobby = *state.get() == AppState::Lobby;
+    if !modals.is_empty() || !lobby && *state.get() != AppState::MiniGame {
+        *held = default();
+        return;
+    }
+    let driving = if lobby { sim.is_some_and(|s| s.driving(net.slot)) } else { matches!(game.get(), Game::Zhiguli | Game::Rally) };
+    for (c, held) in Ctl::SKILLS.into_iter().zip(held.iter_mut()) {
+        let here = match c {
+            Ctl::Jump => !driving,
+            Ctl::Handbrake => driving,
+            Ctl::Take => lobby,
+            Ctl::Mask => !lobby && *game.get() == Game::Shukher,
+            _ => true,
+        };
+        let press = |c: Ctl| [true, false].iter().any(|&edge| settings.pressed(c, &keys, &mouse, &pads, edge));
+        let down = here && (press(c) || c == Ctl::Swap && [Ctl::Main, Ctl::Side, Ctl::Knife].into_iter().any(press));
+        let was = std::mem::replace(held, None);
+        if !down {
+            continue;
+        }
+        let t = was.map_or(1., |t| t + time.delta_secs());
+        *held = Some(t.fract());
+        if t >= 1. && !settings.knows(c) {
+            settings.learn(c);
+        }
+    }
 }
 
 fn hud_keys(
     settings: Res<Settings>,
-    time: Res<Time>,
-    roster: Res<Roster>,
-    effects: Res<Effects>,
-    intents: Res<Intents>,
-    game: Res<State<Game>>,
-    (board, mouse, pads): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Query<&Gamepad>),
-    mut keys: Query<(&mut HudKey, &mut UiTransform, &Children)>,
-    mut cues: Query<(&mut Cue, &mut UiTransform), Without<HudKey>>,
-    mut aim: Local<Vec2>,
+    (roster, effects): (Res<Roster>, Res<Effects>),
+    mut keys: Query<(&HudKey, &mut Node, &Children), Without<HudFloat>>,
+    mut cues: Query<&mut Cue>,
 ) {
-    let me = roster.me();
-    let held = effects.of(me.unwrap_or(usize::MAX));
-    let (flip, swap) = (held.has(Effect::Flip), held.has(Effect::Swap));
-    let it = me.and_then(|i| intents.0.get(i)).copied().unwrap_or_default();
-    let dt = time.delta_secs();
-    for (mut k, mut tf, kids) in &mut keys {
-        let (press, odd) = pranked(k.press, flip, swap, *game.get() == Game::Raid);
-        for &c in kids {
-            if let Ok((mut q, mut turn)) = cues.get_mut(c) {
-                q.set_if_neq(Cue { press, odd, ..*q });
-                // ведро на голове: клавиши бега стоят вверх ногами
-                let over = (flip && matches!(k.press, Press::Do(Ctl::Move | Ctl::Left | Ctl::Right | Ctl::Up | Ctl::Down))) as u8 as f32 * std::f32::consts::PI;
-                let now = turn.rotation.as_radians().abs();
-                if (over - now).abs() > 0.001 {
-                    turn.rotation = Rot2::radians(now + (over - now) * (dt * 14.0).min(1.0));
-                }
+    let swap = roster.me().is_some_and(|i| effects.has(i, Effect::Swap));
+    for (HudKey(c), mut node, kids) in &mut keys {
+        let (press, odd) = pranked(*c, swap);
+        let show = if odd || !settings.knows(*c) { Display::Flex } else { Display::None };
+        if node.display != show {
+            node.display = show;
+        }
+        for &kid in kids {
+            if let Ok(mut q) = cues.get_mut(kid) {
+                q.set_if_neq(Cue { press: Press::Do(press), odd, ..*q });
             }
         }
-        let on = match k.press {
-            Press::Do(Ctl::Left) => it.mv.x < -0.3,
-            Press::Do(Ctl::Right) => it.mv.x > 0.3,
-            Press::Do(Ctl::Up) => it.mv.y > 0.3,
-            Press::Do(Ctl::Down) => it.mv.y < -0.3,
-            Press::Do(Ctl::Move) => it.mv != Vec2::ZERO,
-            Press::Do(Ctl::Alt | Ctl::Run) => it.alt || it.alt_held,
-            Press::Do(Ctl::Hop) => it.jump,
-            Press::Do(Ctl::Slide) => it.duck,
-            Press::Do(Ctl::Reload) => it.reload,
-            Press::Do(Ctl::Take) => it.alt,
-            Press::Do(Ctl::Duck) => it.alt_held,
-            Press::Do(Ctl::Look) => it.aim != *aim,
-            Press::Do(Ctl::Scope) => settings.aim(&board, &mouse, &pads, swap),
-            Press::Do(Ctl::View) => settings.view(&board, &mouse, &pads),
-            _ => it.action || it.action_held,
+    }
+}
+
+/// Клавиша над головой: висит у своего чушпана, а из глаз — под серединой экрана.
+#[allow(clippy::too_many_arguments)]
+fn hud_float(
+    settings: Res<Settings>,
+    time: Res<Time<Real>>,
+    (roster, effects, scale, game, walk): (Res<Roster>, Res<Effects>, Res<UiScale>, Res<State<Game>>, Option<Res<crate::minigames::shukher::Walk>>),
+    keys: Query<&HudKey>,
+    critters: Query<(Entity, &Critter)>,
+    whole: TransformHelper,
+    cams: Query<(&Camera, &Transform, &Projection), With<Camera2d>>,
+    mut floats: Query<(&mut HudFloat, &mut Node, &Children)>,
+    mut cues: Query<&mut Cue>,
+    mut words: Query<&mut Text>,
+) {
+    let Some(me) = roster.me() else { return };
+    let swap = effects.has(me, Effect::Swap);
+    let mine = critters.iter().find(|c| c.1.player == me);
+    // «По крышам» двигает чушпанов вместе с родителем
+    let spot = mine.and_then(|m| whole.compute_global_transform(m.0).ok()).map(|tf| tf.translation());
+    for (mut float, mut node, kids) in &mut floats {
+        let free = |c: Ctl| !keys.iter().any(|k| k.0 == c) && walk.as_ref().is_none_or(|w| w.uses(c));
+        let now = float.0.iter_mut().find(|(c, _, t)| free(*c) && (pranked(*c, swap).1 || !settings.knows(*c) && *t < HUD_NAG));
+        let now = now.filter(|_| mine.is_none_or(|m| m.1.anim != Anim::Hidden));
+        let Some(&mut (c, word, ref mut t)) = now else {
+            node.display = Display::None;
+            continue;
         };
-        k.used += if on && !k.held { 1.0 } else if on { dt } else { 0.0 };
-        k.held = on;
-        let want = (settings.on(Opt::Skip) || k.used >= HUD_LEARNED && !odd) as u8 as f32;
-        if k.gone != want {
-            k.gone = if want > k.gone { (k.gone + dt * 4.0).min(1.0) } else { (k.gone - dt * 6.0).max(0.0) };
-            tf.translation = Val2::px(0.0, 110.0 * k.gone * k.gone);
+        // «оставить копию / ударить»: своё слово у каждой роли
+        let word = if walk.as_ref().is_some_and(|w| w.hunts()) { word.rsplit(" / ").next() } else { word.split(" / ").next() }.unwrap_or(word);
+        let (press, odd) = pranked(c, swap);
+        // «жми часто» — клавиша сама и стучит
+        let down = *game.get() == Game::Kanat && (time.elapsed_secs() * 5.).fract() < 0.5;
+        if !odd {
+            *t += time.delta_secs();
+        }
+        // у «Петарды» там кнопка бомбы
+        let low = if *game.get() == Game::Petarda { 92. } else { 74. };
+        let at = spot.zip(cams.single().ok()).and_then(|(feet, (cam, eye, lens))| {
+            let deep = matches!(lens, Projection::Perspective(_));
+            let head = feet + if deep { Vec3::Z * 34. } else { Vec3::Y * 34. };
+            let near = deep && eye.translation.distance(head) < 22.;
+            cam.world_to_viewport(&GlobalTransform::from(*eye), head).ok().filter(|_| !near)
+        });
+        let (left, top) = at.map_or((Val::Percent(50.), Val::Percent(low)), |p| (Val::Px(p.x / scale.0), Val::Px(p.y / scale.0)));
+        (node.left, node.top, node.display) = (left, top, Display::Flex);
+        for &kid in kids {
+            if let Ok(mut q) = cues.get_mut(kid) {
+                q.set_if_neq(Cue { press: Press::Do(press), odd, down, ..*q });
+            } else if let Ok(mut text) = words.get_mut(kid)
+                && text.0 != word
+            {
+                text.0 = word.to_string();
+            }
         }
     }
-    *aim = it.aim;
 }
 
 // ================================================================= идёт раунд: HUD
@@ -2359,17 +2373,16 @@ fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<Match
     commands
         .spawn((abs(None, Some(16.0), Some(14.0), None), scope.clone()))
         .with_child((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Right), HudRight));
-    // В одну строку: не заслоняем игроков и шкалы у нижнего края арены.
-    let keys = Node { bottom: Val::Px(if mstate.current() == Game::Divan { 50.0 } else { 14.0 }), left: Val::Px(16.0), position_type: PositionType::Absolute, ..hbox(20.0) };
-    commands.spawn((keys, scope)).with_children(|p| {
-        // ствол меняют цифрами, а они уже стоят у самих стволов
-        for (ctl, what) in mstate.keys(&roster).filter(|k| k.0 != Ctl::Swap) {
-            let press = Press::Do(ctl);
-            p.spawn((hbox(7.0), HudKey { press, used: 0.0, held: false, gone: 0.0 })).with_children(|p| {
-                p.spawn(cue(press));
-                p.spawn(hud_text(what, 15.0, HUD_TEXT));
-            });
-        }
+    // Клавиш внизу нет: они у значков умений, у стволов, а без значка — над чушпаном, пока не освоил.
+    // У «Петарды» на бомбе уже есть своя большая кнопка.
+    let own = mstate.current() == Game::Petarda && crate::minigames::petarda3d::on();
+    let float = mstate.keys(&roster).filter(|(c, _)| !matches!(c, Ctl::View | Ctl::Reset | Ctl::Swap) && !(own && *c == Ctl::Paw));
+    let float = HudFloat(float.map(|(c, what)| (c, what, 0.)).collect());
+    let node = Node { position_type: PositionType::Absolute, display: Display::None, ..hbox(8.0) };
+    let up = UiTransform::from_translation(Val2::percent(-50., -100.));
+    commands.spawn((node, up, float, ZIndex(-1), scope)).with_children(|p| {
+        p.spawn(cue(Press::Do(Ctl::Paw)));
+        p.spawn(hud_text("", 15.0, HUD_TEXT));
     });
 }
 
@@ -3823,44 +3836,39 @@ fn podium_update(
 mod tests {
     use super::*;
 
+    /// Клавиша не знает, какая идёт игра: включает только своё движение, и ничего больше.
     #[test]
-    fn return_to_track_is_r_not_space() {
-        for (code, back) in [(KeyCode::KeyR, true), (KeyCode::Space, false)] {
-            let mut keys = ButtonInput::default();
-            keys.press(code);
-            assert_eq!([Game::Surf, Game::Glide, Game::Shukher].map(|g| keyboard_intent(g, &Settings::default(), &keys, &default()).reload), [back; 3], "{code:?}");
+    fn one_key_is_one_move() {
+        let hold = |keys: &[KeyCode], button: Option<MouseButton>| {
+            let (mut k, mut m) = (ButtonInput::default(), ButtonInput::default());
+            keys.iter().for_each(|c| k.press(*c));
+            button.into_iter().for_each(|b| m.press(b));
+            keyboard_intent(&Settings::default(), &k, &m)
+        };
+        let still = Intent { digital: true, ..default() };
+        let same = |a: Intent, b: Intent, what: &str| assert_eq!(format!("{a:?}"), format!("{b:?}"), "{what}");
+        let paw = Intent { action: true, action_held: true, ..still };
+        let duck = Intent { duck: true, duck_press: true, ..still };
+        let fast = Intent { alt: true, alt_held: true, ..still };
+        for (code, want) in [
+            (KeyCode::KeyJ, paw),
+            (KeyCode::Space, Intent { jump: true, jump_held: true, ..still }),
+            (KeyCode::ShiftLeft, fast),
+            (KeyCode::KeyK, fast),
+            (KeyCode::ControlLeft, duck),
+            (KeyCode::KeyC, duck),
+            (KeyCode::KeyR, Intent { reload: true, ..still }),
+            (KeyCode::KeyQ, Intent { main: true, side: true, ..still }),
+            (KeyCode::Digit3, Intent { knife: true, ..still }),
+            // не прыжок даже там, где бегут только вбок
+            (KeyCode::KeyW, Intent { mv: Vec2::Y, ..still }),
+            // «взять» значит что-то лишь в подвале и в «Шухере», её читает `read_input`
+            (KeyCode::KeyE, still),
+        ] {
+            same(hold(&[code], None), want, &format!("{code:?}"));
         }
-    }
-
-    #[test]
-    fn raid_jump_keys_preserve_running_speed() {
-        let settings = Settings::default();
-        let mut keys = ButtonInput::default();
-        keys.press(KeyCode::KeyD);
-        keys.press(KeyCode::KeyW);
-        let jump = keyboard_intent(Game::Raid, &settings, &keys, &default());
-        assert!(jump.action);
-        assert_eq!(jump.mv, Vec2::X);
-        let drive = keyboard_intent(Game::Zhiguli, &settings, &keys, &default());
-        assert!(!drive.action && drive.mv.y > 0.);
-        keys.clear();
-        assert!(keys.pressed(KeyCode::KeyW));
-        assert!(!keyboard_intent(Game::Raid, &settings, &keys, &default()).action);
-        keys.release(KeyCode::KeyW);
-        keys.press(KeyCode::Space);
-        assert!(keyboard_intent(Game::Raid, &settings, &keys, &default()).action);
-        // подкат «Футбола» и «Стрелки»: Ctrl или C
-        for code in [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyC] {
-            let mut keys = ButtonInput::default();
-            keys.press(code);
-            assert_eq!([Game::Futbol, Game::Paintball, Game::Luzha].map(|g| keyboard_intent(g, &settings, &keys, &default()).duck), [true, true, false], "{code:?}");
-        }
-        // «Балкон»: приседает Ctrl, а не Shift; в других играх Shift держат по-прежнему
-        for (code, balkon, paintball) in [(KeyCode::ShiftLeft, false, true), (KeyCode::ControlLeft, true, false)] {
-            let mut keys = ButtonInput::default();
-            keys.press(code);
-            assert_eq!([Game::Balkon, Game::Paintball].map(|g| keyboard_intent(g, &settings, &keys, &default()).alt_held), [balkon, paintball], "{code:?}");
-        }
+        same(hold(&[], Some(MouseButton::Left)), paw, "ЛКМ");
+        same(hold(&[], Some(MouseButton::Right)), Intent { ads: true, ..still }, "ПКМ");
     }
 
     #[test]
@@ -3875,16 +3883,11 @@ mod tests {
     }
 
     #[test]
-    fn pranks_change_hints() {
-        let act = |c| Press::Do(c);
-        assert_eq!(pranked(act(Ctl::Left), true, false, false), (act(Ctl::Right), true));
-        assert_eq!(pranked(act(Ctl::Move), true, false, false), (act(Ctl::Move), true));
-        assert_eq!(pranked(act(Ctl::Action), true, false, false), (act(Ctl::Action), false));
-        // под гипнозом «По крышам» стреляют тем, чем прыгали
-        assert_eq!(pranked(act(Ctl::Alt), false, true, true), (act(Ctl::Jump), true));
-        assert_eq!(pranked(act(Ctl::Jump), false, true, true), (act(Ctl::Alt), true));
-        assert_eq!(pranked(act(Ctl::Fire), true, true, false), (act(Ctl::Fire), true));
-        assert_eq!(pranked(act(Ctl::Hit), false, true, false), (act(Ctl::Hit), true));
+    fn hypnosis_swaps_paw_and_jump_hints() {
+        assert_eq!(pranked(Ctl::Paw, true), (Ctl::Jump, true));
+        assert_eq!(pranked(Ctl::Handbrake, true), (Ctl::Paw, true));
+        assert_eq!(pranked(Ctl::Fast, true), (Ctl::Fast, false));
+        assert_eq!(pranked(Ctl::Paw, false), (Ctl::Paw, false));
     }
 
     #[test]
@@ -3901,7 +3904,11 @@ mod tests {
         state.sub = 1;
         apply_round_pranks(&mut state, &mut pending, &mut effects, &roster, &mut rng, 30.0);
         assert!(state.pranks.is_empty());
-        assert!((0..2).all(|i| *effects.of(i) == default()));
+        assert!((0..2).all(|i| {
+            let mut held = effects.of(i).clone();
+            held.hops = false;
+            held == default()
+        }));
     }
 
     #[test]
@@ -3979,7 +3986,7 @@ mod tests {
                         match item {
                             Energy | Brick => assert!(!matches!(g, Game::Melki | Game::Domofon)),
                             Bucket => assert_ne!(g, Game::Kanat),
-                            Hypnosis => assert!(g.info().controls.iter().any(|c| matches!(c.0, Ctl::Hit | Ctl::Fire | Ctl::Action | Ctl::Alt))),
+                            Hypnosis => assert!(!g.any_button() && g.info().controls.iter().any(|c| pranked(c.0, true).1), "{g:?}"),
                             Influence | Blat => assert_ne!(a, b),
                             _ => {}
                         }
@@ -4278,6 +4285,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut w = nick_world();
         w.init_resource::<HudLine>();
+        w.init_resource::<Settings>();
         w.init_resource::<Effects>();
         w.init_resource::<RoundClock>();
         w.init_resource::<NextState<Game>>();
@@ -4647,6 +4655,7 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<ShopModal>();
     r.comp::<NickWidth>();
     r.comp::<HudKey>();
+    r.comp::<HudFloat>();
     r.res::<Config>();
     r.res::<LobbySettings>();
     r.res::<MatchState>();

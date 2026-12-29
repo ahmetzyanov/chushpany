@@ -8,7 +8,7 @@ use crate::{
     lobby::LobbySim,
     minigames::Game,
     net::{LocalInput, Net, Outbox, proto::Cmd},
-    settings::{Bind, Settings},
+    settings::{Ctl, Settings},
     ui::{self, Modal, PAPER, T_GOLD, T_INK},
 };
 use bevy::{input::mouse::AccumulatedMouseMotion, prelude::*, render::render_resource::AsBindGroup, shader::ShaderRef};
@@ -64,13 +64,7 @@ pub fn choose(
     mut menu: ResMut<MenuInput>,
     mut out: ResMut<Outbox>,
 ) {
-    // В «Шухере» LB уже занят копией и фонарём.
-    let key = if *state.get() == AppState::MiniGame && *game.get() == Game::Shukher {
-        GamepadButton::LeftThumb
-    } else {
-        GamepadButton::LeftTrigger
-    };
-    let held = settings.active(Bind::Gestures, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(key));
+    let held = settings.pressed(Ctl::Gestures, &keys, &mouse, &pads, false);
     let enabled = !paused.0
         && modals.is_empty()
         && match state.get() {

@@ -267,7 +267,7 @@ fn blank() -> Shape {
 
 // ---------------------------------------------------------------- управление
 
-/// Мышь (или правый стик, или стрелки) крутит головой, левая кнопка стреляет, толкает и пинает, правая — прицел, V меняет вид.
+/// Мышь (или правый стик, или стрелки) крутит головой, «навести» — прицел, V меняет вид. Остальное уже прочёл `flow::keyboard_intent`.
 #[allow(clippy::too_many_arguments)]
 fn take_aim(
     (sim, net, troupe): (Res<LobbySim>, Res<Net>, Res<Troupe>),
@@ -311,7 +311,7 @@ fn take_aim(
     if !aiming {
         *zoom = default();
     }
-    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, false, sim.weapon(me) == Some(Weapon::Knife), &mut zoom);
+    sight.zoom = aiming && prefs.aim_or_stab(&keys, &mouse, &pads, sim.weapon(me) == Some(Weapon::Knife), &mut zoom);
     let it = &mut local.it;
     if wardrobe.open {
         // переодевается — стоит лицом к камере, то есть спиной к зеркалу
@@ -355,10 +355,8 @@ fn take_aim(
                 it.mv = Vec2::new(it.mv.x.signum(), it.mv.y).normalize();
             }
         }
-        // ручник едет вместо приседа: огонь — отдельная кнопка (`parking::ride`)
-        it.duck = prefs.active(crate::settings::Bind::Action, &keys, &mouse, false) || pads.iter().any(|p| p.pressed(GamepadButton::South));
-        if e.seated() {
-            fire(it, &prefs, &keys, &mouse, &pads);
+        if !e.seated() {
+            (it.action, it.action_held) = (false, false);
         }
         it.ads = armed && sight.zoom;
         if armed {
@@ -381,7 +379,6 @@ fn take_aim(
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, time.delta_secs())
         * sight.slow
         * prefs.zoom_speed(sight.ads, arms.gun() == Weapon::Rifle);
-    fire(it, &prefs, &keys, &mouse, &pads);
     it.ads = sight.zoom;
     // целится — не бежит
     it.alt_held &= !sight.zoom;
@@ -389,15 +386,6 @@ fn take_aim(
     sight.drag = (sight.drag + turn).clamp_length_max(0.35);
     sight.shot = if sight.behind { converge(sight.eye, chase(sight.eye, sight.look, sight.back).translation, sight.look, |from, dir| sim.ray(me, from, dir).0) } else { sight.look };
     it.aim = pack(sight.shot);
-}
-
-fn fire(it: &mut Intent, prefs: &crate::settings::Settings, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &Query<&Gamepad>) {
-    for pad in pads {
-        it.action |= pad.just_pressed(GamepadButton::RightTrigger2);
-        it.action_held |= pad.pressed(GamepadButton::RightTrigger2);
-    }
-    it.action |= prefs.active(crate::settings::Bind::Fire, keys, mouse, true);
-    it.action_held |= prefs.active(crate::settings::Bind::Fire, keys, mouse, false);
 }
 
 // ---------------------------------------------------------------- каждый кадр
@@ -857,7 +845,7 @@ fn car_keys_shoot_aim_and_brake_apart() {
         let mut sight = Sight { slow: 1., ..default() };
         set(&mut sight);
         let mut w = World::new();
-        w.insert_resource(LocalInput { it: crate::flow::keyboard_intent(Game::Paintball, &prefs, &keys, &mouse), ..default() });
+        w.insert_resource(LocalInput { it: crate::flow::keyboard_intent(&prefs, &keys, &mouse), ..default() });
         w.insert_resource(sim);
         w.insert_resource(prefs);
         w.insert_resource(keys);
@@ -875,7 +863,7 @@ fn car_keys_shoot_aim_and_brake_apart() {
     };
     let keys = |key, button| {
         let it = run(key, button, |_| ()).0;
-        [it.action_held, it.ads, it.duck, it.main, it.side]
+        [it.action_held, it.ads, it.jump_held, it.main, it.side]
     };
     assert_eq!(keys(None, Some(MouseButton::Left)), [true, false, false, false, false]);
     assert_eq!(keys(None, Some(MouseButton::Right)), [false, true, false, false, false]);
