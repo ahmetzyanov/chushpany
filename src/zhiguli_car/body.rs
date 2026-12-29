@@ -1,6 +1,6 @@
 //! Два старших бита в числе тюнинга задают кузов. И в гонке, и при подключении
 //! посреди посадки номер модели восстанавливается без дополнительных сетевых полей.
-use bevy::prelude::Vec3;
+use bevy::prelude::{Vec2, Vec3};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Body {
@@ -43,6 +43,19 @@ impl Body {
             Self::Gazelle => Vec3::new(0.61, 0., 0.31),
             Self::Niva => Vec3::new(0., 0., 0.105),
         }
+    }
+
+    /// Стёкла зеркал в осях машины, м: середина и размер. Первое в салоне, дальше левое и правое — они едут с дверью.
+    pub fn mirrors(self) -> [(Vec3, Vec2); 3] {
+        let cab = self.cab();
+        let side = |k: f32| match self {
+            Self::Zhiguli => (Vec3::new(0.554, 0.875 * k, 1.035), Vec2::new(0.132, 0.076)),
+            _ => {
+                let (y, tall) = if self.van() { (0.956, 0.216) } else { (0.9, 0.09) };
+                (Vec3::new(cab.x + 0.546, y * k, self.profile().belt + 0.1), Vec2::new(0.142, tall))
+            }
+        };
+        [(cab + Vec3::new(0.196, 0., 1.285), Vec2::new(0.224, 0.064)), side(1.), side(-1.)]
     }
 
     pub fn roof(self) -> f32 {

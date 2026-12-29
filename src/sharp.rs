@@ -19,6 +19,7 @@ use bevy::{
 
 use crate::{
     flow::AppState,
+    mirrors::Lens,
     settings::{Settings, Opt},
 };
 
@@ -203,9 +204,9 @@ fn brew(view: ViewQuery<&ViewTarget>, mut to: ResMut<Stretch>, cache: Res<Pipeli
 }
 
 /// Сцену — в угол кадра.
-fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, to: Res<Stretch>, cache: Res<PipelineCache>) {
-    let (mut camera, target) = view.into_inner();
-    let Some((pipeline, _)) = to.ready.get(&target.main_texture_format()).filter(|_| to.part < 1.) else { return };
+fn shrink(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget, Has<Lens>)>, to: Res<Stretch>, cache: Res<PipelineCache>) {
+    let (mut camera, target, mirror) = view.into_inner();
+    let Some((pipeline, _)) = to.ready.get(&target.main_texture_format()).filter(|_| to.part < 1. && !mirror) else { return };
     // ещё собирается — этот кадр в полном размере
     if let (Some(_), Some(size)) = (cache.get_render_pipeline(*pipeline), camera.physical_target_size) {
         camera.viewport = Some(Viewport { physical_size: small(size, to.part), ..default() });
@@ -259,9 +260,10 @@ fn stretch(view: ViewQuery<(&mut ExtractedCamera, &ViewTarget)>, to: Res<Stretch
 }
 
 /// Цвет из настроек — последним: «реализм» сам подбирает экспозицию и яркость, данную раньше, отыграл бы назад.
-fn tone(view: ViewQuery<&ViewTarget>, to: Res<Stretch>, cache: Res<PipelineCache>, queue: Res<RenderQueue>, mut ctx: RenderContext) {
-    if to.tone != Vec4::X {
-        redraw(view.into_inner(), Filter { rect: Vec4::ONE, tone: to.tone }, &to, &cache, &queue, &mut ctx);
+fn tone(view: ViewQuery<(&ViewTarget, Has<Lens>)>, to: Res<Stretch>, cache: Res<PipelineCache>, queue: Res<RenderQueue>, mut ctx: RenderContext) {
+    let (target, mirror) = view.into_inner();
+    if to.tone != Vec4::X && !mirror {
+        redraw(target, Filter { rect: Vec4::ONE, tone: to.tone }, &to, &cache, &queue, &mut ctx);
     }
 }
 

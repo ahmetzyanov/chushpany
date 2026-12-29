@@ -44,6 +44,7 @@ options! {
     Shadows:0,"Тени",0,2,2,1,&["Выкл","Простые","Полные"];
     Msaa:0,"Сглаживание",0,1,1,1,&["Выкл","MSAA ×4"];
     Detail:0,"Окружение",0,2,2,1,LEVEL;
+    Mirror:0,"Отражения в зеркалах",0,3,3,1,&["Выкл","Низкие","Средние","Высокие"];
     Particles:0,"Частицы и эффекты",0,2,2,1,LEVEL;
     Sync:0,"VSync",0,1,1,1,YES;
     Cap:0,"Лимит FPS",0,3,0,1,&["Без лимита","30","60","120"];
@@ -93,6 +94,8 @@ options! {
     Ambient:4,"Окружение",0,100,100,5,&[];
     Clicks:4,"Интерфейс",0,100,100,5,&[];
     Hits:4,"Попадания",0,100,100,5,&[];
+    Talk:4,"Голос",0,2,0,1,&["Всегда","По кнопке","Выключен"];
+    Voices:4,"Голоса других",0,100,100,5,&[];
     Mute:4,"Без звука в фоне",0,1,0,1,YES;
     Fps:5,"Счётчик FPS",0,1,0,1,YES;
     Ping:5,"Пинг",0,1,0,1,YES;
@@ -161,14 +164,14 @@ impl Settings {
             Slot => self.values.data[START..END].copy_from_slice(&self.values.slots[v as usize]),
             Palette if v < 6 => self.values.data[Red as usize..=Blue as usize].copy_from_slice(&RGB[v as usize].map(i32::from)),
             Quality if v < 3 => {
-                for (key, n) in [(Shadows, v), (Detail, v), (Particles, v), (Msaa, (v > 0) as i32), (Render, [65, 85, 100][v as usize])] {
+                for (key, n) in [(Shadows, v), (Detail, v), (Particles, v), (Mirror, v + 1), (Msaa, (v > 0) as i32), (Render, [65, 85, 100][v as usize])] {
                     self.values.data[key as usize] = n;
                 }
             }
             Render => {
                 self.values.data[Quality as usize] = 3;
             }
-            Shadows | Msaa | Detail | Particles => self.values.data[Quality as usize] = 3,
+            Shadows | Msaa | Detail | Mirror | Particles => self.values.data[Quality as usize] = 3,
             _ => {}
         }
         if d.group == 3 {
@@ -256,6 +259,10 @@ impl Settings {
                 }
             };
             self.values.data[k as usize] = n.clamp(k.spec().min, k.spec().max);
+        }
+        // настройки прежней версии про зеркала не знают: берём, как у выбранного качества
+        if !text.contains("opt.Mirror=") && self.val(Quality) < 3 {
+            self.values.data[Mirror as usize] = self.val(Quality) + 1;
         }
         self.change(Slot, self.val(Slot));
     }

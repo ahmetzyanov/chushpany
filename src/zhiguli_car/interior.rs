@@ -26,7 +26,7 @@ pub(super) fn door(s: &mut Shape, k: f32, model: Body, vinyl: Vec3, soot: Vec3, 
     rod(s, [-0.248, 0.951, k * 0.734], [-0.248, 0.996, k * 0.734], 0.009, RUBBER);
 }
 
-pub(super) fn dashboard(s: &mut Shape, model: Body, wood: Vec3, soot: Vec3) {
+pub(super) fn dashboard(s: &mut Shape, model: Body, wood: Vec3, soot: Vec3, cargo: bool) {
     brick(s, [0.29, 0.5], [0.83, 0.88], [0.335, 0.385], soot * 1.5, PLAIN);
     if model == Body::Bukhanka {
         // Плоская крашеная панель, раздельные ободки приборов, вытяжные ручки и поручень.
@@ -54,8 +54,10 @@ pub(super) fn dashboard(s: &mut Shape, model: Body, wood: Vec3, soot: Vec3) {
         let z = -0.17 + i as f32 * 0.035;
         brick(s, [0.449, 0.466], [0.951, 0.969], [z, z + 0.019], c, PLAIN);
     }
-    brick(s, [0.468, 0.48], [0.79, 0.855], [-0.662, -0.36], wood * 0.7, PLAIN);
-    brick(s, [0.458, 0.47], [0.835, 0.845], [-0.55, -0.47], Vec3::splat(0.5), PLAIN);
+    if !cargo {
+        brick(s, [0.468, 0.48], [0.79, 0.855], [-0.662, -0.36], wood * 0.7, PLAIN);
+        brick(s, [0.458, 0.47], [0.835, 0.845], [-0.55, -0.47], Vec3::splat(0.5), PLAIN);
+    }
     for z in [-0.293, -0.416] {
         if model == Body::Niva {
             turned(s, [0.47, 0.9, z], [0., 0.9, z], &[[0.051, 0.], [0.051, 0.027], [0.043, 0.027], [0.039, 0.02], [0., 0.02]], 16, RUBBER, 0.04);
@@ -122,7 +124,7 @@ pub(super) fn dashboard(s: &mut Shape, model: Body, wood: Vec3, soot: Vec3) {
     }
 }
 
-pub(super) fn details(s: &mut Shape, model: Body, ceiling: f32, cloth: Vec3, soot: Vec3) {
+pub(super) fn details(s: &mut Shape, model: Body, ceiling: f32, cloth: Vec3, soot: Vec3, cargo: bool) {
     // Подрулевые переключатели.
     for k in [-1., 1.] {
         rod(s, [0.35, 0.864, 0.36], [0.323, 0.89, 0.36 + k * 0.147], 0.009, RUBBER);
@@ -180,6 +182,7 @@ pub(super) fn details(s: &mut Shape, model: Body, ceiling: f32, cloth: Vec3, soo
                 pad(s, [-2.11, 0.767, k * 0.671], [0.704, 0.184, 0.042], 0., cloth);
             }
         }
+        Body::Gazelle if cargo => {}
         Body::Gazelle => {
             // Ещё один ряд пассажирских мест и жёлтые поручни маршрутки.
             let yellow = shiny(0.93, 0.53, 0.034);

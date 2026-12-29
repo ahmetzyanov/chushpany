@@ -21,6 +21,7 @@ cat > "$app/Contents/Info.plist" <<'X'
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Чтобы вас слышали те, кто рядом в игре</string>
 </dict></plist>
 X
 # подпись без сертификата: с ней игру из браузера можно разрешить в настройках, без неё macOS зовёт её повреждённой

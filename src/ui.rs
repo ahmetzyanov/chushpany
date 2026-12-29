@@ -542,6 +542,9 @@ pub enum Device {
 pub enum Press {
     /// В игре: клавиша из настроек или кнопка геймпада.
     Do(Ctl),
+    /// «Не глуши»: ехать вперёд и водить мышью без кнопки.
+    Gas,
+    Look,
     Pause,
     /// В меню.
     Ok,
@@ -573,6 +576,7 @@ const MOUSE_SIZE: Vec2 = Vec2::new(25., 33.);
 
 #[derive(Resource)]
 pub struct MouseIcons {
+    idle: Handle<Image>,
     lit: Handle<Image>,
     swapped: Handle<Image>,
     down: Handle<Image>,
@@ -607,8 +611,8 @@ fn mouse_image(button: Color) -> Image {
 }
 
 pub fn install_mouse(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let [lit, swapped, down] = [T_ORANGE, T_RED, T_GOLD].map(|color| images.add(mouse_image(color)));
-    commands.insert_resource(MouseIcons { lit, swapped, down });
+    let [idle, lit, swapped, down] = [KEY, T_ORANGE, T_RED, T_GOLD].map(|color| images.add(mouse_image(color)));
+    commands.insert_resource(MouseIcons { idle, lit, swapped, down });
 }
 
 /// Рисует подсказки под текущий ввод и настройки.
@@ -632,6 +636,17 @@ fn draw_mouse(p: &mut ChildSpawnerCommands, it: &Cue, mouse: &MouseIcons, button
     p.spawn((body, ImageNode { flip_x: button == MouseButton::Right, ..ImageNode::new(image.clone()) }));
 }
 
+/// Мышь без кнопки: её просто ведут.
+fn look(p: &mut ChildSpawnerCommands, it: &Cue, mouse: &MouseIcons) {
+    let k = it.scale;
+    let side = |p: &mut ChildSpawnerCommands, turn: f32| {
+        p.spawn((ico(Icon::Arrow, 14.0 * k, T_ORANGE), UiTransform::from_rotation(Rot2::degrees(turn))));
+    };
+    side(p, 270.0);
+    p.spawn((Node { width: Val::Px(MOUSE_SIZE.x * k), height: Val::Px(MOUSE_SIZE.y * k), flex_shrink: 0., ..default() }, ImageNode::new(mouse.idle.clone())));
+    side(p, 90.0);
+}
+
 fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &MouseIcons) {
     let names: Vec<String> = match it.press {
         Press::Do(Ctl::Swap) => [Bind::Main, Bind::Side, Bind::Knife].map(|b| s.name(b)).into(),
@@ -640,6 +655,8 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &Mouse
             Some(crate::settings::Button::Mouse(button @ (MouseButton::Left | MouseButton::Right))) => return draw_mouse(p, it, mouse, *button),
             _ => vec![s.name(ctl.bind())],
         },
+        Press::Gas => vec![s.name(Bind::Up)],
+        Press::Look => return look(p, it, mouse),
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],
         Press::Back => vec!["Esc".into()],
@@ -676,6 +693,21 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
                 _ => "LB",
             }),
         },
+        // стик: левый — вперёд, правый — куда угодно
+        Press::Gas | Press::Look => {
+            p.spawn(holder(44.0, 44.0, -4.0)).with_children(|p| {
+                for (turn, x, y) in [(0.0, 14.0, -3.5), (90.0, 31.5, 14.0), (180.0, 14.0, 31.5), (270.0, -3.5, 14.0)] {
+                    if it.press == Press::Look || turn == 0.0 {
+                        p.spawn((Ico(Icon::Arrow, lit), at(x, y, 16.0, 16.0), UiTransform::from_rotation(Rot2::degrees(turn))));
+                    }
+                }
+                p.spawn((Ico(Icon::Stick, white), at(8.0, 8.0, 29.0, 29.0)));
+                if it.press == Press::Look {
+                    p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..at(8.0, 8.0, 29.0, 29.0) }).with_child((Text::new("R"), display(13.0 * k), TextColor(white)));
+                }
+            });
+            return;
+        }
         Press::Nav(arrows) => {
             p.spawn(holder(40.0, 40.0, -3.0)).with_children(|p| {
                 p.spawn((Ico(Icon::Dpad, white), at(0.0, 0.0, 40.0, 40.0)));

@@ -1,6 +1,6 @@
 //! Три кузова без седанного багажника. Контур окна общий у рамы, стекла,
 //! уплотнителя, наклеек и луча на паркинге. Координаты — вперёд, вверх, влево.
-use super::{ARCH, BARE, Body, CAR_LEAF, Doors, HINGE_X, NOSE, POST, RIM, TAIL, U, at};
+use super::{van::{FILLER, LAMP}, ARCH, BARE, Body, CAR_LEAF, Doors, HINGE_X, NOSE, POST, RIM, TAIL, U, at};
 use crate::{
     common::Exact,
     space::{Shape, mark},
@@ -62,20 +62,22 @@ fn panel(s: &mut Shape, v: [P; 4], out: Vec3, shade: f32) {
     s.skin(v.map(at), [PAINT_UV; 4], out, Vec3::splat(shade), mark::CAR);
 }
 
+/// Скруглённый проём внутри четырёхугольника: по две точки на угол, отступ от края `inset`.
+pub(super) fn ring(pts: [Vec3; 4], radius: f32, inset: f32) -> [Vec3; 8] {
+    std::array::from_fn(|i| {
+        let j = i / 2;
+        let a = pts[j];
+        let b = pts[(j + if i % 2 == 0 { 3 } else { 1 }) % 4];
+        let c = pts[(j + if i % 2 == 0 { 1 } else { 3 }) % 4];
+        a + (b - a).normalize() * ((radius + inset) * U) + (c - a).normalize() * (inset * U)
+    })
+}
+
 /// От углов рамы к скруглённому проёму. В каждом стекле отдельный блик из атласа.
-fn pane(s: &mut Shape, glass: &mut Shape, corners: [P; 4], out: Vec3, radius: f32) {
+pub(super) fn pane(s: &mut Shape, glass: &mut Shape, corners: [P; 4], out: Vec3, radius: f32) {
     let pts = corners.map(at);
     let mid = pts.iter().sum::<Vec3>() * 0.25;
-    let ring = |inset: f32| -> [Vec3; 8] {
-        std::array::from_fn(|i| {
-            let j = i / 2;
-            let a = pts[j];
-            let b = pts[(j + if i % 2 == 0 { 3 } else { 1 }) % 4];
-            let c = pts[(j + if i % 2 == 0 { 1 } else { 3 }) % 4];
-            a + (b - a).normalize() * ((radius + inset) * U) + (c - a).normalize() * (inset * U)
-        })
-    };
-    let (rubber, inner) = (ring(0.034), ring(0.055));
+    let (rubber, inner) = (ring(pts, radius, 0.034), ring(pts, radius, 0.055));
     let uv = |p: Vec3| {
         let across = (pts[1] - pts[0]).normalize();
         let w = pts[2].distance(pts[3]).max(pts[0].distance(pts[1]));
@@ -92,7 +94,8 @@ fn pane(s: &mut Shape, glass: &mut Shape, corners: [P; 4], out: Vec3, radius: f3
     }
 }
 
-pub(super) fn frame(mut doors: Option<&mut Doors>, model: Body, outline: bool) -> [Shape; 2] {
+/// `cargo` — корму, капот и лючок бака здесь не рисуем: они живут отдельными деталями в `van.rs`.
+pub(super) fn frame(mut doors: Option<&mut Doors>, model: Body, outline: bool, cargo: bool) -> [Shape; 2] {
     let f = model.profile();
     let (mut s, mut glass) = (Shape::new(CAR_LEAF), Shape::new(CAR_LEAF));
     let (roof, post, hinge) = (model.roof(), model.cab().x + POST, f.door_front());
@@ -144,7 +147,14 @@ pub(super) fn frame(mut doors: Option<&mut Doors>, model: Body, outline: bool) -
                 strip(&mut s, l, r, 0.22, top, 0.82);
             }
         }
-        strip(&mut s, TAIL, post, top, f.belt, 0.95);
+        if cargo && k > 0. {
+            let ([l, r], [low, high]) = FILLER;
+            for (x, y, a, b) in [(TAIL, l, top, f.belt), (r, post, top, f.belt), (l, r, top, low), (l, r, high, f.belt)] {
+                strip(&mut s, x, y, a, b, 0.95);
+            }
+        } else {
+            strip(&mut s, TAIL, post, top, f.belt, 0.95);
+        }
         if round > 0. {
             let edge = |h, t| [f32::lerp(shoulder, NOSE, t), h, k * (WIDTH - round * t)];
             strip(&mut s, hinge[0], shoulder, top, f.belt, 0.95);
@@ -184,10 +194,15 @@ pub(super) fn frame(mut doors: Option<&mut Doors>, model: Body, outline: bool) -
         pane(door, window, side([post; 2], hinge), out, if model == Body::Bukhanka { 0.05 } else { 0.012 });
     }
     for (is_front, end, peak, x, h, out) in [(true, front, b, NOSE, f.hood, Vec3::X), (false, rear, a, TAIL, f.belt, -Vec3::X)] {
+        if cargo && !is_front {
+            continue;
+        }
         let v = |h, z| [x, h, z];
         let hw = if is_front { WIDTH - round } else { WIDTH };
         panel(&mut s, [v(h, hw), v(h, -hw), v(0.22, -hw), v(0.22, hw)], out, 0.94);
-        panel(&mut s, [v(h, hw), v(h, -hw), [end[0], f.belt, -hw], [end[0], f.belt, hw]], Vec3::Z, 1.);
+        if !cargo {
+            panel(&mut s, [v(h, hw), v(h, -hw), [end[0], f.belt, -hw], [end[0], f.belt, hw]], Vec3::Z, 1.);
+        }
         cap(&mut s, [[peak, roof, w], [peak, roof, -w], [end[1], f.rail, -f.width], [end[1], f.rail, f.width]], out + Vec3::Z);
         let halves = if model.van() && !is_front { 2 } else { 1 };
         for i in 0..halves {
@@ -205,7 +220,7 @@ pub(super) fn frame(mut doors: Option<&mut Doors>, model: Body, outline: bool) -
     [s, glass]
 }
 
-pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body) {
+pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body, cargo: bool) {
     let f = model.profile();
     let (lamp, span) = model.headlight();
     let (tail, edge) = model.taillight();
@@ -221,6 +236,8 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
         } else if model == Body::Gazelle {
             bar(s, 0.115, 0.128, 0.416, 0.457, 0.78, trim);
         }
+        // задний номер фургона — на левой створке
+        if cargo && k < 0. { continue; }
         let (h, dx) = if k > 0. { (0.43, 0.13) } else { (0.66, 0.023) };
         let v = |z: f32, y: f32| at([x + dx * k, h + y, z * k]);
         s.skin(
@@ -290,9 +307,11 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
             }
         }
         let h = if model == Body::Gazelle { 0.24 } else { 0.15 };
-        brick(s, [TAIL - 0.023, TAIL], [tail - h - 0.015, tail + h + 0.015], side(edge - 0.08, edge + 0.08), RUBBER);
+        // рядом с широким проёмом фонарь у́же: стоит на стойке
+        let (edge, half) = if cargo { LAMP } else { (edge, 0.08) };
+        brick(s, [TAIL - 0.023, TAIL], [tail - h - 0.015, tail + h + 0.015], side(edge - half, edge + half), RUBBER);
         for (lo, hi, c) in [(-1., -0.55, lens), (-0.52, 0.47, RED), (0.5, 1., amber)] {
-            brick(s, [TAIL - 0.04, TAIL - 0.022], [tail + h * lo, tail + h * hi], side(edge - 0.067, edge + 0.067), c);
+            brick(s, [TAIL - 0.04, TAIL - 0.022], [tail + h * lo, tail + h * hi], side(edge - (half - 0.013), edge + (half - 0.013)), c);
         }
         // Водосток, поясная выштамповка, нижняя ступень, стыки передних дверей.
         rod(s, f.side(f.rear[1], 1., k), f.side(f.front[1], 1., k), 0.016, if model.van() { BODY } else { STEEL });
@@ -316,9 +335,11 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
         if model.van() {
             brick(s, [-0.75, 0.76], [0.285, 0.337], side(0.806, 0.902), RUBBER);
             // Распашные двери сзади, петли и стопоры.
-            brick(s, [TAIL - 0.012, TAIL], [0.48, f.belt], side(0.56, 0.577), trim);
-            for y in [0.57, 1.18] {
-                brick(s, [TAIL - 0.034, TAIL], [y, y + 0.045], side(0.51, 0.61), STEEL);
+            if !cargo {
+                brick(s, [TAIL - 0.012, TAIL], [0.48, f.belt], side(0.56, 0.577), trim);
+                for y in [0.57, 1.18] {
+                    brick(s, [TAIL - 0.034, TAIL], [y, y + 0.045], side(0.51, 0.61), STEEL);
+                }
             }
             if model == Body::Bukhanka {
                 for y in [0.925, 1.205] {
@@ -329,7 +350,11 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
                     brick(s, [x, x + 0.022], [0.995, 1.136], side(WIDTH, 0.816), trim);
                 }
             } else {
-                brick(s, [-1.98, post], [0.855, 0.912], side(WIDTH, 0.829), RUBBER);
+                let gap = if cargo && k > 0. { FILLER.0 } else { [post; 2] };
+                brick(s, [-1.98, gap[0]], [0.855, 0.912], side(WIDTH, 0.829), RUBBER);
+                if gap[1] < post {
+                    brick(s, [gap[1], post], [0.855, 0.912], side(WIDTH, 0.829), RUBBER);
+                }
                 brick(s, [-1.91, -0.75], [1.122, 1.141], side(WIDTH, 0.829), trim);
             }
             let x = if model == Body::Gazelle { -0.775 } else { -0.15 };
@@ -373,10 +398,12 @@ pub(super) fn fittings(s: &mut Shape, mut doors: Option<&mut Doors>, model: Body
         brick(door, [x - 0.034, x + 0.03], [f.belt + 0.1 - dh, f.belt + 0.1 + dh], side(z - 0.085, z + 0.085), RUBBER);
         brick(door, [x - 0.041, x - 0.034], [f.belt + 0.112 - dh, f.belt + 0.088 + dh], side(z - 0.073, z + 0.073), shiny(0.27, 0.43, 0.54));
     }
-    if model.van() {
-        brick(s, [TAIL - 0.01, TAIL], [0.505, f.belt], [-0.008, 0.008], trim);
+    if !cargo {
+        if model.van() {
+            brick(s, [TAIL - 0.01, TAIL], [0.505, f.belt], [-0.008, 0.008], trim);
+        }
+        brick(s, [TAIL - 0.052, TAIL], [f.belt - 0.136, f.belt - 0.098], [-0.2, -0.037], RUBBER);
     }
-    brick(s, [TAIL - 0.052, TAIL], [f.belt - 0.136, f.belt - 0.098], [-0.2, -0.037], RUBBER);
     for z in [-0.55, 0.05] {
         let wiper = |t, z| {
             let mut p = f.pane(true, t, z);

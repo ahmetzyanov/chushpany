@@ -59,7 +59,7 @@ impl Gesture {
     }
 
     pub fn allowed(game: Game) -> bool {
-        game.deep() && !matches!(game, Game::Zhiguli | Game::Rally | Game::Glide | Game::Surf | Game::Kanat)
+        game.deep() && !matches!(game, Game::Zhiguli | Game::Rally | Game::Glide | Game::Surf | Game::Kanat | Game::Neglushi)
     }
 }
 

@@ -112,7 +112,7 @@ pub struct Net {
     hole_at: Option<f64>,
     burst: u32,
     /// Догнали поток после входа: теперь кадры идут вживую и по ним можно мерить разброс.
-    live: bool,
+    pub live: bool,
     last_now: Option<f64>,
     /// За 10 с: кадров экрана, когда нужный такт ещё не пришёл (игра встала), и кадров-повторов
     /// (с быстрой полосой кадр приходит несколькими копиями — значит, она жива).
@@ -436,6 +436,9 @@ fn drive_update(world: &mut World) {
     for c in std::mem::take(&mut world.resource_mut::<Outbox>().0) {
         send(world, &ToServer::Cmd(c));
     }
+    for m in world.get_resource_mut::<crate::voice::Voice>().map(|mut v| v.outgoing()).unwrap_or_default() {
+        send(world, &m);
+    }
     // Кадр такта k играем, когда часы воспроизведения дошли до k: часы идут вровень с реальным временем
     // и держатся на запасе, который покрывает 95% опозданий кадров за последние 4 с. Сеть ровная —
     // запас пара мс; был рывок — запас вырос, рывок ушёл из окна — запас сам сдулся.
@@ -645,7 +648,7 @@ fn run_tick(world: &mut World, mut f: Frame) {
     if let Some(min) = world.resource::<Net>().snap_req {
         if tick >= min && lobby {
             world.resource_mut::<Net>().snap_req = None;
-            let data = world.resource::<LobbySim>().encode();
+            let data = snapshot(world);
             send(world, &ToServer::Snapshot { tick, data });
         }
     }
@@ -673,6 +676,22 @@ fn run_tick(world: &mut World, mut f: Frame) {
     }
 }
 
+/// Слепок для новичка: подвал и нажатия последнего такта. Без них он не знал бы, что держать, если
+/// следующее нажатие опоздает (`keep_held`), и чужой присед у него пропал бы — игра разошлась бы.
+fn snapshot(world: &World) -> Vec<u8> {
+    let last = world.resource::<TickIn>();
+    let mut w = W::default();
+    w_frame(&mut w, &Frame { tick: last.tick, inputs: last.raw.clone(), ..default() });
+    w.0.extend(world.resource::<LobbySim>().encode());
+    w.0
+}
+
+fn open_snapshot(data: &[u8]) -> Option<(LobbySim, Vec<(u8, NetInput)>)> {
+    let r = &mut R(data);
+    let last = r_frame(r)?;
+    Some((LobbySim::decode(r.0)?, last.inputs))
+}
+
 /// FNV-1a: отпечаток одинаков в браузере и на компьютере (`DefaultHasher` считает `usize`, а он там разный).
 fn fnv(h: u64, b: &[u8]) -> u64 {
     b.iter().fold(h, |h, x| (h ^ *x as u64).wrapping_mul(0x100_0000_01b3))
@@ -691,7 +710,7 @@ fn checksum(world: &mut World) -> u64 {
     }
     h = fnv(h, &world.resource::<GameRng>().0.clone().next_u64().to_le_bytes());
     h = fnv(h, &world.resource::<RoundClock>().elapsed.to_bits().to_le_bytes());
-    let mut q = world.query::<(&Critter, &Transform)>();
+    let mut q = world.query_filtered::<(&Critter, &Transform), Without<crate::common::Puppet>>();
     // номер — u32: у фигур без игрока он `usize::MAX`, а в браузере usize вдвое короче
     let mut v: Vec<(u32, u32, u32)> = q.iter(world).map(|(c, t)| (c.player as u32, t.translation.x.to_bits(), t.translation.y.to_bits())).collect();
     v.sort();
@@ -758,7 +777,7 @@ fn on_msg(world: &mut World, m: ToClient) {
             } else {
                 // по сети играют с друзьями: ботов нет, пока хозяин не добавит на доске (один сам — один бот)
                 let night = crate::lobby::Night { bots: 0, ..world.resource::<LobbySettings>().night };
-                begin(world, LobbySim::new(night, seed as u32), tick);
+                begin(world, LobbySim::new(night, seed as u32), tick, vec![]);
             }
         }
         ToClient::Refused(s) => stop(world, Phase::Failed(s)),
@@ -769,8 +788,8 @@ fn on_msg(world: &mut World, m: ToClient) {
             if world.resource::<Net>().phase != Phase::Loading {
                 return;
             }
-            match LobbySim::decode(&data) {
-                Some(sim) => begin(world, sim, tick),
+            match open_snapshot(&data) {
+                Some((sim, raw)) => begin(world, sim, tick, raw),
                 None => stop(world, Phase::Failed("Не смог разобрать подвал от друга: у вас разные версии игры?".into())),
             }
         }
@@ -781,6 +800,12 @@ fn on_msg(world: &mut World, m: ToClient) {
         ToClient::Pings(v) => world.resource_mut::<Net>().pings = v,
         ToClient::Marker { slot, at } => {
             world.write_message(markers::Marker { slot, at: IVec3::from(at).as_vec3() / 16. });
+        }
+        // мимо тактов: на игру голос не влияет. В тени его нет — ресурс ставит только `voice::plugin`
+        ToClient::Voice { slot, seq, data } => {
+            if let Some(mut v) = world.get_resource_mut::<crate::voice::Voice>() {
+                v.hear(slot, seq, &data);
+            }
         }
         ToClient::Fast { port, hash, token } => {
             if let Some(s) = &world.non_send::<Conn>().0 {
@@ -820,11 +845,11 @@ fn lost(world: &mut World, why: String) {
     (net.url, net.code, net.again) = (url, code, Some(hello));
 }
 
-/// В подвал по сети: состояние на такте `tick`, дальше кадры сервера.
-fn begin(world: &mut World, sim: LobbySim, tick: u32) {
+/// В подвал по сети: состояние и нажатия (`TickIn::raw`) на такте `tick`, дальше кадры сервера.
+fn begin(world: &mut World, sim: LobbySim, tick: u32, raw: Vec<(u8, NetInput)>) {
     world.insert_resource(sim);
     // у вернувшегося тут номер такта до обрыва: подвал с ним доложил бы серверу «ночь кончилась»
-    *world.resource_mut::<TickIn>() = TickIn { tick, ..default() };
+    *world.resource_mut::<TickIn>() = TickIn { tick, raw, ..default() };
     let mut net = world.resource_mut::<Net>();
     net.retry = None;
     net.caught = Some((tick, ws::clock_ms() as f64));
@@ -896,6 +921,54 @@ mod tests {
         run(&mut net, 60, back + 65.0 * STEP_MS);
         run(&mut net, 5, 0.0);
         assert!(jitter_ms(&net.offs).unwrap() > 300.0);
+    }
+
+    /// Вошедший по слепку считает то же, что старожил, хотя первое же нажатие после слепка опоздало
+    /// и сервер повторил прошлое: зажатые присед и прицел он берёт из такта, которого новичок не видел.
+    #[test]
+    fn newcomer_keeps_in_step() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let [mut host, mut guest] = [0, 1].map(|slot| {
+            let mut app = shadow::tests::client(AppState::Boot);
+            app.init_resource::<Time>().world_mut().resource_mut::<Net>().slot = slot;
+            app
+        });
+        begin(host.world_mut(), LobbySim::new(crate::lobby::Night { bots: 2, ..default() }, 7), 0, vec![]);
+        let mut last = [NetInput::default(); 3];
+        let mut off = vec![];
+        for tick in 1..=1200u32 {
+            let inputs = (0..3u8).map(|s| {
+                let i = &mut last[s as usize];
+                // сервер: нажатие опоздало — прошлое ещё раз, без `pressed`
+                (i.pressed, i.duck_press) = (0, false);
+                if rng.random_bool(0.6) {
+                    let mut on = |p: f64, b: u8| if rng.random_bool(p) { b } else { 0 };
+                    let pressed = on(0.05, BTN_ACTION) | on(0.05, BTN_ALT) | on(0.05, BTN_JUMP) | on(0.5, BTN_DUCK) | on(0.3, BTN_ADS);
+                    let aim = crate::minigames::paintball::pack(Vec2::new(rng.random_range(-3.0..3.0), 0.0)).to_array().map(|v| (v * 32767.0) as i16);
+                    *i = NetInput { mx: rng.random_range(-100..=100), my: rng.random_range(-100..=100), aim, pressed, seq: i.seq + 1, ..default() };
+                }
+                (s, *i)
+            }).collect();
+            let joins = if tick == 1 { (0..3).map(|slot| Joined { slot, name: "Шнырь".into(), character: slot, hat: 0 }).collect() } else { vec![] };
+            let f = Frame { tick, inputs, joins, ..default() };
+            run_tick(host.world_mut(), f.clone());
+            if tick > 1 {
+                run_tick(guest.world_mut(), f);
+                if checksum(host.world_mut()) != checksum(guest.world_mut()) {
+                    off.push(tick);
+                }
+            }
+            // входит заново каждые 10 тактов
+            if tick % 10 == 1 {
+                let data = snapshot(host.world());
+                guest.world_mut().resource_mut::<Net>().phase = Phase::Loading;
+                on_msg(guest.world_mut(), ToClient::Snapshot { tick, data });
+            }
+        }
+        let sim = host.world().resource::<LobbySim>();
+        assert!(sim.people().count() == 3 && sim.players.len() == 5);
+        assert!(off.is_empty(), "разошлись на {} тактах: {off:?}", off.len());
     }
 
     #[test]

@@ -72,9 +72,10 @@ pub enum Bind {
     View,
     Gestures,
     Pause,
+    Talk,
 }
 impl Bind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -94,6 +95,7 @@ impl Bind {
         Self::View,
         Self::Gestures,
         Self::Pause,
+        Self::Talk,
     ];
     pub fn label(self) -> &'static str {
         [
@@ -116,11 +118,12 @@ impl Bind {
             "Сменить вид",
             "Колесо жестов",
             "Пауза",
+            "Говорить",
         ][self as usize]
     }
     /// Имя в файле настроек. «action», «alt» и «fire» остались с тех пор, когда у игр было две раскладки.
     fn key(self) -> &'static str {
-        ["up", "down", "left", "right", "fire", "action", "alt", "duck", "aim", "take", "reload", "swap", "main", "side", "knife", "inspect", "view", "gestures", "pause"]
+        ["up", "down", "left", "right", "fire", "action", "alt", "duck", "aim", "take", "reload", "swap", "main", "side", "knife", "inspect", "view", "gestures", "pause", "talk"]
             [self as usize]
     }
 }
@@ -144,6 +147,9 @@ pub enum Ctl {
     Main,
     Side,
     Knife,
+    /// «Не глуши»: третий слот и нож на поясе.
+    Third,
+    Blade,
     View,
     Gestures,
 }
@@ -158,10 +164,10 @@ impl Ctl {
             Self::Aim => Bind::Aim,
             Self::Take | Self::Mask => Bind::Take,
             Self::Reset => Bind::Reload,
-            Self::Swap => Bind::Swap,
+            Self::Swap | Self::Blade => Bind::Swap,
             Self::Main => Bind::Main,
             Self::Side => Bind::Side,
-            Self::Knife => Bind::Knife,
+            Self::Knife | Self::Third => Bind::Knife,
             Self::View => Bind::View,
             Self::Gestures => Bind::Gestures,
         }
@@ -176,8 +182,8 @@ impl Ctl {
             Self::Duck => &[East],
             Self::Aim => &[LeftTrigger2],
             Self::Take | Self::Mask | Self::Reset => &[West],
-            Self::Swap | Self::Main | Self::Side => &[North],
-            Self::Knife => &[RightThumb],
+            Self::Swap | Self::Main | Self::Side | Self::Third => &[North],
+            Self::Knife | Self::Blade => &[RightThumb],
             Self::View => &[Select],
             Self::Gestures => &[LeftTrigger],
         }
@@ -222,6 +228,7 @@ const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::KeyV)), None],
     [Some(Button::Key(KeyCode::KeyG)), None],
     [Some(Button::Key(KeyCode::Escape)), Some(Button::Key(KeyCode::KeyP))],
+    [Some(Button::Key(KeyCode::KeyB)), None],
 ];
 
 /// Клавиши, которые можно назначить, и как они подписаны.
@@ -495,7 +502,8 @@ pub struct SettingsPlugin {
 
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
-        let mut s = if self.persist { load() } else { Settings::default() };
+        // `CHUSHPANY_SET="opt.Mirror=1 opt.Shadows=0"` — настройки прогона или снимка
+        let mut s = if self.persist { load() } else { std::env::var("CHUSHPANY_SET").map_or_else(|_| default(), |v| Settings::from_text(&v.replace(' ', "\n"))) };
         if s.id.is_empty() {
             s.id = format!("{:016x}", rand::random::<u64>());
         }

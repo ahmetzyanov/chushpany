@@ -27,21 +27,23 @@ fn noise(seed: &mut u32) -> f32 {
 
 /// Фильтр второго порядка: полоса или срез сверху.
 #[derive(Clone, Default)]
-struct Biquad {
+pub struct Biquad {
     b: [f32; 3],
     a: [f32; 2],
     x: [f32; 2],
     y: [f32; 2],
 }
 impl Biquad {
-    fn tune(&mut self, low: bool, f: f32, q: f32, rate: f32) {
+    /// `low` — срез сверху, иначе полоса.
+    pub fn tune(&mut self, low: bool, f: f32, q: f32, rate: f32) {
         let (sin, cos) = (TAU * f.min(rate * 0.45) / rate).sin_cos();
         let al = sin / 2. / q;
         let a0 = 1. + al;
         self.b = if low { [(1. - cos) / 2., 1. - cos, (1. - cos) / 2.] } else { [al, 0., -al] }.map(|b| b / a0);
         self.a = [-2. * cos / a0, (1. - al) / a0];
     }
-    fn step(&mut self, v: f32) -> f32 {
+    #[inline]
+    pub fn step(&mut self, v: f32) -> f32 {
         let o = self.b[0] * v + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
         self.x = [v, self.x[0]];
         self.y = [o, self.y[0]];

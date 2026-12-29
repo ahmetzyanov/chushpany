@@ -96,6 +96,10 @@ pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: 
         kits.push((None, Kit::default(), own));
         paint.push(sheet);
     }
+    if std::env::var_os("CHUSHPANY_VAN").is_some() {
+        let stand = sheets.add(Sheet3d { light: garage::light(), ..Sheet3d::new(image.clone()) });
+        car::van::stage(commands, meshes, stand, scope.clone());
+    }
     commands.spawn((Piece(0, What::Pine), Mesh2d(meshes.add(car::pine().mesh())), MeshMaterial2d(paint[0].clone()), NoFrustumCulling, hidden()));
     let (dial, needle, blank) = (ld.load("zhiguli-dial.webp", true), ld.load("zhiguli-needle.webp", true), images.add(car::gauge()));
     for (k, (_, r)) in car::DIALS.into_iter().enumerate() {
@@ -204,6 +208,13 @@ pub(super) fn tracks(s: &mut crate::space::Shape, fleet: &Fleet) {
     }
 }
 
+impl Fleet {
+    /// Взгляд из `cam` ровно назад от машины `k` — туда же, куда её зеркала.
+    pub(super) fn astern(&self, k: usize, cam: Transform) -> Transform {
+        self.cars.get(k).map_or(cam, |s| cam.looking_to(s.tf.rotation * Vec3::NEG_X, Vec3::Z))
+    }
+}
+
 /// Видно ли паркинг (`true`) или подвал с тиром сквозь проём между ними.
 pub(super) fn seen(cam: &Transform, garage: bool) -> bool {
     let door = Vec3::new(PARK.max.x, (DOOR.0 + DOOR.1) * 0.5, DOOR.2 * 0.5) - cam.translation;
@@ -301,6 +312,7 @@ pub(super) fn camera(sim: &LobbySim, fleet: &Fleet, sight: &mut Sight, (k, e): (
 #[allow(clippy::type_complexity)]
 pub(super) fn place(
     (sim, net, fleet, troupe, sight): (Res<LobbySim>, Res<Net>, Res<Fleet>, Res<Troupe>, Res<Sight>),
+    mut mirrors: ResMut<crate::mirrors::Mirrors>,
     mut sheets: ResMut<Assets<Sheet3d>>,
     mut pieces: Query<(&Piece, &mut Transform, &mut Visibility, Option<&mut Sprite>)>,
 ) {
@@ -316,6 +328,20 @@ pub(super) fn place(
     }
     // изнутри своих стёкол не видно, а высунулся — видно, но своё опущено
     let inside = mine.filter(|(_, e)| troupe.hide.is_some() && e.position().y.abs() < HINGE.y).map(|m| m.0);
+    if let Some((c, s)) = inside.and_then(|k| sim.cars.get(k).zip(fleet.cars.get(k))) {
+        mirrors.sat = true;
+        for (k, (mid, size)) in c.body().mirrors().into_iter().enumerate() {
+            let at = if k == 0 {
+                Transform::from_translation(mid * METRE)
+            } else {
+                // боковые едут вместе с дверью
+                let seat = Seat::BOTH[k - 1];
+                let hinge = seat.mirror(HINGE + c.body().cab() * METRE);
+                c.at_door(seat).map_or(Transform::from_translation(hinge), Entry::door) * Transform::from_translation(mid * METRE - hinge)
+            };
+            mirrors.set(k, s.tf * at, size * METRE, 1.);
+        }
+    }
     for (Piece(k, what), mut tf, mut vis, sprite) in &mut pieces {
         let k = if matches!(what, What::Dial(_) | What::Hand(_) | What::Pine) { mine.map_or(usize::MAX, |m| m.0) } else { *k };
         let one = sim.cars.get(k).zip(fleet.cars.get(k)).filter(|(c, _)| match what {
@@ -381,7 +407,8 @@ pub(super) fn place(
 
 /// Водитель и пассажир берут у общей труппы готовые сетки, в том числе тело с лапами для вида из глаз.
 pub(super) fn seat(
-    (sim, cast, sight): (Res<LobbySim>, Res<Cast>, Res<Sight>),
+    (sim, cast, sight, prefs): (Res<LobbySim>, Res<Cast>, Res<Sight>, Res<crate::settings::Settings>),
+    mut mirrors: ResMut<crate::mirrors::Mirrors>,
     mut troupe: ResMut<Troupe>,
     mut clays: ResMut<Assets<Clay>>,
     mut fleet: ResMut<Fleet>,
@@ -402,11 +429,19 @@ pub(super) fn seat(
         };
         let model = &cast.models[CHARACTERS[who].key];
         // своими глазами шапки не видно, и ужиматься под неё незачем
-        let cap = if own { 0 } else { cap };
-        let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
+        let (cap, worn) = (if own { 0 } else { cap }, cap);
         // высокую шапку прячем под крышу
-        let scale = *fleet.fit.entry((who, cap)).or_insert_with(|| ((1.385 * METRE - CUSHION.z) / model.crown(hat)).min(1.));
+        let fit = |fit: &mut HashMap<(usize, usize), f32>, cap: usize| {
+            let hat = (cap > 0).then(|| (cap, &*cast.models[HATS[cap].key]));
+            (hat, *fit.entry((who, cap)).or_insert_with(|| ((1.385 * METRE - CUSHION.z) / model.crown(hat)).min(1.)))
+        };
+        let (hat, scale) = fit(&mut fleet.fit, cap);
         let mut arm = Armed { gun: s.arms[e.seat as usize].gun.and(gun), kick: g.kick, ..s.arms[e.seat as usize] };
+        if own && crate::mirrors::real(&prefs) {
+            let (hat, scale) = fit(&mut fleet.fit, worn);
+            let (base, pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, false, &arm);
+            mirrors.me = Some((s.tf * base, pose));
+        }
         if own {
             // своё — ровно туда, куда смотрит камера этого кадра
             let way = s.tf.rotation.inverse() * *sight.cam.forward();
