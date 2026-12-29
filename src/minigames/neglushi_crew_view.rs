@@ -190,12 +190,13 @@ fn held(run: &Run, scene: &Scene, sight: &Sight, i: usize, feet: Vec3) -> Option
             Ware::Wheel(_) => Vec3::new(0.4, -8.8, -11.5),
             Ware::Door(..) => Vec3::new(0., -9.5, -11.5),
             Ware::Can(_) => Vec3::new(3.4, -10.6, -10.),
+            Ware::Medkit => Vec3::new(0.6, -8.2, -10.),
             _ => Vec3::new(3.2, -8.6, -10.),
         };
         let (step, _) = sight.stride.hands(m.m.run);
         let sway = (step * 1.6 + sight.drag * Vec2::new(2.2, -1.6)).extend(0.);
-        // запаску несут боком к себе, а не ребром
-        let turn = Quat::from_rotation_z(if matches!(ware, Ware::Wheel(_)) { 1.2 } else { 0. });
+        // запаску и аптечку несут боком к себе, а не ребром
+        let turn = Quat::from_rotation_z(match ware { Ware::Wheel(_) => 1.2, Ware::Medkit => 1.35, _ => 0. });
         return Some(sight.cam * Transform::from_translation(at + sway).with_rotation(upright() * turn));
     }
     let yaw = run.aim(i).map_or(m.look.x, |a| a.truncate().to_angle());
@@ -306,6 +307,7 @@ pub(super) fn paws(
         let on = |x: f32, y: f32, z: f32| near(h.transform_point(Vec3::new(x, y, z) * METRE));
         Some(match ware {
             Some(Ware::Wheel(_)) => [on(-0.29, -0.03, 0.1), on(0.29, -0.03, 0.1)],
+            Some(Ware::Medkit) => [on(-0.15, 0., 0.1), on(0.15, 0., 0.1)],
             Some(Ware::Door(..)) => [on(-0.06, -0.36, 0.3), on(-0.06, 0.36, 0.3)],
             Some(Ware::Can(_)) => [on(-0.02, 0., 0.49), on(-0.12, 0.1, 0.1)],
             Some(Ware::Book) => leafing(&sight).map(|p| near(h.transform_point(p * METRE))),

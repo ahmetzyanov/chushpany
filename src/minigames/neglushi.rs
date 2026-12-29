@@ -742,6 +742,11 @@ impl Run {
     /// Самый простой экипаж: сидящий за рулём заводит и едет, прочие просто смотрят вперёд.
     fn pilot(&self, i: usize) -> Intent {
         let (m, v) = (&self.crew[i], &self.van);
+        if let Some(Hold::Mate(j)) = m.grip {
+            // поднимают и втаскивают удержанием: просто смотрит на него
+            let to = v.inside(self.spot(j as usize).extend(self.road.up(self.spot(j as usize)) + 0.3));
+            return Intent { aim: paintball::pack(self.gaze(i, to)), action_held: true, ..default() };
+        }
         if m.grip.is_some_and(|h| h != Hold::Key) {
             // водит рукой по кругу: сойдёт для любого дела
             let c = Vec2::new((self.t * 5.).sin_x(), (self.t * 5.).cos_x()) * 0.28;
