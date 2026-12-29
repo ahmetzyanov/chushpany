@@ -225,7 +225,172 @@ fn door_follows_the_hand() {
     assert!((0.1..1.).contains(&d.angle) && d.push == 0. && d.vel.abs() < 0.2, "{d:?}");
 }
 
-/// E у двери — повис, даже если она закрыта; щёлкнул — открыл под собой, E — внутрь. Пробел не сажает.
+/// E у открытой двери — сел, сзади — в кузов, а дверь осталась, как была. У закрытой — повис: открывают её рукой.
+#[test]
+fn e_takes_the_seat() {
+    for (at, k, want) in [(Vec2::new(0.6, 1.6), 0u8, Stand::Seat(0)), (Vec2::new(0.6, -1.6), 1, Stand::Seat(1)), (Vec2::new(-2.8, 0.3), 2, Stand::Aboard)] {
+        for open in [true, false] {
+            let mut p = Play::new(1);
+            if open {
+                p.run.van.doors[k as usize] = Door { angle: 1.1, latched: false, ..Door::new(100.) };
+            }
+            p.put(0, at);
+            p.aim[0] = Vec2::new(wrap(p.run.van.yaw + [-1.57, 1.57, 0.][k as usize]), -0.1);
+            p.tick();
+            p.its[0].alt = true;
+            p.wait(1.5);
+            assert_eq!(p.run.crew[0].stand, if open { want } else { Stand::Hang(k) }, "{k} {open}");
+            assert_eq!(p.run.van.doors[k as usize].latched, !open, "E не трогает дверь");
+        }
+    }
+    // едет: открытая дверь — садится, закрытая — виснет
+    for (door, want) in [(Door { angle: 1.1, latched: false, ..Door::new(100.) }, Stand::Seat(1)), (Door::new(100.), Stand::Hang(1))] {
+        let mut p = Play::new(1);
+        p.run.van.doors[1] = door;
+        p.put(0, Vec2::new(0.4, -1.75));
+        let way = dir(p.run.van.yaw) * 2.5;
+        (p.run.van.vel, p.run.crew[0].vel) = (way, way);
+        p.aim[0] = Vec2::new(wrap(p.run.van.yaw + 1.4), -0.1);
+        p.its[0].alt = true;
+        p.tick();
+        assert_eq!(p.run.crew[0].stand, want);
+    }
+}
+
+/// Три места в кузове: садятся на E или просто дойдя до лавки, встают на E, а передние двери их не касаются.
+#[test]
+fn rear_seats_look_back() {
+    let mut p = Play::new(3);
+    p.run.crew[2].on = false;
+    p.run.climb(0, Vec2::new(-1.2, 0.47));
+    p.grab(0, Hold::Sit(2));
+    assert_eq!(p.run.crew[0].stand, Stand::Seat(2));
+    p.wait(0.4);
+    assert!(p.run.spots(0).iter().all(|s| !matches!(s.0, Hold::Handle(_))), "до задней двери с лавки не достать");
+    // дверь оторвало, машину крутит — сидит, как сидел
+    p.run.van.doors[1].on = false;
+    p.run.van.acc = Vec2::new(0., 9.);
+    p.its[0].alt = false;
+    p.wait(0.3);
+    assert_eq!(p.run.crew[0].stand, Stand::Seat(2));
+    p.aim[0] = Vec2::new(wrap(p.run.van.yaw + PI), -0.1);
+    p.tick();
+    p.its[0].alt = true;
+    p.tick();
+    assert_eq!(p.run.crew[0].stand, Stand::Aboard);
+    // шёл по кузову вперёд — сел
+    p.run.climb(1, Vec2::new(-1.6, -0.4));
+    p.aim[1] = Vec2::new(p.run.van.yaw, 0.);
+    p.its[1].mv = Vec2::Y;
+    p.wait(1.2);
+    assert_eq!(p.run.crew[1].stand, Stand::Seat(4), "{:?}", p.run.crew[1].pos);
+}
+
+/// Запаска висит на задней двери, снимается и вешается обратно; сорвало дверь — падает. Пособие — в кармане.
+#[test]
+fn spare_rides_on_the_door() {
+    let mut p = Play::new(2);
+    let (spare, book) = (p.run.racked(crew::SPARE).unwrap() as u16, p.run.racked(crew::POCKET).unwrap() as u16);
+    assert_eq!((p.run.things[spare as usize].ware, p.run.things[book as usize].ware), (Ware::Wheel(Tyre::Whole), Ware::Book));
+    p.put(1, Vec2::new(-3., -0.4));
+    p.click(1, Hold::Take(spare));
+    assert_eq!((p.run.crew[1].item, p.run.racked(crew::SPARE)), (Some(spare), None));
+    p.click(1, Hold::Stow(crew::SPARE));
+    assert_eq!((p.run.crew[1].item, p.run.racked(crew::SPARE)), (None, Some(spare as usize)));
+    // с колесом дверь до борта не доходит
+    p.run.van.doors[3] = Door { angle: 1., vel: 5., latched: false, ..Door::new(100.) };
+    p.wait(1.);
+    assert!(p.run.van.doors[3].angle <= 2.11);
+    p.run.van.doors[3].on = false;
+    p.tick();
+    assert_eq!((p.run.racked(crew::SPARE), p.run.things[spare as usize].at), (None, At::World));
+    // книжку берут с лавки, читают и кладут обратно
+    p.run.climb(0, Vec2::new(-0.8, 0.4));
+    p.run.crew[0].stand = Stand::Seat(2);
+    p.tick();
+    p.click(0, Hold::Take(book));
+    assert!(p.run.reads(0));
+    // ЛКМ листает и ничего не хватает, E убирает: у кармана — в карман, вдали — в слот
+    p.its[0].action = true;
+    p.wait(0.3);
+    assert!(p.run.reads(0) && p.run.crew[0].grip.is_none());
+    p.its[0].alt = true;
+    p.wait(0.2);
+    assert!(!p.run.reads(0) && p.run.racked(crew::POCKET) == Some(book as usize));
+    assert_eq!(p.run.crew[0].stand, Stand::Seat(2));
+    p.click(0, Hold::Take(book));
+    (p.run.crew[0].stand, p.run.crew[0].pos) = (Stand::Ground, p.run.van.world(Vec2::new(0., 6.)));
+    p.tick();
+    p.its[0].alt = true;
+    p.wait(0.2);
+    assert!(!p.run.reads(0) && p.run.crew[0].bag.contains(&Some(book)));
+}
+
+/// Вещи не проходят сквозь машину: ни когда катятся в неё, ни когда она едет на них, ни сквозь открытую дверь.
+#[test]
+fn things_bounce_off_the_van() {
+    // за такт быстрая вещь успевает зайти на ладонь, дальше — нет
+    let inside = |p: &Play, k: usize| {
+        let (l, r) = (p.run.van.local(p.run.things[k].pos).abs(), p.run.things[k].ware.wide());
+        l.cmplt(HULL + r - 0.13).all()
+    };
+    for (ware, from, vel) in [(Ware::Wheel(Tyre::Whole), Vec2::new(0., 3.), Vec2::new(0., -7.)), (Ware::Can(1.), Vec2::new(4., 0.2), Vec2::new(-8., 0.)), (Ware::Jack, Vec2::new(-1., -1.5), Vec2::new(0., 5.))] {
+        let mut p = Play::new(1);
+        let (at, vel) = (p.run.van.world(from), turn(vel, p.run.van.yaw));
+        p.run.things.push(Thing { vel, ..Thing::new(ware, At::World, at) });
+        let k = p.run.things.len() - 1;
+        for _ in 0..120 {
+            p.tick();
+            assert!(!inside(&p, k), "{ware:?} внутри: {}", p.run.van.local(p.run.things[k].pos));
+        }
+        assert!(p.run.van.local(p.run.things[k].pos).dot(from) > 0., "{ware:?} прошло насквозь");
+    }
+    // едет на канистру — отлетела вперёд или вбок
+    let mut p = Play::new(1);
+    p.run.van.vel = dir(p.run.van.yaw) * 12.;
+    let at = p.run.van.world(Vec2::new(6., 0.3));
+    p.run.things.push(Thing::new(Ware::Can(1.), At::World, at));
+    let k = p.run.things.len() - 1;
+    for _ in 0..90 {
+        p.tick();
+        assert!(!inside(&p, k));
+    }
+    assert!(p.run.things[k].pos.distance(at) > 0.5);
+    // распахнутая дверь останавливает катящееся колесо
+    let mut p = Play::new(1);
+    p.run.van.doors[0] = Door { angle: 1.2, latched: false, ..Door::new(100.) };
+    let (at, vel) = (p.run.van.world(Vec2::new(-1., 1.45)), dir(p.run.van.yaw) * 5.);
+    p.run.things.push(Thing { vel, ..Thing::new(Ware::Wheel(Tyre::Whole), At::World, at) });
+    let k = p.run.things.len() - 1;
+    p.wait(1.5);
+    assert!(p.run.van.local(p.run.things[k].pos).x < 1.1, "{}", p.run.van.local(p.run.things[k].pos));
+    // в кузове друг в друге не лежат
+    let mut p = Play::new(1);
+    for _ in 0..3 {
+        p.run.things.push(Thing::new(Ware::Can(1.), At::Cargo, Vec2::new(-1.4, 0.1)));
+    }
+    p.wait(1.);
+    let cans: Vec<Vec2> = p.run.things.iter().filter(|t| t.at == At::Cargo && matches!(t.ware, Ware::Can(_))).map(|t| t.pos).collect();
+    assert!((0..cans.len()).all(|a| (0..a).all(|b| cans[a].distance(cans[b]) > 0.24)), "{cans:?}");
+}
+
+/// Что сломано, то и горит на приборке, а починил — погасло.
+#[test]
+fn dash_tells_what_is_wrong() {
+    let mut p = Play::new(1);
+    assert_eq!(p.run.van.alarms(), [false; 7]);
+    let v = &mut p.run.van;
+    (v.wheels[2].tyre, v.heat, v.fuel, v.dead, v.shut, v.doors[2].on) = (Some(Tyre::Flat), STEAM, 0.1, true, false, false);
+    assert_eq!(v.alarms()[..6], [true; 6]);
+    // распахнутая дверь на стоянке — не беда, на ходу — беда
+    let v = &mut Play::new(1).run.van;
+    v.doors[0].latched = false;
+    assert!(!v.alarms()[5]);
+    v.vel = Vec2::X * 8.;
+    assert!(v.alarms()[5]);
+}
+
+/// Место занято — E вешает на дверь; щёлкнул — открыл под собой, E — внутрь. Пробел не сажает.
 #[test]
 fn e_clings_to_the_van() {
     let mut p = Play::new(2);
@@ -273,7 +438,7 @@ fn leaves_the_seat_onto_the_door() {
     assert_eq!(p.run.crew[1].stand, Stand::Hang(1));
 }
 
-/// Со стволом в лапах E с земли сажает на дверь, а в кабине берётся за то, на что навёл точку.
+/// Со стволом в лапах E с земли садит или вешает на дверь, а в кабине берётся за то, на что навёл точку.
 #[test]
 fn e_with_a_gun_boards_first() {
     let mut p = Play::new(2);
@@ -409,20 +574,22 @@ fn second_helper_lets_go() {
     p.wait(4.);
     assert_eq!((p.run.crew[1].down, p.run.crew[1].stand), (0., Stand::Ground));
     assert!(p.run.crew[3].grip.is_none());
-    // тянул висящего из кузова, а тот сам сел за руль — из-за руля не выдёргивает
-    p.run.van.doors[0] = Door { angle: 0.75, latched: false, ..Door::new(100.) };
-    p.run.climb(0, Vec2::new(0.1, 0.4));
-    p.run.hang(1, 0);
+    // тянул висящего из кузова, а тот залез сам — отпускает
+    p.run.van.doors[2] = Door { angle: 1.5, latched: false, ..Door::new(100.) };
+    p.run.climb(0, Vec2::new(-1.6, 0.2));
+    p.run.hang(1, 2);
     p.tick();
     p.grab(0, Hold::Mate(1));
     p.its[0].action_held = true;
     p.wait(0.4);
     assert_eq!(p.run.crew[0].grip, Some(Hold::Mate(1)));
-    p.aim[1] = Vec2::new(wrap(p.run.van.yaw - 1.57), 0.);
+    p.aim[1] = Vec2::new(p.run.van.yaw, 0.);
     p.tick();
     p.its[1].alt = true;
-    p.wait(3.);
-    assert_eq!(p.run.crew[1].stand, Stand::Seat(0));
+    p.tick();
+    assert_eq!(p.run.crew[1].stand, Stand::Aboard);
+    p.wait(0.2);
+    assert_eq!(p.run.crew[0].grip, None);
 }
 
 /// Домкрат за минуту оседает — его докачивают, и мышь при этом может гулять.
@@ -639,6 +806,7 @@ fn mates_lift_and_pull_in() {
 #[test]
 fn hard_turn_empties_the_van() {
     let mut p = Play::new(3);
+    p.run.crew[2].stand = Stand::Aboard;
     p.run.van.doors[2] = Door { angle: 2., latched: false, ..Door::new(100.) };
     p.run.van.doors[3] = Door { angle: 2., latched: false, ..Door::new(100.) };
     p.run.van.on = true;
@@ -852,7 +1020,7 @@ fn storm_buries_gradually() {
     p.put(1, Vec2::new(-130., 0.));
     p.run.crew[1].pos = p.run.road.pose(0, 770., 0.).0;
     p.run.storm = 770.;
-    let mut step = |p: &mut Play| { p.run.storm += STORM[2].1 * DT; p.tick(); p.run.sand(1) };
+    let step = |p: &mut Play| { p.run.storm += STORM[2].1 * DT; p.tick(); p.run.sand(1) };
     let most = (0..300).map(|_| step(&mut p)).fold(0., f32::max);
     (p.its[1].mv, p.its[1].alt_held) = (Vec2::Y, true);
     // бежит по дороге, а не напрямик через поле
@@ -1131,4 +1299,80 @@ fn empty_van_is_over_and_jacks_lie_around() {
         let road = Road::new(seed);
         assert!(road.loot.iter().any(|l| l.0 == Ware::Jack), "зерно {seed}: ни одного домкрата");
     }
+}
+
+/// По лестнице — на крышу и обратно; поручень держит шаг, на вираже присевшего держит, а стоящего сбрасывает.
+#[test]
+fn ladder_leads_to_the_roof() {
+    let mut p = Play::new(2);
+    p.put(0, Vec2::new(crew::LADDER.x, -1.5));
+    assert_eq!(p.run.hop(0).map(|h| h.0), Some(crew::Hop::Rungs));
+    p.its[0].alt = true;
+    p.tick();
+    assert_eq!(p.run.crew[0].stand, Stand::Ladder);
+    // вдвоём на лестницу не лезут
+    p.put(1, Vec2::new(crew::LADDER.x, -1.5));
+    assert_ne!(p.run.hop(1).map(|h| h.0), Some(crew::Hop::Rungs));
+    p.its[0].mv = Vec2::Y;
+    p.wait(1.6);
+    assert_eq!(p.run.crew[0].stand, Stand::Roof);
+    // дошёл до края и упёрся
+    for a in [0., 1.57, 3.1, -1.57] {
+        p.aim[0].x = wrap(p.run.van.yaw + a);
+        p.wait(1.5);
+        assert_eq!(p.run.crew[0].stand, Stand::Roof, "{a}");
+    }
+    p.its[0].mv = Vec2::ZERO;
+    let mut turned = |duck: bool| {
+        p.run.crew[0].pos = Vec2::ZERO;
+        p.its[0].duck = duck;
+        for _ in 0..90 {
+            p.run.van.acc = Vec2::Y * 5.;
+            p.run.walk(&p.its.clone(), DT);
+        }
+        p.run.crew[0].stand
+    };
+    assert_eq!(turned(true), Stand::Roof);
+    assert_eq!(turned(false), Stand::Ground);
+    assert!(p.run.van.local(p.run.crew[0].pos).y.abs() > HULL.y);
+    // спуск
+    p.its[0].duck = false;
+    p.run.crew[0] = Mate::new(true, Stand::Roof, Vec2::new(crew::LADDER.x, -0.5), wrap(p.run.van.yaw - 1.57));
+    p.aim[0] = Vec2::new(wrap(p.run.van.yaw - 1.57), -0.5);
+    p.run.van.acc = Vec2::ZERO;
+    p.tick();
+    p.its[0].alt = true;
+    p.tick();
+    assert_eq!(p.run.crew[0].stand, Stand::Ladder);
+    p.its[0].mv = Vec2::NEG_Y;
+    p.wait(1.6);
+    assert_eq!((p.run.crew[0].stand, p.run.crew[0].down), (Stand::Ground, 0.));
+}
+
+/// Ручник: нажал — затянут, нажал — отпущен. С ним не уехать и не столкать, и держится он без водителя.
+#[test]
+fn handbrake_is_pressed_not_held() {
+    let mut p = Play::new(1);
+    let k = p.run.driver().unwrap_or_else(|| { p.run.crew[0] = Mate::new(true, Stand::Seat(0), crew::seat(0), p.run.van.yaw); 0 });
+    (p.run.van.on, p.run.van.vel) = (true, Vec2::ZERO);
+    let press = |p: &mut Play| { (p.its[k].jump, p.its[k].jump_held) = (true, true); p.tick(); p.its[k].jump_held = false; };
+    press(&mut p);
+    p.its[k].mv = Vec2::Y;
+    let from = p.run.van.pos;
+    p.wait(2.);
+    assert!(p.run.van.hand && p.run.van.alarms()[6] && p.run.van.pos.distance(from) < 0.1);
+    p.its[k].mv = Vec2::ZERO;
+    p.run.crew[k].stand = Stand::Aboard;
+    p.wait(0.3);
+    assert!(p.run.van.hand);
+    (p.run.crew[k].stand, p.run.crew[k].busy) = (Stand::Seat(0), 0.);
+    press(&mut p);
+    p.its[k].mv = Vec2::Y;
+    p.wait(2.);
+    assert!(!p.run.van.hand && p.run.van.pos.distance(from) > 2., "{} {} {:?}", p.run.van.hand, p.run.van.pos.distance(from), p.run.crew[k].stand);
+    // на ходу задние колёса схватывают
+    let fast = p.run.van.speed();
+    press(&mut p);
+    p.wait(0.8);
+    assert!(p.run.van.speed() < fast * 0.7, "{fast} -> {}", p.run.van.speed());
 }

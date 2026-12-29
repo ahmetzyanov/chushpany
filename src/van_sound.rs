@@ -213,14 +213,20 @@ pub enum VanSfx {
     SlideOut,
     /// Втащили своего.
     PullIn,
+    /// Колесо наехало на бугор: рессора ухнула.
+    Knock,
+    /// Приборка: что-то не так.
+    Beep,
+    /// Перелистнули пособие.
+    Page,
 }
 
 impl VanSfx {
-    pub const ALL: [VanSfx; 34] = {
+    pub const ALL: [VanSfx; 37] = {
         use VanSfx::*;
         [
             Latch, Slam(0), Slam(1), Slam(2), Bump, Post, TornOff, Hinge, TyrePop, Shred, WheelOff, Clank, Can, Jack, Nut, Hammer, WipeGlass,
-            WipeLamp, HoodPop, HoodSlam, Crank, Catch, Stall, Steam, Barrier, BulletTin, BulletWood, BulletDirt, Fall, Grab, HandSlip, Mud, SlideOut, PullIn,
+            WipeLamp, HoodPop, HoodSlam, Crank, Catch, Stall, Steam, Barrier, BulletTin, BulletWood, BulletDirt, Fall, Grab, HandSlip, Mud, SlideOut, PullIn, Knock, Beep, Page,
         ]
     };
     /// Дублей у каждого: подряд один и тот же не слышно.
@@ -556,6 +562,20 @@ pub fn synth(s: VanSfx, take: u32) -> (Vec<f32>, f32) {
             add(&mut v, &thump(150., 72., 0.035, 0.6, 600.), 0.34 * j, 0.45);
             (v, 0.13)
         }
+        VanSfx::Knock => {
+            add(&mut v, &thump(118. * j, 44., 0.055, 0.7, 330.), 0., 1.);
+            add(&mut v, &ring(r, &[(71., 0.09, 0.7), (112., 0.07, 0.4), (187., 0.04, 0.15)]), 0.004, 0.8);
+            (v, 0.13)
+        }
+        VanSfx::Beep => {
+            let (mut a, mut b) = (Osc::default(), Osc::default());
+            v = voice(0.2, |t| (a.sine(1180.) + 0.3 * b.sine(2360.)) * env(t, 0.12, 0.006, 0., 0.05));
+            (v, 0.05)
+        }
+        VanSfx::Page => {
+            v = swish(0.24, seed(r), 0.8, |t| 1500. + 3800. * t / 0.24, |t| (PI * t / 0.24).sin().powi(2) * (0.7 + 0.3 * (TAU * 31. * t).sin()));
+            (v, 0.05)
+        }
     }
 }
 
@@ -606,8 +626,8 @@ live! {
     water 0. 1.;
     /// Незащёлкнутая дверь гремит.
     rattle 0. 1.;
-    /// Кузов скрипит на кочке.
-    creak 0. 1.;
+    /// Спущенная шина шлёпает на каждом обороте.
+    flat 0. 1.;
 
     wind 0. 1.;
     /// Стена пыли: насколько близко и с какой стороны.
@@ -634,7 +654,7 @@ impl VanSound {
     /// Слышно ли хоть что-то.
     fn loud(&self) -> f32 {
         let road = self.speed * (self.asphalt + self.dirt + self.mud + self.water);
-        self.engine + road + self.rattle + self.creak + self.wind + self.storm + self.crickets + self.pour + self.roll + self.rim + self.boil
+        self.engine + road + self.rattle + self.flat + self.wind + self.storm + self.crickets + self.pour + self.roll + self.rim + self.boil
     }
 }
 
@@ -727,8 +747,9 @@ struct VanReader {
     rattle: Layer<0>,
     knocks: Taps,
     door: [Mode; 4],
-    creak: Layer<0>,
-    joint: Creak,
+    flat: Layer<1>,
+    slap: f32,
+    tyre: [Mode; 2],
     wind: Layer<2>,
     storm: Layer<3>,
     crickets: [Cricket; 3],
@@ -768,9 +789,10 @@ impl VanReader {
             water: default(),
             rattle: default(),
             knocks: default(),
-            door: [(188., 0.035, 0.8), (431., 0.04, 0.7), (1160., 0.022, 0.45), (2470., 0.01, 0.35)].map(Mode::new),
-            creak: default(),
-            joint: Creak::new([(505., 0.014, 0.9), (940., 0.011, 0.6), (1730., 0.006, 0.3)]),
+            door: [(188., 0.035, 0.8), (431., 0.04, 0.7), (720., 0.022, 0.25), (1160., 0.01, 0.1)].map(Mode::new),
+            flat: default(),
+            slap: 0.,
+            tyre: [(64., 0.05, 0.9), (131., 0.03, 0.6)].map(Mode::new),
             wind: default(),
             storm: default(),
             crickets: default(),
@@ -828,8 +850,8 @@ impl VanReader {
         self.asphalt.add(&mut van, 0.42 * k * p.asphalt, [(200. + p.speed * 14., -0.9), (900., 0.8)], |[a, b], i| a.step(n[i]) + 0.08 * b.step(n[i]));
         let bump = bump.step(7., r);
         let gap = 0.035 / p.speed.max(0.5);
-        self.dirt.add(&mut van, k * p.dirt, [(125., -1.), (1650., 1.4)], |[a, b], i| {
-            a.step(n[i]) * (0.55 + 0.7 * bump) + b.step(self.stones.step(gap, r) * n[i]) * 1.6
+        self.dirt.add(&mut van, k * p.dirt, [(125., -1.), (820., 1.)], |[a, b], i| {
+            a.step(n[i]) * (0.55 + 0.7 * bump) + b.step(self.stones.step(gap, r) * n[i]) * 0.5
         });
         // чавкает: полоса ползает, громкость рвётся
         let chew = chew.step(4. + p.speed * 0.7, r);
@@ -843,8 +865,13 @@ impl VanReader {
             let x = self.knocks.step(gap, r);
             self.door.iter_mut().map(|m| m.step(x)).sum()
         });
-        let hz = 42. + 75. * bump;
-        self.creak.add(&mut van, 0.1 * p.creak, [], |_, _| self.joint.step(hz, r));
+        // резина шлёпает раз за оборот и шуршит между шлепками: чем быстрее едешь, тем чаще
+        let turn = p.speed.max(0.5) / (TAU * 0.3) / SR;
+        self.flat.add(&mut van, 0.75 * p.flat, [(310., 0.9)], |[a], i| {
+            self.slap += turn;
+            let x = if self.slap >= 1. { self.slap -= 1.; r.range(0.8, 1.) } else { 0. };
+            self.tyre.iter_mut().map(|m| m.step(x)).sum::<f32>() + a.step(n[i]) * 0.5 * (1. - self.slap).powi(3)
+        });
 
         // ---- погода; закрытый кузов срезает верх, низ проходит
         let (gust, howl, roar) = (gust.step(0.7, r), howl.step(0.5, r), roar.step(1.1, r));
@@ -1049,9 +1076,9 @@ mod tests {
                 save(&name, &v, 1);
             }
             let range = match s {
-                Slam(_) | Bump | HoodSlam | Fall | WheelOff | PullIn => 40. ..600.,
+                Slam(_) | Bump | HoodSlam | Fall | WheelOff | PullIn | Knock => 40. ..600.,
                 Clank | Can | TyrePop | Post | Barrier | Stall | HoodPop | Mud => 40. ..1100.,
-                Latch | Jack | Hammer | Steam | WipeLamp => 1300. ..6000.,
+                Latch | Jack | Hammer | Steam | WipeLamp | Page => 1300. ..6000.,
                 Nut => 2500. ..7000.,
                 _ => 40. ..4000.,
             };
@@ -1078,7 +1105,7 @@ mod tests {
             ("mud", VanSound { mud: 1., speed: 5., ..z }),
             ("water", VanSound { water: 1., speed: 5., ..z }),
             ("rattle", VanSound { rattle: 1., ..z }),
-            ("creak", VanSound { creak: 1., ..z }),
+            ("flat", VanSound { flat: 1., speed: 5., ..z }),
             ("wind", VanSound { wind: 1., ..z }),
             ("storm", VanSound { storm: 1., ..z }),
             ("sand", VanSound { storm: 1., sand: 1., ..z }),
@@ -1089,7 +1116,7 @@ mod tests {
             ("roll", VanSound { roll: 1., ..z }),
             ("rim", VanSound { rim: 1., speed: 4., ..z }),
             ("boil", VanSound { boil: 1., ..z }),
-            ("all", VanSound { engine: 1., rpm: 2500., load: 1., misfire: 0.5, knock: 1., pan: 0.3, speed: 11., asphalt: 0.25, dirt: 0.25, mud: 0.25, water: 0.25, rattle: 1., creak: 1., wind: 1., storm: 1., storm_pan: -0.5, sand: 1., muffle: 0.3, crickets: 1., pour: 1., spill: 0.5, roll: 1., rim: 1., boil: 1. }),
+            ("all", VanSound { engine: 1., rpm: 2500., load: 1., misfire: 0.5, knock: 1., pan: 0.3, speed: 11., asphalt: 0.25, dirt: 0.25, mud: 0.25, water: 0.25, rattle: 1., flat: 1., wind: 1., storm: 1., storm_pan: -0.5, sand: 1., muffle: 0.3, crickets: 1., pour: 1., spill: 0.5, roll: 1., rim: 1., boil: 1. }),
         ]
     }
 

@@ -32,6 +32,7 @@ struct Seen {
     /// Насколько повернулись передние и задние колёса; руль — в радианах, плюс — влево.
     roll: Vec2,
     helm: f32,
+    lever: crate::car_entry::Lever,
     /// Крен кузова от толчков в зажатую дверь.
     rock: f32,
     motor: Gearbox,
@@ -60,6 +61,7 @@ enum What {
     Glass,
     Cabin,
     Helm,
+    Brake,
     Wheel(usize),
     /// Передняя дверь и стекло в ней.
     Door(Seat),
@@ -78,13 +80,14 @@ pub(super) fn setup(commands: &mut Commands, meshes: &mut Assets<Mesh>, sheets: 
     let fires = Fire::ALL.map(|f| (f, f.image(images)));
     let hidden = || (Transform::default(), Visibility::Hidden, scope.clone());
     let (mut paint, mut kits) = (vec![], vec![]);
+    let lever = meshes.add(car::brake().mesh());
     for k in 0..parking::MOST {
         let sheet = sheets.add(Sheet3d { light: garage::light(), ..Sheet3d::new(image.clone()) });
         // сетки пока пустые: что навешано, скажет подвал (`outfit`)
         let own: [Handle<Mesh>; 9] = std::array::from_fn(|_| meshes.reserve_handle());
         let [shell, glass, left, lp, right, rp, tire, cabin, helm] = &own;
         let solid = [(What::Shell, shell), (What::Glass, glass), (What::Door(Seat::Driver), left), (What::Pane(Seat::Driver), lp),
-            (What::Door(Seat::Passenger), right), (What::Pane(Seat::Passenger), rp), (What::Cabin, cabin), (What::Helm, helm)];
+            (What::Door(Seat::Passenger), right), (What::Pane(Seat::Passenger), rp), (What::Cabin, cabin), (What::Helm, helm), (What::Brake, &lever)];
         for (what, mesh) in solid.into_iter().chain((0..4).map(|w| (What::Wheel(w), tire))) {
             commands.spawn((Piece(k, what), Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
         }
@@ -133,7 +136,7 @@ pub(super) fn outfit(sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, mut meshes: R
 }
 
 /// Место сглаживает сеть, поворот, колёса и руль — мы.
-pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet>, at: Query<(&CarAt, &Transform)>) {
+pub(super) fn watch(time: Res<Time>, (sim, net): (Res<LobbySim>, Res<crate::net::Net>), mut fleet: ResMut<Fleet>, at: Query<(&CarAt, &Transform)>, mut out: MessageWriter<Sfx>) {
     let dt = time.delta_secs();
     // машины расставили заново — старые повороты ни к чему
     let fresh = fleet.cars.len() != sim.cars.len();
@@ -175,6 +178,9 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
             if marks.len() > 480 { marks.pop_front(); }
         }
         s.helm += (c.car.steer * 3.4 - s.helm) * (1. - (-16. * dt).exp());
+        if s.lever.step(u.hand, dt) && c.driver.is_some_and(|(slot, e)| slot == net.slot && e.seated()) {
+            out.write(Sfx::Van(crate::van_sound::VanSfx::Latch));
+        }
         s.motor.step(dt, along, u.gas, u.hand || burnout, c.car.burn.min(1.));
         let still = c.car.vel.length() < 2. && u.gas == 0. && u.wheel == 0.;
         for (a, rider) in s.arms.iter_mut().zip([c.driver, c.passenger]) {
@@ -183,6 +189,17 @@ pub(super) fn watch(time: Res<Time>, sim: Res<LobbySim>, mut fleet: ResMut<Fleet
                 continue;
             };
             let p = &sim.players[i];
+            // берётся за свою дверь ближней к ней лапой
+            let (side, d) = (e.seat.side(), c.doors[e.seat as usize]);
+            let grip = &mut a.reach[(e.seat == Seat::Driver) as usize];
+            let on = d.hand.is_some_and(|h| h.slot == p.slot);
+            if on {
+                grip.0 = c.door(e.seat).transform_point(e.seat.mirror(crate::car_entry::PULL)) - Vec3::Y * side;
+            }
+            grip.1 += (on as u8 as f32 - grip.1) * (1. - (-14. * dt).exp());
+            if e.seat == Seat::Driver {
+                a.reach[0] = (car::brake_grip(c.body(), s.lever.up) * METRE, if e.seated() { s.lever.hold } else { 0. });
+            }
             let go = |v: &mut f32, to: f32, secs: f32| *v += (to - *v).clamp(-dt / secs, dt / secs);
             // меняет ствол — прячет один и достаёт другой
             let gun = sim.weapon(i).filter(|_| e.seated());
@@ -337,7 +354,7 @@ pub(super) fn place(
                 // боковые едут вместе с дверью
                 let seat = Seat::BOTH[k - 1];
                 let hinge = seat.mirror(HINGE + c.body().cab() * METRE);
-                c.at_door(seat).map_or(Transform::from_translation(hinge), Entry::door) * Transform::from_translation(mid * METRE - hinge)
+                c.door(seat) * Transform::from_translation(mid * METRE - hinge)
             };
             mirrors.set(k, s.tf * at, size * METRE, 1.);
         }
@@ -366,8 +383,9 @@ pub(super) fn place(
         *tf = match *what {
             What::Shell | What::Glass | What::Cabin => body,
             What::Helm => cab * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)),
+            What::Brake => cab * car::brake_at(c.body(), s.lever.up),
             What::Door(seat) | What::Pane(seat) => {
-                let door = c.at_door(seat).map_or(Transform::from_translation(seat.mirror(HINGE + c.body().cab() * METRE)), Entry::door);
+                let door = c.door(seat);
                 // достал оружие или кладёт лапу на окно — стекло уходит вниз, под обшивку
                 let up = if matches!(what, What::Pane(_)) { 1. - 0.98 * smooth(s.arms[seat as usize].out.max(s.arms[seat as usize].rest * 2.).min(1.)) } else { 1. };
                 s.tf * door * Transform { translation: seat.mirror(SILL) * (1. - up), rotation: Quat::IDENTITY, scale: Vec3::new(1., up, up) * SCALE }

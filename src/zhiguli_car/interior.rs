@@ -1,5 +1,5 @@
 //! Оснащение в локальных координатах кабины. Переносится вместе с рулём и местами.
-use super::{Body, HANDLE, PULL, brick, pad};
+use super::{Body, HANDLE, PULL, U, at, brick, pad};
 use crate::{
     space::{Shape, mark::PLAIN},
     zhiguli_tune::{RUBBER, STEEL, rod, shiny, turned},
@@ -124,6 +124,31 @@ pub(super) fn dashboard(s: &mut Shape, model: Body, wood: Vec3, soot: Vec3, carg
     }
 }
 
+fn tunnel(model: Body) -> f32 {
+    if model == Body::Bukhanka { 0.66 } else { 0.438 }
+}
+
+/// Рычаг ручника: ось сзади, в нуле. Место в кабине и подъём — `brake_at`.
+pub fn brake() -> Shape {
+    let mut s = Shape::new(super::CAR_LEAF);
+    rod(&mut s, [0., 0.012, 0.], [0.13, 0.058, 0.], 0.011, STEEL);
+    rod(&mut s, [0.1, 0.048, 0.], [0.225, 0.092, 0.], 0.019, RUBBER);
+    rod(&mut s, [0.225, 0.092, 0.], [0.243, 0.098, 0.], 0.01, crate::zhiguli_tune::RED);
+    s
+}
+/// За что его берут, в осях рычага.
+const GRIP: [f32; 3] = [0.17, 0.095, 0.];
+
+/// Где рычаг в кабине: `up` — 0 опущен, 1 — затянут.
+pub fn brake_at(model: Body, up: f32) -> Transform {
+    Transform::from_translation(at([0.02, tunnel(model), 0.093])).with_rotation(Quat::from_rotation_y(-0.8 * up))
+}
+
+/// Куда ложится лапа, метры, в осях машины.
+pub fn brake_grip(model: Body, up: f32) -> Vec3 {
+    model.cab() + brake_at(model, up).transform_point(at(GRIP)) / U
+}
+
 pub(super) fn details(s: &mut Shape, model: Body, ceiling: f32, cloth: Vec3, soot: Vec3, cargo: bool) {
     // Подрулевые переключатели.
     for k in [-1., 1.] {
@@ -135,9 +160,10 @@ pub(super) fn details(s: &mut Shape, model: Body, ceiling: f32, cloth: Vec3, soo
         rod(s, [0.64, 0.65, z], [0.506, 0.403, z], 0.01, STEEL);
         brick(s, [0.485, 0.515], [0.37, 0.44], [z - 0.036, z + 0.036], soot * 2., PLAIN);
     }
-    let tunnel = if model == Body::Bukhanka { 0.66 } else { 0.438 };
+    let tunnel = tunnel(model);
     brick(s, [-0.36, 0.585], [0.3, tunnel], [-0.114, 0.114], soot * 1.9, PLAIN);
-    rod(s, [-0.24, tunnel, 0.079], [-0.042, tunnel + 0.071, 0.079], 0.017, RUBBER);
+    // гнездо ручника; сам рычаг — `brake`
+    brick(s, [-0.015, 0.09], [tunnel, tunnel + 0.022], [0.07, 0.112], soot, PLAIN);
     let lever = |s: &mut Shape, x, z, h| {
         let end = [x - 0.06, tunnel + h, z];
         turned(s, [x, tunnel, z], [x, 1., z], &[[0.069, 0.], [0.047, 0.035], [0.055, 0.042], [0.024, 0.082], [0., 0.082]], 10, RUBBER, 0.06);

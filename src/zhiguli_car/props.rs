@@ -92,10 +92,36 @@ pub(crate) fn rim() -> Shape {
             let v = |r: f32, da: f32, y: f32| [r * (a + da).cos(), r * (a + da).sin(), y * k];
             face(&mut s, [v(0.127, 0.09, 0.0485), v(0.127, -0.09, 0.0485), v(0.09, -0.11, 0.0505), v(0.09, 0.11, 0.0505)], Vec3::Y * k, matte(0.008, 0.009, 0.01));
         }
-        for i in 0..5 {
-            let a = (i as f32 + 0.5) / 5. * 2. * PI;
-            let p = [0.05 * a.cos(), 0.05 * a.sin(), 0.036 * k];
-            turned(&mut s, p, [p[0], p[1], k], &[[0.0095, 0.], [0.0095, 0.012], [0., 0.014]], 6, STEEL, 0.);
+    }
+    s
+}
+
+/// Сколько гаек на колесе и по какому кругу.
+pub(crate) const NUTS: usize = 5;
+const CIRCLE: f32 = 0.078;
+/// Сколько положений у каждой гайки.
+pub(crate) const TURNS: usize = 5;
+
+/// Где гайка `i`: крутят через одну, как положено. Ось колеса — y.
+pub(crate) fn nut_at(i: usize) -> Vec3 {
+    let a = ((i * 2 % NUTS) as f32 + 0.25) / NUTS as f32 * 2. * PI;
+    Vec3::new(a.cos() * CIRCLE, 0., a.sin() * CIRCLE)
+}
+
+/// Пять шпилек с гайками, наружу — y: `tight` из `NUTS * TURNS`. Затянутая сидит вплотную и блестит, отпущенная — рыжая
+/// и торчит на резьбе, снятой нет вовсе: сколько осталось, видно с пары шагов.
+pub(crate) fn nuts(tight: usize) -> Shape {
+    let mut s = new();
+    for i in 0..NUTS {
+        let c = nut_at(i);
+        let at = |y: f32| [c.x, c.z, y];
+        rod(&mut s, at(0.03), at(0.15), 0.0085, shiny(0.5, 0.42, 0.2));
+        let on = tight.saturating_sub(i * TURNS).min(TURNS);
+        if on > 0 {
+            let done = on == TURNS;
+            let y = 0.082 + 0.045 * (1. - on as f32 / TURNS as f32);
+            let paint = if done { shiny(0.62, 0.63, 0.64) } else { shiny(0.95, 0.2, 0.02) };
+            turned(&mut s, at(y), at(1.), &[[0.033, 0.], [0.033, 0.006], [0.025, 0.008], [0.025, 0.028], [0.019, 0.034], [0., 0.034]], 6, paint, 0.09);
         }
     }
     s
@@ -171,6 +197,23 @@ pub(crate) fn cartridges() -> Shape {
     }
     // красная полоса сбоку: видно, что патроны, а не гвозди
     brick(&mut s, [-x - 0.0015, x + 0.0015], [0.026, 0.044], [-z - 0.0015, z + 0.0015], RED);
+    s
+}
+
+/// Пособие: жёлтая книжка с красным ромбом, стоит корешком вниз, обложкой вбок.
+pub(crate) fn manual() -> Shape {
+    let mut s = new();
+    let cover = matte(0.62, 0.42, 0.05);
+    brick(&mut s, [-0.105, 0.105], [0.003, 0.297], [-0.009, 0.009], matte(0.6, 0.57, 0.48));
+    for z in [[-0.013, -0.009], [0.009, 0.013]] {
+        brick(&mut s, [-0.11, 0.11], [0., 0.3], z, cover);
+    }
+    brick(&mut s, [-0.11, 0.11], [-0.003, 0.], [-0.013, 0.013], cover);
+    for k in [1., -1.] {
+        let z = 0.0145 * k;
+        face(&mut s, [[0., 0.265, z], [0.055, 0.205, z], [0., 0.145, z], [-0.055, 0.205, z]], Vec3::Y * k, RED);
+        brick(&mut s, [-0.065, 0.065], [0.05, 0.066], if k > 0. { [0.013, 0.0145] } else { [-0.0145, -0.013] }, matte(0.03, 0.03, 0.03));
+    }
     s
 }
 

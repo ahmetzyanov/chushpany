@@ -35,6 +35,8 @@ mod folk;
 pub(super) mod film;
 #[path = "neglushi_land_view.rs"]
 mod land;
+#[path = "neglushi_manual_view.rs"]
+mod manual;
 #[path = "neglushi_scene_view.rs"]
 mod scene;
 
@@ -98,6 +100,13 @@ struct Sight {
     /// Колесо мыши: какой слот заказан, сколько ещё ждём ответа и недокрученный шаг.
     wheel: (usize, f32, f32),
     pics: Pics,
+    /// Сколько секунд горит каждая лампа приборки и когда пискнет снова; сколько ещё довернуть голову: сел спиной вперёд.
+    lamps: [f32; manual::LAMPS],
+    beep: f32,
+    about: f32,
+    /// Пособие в лапах: где страницы. Сколько ещё наклонить голову, чтобы увидеть его целиком.
+    pages: manual::Pages,
+    nod: f32,
 }
 
 /// Картинки вещей для слотов.
@@ -108,6 +117,8 @@ struct Pics {
     water: Handle<Image>,
     jack: Handle<Image>,
     wheel: Handle<Image>,
+    /// По порядку `manual::SIGNS`.
+    signs: Vec<Handle<Image>>,
 }
 
 /// После скольких дел клавиша у прицела пропадает: остаётся одно кольцо.
@@ -174,7 +185,7 @@ pub(super) fn plugin(app: &mut App) {
             EachFrame,
             (
                 (film::roll, scene::watch, camera, film::lens, folk::stand, folk::paws, dress::<Run>, act::<Run>, folk::ride).chain(),
-                (scene::shine, scene::place, scene::things, news, scene::trail, scene::specks, screen, hum, chat, film::cut).chain(),
+                (scene::shine, scene::place, scene::things, news, scene::trail, scene::specks, screen, manual::dash, hum, chat, film::cut).chain(),
             )
                 .chain()
                 .run_if(on_screen(G)),
@@ -220,6 +231,7 @@ pub(super) fn setup(
     let (me, n) = (eyes(&roster), roster.len());
     let van = &run.van;
     let pics = Pics::draw(&mut images, &art);
+    let pics_ = pics.clone();
     commands.insert_resource(Sight { look: Vec2::new(0., -0.05), base: van.yaw, raw: Vec2::new(van.yaw, -0.05), who: me, out: 1., bar: Vec2::splat(van.health), seen: run.count, pics, ..default() });
     commands.insert_resource(film::Film::new(&run));
     commands.insert_resource(Troupe::new(n + folk::GUARDS));
@@ -228,7 +240,7 @@ pub(super) fn setup(
     }
     let leaves = leaves.map_or_else(|| Leaves::load(&mut ld), |l| l.clone());
     commands.insert_resource(leaves.clone());
-    let scene = scene::build(&mut commands, &run, &art, &leaves, &mut ld, &mut images, &mut meshes, (&mut sheets, &mut depths));
+    let scene = scene::build(&mut commands, &run, &art, &leaves, &pics_, &mut ld, &mut images, &mut meshes, (&mut sheets, &mut depths));
     commands.insert_resource(scene);
     folk::enlist(&mut commands, &art, &roster, &people);
     panel(&mut commands, &art, &roster, &mut images);
@@ -269,6 +281,7 @@ impl Pics {
                 let nuts = (0..5).map(|k| 0.07 - (p - Vec2::from_angle(k as f32 * TAU / 5.) * 0.24).length()).fold(-9f32, f32::max);
                 tyre.max((0.4 - p.length()).min(-nuts)) * 26.
             }),
+            signs: manual::Sign::draw(images),
         }
     }
     /// Картинка вещи, вырез из листа стволов и насколько она шире своей высоты.
@@ -278,6 +291,7 @@ impl Pics {
             Ware::Water(_) => (self.water.clone(), None, 1.),
             Ware::Jack => (self.jack.clone(), None, 1.),
             Ware::Wheel(_) => (self.wheel.clone(), None, 1.),
+            Ware::Book => (self.signs[manual::Sign::Book as usize].clone(), None, 1.),
             _ => (self.can.clone(), None, 1.),
         }
     }
@@ -464,6 +478,9 @@ fn take_aim(
     }
     let dt = time.delta_secs();
     let it = &mut local.it;
+    let step = sight.about * (1. - (-7. * dt).exp());
+    sight.about -= step;
+    sight.look.x = wrap(sight.look.x + step);
     let turn = space::turn_head(&prefs, &mut filter, if sight.held { motion.delta } else { Vec2::ZERO }, &keys, &pads, it, dt);
     for pad in &pads {
         it.reload |= pad.just_pressed(GamepadButton::DPadUp);
@@ -494,6 +511,20 @@ fn take_aim(
         used[0] = used[0].saturating_add((it.action && !run.shoots(me)) as u8);
         used[1] = used[1].saturating_add((it.alt && run.hop(me).is_none()) as u8);
     }
+    // книга в лапах: кнопка берёт страницу, и мышь ведёт её, а не голову
+    let turn = if run.reads(me) {
+        if sight.pages.desk.is_none() {
+            sight.nod = manual::NOD - sight.look.y;
+        }
+        let step = sight.nod * (1. - (-7. * dt).exp());
+        sight.nod -= step;
+        sight.look.y += step;
+        let look = sight.look.x;
+        if sight.pages.tick(look, it.action_held, turn.x, dt) { Vec2::ZERO } else { turn }
+    } else {
+        sight.pages.close();
+        turn
+    };
     let works = run.handles(me, it.action_held);
     let tilt = |y: f32| y.clamp(-1.4, 0.7);
     let shown = Vec2::new(wrap(sight.base + sight.look.x), sight.look.y);
@@ -534,7 +565,7 @@ fn camera(
     mut sight: ResMut<Sight>,
     bodies: Query<(&Body, &Transform), (Without<Puppet>, Without<Camera2d>)>,
     mut cams: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
-    mut spy: Local<Option<String>>,
+    (mut spy, mut turned): (Local<Option<String>>, Local<Option<Vec2>>),
 ) {
     let Ok((mut tf, mut lens)) = cams.single_mut() else { return };
     let (dt, t) = (time.delta_secs(), time.elapsed_secs());
@@ -552,13 +583,15 @@ fn camera(
     }
     sight.soft = Vec2::new(wrap(sight.soft.x + wrap(m.look.x - sight.soft.x) * ease(9.)), sight.soft.y + (m.look.y - sight.soft.y) * ease(9.));
     let look = if mine { Vec2::new(sight.base + sight.look.x, sight.look.y) } else { sight.soft };
+    // для снимков: CHUSHPANY_GAZE=вбок,вверх — повернуть голову, рад
+    let look = look + *turned.get_or_insert_with(|| std::env::var("CHUSHPANY_GAZE").ok().and_then(|s| s.split_once(',').and_then(|(x, y)| Some(Vec2::new(x.parse().ok()?, y.parse().ok()?)))).unwrap_or_default());
 
     // ---- где глаз
     let rides = body.scale.x > 1.5;
     let sink = (body.scale.z - 1.) * 100.;
     let here = match m.stand {
         // глядит чуть из-за спинки
-        Stand::Seat(k) if rides => Vec3::new(0.37, crew::seat(k).y, m.feet() + m.tall()),
+        Stand::Seat(k) if rides => crew::seat_eye(k).extend(m.feet() + m.tall()),
         // лежачему глаза опустит `act`
         _ => body.translation / METRE + Vec3::Z * (TALL - sink / METRE),
     };
@@ -570,11 +603,13 @@ fn camera(
         let gap = sight.at - now;
         sight.slide = if sight.stand.is_some() && gap.length() < 3. { gap } else { Vec3::ZERO };
         sight.stand = Some(m.stand);
+        // лавка в кузове смотрит назад: голова поворачивается сама
+        sight.about = if matches!(m.stand, Stand::Seat(2..)) { wrap(PI - sight.look.x) } else { 0. };
     }
     sight.slide *= (-7.5 * dt).exp();
     let eye = point(here) + van.tf.rotation * (sight.slide * METRE);
     sight.at = back.transform_point3(eye) / METRE;
-    sight.within = rides && !matches!(m.stand, Stand::Hang(_));
+    sight.within = rides && !matches!(m.stand, Stand::Hang(_) | Stand::Ladder | Stand::Roof);
 
     // ---- что его качает
     let walk = if m.m.ground && m.down <= 0. && !matches!(m.stand, Stand::Seat(_)) { m.pace.length() * METRE } else { 0. };
@@ -648,7 +683,7 @@ fn news(
     // в заставке правила играет экран, и свои звуки тоже его
     let (me_, film) = (roster.me(), sight.film.is_some());
     let own = |i: u8| !film && me_ == Some(i as usize);
-    let (cam, van, speed) = (sight.cam, run.van.vel.extend(0.), run.van.speed());
+    let (cam, van) = (sight.cam, run.van.vel.extend(0.));
     let origin = scene.origin;
     // место в метрах мира: насколько слышно и с какой стороны
     let mut say = |s: Sfx, at: Vec3, gain: f32| {
@@ -702,10 +737,13 @@ fn news(
                         say(Sfx::Van(VanSfx::Bump), wheel(w), 0.5 * k);
                     }
                     scene.dust(wheel(w), van * 0.4, (3. + 4. * k) as usize, 0.5, Vec3::new(0.3, 0.27, 0.23));
-                    // передняя ось подбрасывает нос и взгляд, задняя догоняет
-                    scene.van.hop.y += 0.5 * k;
-                    hit(0.12 + 0.24 * k);
+                    hit(0.05 + 0.12 * k);
                     sight.punch.y += if ride { 0.35 * k } else { 0. };
+                }
+                // передняя ось, за ней задняя: тук — тук, глухо и снизу
+                Clank::Knock(w, k) => {
+                    say(Sfx::Van(VanSfx::Knock), wheel(w), 0.25 + 0.75 * k);
+                    scene.dust(wheel(w) - Vec3::Z * 0.15, van * 0.35, (1. + 4. * k) as usize, 0.5, Vec3::new(0.36, 0.27, 0.18));
                 }
                 Clank::Pop(w) => {
                     say(Sfx::Van(VanSfx::TyrePop), wheel(w), 1.5);
@@ -722,6 +760,7 @@ fn news(
                     scene.sparks(wheel(w), van * 0.6, 20);
                     hit(1.);
                 }
+                Clank::Hand => say(Sfx::Van(VanSfx::Latch), v.world(Vec2::new(0.6, 0.08)).extend(0.9), 0.8),
                 Clank::Stall => {
                     say(Sfx::Van(VanSfx::Stall), v.world(Vec2::new(1.6, 0.)).extend(0.9), 1.2);
                     hit(0.35);
@@ -893,10 +932,6 @@ fn news(
     for Thunder(gap) in thunder.read() {
         out.write(SfxAt { s: Sfx::Boom, gain: 0.45 / (1. + gap.max(0.) / 130.), pan: (cam.right().dot(Vec3::NEG_X)) * 0.6 });
     }
-    // ход на неровном: камеру чуть бьёт вместе с кузовом
-    if ride && v.jolt > 0.6 && speed > 2. {
-        sight.shake = sight.shake.max((v.jolt * 0.07).min(0.3));
-    }
     sight.hurt = (sight.hurt - time.delta_secs() * 1.3).max(0.);
     sight.deaf = (sight.deaf - time.delta_secs() * 1.1).max(0.);
 }
@@ -941,7 +976,6 @@ fn hum(time: Res<Time>, state: Res<State<AppState>>, run: Res<Run>, scene: Res<S
         mud: share(|g| if let Soil::Mud(k) = g { 0.4 + 0.6 * k } else { 0. }),
         water: share(|g| matches!(g, Soil::Water(_)) as u8 as f32),
         rattle: (v.doors.iter().filter(|d| d.rattles()).count() as f32 * 0.5).min(1.) * fast * near,
-        creak: (s.hop.y.abs() * 0.55 + s.acc.length() * 0.03).min(1.) * near,
         wind: ((s.speed / 15.).powi(2) * if within { 0.35 + 0.65 * open } else { 0.3 }).min(1.),
         storm,
         // занесло — ревёт со всех сторон
@@ -952,6 +986,7 @@ fn hum(time: Res<Time>, state: Res<State<AppState>>, run: Res<Run>, scene: Res<S
         pour: run.stream.0,
         spill: !run.stream.1 as u8 as f32,
         roll: spare * near,
+        flat: v.wheels.iter().any(|w| w.tyre == Some(Tyre::Flat)) as u8 as f32 * fast * near,
         rim: v.wheels.iter().any(|w| w.tyre == Some(Tyre::Rim)) as u8 as f32 * fast * near,
         boil: ((v.heat - van::STEAM * 0.9) / (van::STEAM * 0.25)).clamp(0., 1.) * near,
     };
@@ -1030,7 +1065,8 @@ fn screen(
     let (live, mine) = ((play && !run.end.over() || sight.film == Some(true)) && sight.eyes, mine || sight.film.is_some());
     let idle = live && mine && m.grip.is_none() && m.down <= 0. && m.busy <= 0.;
     let film = sight.film.is_some();
-    let target = (idle && !film).then(|| run.target(me)).flatten();
+    let reads = run.reads(me);
+    let target = (idle && !film && !reads).then(|| run.target(me)).flatten();
     sight.ring = if target.is_some() { (sight.ring + dt * 9.).min(1.) } else { (sight.ring - dt * 12.).max(0.) };
     let gun = run.shoots(me);
     // подсказки в мире не заходят на слоты
@@ -1039,7 +1075,7 @@ fn screen(
         // с сиденья и с двери — только когда туда смотришь: водителю на дорогу ничего не вешаем
         let (p, seen) = project(scene.van.at(to), 60.);
         let near = ((p - size * 0.5) / size).abs().max_element() < 0.36;
-        (matches!(h, crew::Hop::Cling(_) | crew::Hop::In(_)) || seen && near).then_some(above(p))
+        (matches!(h, crew::Hop::Cling(_) | crew::Hop::In(_) | crew::Hop::Rungs) || seen && near).then_some(above(p))
     });
     // заглох — ключ не поможет, пока не разгонят: стрелка у кормы показывает, куда толкать
     let ready = !run.van.on && run.van.fuel > 0. && run.van.lock <= 0.;
@@ -1116,7 +1152,7 @@ fn screen(
                 }
             }
             Hud::Cue(n) => {
-                show.set_if_neq(vis(target.is_some() && gun == (*n == 1) && sight.used[*n as usize] < LEARNED));
+                show.set_if_neq(vis(target.is_some() && gun == (*n == 1) && sight.used[*n as usize] < LEARNED || live && reads && if *n == 0 { sight.pages.flips < 3 } else { sight.pages.flips >= 3 && sight.used[1] < LEARNED }));
             }
             Hud::Hop => {
                 show.set_if_neq(vis(hop.is_some()));

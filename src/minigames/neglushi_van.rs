@@ -1,5 +1,6 @@
 //! Фургон «Не глуши»: тяжёлый ход, четыре двери со своей физикой, колёса, мотор и здоровье. Метры, секунды, килограммы.
 //! Оси машины: x — вперёд, y — влево. Кто за что держится и кто где стоит — в `neglushi.rs`, здесь только железо.
+use crate::car_entry::{Knock, LATCH, Leaf};
 use super::road::{Ground, Road, Solid, Spot, What};
 use super::*;
 
@@ -39,10 +40,6 @@ pub(super) const STALL: f32 = 75.;
 const LOCK: f32 = 30.;
 
 // Двери.
-/// Захлопывается, если прикрыли быстрее; провисшую — вдвое.
-const LATCH: f32 = 1.5;
-/// Незащёлкнутая держится за счёт уплотнителя: сильнее качнуло — распахнулась.
-const CATCHING: f32 = 3.4;
 /// Масса полотна и того, кто на нём висит.
 const PANEL: f32 = 26.;
 const HANGER: f32 = 34.;
@@ -58,9 +55,10 @@ pub(super) enum Tyre {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Wheel {
     pub tyre: Option<Tyre>,
-    /// В яме ли колесо и насколько уже провалилось.
+    /// На какой высоте дорога под колесом, м: бугор поднимает, яма роняет. И сколько ещё не стучать снова.
+    pub rise: f32,
     hole: bool,
-    pub pit: f32,
+    quiet: f32,
     /// Сколько проехал спущенным.
     pub ran: f32,
     /// Затянуты ли гайки: 1 — да, 0 — колесо снимается рукой.
@@ -119,11 +117,19 @@ pub(super) struct Door {
     pub hurt: f32,
     /// Толкнули щелчком: сколько ещё идёт сама, с; плюс — открывается, минус — закрывается.
     pub push: f32,
+    /// На ней висит запаска: распахивается не до конца, иначе колесо упрётся в борт.
+    pub spare: bool,
 }
 
 impl Door {
     pub fn new(hinge: f32) -> Self {
-        Door { angle: 0., vel: 0., latched: true, hinge, on: true, hurt: 0., push: 0. }
+        Door { angle: 0., vel: 0., latched: true, hinge, on: true, hurt: 0., push: 0., spare: false }
+    }
+    pub fn leaf(&self) -> Leaf {
+        Leaf { angle: self.angle, vel: self.vel, latched: self.latched, push: self.push }
+    }
+    pub fn set(&mut self, l: Leaf) {
+        (self.angle, self.vel, self.latched, self.push) = (l.angle, l.vel, l.latched, l.push);
     }
     /// Можно ли пройти.
     pub fn open(&self) -> bool {
@@ -155,8 +161,9 @@ pub(super) enum Clank {
     Torn(u8),
     /// Кузов ударился: сила 0..1 и куда.
     Bump(f32, Vec2),
-    /// Колесо влетело в яму, и насколько сильно.
+    /// Колесо влетело в яму; наехало на бугор — и насколько сильно.
     Pit(u8, f32),
+    Knock(u8, f32),
     Pop(u8),
     Shred(u8),
     WheelOff(u8),
@@ -166,6 +173,8 @@ pub(super) enum Clank {
     /// Заглушили ключом: ни удара, ни мёртвого аккумулятора.
     Off,
     Dry,
+    /// Дёрнули ручник.
+    Hand,
     HoodUp,
     /// Залепило стекло.
     Mud,
@@ -197,6 +206,8 @@ pub(super) struct Van {
     pub gas: f32,
     /// Тормозит: горят стоп-сигналы.
     pub brake: bool,
+    /// Затянут ручник: задние колёса стоят, кто бы ни сидел за рулём.
+    pub hand: bool,
     pub wheels: [Wheel; 4],
     pub doors: [Door; 4],
     pub health: f32,
@@ -221,10 +232,10 @@ pub(super) struct Van {
     pub spot: Spot,
     /// Последний удар, гаснет.
     pub hit: f32,
-    /// Кочки: насколько сейчас подбросило, м/с² — общее для всех, по нему и плещет бензин.
+    /// Рессоры: насколько кузов приподнят над обычным, м, и его скорость вверх.
+    pub bob: Vec2,
+    /// Насколько сейчас подбросило, м/с² — общее для всех, по нему и плещет бензин.
     pub jolt: f32,
-    /// Недавний удар о яму, затухает.
-    pub thud: f32,
     pub storm: bool,
 }
 
@@ -260,7 +271,8 @@ impl Van {
             sway: Vec2::ZERO,
             gas: 0.,
             brake: false,
-            wheels: [Wheel { tyre: Some(Tyre::Whole), hole: false, pit: 0., ran: 0., nuts: 1., roll: 0., sink: 0., spin: 0. }; 4],
+            hand: false,
+            wheels: [Wheel { tyre: Some(Tyre::Whole), rise: 0., hole: false, quiet: 0., ran: 0., nuts: 1., roll: 0., sink: 0., spin: 0. }; 4],
             doors: hinges.map(Door::new),
             health: 100.,
             on: false,
@@ -277,8 +289,8 @@ impl Van {
             jack: None,
             spot: road.find(pos),
             hit: 0.,
+            bob: Vec2::ZERO,
             jolt: 0.,
-            thud: 0.,
             storm: false,
         }
     }
@@ -310,16 +322,28 @@ impl Van {
         let w = &self.wheels[i];
         let low = match w.tyre {
             Some(Tyre::Whole) => 0.,
-            Some(Tyre::Flat) => -0.07,
+            // спущенная шина шлёпает: угол кузова ходит вместе с её оборотами
+            Some(Tyre::Flat) => -0.07 + 0.014 * (w.roll * 2.).cos_x(),
             Some(Tyre::Rim) => -0.1,
             None => -0.2,
         };
         let up = self.jack.filter(|j| j.wheel as usize == i).map_or(0., |j| j.lift);
-        low * (1. - up) + 0.09 * up - 0.13 * w.sink - 0.06 * w.pit
+        low * (1. - up) + 0.09 * up - 0.13 * w.sink
+    }
+    /// Высота дороги под машиной в среднем, м.
+    fn rise(&self) -> f32 {
+        self.wheels.iter().map(|w| w.rise).sum::<f32>() * 0.25
     }
     /// Все колёса на месте и на земле.
     pub fn whole(&self) -> bool {
         self.wheels.iter().all(|w| w.tyre.is_some()) && self.jack.is_none_or(|j| j.lift < 0.05)
+    }
+    /// Что не так — лампы на приборке: колесо, перегрев, бензин, аккумулятор, капот, двери. По ним же листают пособие.
+    /// Последняя — ручник: это не беда, она не пищит.
+    pub fn alarms(&self) -> [bool; 7] {
+        let wheel = self.wheels.iter().any(|w| w.tyre != Some(Tyre::Whole) || w.nuts < 0.35);
+        let door = self.doors.iter().any(|d| !d.on || !d.latched && self.speed() > 2.);
+        [wheel, self.heat > STEAM * 0.6 || self.lock > 0., self.fuel < 0.15, self.dead, !self.shut, door, self.hand]
     }
     /// Скольких бед сейчас хватает: больше двух разом генератор не добавляет.
     pub fn woes(&self) -> usize {
@@ -341,6 +365,7 @@ impl Van {
         let nose = dir(self.yaw);
         let (f, l) = (self.vel.dot(nose), nose.perp_dot(self.vel));
         let v = self.vel.length();
+        let was = self.rise();
         // руль тяжёлый: стоя почти не крутится, на ходу колёса догоняют руки с задержкой
         let ease = 0.22 + 0.78 * (v / 3.5).min(1.);
         to(&mut self.wheel, u.x.clamp(-1., 1.), 2.1 * ease * h);
@@ -355,8 +380,8 @@ impl Van {
         let running = self.on && self.whole();
         self.gas = u.y;
         let braking = u.y * sign(f) < 0. && f.abs() > 0.35;
-        self.brake = braking;
-        let thrust = if !running || braking {
+        self.brake = braking || self.hand;
+        let thrust = if !running || braking || self.hand {
             0.
         } else if u.y < 0. {
             u.y * (2. / f.abs().max(1.)).min(1.1)
@@ -368,7 +393,6 @@ impl Van {
         let turned = dir(self.steer);
         let mut force = -Vec2::new(f, l) * (AIR * v);
         let mut moment = 0.;
-        let mut rough = 0f32;
         for i in 0..4 {
             let front = i < 2;
             let arm = Self::hub(i);
@@ -378,15 +402,21 @@ impl Van {
             let deep = if let Ground::Mud(d) = ground { d } else { 0. };
             let pit = if pads[i] { 0. } else { road.pit(self.pos + turn(arm, self.yaw)) };
             let w = &mut self.wheels[i];
+            // колесо идёт ровно по дороге, какой её видно, а кузов догоняет его на рессорах
+            let was = w.rise;
+            to(&mut w.rise, if pads[i] { 0. } else { road.rise(&spot) - 0.09 * pit }, 3. * h);
+            w.quiet -= h;
             // влетел в яму: удар снизу, а руль рвёт в её сторону
             if pit > 0. && !w.hole && v > 2.5 {
                 let k = pit * (v / 13.).min(1.7);
-                self.thud = self.thud.max(k * 7.);
                 self.steer += if front { side * 0.045 * k } else { 0. };
+                w.quiet = 0.3;
                 out.push(Clank::Pit(i as u8, k));
+            } else if w.quiet <= 0. && w.rise - was > 0.35 * h {
+                w.quiet = 0.3;
+                out.push(Clank::Knock(i as u8, ((w.rise - was) / h / 2.).min(1.)));
             }
             w.hole = pit > 0.;
-            w.pit += (pit - w.pit) * (h * 22.).min(1.);
             // на ходу колея такая, какая есть, а буксуя на месте колесо закапывается
             if v > 1.2 || deep < 0.3 {
                 w.sink += (deep - w.sink) * (h * 3.).min(1.);
@@ -395,12 +425,6 @@ impl Van {
             }
             let ground = if deep > 0. { Ground::Mud(w.sink.max(deep)) } else { ground };
             let load = ((G9 * 0.5 + if front { -pitch } else { pitch }) * (0.5 - side * roll / G9)).max(0.2);
-            rough = rough.max(match ground {
-                Ground::Asphalt => 0.3,
-                Ground::Dirt | Ground::Water(_) => 0.5,
-                Ground::Mud(_) => 0.6,
-                Ground::Verge => 0.9,
-            });
             let (still, fast) = ground.drag();
             let (grip, limp) = match w.tyre {
                 Some(Tyre::Whole) => (1., 0.),
@@ -415,7 +439,9 @@ impl Van {
             let axis = if front { turned } else { Vec2::X };
             let flow = Vec2::new(f, l) + arm.perp() * self.spin;
             let (along, across) = (axis.dot(flow), axis.perp_dot(flow));
-            let brake = if braking {
+            let brake = if self.hand && !front {
+                cap
+            } else if braking {
                 u.y.abs().min(1.) * BRAKE * if front { 0.3 } else { 0.2 }
             } else if u.y == 0. || !running {
                 // накат: мотор придерживает, а заглохший и без водителя — нет
@@ -469,19 +495,26 @@ impl Van {
             self.vel *= 0.8;
             self.spin *= 0.8;
         }
+        // на ручнике не толкнуть и не скатиться
+        if self.hand && self.vel.length() < 0.25 {
+            (self.vel, self.spin) = (Vec2::ZERO, 0.);
+        }
         self.pos += self.vel * h;
         self.yaw = wrap(self.yaw + self.spin * h);
         self.spot = road.find(self.pos);
         // кузов на мягких рессорах: кренится поздно и качается дальше сам
-        let want = Vec2::new((-self.acc.y * 0.030).clamp(-0.17, 0.17), (self.acc.x * 0.018).clamp(-0.08, 0.08));
+        // под каждым колесом своя высота: бугор слева валит вправо, передним — задирает нос
+        let g = self.wheels.map(|w| w.rise);
+        let tilt = Vec2::new((g[1] + g[3] - g[0] - g[2]) / AXLE.y, (g[0] + g[1] - g[2] - g[3]) / AXLE.x) * 0.25;
+        let want = tilt + Vec2::new((-self.acc.y * 0.030).clamp(-0.17, 0.17), (self.acc.x * 0.018).clamp(-0.08, 0.08));
         self.sway += ((want - self.lean) * 34. - self.sway * 4.2) * h;
         self.lean += self.sway * h;
         self.hit = (self.hit - h * 2.5).max(0.);
-        // кочки — от пройденного пути, поэтому у всех одни и те же
-        let d = self.spot.d;
-        let bump = (d * 2.9).sin_x() * (d * 1.13 + 0.7).sin_x() + 0.5 * (d * 6.1).sin_x() * (d * 0.71).sin_x();
-        self.jolt = bump * rough * v.min(14.) * 0.55 + self.thud;
-        self.thud *= (-14. * h).exp_x();
+        // пружина и амортизатор между дорогой и кузовом: на ровном тихо, за бугром качнёт ещё раз-другой
+        let now = self.rise();
+        self.jolt = (now - self.bob.x) * 72. + ((now - was) / h - self.bob.y) * 5.;
+        self.bob.y += self.jolt * h;
+        self.bob.x += self.bob.y * h;
     }
 
     /// Кузов об деревья, перила и укрытия.
@@ -605,19 +638,6 @@ impl Van {
         };
         let flaps = !d.latched && d.angle > 0.15 && d.vel.abs() > 0.25;
         d.hinge -= (wear + if flaps { 1. } else { 0. }) * h;
-        if let Some(hand) = tug.hand.filter(|&w| d.latched && w > 0.9) {
-            // дёрнул за ручку на себя: замок отпустил, дальше тянет рука
-            (d.latched, d.vel) = (false, hand.min(2.2));
-            out.push(Clank::Unlatch(k as u8));
-        }
-        if d.latched {
-            (d.angle, d.vel) = (0., 0.);
-            if d.hinge <= 0. {
-                d.on = false;
-                out.push(Clank::Torn(k as u8));
-            }
-            return;
-        }
         // в осях машины груз тянет туда, куда не едет кузов
         let (mid, tip) = (f.at(d.angle, 0.5, 0.), f.at(d.angle, 0.85, 0.2));
         let pull = |p: Vec2| -acc + p * (spin * spin);
@@ -629,42 +649,24 @@ impl Van {
         // дальше сорока семи давит уже не сильнее: иначе на полном ходу дверь не открыть вовсе
         let wind = v * v.abs().min(13.);
         torque += if f.rear { 0.10 * wind * (-(d.angle.cos_x())).max(0.) } else { -0.55 * wind * d.angle.sin_x() };
-        let mut a = torque / inertia;
-        if let Some(hand) = tug.hand {
-            // рука сильная, но не бесконечно
-            let most = 260. * f.long * 0.85 / inertia;
-            a += ((hand - d.vel) * 26.).clamp(-most, most);
-        } else if d.angle < 0.05 && d.vel.abs() < 0.3 && a < CATCHING {
-            // прилипла к уплотнителю
-            (d.angle, d.vel, a) = (0., 0., 0.);
-        } else {
-            // трение петель
-            let rub = 0.55 + if d.hinge < 30. { 0.5 } else { 0. };
-            a -= d.vel * 0.9;
-            a = if d.vel.abs() < 0.05 && a.abs() < rub { -d.vel / h } else { a - sign(d.vel) * rub };
-        }
-        d.vel = (d.vel + a * h).clamp(-9., 9.);
-        d.angle += d.vel * h;
-        if d.angle >= f.far {
-            let hard = d.vel;
-            (d.angle, d.vel) = (f.far, -d.vel * 0.28);
-            if hard > 2.2 {
+        let weak = d.hinge < 30.;
+        let hand = tug.hand.map(|w| (w, 260. * f.long * 0.85 / inertia));
+        let mut leaf = d.leaf();
+        let knock = leaf.swing(hand, torque / inertia, [if weak { 1.05 } else { 0.55 }, if d.spare { 2.1 } else { f.far }, if weak { LATCH * 1.8 } else { LATCH }], h);
+        d.set(leaf);
+        // удары расшатывают петли
+        match knock {
+            Some(Knock::Unlatch) => out.push(Clank::Unlatch(k as u8)),
+            Some(Knock::Wide(hard)) => {
                 d.hinge -= 5. * (hard / 6.).min(1.);
                 out.push(Clank::Slam(k as u8, (hard / 7.).min(1.)));
             }
-        } else if d.angle <= 0. {
-            let hard = -d.vel;
-            (d.angle, d.vel) = (0., 0.);
-            let need = if d.hinge < 30. { LATCH * 1.8 } else { LATCH };
-            if hard > need {
-                d.latched = true;
+            Some(Knock::Shut(hard)) => {
                 d.hinge -= if hard > 3.2 { 5. } else { 1.5 };
                 out.push(Clank::Slam(k as u8, (hard / 6.).clamp(0.3, 1.)));
-            } else if hard > 0.5 {
-                // стукнула и отошла: не защёлкнулась
-                d.vel = hard * 0.18;
-                out.push(Clank::Slam(k as u8, 0.12));
             }
+            Some(Knock::Touch(_)) => out.push(Clank::Slam(k as u8, 0.12)),
+            None => {}
         }
         if d.hinge <= 0. {
             d.on = false;
@@ -787,9 +789,32 @@ mod tests {
         };
         let (out, most, yaw) = pass(0.);
         assert!(matches!(out[..], [Clank::Pit(0, a), Clank::Pit(2, _)] if a > 0.8), "{out:?}");
-        assert!(most > 5. && yaw > 0.004, "{most} {yaw}");
+        assert!(most > 3. && yaw > 0.004, "{most} {yaw}");
         let (out, most, _) = pass(-2.);
-        assert!(out.is_empty() && most < 4.5, "{out:?} {most}");
+        assert!(out.is_empty() && most < 0.01, "по ровному не трясёт: {out:?} {most}");
+    }
+
+    /// На грунте машину качают только бугры: стук — сначала спереди, через базу сзади, и кузов поднимается следом.
+    #[test]
+    fn bumps_rock_the_body_one_by_one() {
+        let mut road = straight();
+        road.pieces[0].kind = super::super::road::Kind::Cut;
+        let mut v = van(&road);
+        v.vel = Vec2::X * 8.;
+        let (from, mut out, mut high, mut knocks) = (v.pos.x, vec![], 0f32, vec![]);
+        while v.pos.x < from + 90. {
+            let n = out.len();
+            v.drive(&road, Vec2::new((-v.yaw * 6. - v.pos.y * 0.5).clamp(-1., 1.), 0.6), Vec2::ZERO, [false; 4], H, &mut out);
+            high = high.max(v.bob.x);
+            for c in &out[n..] {
+                let Clank::Knock(w, _) = *c else { panic!("{c:?}") };
+                assert!(v.wheels[w as usize].rise > 0., "стукнуло на ровном");
+                knocks.push((w, v.pos.x));
+            }
+        }
+        assert!((10..60).contains(&knocks.len()) && (0.015..0.12).contains(&high), "{} стуков, кузов до {high}", knocks.len());
+        let &(front, x) = knocks.iter().find(|k| k.0 < 2).unwrap();
+        assert!(knocks.iter().any(|k| k.0 == front + 2 && (1.8..3.2).contains(&(k.1 - x))), "{knocks:?}");
     }
 
     /// Спущенная шина держит до тридцати и тянет в свою сторону, голый диск — до пятнадцати.

@@ -971,6 +971,12 @@ impl Shape {
         self.index.chunks_exact(3).map(|t| [0, 1, 2].map(|k| self.pos[t[k] as usize].into()))
     }
 
+    /// Цвет каждого треугольника, по порядку `faces`.
+    #[cfg(test)]
+    pub fn tints(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        self.index.chunks_exact(3).map(|t| { let c = self.color[t[0] as usize]; [c[0], c[1], c[2]] })
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> Vec<([Vec3; 3], [Vec2; 3])> {
         self.index.chunks(3).map(|t| ([0, 1, 2].map(|k| self.pos[t[k] as usize].into()), [0, 1, 2].map(|k| self.uv[t[k] as usize].into()))).collect()

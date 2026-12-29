@@ -14,6 +14,7 @@ use crate::{
         paintball::view::fiddle,
     },
     zhiguli_car::{
+        van as hull,
         Body as Model,
         props::{BOTTLE_NECK, SPOUT},
         van::{KEY, NECK, RADIATOR},
@@ -69,10 +70,13 @@ impl Stage for Run {
     }
     fn carries(&self, i: usize) -> Option<(usize, f32)> {
         let m = self.crew.get(i)?;
-        (self.load(i).is_some() || m.grip.is_some() || matches!(m.stand, Stand::Hang(_))).then_some((clay::AIM, 0.))
+        (self.load(i).is_some() || m.grip.is_some() || matches!(m.stand, Stand::Hang(_) | Stand::Ladder)).then_some((clay::AIM, 0.))
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         let Some(m) = self.crew.get(i) else { return self.guard(i - self.crew.len()).filter(|f| f.dead.is_none()).map(|f| look_dir(f.look)) };
+        if m.stand == Stand::Ladder && !self.armed(i) {
+            return Some(turn(Vec2::Y, self.van.yaw).extend(0.));
+        }
         // без ствола висит грудью к двери, а не туда, куда глядит
         if let Stand::Hang(k) = m.stand && !self.armed(i) {
             let f = &van::FRAMES[k as usize];
@@ -175,6 +179,12 @@ fn held(run: &Run, scene: &Scene, sight: &Sight, i: usize, feet: Vec3) -> Option
         let rot = van.rotation * Quat::from_rotation_z(yaw) * Quat::from_rotation_y(m.work * 1.75);
         return Some(Transform::from_translation(van.transform_point(goal * METRE) - rot * (spout * METRE)).with_rotation(rot));
     }
+    if ware == Ware::Book {
+        let own = sight.eyes && sight.who == i;
+        let eye = if own { sight.cam.translation } else { van.transform_point(run.eye(i).0 * METRE) };
+        let yaw = sight.pages.desk.filter(|_| own).map_or(if own { sight.soft.x } else { m.look.x }, |d| sight.base + d);
+        return Some(manual::desk(eye, yaw));
+    }
     if sight.eyes && sight.who == i {
         let at = match ware {
             Ware::Wheel(_) => Vec3::new(0.4, -8.8, -11.5),
@@ -230,6 +240,16 @@ impl Run {
         let h = self.crew[i].grip?;
         self.spots(i).into_iter().find(|s| s.0 == h).map(|s| s.1)
     }
+}
+
+/// Где лапы на книге: обе держат края, одна уходит за листом, который в воздухе.
+fn leafing(sight: &Sight) -> [Vec3; 2] {
+    let (at, curl) = sight.pages.shown(sight.look.x);
+    let mut at_ = manual::GRIPS;
+    if let Some((t, p)) = manual::edge(at, curl).filter(|e| (0.08..0.92).contains(&e.0)) {
+        at_[(t > 0.5) as usize] = p;
+    }
+    at_
 }
 
 /// Лапы перед глазами: ствол, вещь, рукоятка или пусто.
@@ -289,8 +309,16 @@ pub(super) fn paws(
             Some(Ware::Wheel(_)) => [on(-0.29, -0.03, 0.1), on(0.29, -0.03, 0.1)],
             Some(Ware::Door(..)) => [on(-0.06, -0.36, 0.3), on(-0.06, 0.36, 0.3)],
             Some(Ware::Can(_)) => [on(-0.02, 0., 0.49), on(-0.12, 0.1, 0.1)],
+            Some(Ware::Book) => leafing(&sight).map(|p| near(h.transform_point(p * METRE))),
             _ => [on(0., -0.08, 0.2), on(0., 0.08, 0.1)],
         })
+    } else if m.stand == Stand::Ladder && m.grip.is_none() {
+        // перебирает ступеньки: рука держит свою, пока та не уйдёт к груди, и берёт через одну
+        let eye = m.feet() + m.tall();
+        Some([0., 1.].map(|n| {
+            let z = ((eye - 0.1 - hull::STEP_LOW) / hull::STEP_GAP * 0.5 - n * 0.5).floor() + n * 0.5;
+            near(scene.van.at(Vec3::new(super::crew::LADDER.x + 0.09 * (1. - 2. * n), hull::LADDER_OUT, hull::STEP_LOW + z * 2. * hull::STEP_GAP)))
+        }))
     } else if let Some(Hold::Nuts(w)) = m.grip {
         // обе лапы на плечах ключа и ходят вместе с ним
         let (tf, side) = (scene.van.wrench(&run.van, w as usize), cam.right());
@@ -346,10 +374,14 @@ pub(super) fn ride(
     let ease = |rate: f32| 1. - (-rate * dt).exp();
     let (hide, van) = (troupe.hide, &scene.van);
     for (i, m) in run.crew.iter().enumerate() {
-        let Stand::Seat(k) = m.stand else {
+        // сидящий в кузове — тот же пассажир, развёрнутый лицом назад
+        let Stand::Seat(at) = m.stand else {
             arms.remove(&i);
             continue;
         };
+        let k = at.min(1);
+        let (spin, back) = if at < 2 { (Quat::IDENTITY, 0.) } else { (Quat::from_rotation_z(PI), PI) };
+        let shift = Transform::from_translation((super::crew::seat(at).extend(0.) - spin * super::crew::seat(k).extend(0.)) * METRE).with_rotation(spin);
         let g = &mut troupe.gait[i];
         let Some((who, cap, gun)) = g.look.filter(|_| m.on && m.down <= 0.) else { continue };
         let own = hide == Some(i);
@@ -370,10 +402,14 @@ pub(super) fn ride(
         let (hat, scale) = fit(cap);
         let look = if own {
             let way = van.tf.rotation.inverse() * *cam.forward();
-            Vec2::new(way.y.atan2(way.x), way.z.clamp(-1., 1.).asin())
+            Vec2::new(wrap(way.y.atan2(way.x) - back), way.z.clamp(-1., 1.).asin())
         } else {
-            Vec2::new(wrap(m.look.x - van.yaw), m.look.y)
+            Vec2::new(wrap(m.look.x - van.yaw - back), m.look.y)
         };
+        // плечом к плечу с тем, кто читает: морду в чужую книгу не суёт
+        let aside = hide.filter(|&h| !own && at >= 2 && run.reads(h)).and_then(|h| if let Stand::Seat(s @ 2..) = run.crew[h].stand { Some(if at > s { 1. } else { -1. }) } else { None });
+        let shift = shift * Transform::from_xyz(0., aside.unwrap_or(0.) * 0.18 * METRE, 0.);
+        let look = aside.map_or(look, |s| Vec2::new((look.x * s).max(0.45) * s, look.y));
         let arm = arms.entry(i).or_default();
         let gun = gun.filter(|g| *g != Weapon::Knife && m.grip.is_none());
         let covers = entry.covers(look.x);
@@ -387,23 +423,29 @@ pub(super) fn ride(
             Some(Hold::Key) => Some((near, KEY + Vec3::new(-0.03, 0., 0.))),
             Some(Hold::Handle(_)) => run.knob(i).map(|p| (1 - near, p)),
             Some(_) => run.knob(i).map(|p| (near, p)),
+            None if at == 0 && van.lever.grabbed() => Some((0, crate::zhiguli_car::brake_grip(Model::Gazelle, van.lever.up))),
             None => None,
         };
+        // книгу держит за оба края, а лист ведёт той лапой, на чьей он стороне
+        let book = scene.held[i].filter(|_| run.reads(i)).map(|h| {
+            let back = van.tf.compute_affine().inverse();
+            if own { leafing(&sight) } else { manual::GRIPS }.map(|p| back.transform_point3(h.transform_point(p * METRE)) / METRE)
+        });
         for side in 0..2 {
-            let to = task.filter(|t| t.0 == side);
+            let to = book.map(|b| (side, b[side])).or(task.filter(|t| t.0 == side));
             if let Some((_, p)) = to {
-                arm.reach[side].0 = p * METRE + Vec3::new(sight.hand.y, sight.hand.x, sight.hand.y) * if own && m.works { 0.5 } else { 0. };
+                arm.reach[side].0 = shift.compute_affine().inverse().transform_point3(p * METRE) + Vec3::new(sight.hand.y, sight.hand.x, sight.hand.y) * if own && m.works { 0.5 } else { 0. };
             }
             arm.reach[side].1 += (to.is_some() as u8 as f32 - arm.reach[side].1) * ease(14.);
         }
         if own && crate::mirrors::real(&prefs) {
             let (hat, scale) = fit(worn);
             let (base, pose) = entry.pose(model, hat, look.x, time.elapsed_secs(), scale, van.helm, false, arm);
-            mirrors.me = Some((van.tf * base, pose));
+            mirrors.me = Some((van.tf * shift * base, pose));
         }
         let (base, mut pose) = entry.pose(model, hat, look.x, time.elapsed_secs(), scale, van.helm, own, arm);
         pose.slide = 0.92 * ((g.kick - 0.32) / 0.68).max(0.);
-        g.nose = gun.map(|gun| (van.tf * base).transform_point(model.nose(&pose, gun)));
+        g.nose = gun.map(|gun| (van.tf * shift * base).transform_point(model.nose(&pose, gun)));
         for skin in &g.skins {
             if let Some(m) = clays.get_mut(skin) {
                 let (tint, open) = (m.tint, m.open);
@@ -412,7 +454,7 @@ pub(super) fn ride(
         }
         for (_, mut shape, mut tf, mut vis) in skins.iter_mut().filter(|x| x.0.0 == i) {
             shape.set_if_neq(Mesh2d(mesh.clone()));
-            *tf = van.tf * base;
+            *tf = van.tf * shift * base;
             vis.set_if_neq(Visibility::Visible);
         }
     }

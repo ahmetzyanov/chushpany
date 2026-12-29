@@ -234,8 +234,6 @@ pub struct MenuInput {
     pub left: bool,
     pub right: bool,
     pub confirm: bool,
-    /// Подтвердили именно Enter: заставка «Не глуши» показывает пробел, и жмут его за ней следом.
-    pub enter: bool,
     pub back: bool,
     /// Взять, открыть (подвал).
     pub take: bool,
@@ -334,7 +332,6 @@ pub(crate) fn read_input(
     m.left |= kj(Bind::Left) || kjc(KeyCode::ArrowLeft) || edge(-stick.x, -ps.x);
     m.right |= kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x);
     m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Jump) || pad_confirm;
-    m.enter |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter);
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
     m.pause |= kj(Bind::Pause) || kjc(KeyCode::Escape) || pad_pause;
     // Не переключаем уже открытую паузу, если keydown пришёл кадром раньше.
@@ -2018,15 +2015,7 @@ fn enter_intro(
     crate::minigames::balkon::view::repaint(&rng);
     let scope = DespawnOnExit(AppState::Intro);
     if mstate.trip() && (!cfg.autoplay || std::env::var_os("CHUSHPANY_FILM").is_some()) {
-        // «Не глуши»: вместо карточки с правилами — заставка (`neglushi_film_view.rs`); в углу — кто уже насмотрелся
-        let corner = Node { position_type: PositionType::Absolute, right: Val::Px(26.), bottom: Val::Px(18.), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(8.), ..default() };
-        commands.spawn((corner, scope.clone(), GlobalZIndex(5))).with_children(|p| {
-            ready_strip(p, &art, &roster);
-            p.spawn(hbox(6.)).with_children(|p| {
-                p.spawn(cue(Press::Ok));
-                p.spawn(ico(Icon::Next, 26., CHALK));
-            });
-        });
+        // «Не глуши»: вместо карточки с правилами — заставка (`neglushi_film_view.rs`), короткая и без пропуска
         commands.spawn((StateTimer(film_left()), IntroReady(false), scope));
         return;
     }
@@ -2103,7 +2092,7 @@ fn film_left() -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
     (game, mstate, troupe, loader): (Res<State<Game>>, Res<MatchState>, Option<Res<crate::minigames::balkon::view::Troupe>>, Option<Res<crate::art::ArtLoader>>),
-    (input, device): (Res<MenuInput>, Res<Device>),
+    input: Res<MenuInput>,
     paused: Res<Paused>,
     net: Res<Net>,
     tick: Res<TickIn>,
@@ -2125,16 +2114,15 @@ fn intro_update(
     ready.collect(&tick, &roster);
     let Ok((mut t, mut counting)) = timer.single_mut() else { return };
     let film = mstate.trip();
-    let pad = *device == Device::Pad;
-    if (if film { input.enter || pad && input.confirm } else { input.confirm }) && !paused.0 {
+    // заставка короткая, и пропустить её нельзя
+    if !film && input.confirm && !paused.0 {
         ready.send(&mut out);
     }
-    // заставку автопрогон смотрит до конца: пропускать некому
-    let all = ready.all(&roster) && !(film && ready.count(&roster).1 == 0);
+    let all = !film && ready.all(&roster);
     if !counting.0 && (all || t.0 <= 0.0) {
         counting.0 = true;
         // заставка, досмотренная до конца, уже потемнела сама
-        t.0 = if !film { COUNT_T } else if all { crate::minigames::neglushi::FADE } else { 0. };
+        t.0 = if film { 0. } else { COUNT_T };
     }
     let loading = loader.is_some_and(|ld| !ld.idle());
     if !counting.0 {
@@ -2287,7 +2275,7 @@ fn learn_keys(
         *held = default();
         return;
     }
-    let driving = if lobby { sim.is_some_and(|s| s.driving(net.slot)) } else { matches!(game.get(), Game::Zhiguli | Game::Rally) };
+    let driving = if lobby { sim.is_some_and(|s| s.driving(net.slot)) } else { matches!(game.get(), Game::Zhiguli | Game::Rally | Game::Neglushi) };
     for (c, held) in Ctl::SKILLS.into_iter().zip(held.iter_mut()) {
         let here = match c {
             Ctl::Jump => !driving,
@@ -4345,9 +4333,9 @@ mod tests {
 
     /// Заставка «Не глуши»: без сети ждёт модели с начала, а когда насмотрелись все — темнеет и сразу везёт, без 3·2·1.
     #[test]
-    fn film_waits_for_models_and_can_be_skipped() {
+    fn film_waits_for_models_and_cannot_be_skipped() {
         use bevy::ecs::system::RunSystemOnce;
-        use crate::minigames::neglushi::{FADE, LONG};
+        use crate::minigames::neglushi::LONG;
         let mut w = shop_world();
         w.insert_resource(State::new(Game::Neglushi));
         w.insert_resource(MatchState { schedule: vec![Game::Neglushi], total: 1, ..default() });
@@ -4368,10 +4356,8 @@ mod tests {
         }
         w.get_mut::<StateTimer>(e).unwrap().0 = 9.;
         assert_eq!(step(&mut w), (9., false, false));
-        w.resource_mut::<Ready>().who = vec![true, false];
-        assert_eq!(step(&mut w), (9., false, false), "один насмотрелся — второй ещё нет");
         w.resource_mut::<Ready>().who = vec![true; 2];
-        assert_eq!(step(&mut w), (FADE, true, false));
+        assert_eq!(step(&mut w), (9., false, false), "готовы все — а заставка идёт до конца");
         w.get_mut::<StateTimer>(e).unwrap().0 = 0.;
         assert!(step(&mut w).2);
         assert_eq!(w.resource::<Messages<Sfx>>().len(), 0, "сигналов отсчёта нет");

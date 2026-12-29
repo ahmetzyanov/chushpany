@@ -183,7 +183,7 @@ details{margin-top:18px}summary{cursor:pointer;font-weight:700;color:var(--gold)
 <tr><td>Кроты</td><td>Стукнуть лапой</td></tr>
 <tr><td>Скакалка, Тарзанка, Диван, Дуэль</td><td>Любая из трёх кнопок</td></tr>
 </tbody></table></div></details>
-<p class="small">«Не глуши» ещё не в main. Там за вещи берутся и мышью, и E. По новому правилу: «взять, открыть, сесть» — E, «работать тем, что в лапах» — лапа.</p>
+<p class="small">В «Не глуши» за вещи берутся и мышью, и E; в машину садятся на E, а дверь открывают и закрывают лапой — в подвале теперь так же. По новому правилу: «взять, открыть, сесть» — E, «работать тем, что в лапах» — лапа.</p>
 </div></section>
 
 <section id="feel"><div class="wrap">
@@ -222,7 +222,7 @@ details{margin-top:18px}summary{cursor:pointer;font-weight:700;color:var(--gold)
 }</pre>
 <ul><li>Мышь сейчас отдельно читают пять мест: <code>yard_view</code>, <code>balkon_view</code>, <code>paintball_view</code>, <code>petarda3d_view</code>, <code>lobby/view</code>. Эти строки и <code>const CLICK</code> удаляем.</li>
 <li>Игры с прыжком читают <code>it.jump</code> вместо <code>it.action</code>: «Стометровка», «Шухер!», «Скакалка», «Тарзанка», «Форточка», «По крышам». Их боты — тоже.</li>
-<li>Присед на «Балконе» переезжает с <code>alt_held</code> на <code>duck</code>. Ручник читает <code>jump_held</code>: зажатый Пробел.</li>
+<li>Присед на «Балконе» переезжает с <code>alt_held</code> на <code>duck</code>. Ручник — рычаг: нажатие Пробела затягивает, следующее отпускает (<code>Pedals::press</code>).</li>
 <li>В «Шухере» E едет в <code>alt</code>, как в подвале; фонарь читает <code>ads</code>, копия — <code>action</code>.</li>
 <li>В сеть добавлен один бит — «прыжок зажат», для ручника. Поэтому версия протокола теперь 11: сервер и игру обновлять вместе.</li>
 <li>Сохранённые клавиши: метка <code>keys=2</code> становится <code>keys=3</code>. Стандартные назначения заменяем новыми, свои не трогаем; J переходит от Пробела к лапе.</li></ul>

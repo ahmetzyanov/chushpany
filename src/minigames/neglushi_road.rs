@@ -218,6 +218,14 @@ pub(super) struct Spot {
     pub ground: Ground,
 }
 
+/// Случайное 0..1 от двух целых: одно и то же у всех и всегда.
+pub(super) fn dice(a: i32, b: i32) -> f32 {
+    let mut h = (a as u32).wrapping_mul(0x9e37_79b1) ^ (b as u32).wrapping_mul(0x85eb_ca77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    ((h ^ (h >> 15)) >> 8) as f32 / 16_777_216.
+}
+
 fn smooth(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
@@ -301,6 +309,25 @@ impl Road {
             d += rng.range(9., 24.);
         }
         self.pits.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
+    }
+
+    /// Высота дороги под точкой, м. Асфальт ровный — на нём только ямы; на грунте и обочине бугры, каждый виден
+    /// (`ribbon` в `neglushi_land_view.rs` лепит по этому же), и каждый качает машину один раз.
+    pub fn rise(&self, s: &Spot) -> f32 {
+        let p = &self.pieces[s.piece];
+        let dirt = if s.path > 0 || matches!(p.kind, Kind::Cut | Kind::Swamp | Kind::Ford) { 0.85 * smooth((s.d - p.from).min(p.to - s.d) / 5.) } else { 0. };
+        let amp = dirt.max(smooth((s.lane.abs() - s.half + 0.2) / 0.8));
+        // бугор на каждые пять с половиной метров, местами пропуск
+        const CELL: f32 = 5.5;
+        let n = (s.d / CELL).floor();
+        let r = |k: i32| dice(n as i32, 40 + k + s.path as i32 * 10);
+        if amp <= 0. || r(0) < 0.2 {
+            return 0.;
+        }
+        let u = (s.d - (n + 0.35 + 0.3 * r(1)) * CELL) / (0.75 + 0.55 * r(2));
+        // у одного колеса бугор выше, чем у другого
+        let side = 0.65 + 0.35 * (s.lane * if r(3) < 0.5 { -1.3 } else { 1.3 }).clamp(-1., 1.);
+        amp * side * (0.05 + 0.055 * r(4)) * (1. - u * u).max(0.).powi(2)
     }
 
     /// Глубина ямы под точкой, 0..1.

@@ -12,9 +12,9 @@ use crate::{
 
 /// Кадры по порядку и сколько каждый идёт, с.
 const SHOTS: [(Shot, f32); 4] = [(Shot::Home, 3.4), (Shot::Faces, 3.), (Shot::Wall, 3.8), (Shot::Eyes, 2.8)];
-/// Вся заставка и сколько темнеет перед стартом, если её пропустили, с.
+/// Вся заставка и сколько темнеет перед стартом, если её оборвали, с.
 pub const LONG: f32 = 13.;
-pub const FADE: f32 = 0.45;
+const FADE: f32 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shot {

@@ -105,6 +105,137 @@ pub struct Armed {
     pub reach: [(Vec3, f32); 2],
 }
 
+/// Рычаг ручника на экране: лапа берётся за него, дёргает и возвращается на руль.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Lever {
+    on: bool,
+    left: f32,
+    /// Насколько поднят и насколько на нём лапа, 0..1.
+    pub up: f32,
+    pub hold: f32,
+}
+
+impl Lever {
+    /// Кадр. Возвращает, дёрнули ли только что.
+    pub fn step(&mut self, on: bool, dt: f32) -> bool {
+        let flip = on != self.on;
+        if flip {
+            (self.on, self.left) = (on, 0.46);
+        }
+        self.left = (self.left - dt).max(0.);
+        self.hold += (self.grabbed() as u8 as f32 - self.hold) * (1. - (-16. * dt).exp());
+        // сперва дотянулся, потом тянет
+        if self.left < 0.32 {
+            self.up += (on as u8 as f32 - self.up).clamp(-dt / 0.15, dt / 0.15);
+        }
+        flip
+    }
+    pub fn grabbed(&self) -> bool {
+        self.left > 0.
+    }
+}
+
+/// Дверь на петлях: замок, щелчок и хлопок одни и те же и у «Газели», и у машин в подвале.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leaf {
+    /// Насколько распахнута, рад, и с какой скоростью.
+    pub angle: f32,
+    pub vel: f32,
+    pub latched: bool,
+    /// Толкнули щелчком: сколько ещё идёт сама, с; плюс — открывается, минус — закрывается.
+    pub push: f32,
+}
+
+/// Чем кончился такт: замок отпустил; упёрлась распахнутой, захлопнулась или стукнула и отошла — с какой скоростью.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Knock {
+    Unlatch,
+    Wide(f32),
+    Shut(f32),
+    Touch(f32),
+}
+
+/// Дверь по щелчку ходит сама: с такой скоростью, рад/с, и не дольше стольких секунд.
+const PUSH: f32 = 3.;
+pub const PUSHES: f32 = 1.6;
+/// Захлопывается, если прикрыли быстрее.
+pub const LATCH: f32 = 1.5;
+/// Незащёлкнутая держится за счёт уплотнителя: сильнее качнуло — распахнулась.
+const CATCHING: f32 = 3.4;
+
+impl Default for Leaf {
+    fn default() -> Self {
+        Leaf { angle: 0., vel: 0., latched: true, push: 0. }
+    }
+}
+
+impl Leaf {
+    pub fn click(&mut self) {
+        self.push = if self.angle > 0.3 || !self.latched && self.angle < 0.12 { -PUSHES } else { PUSHES };
+    }
+
+    /// Куда её ведёт щелчок; `wide` — где хватит. `Err` — прикрыта, да не защёлкнута: дожал.
+    pub fn pushed(&mut self, wide: f32, dt: f32) -> Result<Option<f32>, ()> {
+        if self.push == 0. {
+            return Ok(None);
+        }
+        let way = self.push.signum();
+        if way < 0. && !self.latched && self.angle < 0.03 {
+            (self.latched, self.push) = (true, 0.);
+            return Err(());
+        }
+        let done = self.latched && way < 0. || way > 0. && self.angle > wide || self.push.abs() <= dt;
+        self.push = if done { 0. } else { self.push - way * dt };
+        Ok((!done).then_some(way * PUSH))
+    }
+
+    /// Такт: `hand` — какую скорость хочет рука и какое ускорение ей по силам, `a` — куда тянут качка и ветер,
+    /// `rub` — трение петель, `far` — упор, `latch` — с какой скорости защёлкивается.
+    pub fn swing(&mut self, hand: Option<(f32, f32)>, mut a: f32, [rub, far, latch]: [f32; 3], h: f32) -> Option<Knock> {
+        let mut knock = None;
+        if let Some((hand, _)) = hand.filter(|&(w, _)| self.latched && w > 0.9) {
+            // дёрнул за ручку на себя: замок отпустил, дальше тянет рука
+            (self.latched, self.vel) = (false, hand.min(2.2));
+            knock = Some(Knock::Unlatch);
+        }
+        if self.latched {
+            (self.angle, self.vel) = (0., 0.);
+            return None;
+        }
+        if let Some((hand, most)) = hand {
+            // рука сильная, но не бесконечно
+            a += ((hand - self.vel) * 26.).clamp(-most, most);
+        } else if self.angle < 0.05 && self.vel.abs() < 0.3 && a < CATCHING {
+            // прилипла к уплотнителю
+            (self.angle, self.vel, a) = (0., 0., 0.);
+        } else {
+            a -= self.vel * 0.9;
+            a = if self.vel.abs() < 0.05 && a.abs() < rub { -self.vel / h } else { a - self.vel.signum() * rub };
+        }
+        self.vel = (self.vel + a * h).clamp(-9., 9.);
+        self.angle += self.vel * h;
+        if self.angle >= far {
+            let hard = self.vel;
+            (self.angle, self.vel) = (far, -hard * 0.28);
+            return if hard > 2.2 { Some(Knock::Wide(hard)) } else { knock };
+        }
+        if self.angle <= 0. {
+            let hard = -self.vel;
+            (self.angle, self.vel) = (0., 0.);
+            if hard > latch {
+                self.latched = true;
+                return Some(Knock::Shut(hard));
+            }
+            if hard > 0.5 {
+                // стукнула и отошла: не защёлкнулась
+                self.vel = hard * 0.18;
+                return Some(Knock::Touch(hard));
+            }
+        }
+        knock
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
     pub body: car::Body,
@@ -264,6 +395,21 @@ impl Entry {
         -(1.24 * open + 0.07 * self.jam().1) * self.door_seat().side()
     }
 
+    /// Дверь сейчас ведёт его лапа, а не петли.
+    pub fn holds(self) -> bool {
+        (0.5..2.93).contains(&self.time)
+    }
+
+    /// Плечом в зажатую: на сколько она отходит.
+    pub fn nudge(self) -> f32 {
+        0.07 * self.jam().1
+    }
+
+    /// Дверь уже распахнута, и открывать её незачем: этот кусок — бегом.
+    pub fn skips(self) -> bool {
+        if self.exiting { (1.2..2.93).contains(&self.time) } else { (0.0..0.96).contains(&self.time) }
+    }
+
     pub fn door(self) -> Transform {
         Transform::from_translation(self.door_seat().mirror(HINGE + self.cab())).with_rotation(Quat::from_rotation_z(self.angle()))
     }
@@ -286,7 +432,7 @@ impl Entry {
         ease(self.time, 1.96, 2.32) * (1. - ease(self.time, 2.55, 3.18)) + self.jam().0
     }
 
-    fn eye(self) -> Vec3 {
+    pub fn eye(self) -> Vec3 {
         let (duck, pull) = (self.duck(), self.reach());
         let seated = self.body.eye() * SCALE - SEAT;
         self.position() + (Vec3::Z * 14.5).lerp(seated, ease(self.time, 1.86, 2.54))

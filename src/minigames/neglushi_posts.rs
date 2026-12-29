@@ -129,7 +129,7 @@ impl Run {
         // люди пешком и на дверях, щиты
         let mate = |m: &crew::Mate, at: Vec2| if m.down > 0. { body(at.extend(m.feet()), 0.3, 0.14) } else { body(at.extend(m.feet()), m.tall() + 0.14, 0.2) };
         for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| m.on && who != Who::Mate(*j)) {
-            if !matches!(m.stand, Stand::Ground | Stand::Hang(_)) {
+            if matches!(m.stand, Stand::Aboard | Stand::Seat(_)) {
                 continue;
             }
             let at = self.spot(j);
@@ -148,7 +148,7 @@ impl Run {
             }
         }
         // машина: кто едет в ней, стреляет наружу через окна
-        let inside = matches!(who, Who::Mate(i) if self.crew[i].rides());
+        let inside = matches!(who, Who::Mate(i) if self.crew[i].rides() && self.crew[i].stand != Stand::Roof);
         let v = &self.van;
         let (l, w) = (v.local(from.truncate()).extend(from.z), turn(flat, -v.yaw).extend(way.z));
         if inside || best.0 < 0.1 {
@@ -349,8 +349,8 @@ impl Run {
         let mut list: Vec<(Vec3, f32)> = vec![];
         for (j, m) in self.crew.iter().enumerate().filter(|(_, m)| m.on && m.down <= 0. && !m.away) {
             let weight = match m.stand {
-                Stand::Ground => 1.,
-                Stand::Hang(_) => 0.9,
+                Stand::Ground | Stand::Roof => 1.,
+                Stand::Hang(_) | Stand::Ladder => 0.9,
                 Stand::Seat(_) => 0.25,
                 Stand::Aboard => 0.15,
             };

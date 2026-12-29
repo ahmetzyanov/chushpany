@@ -21,12 +21,7 @@ const WATER: Vec3 = Vec3::new(0.030, 0.034, 0.036);
 /// Светоотражатель: под фарами ярче всего вокруг.
 const GLINT: Vec3 = Vec3::new(7., 1.3, 0.35);
 
-pub(super) fn dice(a: i32, b: i32) -> f32 {
-    let mut h = (a as u32).wrapping_mul(0x9e37_79b1) ^ (b as u32).wrapping_mul(0x85eb_ca77);
-    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
-    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
-    ((h ^ (h >> 15)) >> 8) as f32 / 16_777_216.
-}
+pub(super) use super::super::road::dice;
 
 /// Мягкий шум 0..1 с клеткой в единицу.
 fn noise(p: Vec2) -> f32 {
@@ -134,7 +129,8 @@ impl Land<'_> {
     /// Полотно одного пути: асфальт с разметкой, грунт с колеями, жижа и лужи в ней.
     fn ribbon(&self, s: &mut Shape, path: u8) {
         const ACROSS: usize = 22;
-        const PART: usize = 3;
+        // бугор — полтора-два метра: реже его не вылепить
+        const PART: usize = 6;
         let line = &self.road.paths[path as usize];
         let (a, b) = (line.partition_point(|q| q.p.x < self.x.0), line.partition_point(|q| q.p.x < self.x.1));
         if a >= b || b >= line.len() && a + 1 >= line.len() {
@@ -180,6 +176,11 @@ impl Land<'_> {
                 };
                 let turf = Vec3::new(1.15, 1.02, 0.5) * (0.6 + 0.5 * dice(step, 300 + j as i32));
                 let tone = tone.lerp(turf, smooth(out * 1.15));
+                // бугор: подъём к нам светлее, спуск за ним в тени, макушка выгорела
+                let spot = Spot { lane, ..spot };
+                let (rise, next) = (self.road.rise(&spot), self.road.rise(&Spot { d: d + 0.25, ..spot }));
+                let tone = tone * (1. + 2.6 * rise + (next - rise) * 4. * if next > rise { 1.6 } else { 2.6 }).clamp(0.45, 1.7);
+                let z = z + rise * METRE;
                 Point { at: self.at(at + way.perp() * lane, z * (1. - out) - 1.1 * out), uv: uv.lerp(soil, (out * 3.).min(1.)), tone, wet: wet * (1. - out) }
             })
         };

@@ -502,6 +502,10 @@ impl LobbySim {
                 way = p.stroll(&mut self.luck, dt);
             }
             let ahead = p.ahead();
+            if parking::handle(&mut self.cars, p, &it) {
+                // лапа на двери: не толкается
+                (it.action, p.cd) = (false, p.cd.max(0.1));
+            }
             if parking::ride(&mut self.cars, p, &it, way, dt, &mut fx) {
                 p.held.play = None;
                 // толкотни с ним нет, пинать нечем, а стрелять — из окна
@@ -590,7 +594,7 @@ impl LobbySim {
             p.m.z -= base;
             let (q, beat) = p.m.step(&GROUND[plan::level(base)], p.pos, to - p.pos, p.ahead(), it, *fast, dt);
             // Нырок и подкат заменяют обычный шаг внутри step.
-            let q = parking::around(&self.cars, base, p.pos, q);
+            let q = parking::around(&self.cars, Some(p.slot), base, p.pos, q);
             p.m.stride(q - p.pos, p.ahead(), dt);
             let floor = plan::road(q, base);
             p.m.z += floor;
@@ -1092,7 +1096,7 @@ fn staged(var: &str) -> Vec<Vec<f32>> {
 }
 
 /// Поставить себя для снимка: `CHUSHPANY_SPOT=x,y,поворот,наклон[,ствол 1..4[,сколько соседей[,темно[,сколько нас за рулём]]]]`.
-/// Машины — `CHUSHPANY_CARS=x,y,поворот,краска[,фары[,набор]];…`: набор — число для `Kit::roll`, без него k; камера — `CHUSHPANY_CAM` (`view.rs`).
+/// Машины — `CHUSHPANY_CARS=x,y,поворот,краска[,фары[,набор[,двери]]];…`: набор — число для `Kit::roll`, без него k; двери — насколько распахнуты, рад; камера — `CHUSHPANY_CAM` (`view.rs`).
 fn pose(sim: &mut LobbySim) {
     let cars = staged("CHUSHPANY_CARS");
     if !cars.is_empty() {
@@ -1104,7 +1108,7 @@ fn pose(sim: &mut LobbySim) {
                 let palette = crate::zhiguli_car::Body::of(kit).palette();
                 let paint = if palette.contains(&(v[3] as u8)) { v[3] as u8 } else { palette[0] };
                 let car = crate::minigames::zhiguli::Car::put(kit, Vec2::new(v[0], v[1]) / crate::car_entry::METRE, v[2]);
-                parking::Ride { paint, car, driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost(kit)), ..default() }
+                parking::Ride { paint, car, driver: v.get(4).filter(|&&on| on > 0.).map(|_| ghost(kit)), doors: [parking::Gate::ajar(v.get(6).copied().unwrap_or(0.)); 2], ..default() }
             })
             .collect();
     }
@@ -1534,7 +1538,12 @@ fn spawn_hud(commands: &mut Commands, net: &Net) {
 }
 
 /// Значок того, что будет, если нажать «взять», и его цвет. Нечего брать — None.
-fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
+fn action_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Ctl, Icon, Color)> {
+    let push = || sim.cars.iter().any(|c| c.grabs(p).is_some()).then_some((Ctl::Paw, Icon::Push, Color::WHITE));
+    take_hint(sim, p).map(|(i, c)| (Ctl::Take, i, c)).or_else(push)
+}
+
+fn take_hint(sim: &LobbySim, p: &LPlayer) -> Option<(Icon, Color)> {
     let whole = |i: Icon| (i, Color::WHITE);
     let leave = whole(if p.ready { Icon::Undo } else { Icon::Check });
     if let Some((k, e)) = sim.ride(p.slot) {
@@ -1572,14 +1581,14 @@ fn hud(
     toast.1 -= time.delta_secs();
     let windows = board.open || wardrobe.open;
     let hint = sim.player(net.slot).filter(|_| !sim.go && !windows).and_then(|p| action_hint(&sim, p));
-    if let Some((icon, color)) = hint {
+    if let Some((key, icon, color)) = hint {
         for mut i in &mut hint_icon {
             i.set_if_neq(Ico(icon, color));
         }
         // клавиша сама показывает, что её жмут; отметился — так и осталась утопленной
         let down = icon == Icon::Undo || time.elapsed_secs() % 1.7 > 1.5;
         for mut q in &mut hint_key {
-            q.set_if_neq(Cue { down, ..*q });
+            q.set_if_neq(Cue { down, press: Press::Do(key), ..*q });
         }
     }
     for (mut v, mut n) in &mut hint_box {

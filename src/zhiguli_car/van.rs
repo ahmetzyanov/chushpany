@@ -99,6 +99,11 @@ pub(crate) fn needle(i: usize, level: f32) -> Quat {
     Quat::from_rotation_x(SWEEP[i] * (2. * level.clamp(0., 1.) - 1.))
 }
 
+/// Лампа `k` на козырьке приборов, слева направо для водителя: выше обода руля, ниже дороги.
+pub(crate) fn warn(k: usize) -> Vec3 {
+    Vec3::new(1.055, 0.36 + (3. - k as f32) * 0.044, 1.386)
+}
+
 /// Лючок бака: ось сзади, открывается на 0..2 — поворот вокруг `z` с плюсом. Горловина — куда льют.
 pub(crate) const FLAP: Vec3 = Vec3::new(0., 0.808, 0.868);
 pub(crate) const NECK: Vec3 = Vec3::new(0.06, 0.8, 0.868);
@@ -137,6 +142,9 @@ pub(crate) fn van() -> VanParts {
     bay(&mut body);
     neck(&mut body);
     dash(&mut cabin);
+    bench(&mut cabin);
+    pocket(&mut body);
+    ladder(&mut body);
     for (d, k) in pair.iter_mut().zip([1., -1.]) {
         thicken(&mut d.panel, k);
     }
@@ -207,8 +215,8 @@ fn stern(s: &mut Shape) {
         face(s, [inner(belt, BACK, HINGE), inner(rail, BACK + DEEP, HINGE), inner(rail, BACK + DEEP, 0.716), inner(belt, BACK, 0.768)], Vec3::X, GREY);
         // резиновый упор: по нему створка и встаёт на место
         let stop = |h: f32, x: f32| [[x, h, HINGE * k], [x + 0.02, h, HINGE * k], [x + 0.02, h, (HINGE - 0.02) * k], [x, h, (HINGE - 0.02) * k]];
-        hexa(s, stop(FLOOR, TAIL + 0.045), stop(belt, TAIL + 0.045), RUBBER);
-        hexa(s, stop(belt, f.rear[0] + 0.045), stop(rail, f.rear[1] + 0.045), RUBBER);
+        hexa(s, stop(FLOOR - 0.004, TAIL + 0.045), stop(belt - 0.003, TAIL + 0.045), RUBBER);
+        hexa(s, stop(belt + 0.003, f.rear[0] + 0.045), stop(rail, f.rear[1] + 0.045), RUBBER);
         for h in [0.605, 1.215, 1.8] {
             let x = if h > belt { -1.975 } else { TAIL };
             for d in [-0.055, 0.035] {
@@ -223,14 +231,14 @@ fn stern(s: &mut Shape) {
 fn leaf(k: f32) -> Door {
     let [mut d, _] = Door::pair();
     let (s, f, side) = (&mut d.panel, Body::Gazelle.profile(), both(k));
-    let (mid, edge) = (0.003, HINGE - 0.004);
+    let (mid, edge) = (0.0035, HINGE - 0.004);
     brick(s, [TAIL, TAIL + DEEP], [LOW, f.belt], side(mid, edge), BODY);
     let c = |t: f32, z: f32| f.pane(false, t, z * k);
     let corners = [c(0.994, edge), c(0.994, mid), c(0., mid), c(0., edge)];
     pane(s, &mut d.glass, corners, -Vec3::X, 0.025);
     liner(s, corners, [DEEP, 0., 0.], 0.025, true, BODY);
     // молдинг продолжает бортовой
-    brick(s, [TAIL - 0.014, TAIL], [0.855, 0.912], side(0.02, edge - 0.012), RUBBER);
+    brick(s, [TAIL - 0.014, TAIL], [0.855, 0.912], side(0.023, edge - 0.012), RUBBER);
     // обшивка: фанера в раме и карман
     let x = TAIL + DEEP;
     brick(s, [x, x + 0.007], [LOW + 0.04, f.belt - 0.03], side(0.035, edge - 0.04), TRIM);
@@ -256,6 +264,13 @@ fn leaf(k: f32) -> Door {
         rod(s, [TAIL, h - 0.034, HINGE * k], [TAIL, h + 0.034, HINGE * k], 0.013, STEEL);
         let x = if h > f.belt { -1.972 } else { TAIL };
         brick(s, [TAIL - 0.008, x], [h - 0.02, h + 0.02], side(HINGE - 0.1, HINGE - 0.002), STEEL);
+    }
+    if k < 0. {
+        // крепление запаски: плита, шпилька и барашек
+        let c = [0.8, -(HINGE - 0.47 * HINGE)];
+        brick(s, [TAIL - 0.026, TAIL], [c[0] - 0.09, c[0] + 0.09], [c[1] - 0.09, c[1] + 0.09], SOOT);
+        rod(s, [TAIL - 0.02, c[0], c[1]], [TAIL - 0.19, c[0], c[1]], 0.012, STEEL);
+        turned(s, [TAIL - 0.17, c[0], c[1]], [TAIL - 1., c[0], c[1]], &[[0.045, 0.], [0.045, 0.012], [0.018, 0.014], [0.018, 0.03], [0., 0.03]], 12, STEEL, 0.04);
     }
     if k > 0. {
         // стык створок закрывает планка на левой
@@ -338,7 +353,7 @@ fn cargo(s: &mut Shape) {
             brick(s, [a.max(BACK), b], [FLOOR, FLOOR + 0.09], side(0.703, 0.716), GREY);
         }
         // подоконник, рамы окон, угол за последним окном, скос к потолку
-        face(s, [wall(BACK, belt + 0.002, 0.7), wall(post, belt + 0.002, 0.7), wall(post, belt + 0.002, 0.77), wall(BACK, belt + 0.002, 0.77)], Vec3::Z, GREY);
+        face(s, [wall(BACK, belt + 0.002, 0.7), wall(FRONT, belt + 0.002, 0.7), wall(FRONT, belt + 0.002, 0.77), wall(BACK, belt + 0.002, 0.77)], Vec3::Z, GREY);
         let quarter = [-1.89, -1.85];
         let divider = |i: usize| quarter.map(|v| f32::lerp(v, post, i as f32 / 2.));
         for i in 0..2 {
@@ -351,7 +366,9 @@ fn cargo(s: &mut Shape) {
         face(s, [wall(post, rail, 0.716), wall(0.852, rail, 0.716), wall(0.852, rail, 0.756), wall(post, rail, 0.756)], -Vec3::Z, BODY);
         let door = f.door_front();
         face(s, [wall(post, f.sill - 0.002, 0.715), wall(door[0], f.sill - 0.002, 0.715), wall(door[0], f.sill - 0.002, 0.808), wall(post, f.sill - 0.002, 0.808)], Vec3::Z, RUBBER);
-        face(s, [f.side(door[0], 0., k), f.side(door[1], 1., k), wall(door[1], rail, 0.716), wall(door[0], belt, 0.768)], -Vec3::X, BODY);
+        // на волос впереди торца двери: в одной плоскости с ним стойка мерцала
+        let gap = 0.004;
+        face(s, [f.side(door[0] + gap, 0., k), f.side(door[1] + gap, 1., k), wall(door[1] + gap, rail, 0.716), wall(door[0] + gap, belt, 0.768)], -Vec3::X, BODY);
         // поручень вдоль окон: держаться на ходу
         rod(s, wall(BACK + 0.12, rail + 0.03, 0.675), wall(post - 0.1, rail + 0.03, 0.675), 0.013, STEEL);
         for x in [BACK + 0.16, -0.88, post - 0.14] {
@@ -370,7 +387,8 @@ fn bay(s: &mut Shape) {
     let f = Body::Gazelle.profile();
     let (low, x0, x1, w) = (0.64, 1.452, 1.968, 0.745);
     let top = |x: f32| f32::lerp(f.hood, f.belt, (NOSE - x) / (NOSE - f.front[0])) - 0.03;
-    face(s, [[x0, low, w], [x0, low, -w], [x1, low, -w], [x1, low, w]], Vec3::Z, PIT);
+    let pan = low - 0.004;
+    face(s, [[x0, pan, w], [x0, pan, -w], [x1, pan, -w], [x1, pan, w]], Vec3::Z, PIT);
     face(s, [[x0, low, w], [x0, low, -w], [x0, top(x0), -w], [x0, top(x0), w]], Vec3::X, SOOT);
     face(s, [[x1, low, w], [x1, low, -w], [x1, top(x1), -w], [x1, top(x1), w]], -Vec3::X, SOOT);
     face(s, [[x1, top(x1), 0.806], [x1, top(x1), -0.806], [NOSE - 0.001, top(NOSE), -0.806], [NOSE - 0.001, top(NOSE), 0.806]], Vec3::Z, BODY);
@@ -534,6 +552,10 @@ fn dash(s: &mut Shape) {
             _ => {}
         }
     }
+    // козырёк с лампами: сами лампы зажигает `neglushi_scene_view.rs`
+    let (a, b) = (warn(6), warn(0));
+    hexa(s, [[a.x + 0.004, 1.3, a.y - 0.034], [a.x + 0.004, a.z + 0.028, a.y - 0.034], [a.x + 0.004, a.z + 0.028, b.y + 0.034], [a.x + 0.004, 1.3, b.y + 0.034]],
+        [[a.x + 0.07, 1.25, a.y - 0.05], [a.x + 0.05, a.z + 0.032, a.y - 0.04], [a.x + 0.05, a.z + 0.032, b.y + 0.04], [a.x + 0.07, 1.25, b.y + 0.05]], black);
     // замок зажигания
     let [x, h, z] = [KEY.x, KEY.z, KEY.y];
     hexa(s, [[x + 0.02, h - 0.022, z - 0.024], [x + 0.02, h + 0.022, z - 0.024], [x + 0.02, h + 0.022, z + 0.02], [x + 0.02, h - 0.022, z + 0.02]],
@@ -552,6 +574,82 @@ fn dash(s: &mut Shape) {
         ([v(x0, 0.78, b), v(0.56, lo, b), v(x1, lo, b), v(x1, lo, b)], -Vec3::Y),
     ] {
         face(s, q, out, matte(0.045, 0.047, 0.05));
+    }
+}
+
+/// Три сиденья за кабиной, спиной к ней: `crew::seat` в «Не глуши» — их середины.
+fn bench(s: &mut Shape) {
+    let cloth = Vec3::new(0.06, 0.135, 0.26);
+    for z in [-0.47, 0., 0.47] {
+        pad(s, [-0.3, 0.81, z], [0.25, 0.09, 0.21], 0., cloth);
+        pad(s, [-0.025, 1.06, z], [0.06, 0.25, 0.2], -0.16, cloth);
+        brick(s, [-0.5, -0.06], [FLOOR + 0.05, 0.735], [z - 0.17, z + 0.17], SOOT);
+        for x in [-0.46, -0.1] {
+            brick(s, [x - 0.015, x + 0.015], [FLOOR, FLOOR + 0.055], [z - 0.16, z + 0.16], STEEL);
+        }
+    }
+}
+
+/// Лестница на правом борту между дверью и аркой: где вдоль машины, вынос от оси, нижняя ступенька и шаг.
+pub(crate) const LADDER: f32 = -0.36;
+pub(crate) const LADDER_OUT: f32 = -0.905;
+pub(crate) const STEP_LOW: f32 = 0.5;
+pub(crate) const STEP_GAP: f32 = 0.27;
+/// Настил на крыше: на нём стоят.
+pub(crate) const ROOF: f32 = 2.24;
+
+/// Лестница, а наверху — настил с поручнем: видно, что туда лезут и что там стоят.
+fn ladder(s: &mut Shape) {
+    let (y, half, top) = (LADDER_OUT, 0.16, ROOF + 0.13);
+    for x in [LADDER - half, LADDER + half] {
+        let line = [[x, STEP_LOW - 0.08, y], [x, 1.95, y], [x, top - 0.02, y + 0.09], [x, top, y + 0.2], [x, ROOF, y + 0.27]];
+        for w in line.windows(2) {
+            rod(s, w[0], w[1], 0.0145, STEEL);
+        }
+        for h in [STEP_LOW + 0.04, 1.12] {
+            rod(s, [x, h, y], [x, h, -0.8], 0.01, STEEL);
+        }
+    }
+    let mut h = STEP_LOW;
+    while h < 2.2 {
+        let z = y + 0.09 * ((h - 1.95) / 0.4).max(0.);
+        rod(s, [LADDER - half, h, z], [LADDER + half, h, z], 0.0135, STEEL);
+        h += STEP_GAP;
+    }
+    let (x, w) = ([-1.88, 0.68], 0.66);
+    for i in 0..12 {
+        let a = x[0] + 0.03 + i as f32 * 0.213;
+        brick(s, [a, a + 0.15], [ROOF - 0.022, ROOF], [-w + 0.02, w - 0.02], if i % 2 == 0 { PLY } else { PLY_DARK });
+    }
+    for z in [-0.42, 0.42] {
+        brick(s, [x[0] + 0.02, x[1] - 0.02], [Body::Gazelle.roof() - 0.01, ROOF - 0.022], [z - 0.02, z + 0.02], SOOT);
+    }
+    // поручень; у лестницы — проход
+    let rail = ROOF + 0.12;
+    let gap = [LADDER - half, LADDER + half];
+    for (a, b) in [([x[0], w], [x[1], w]), ([x[0], -w], [gap[0], -w]), ([gap[1], -w], [x[1], -w]), ([x[0], -w], [x[0], w]), ([x[1], -w], [x[1], w])] {
+        rod(s, [a[0], rail, a[1]], [b[0], rail, b[1]], 0.013, STEEL);
+    }
+    for z in [-w, w] {
+        for px in [x[0], -1.1, gap[0], gap[1], x[1]] {
+            rod(s, [px, ROOF - 0.03, z], [px, rail, z], 0.011, STEEL);
+        }
+    }
+}
+
+/// Кармашек на левом борту под пособие: брезент, сверху открыт.
+fn pocket(s: &mut Shape) {
+    let cloth = matte(0.11, 0.125, 0.07);
+    let (x, h, z) = ([-1.245, -0.995], [0.925, 1.085], [0.64, 0.7]);
+    brick(s, x, h, [z[0], z[0] + 0.008], cloth);
+    brick(s, x, [h[0] - 0.008, h[0]], z, cloth);
+    for a in [x[0], x[1] - 0.008] {
+        brick(s, [a, a + 0.008], h, [z[0] + 0.008, z[1]], cloth);
+    }
+    // кант и две заклёпки: видно, что карман
+    brick(s, [x[0] - 0.003, x[1] + 0.003], [h[1] - 0.014, h[1] + 0.002], [z[0] - 0.004, z[0] + 0.01], matte(0.4, 0.27, 0.05));
+    for a in [x[0] + 0.025, x[1] - 0.025] {
+        turned(s, [a, h[1] - 0.035, z[0]], [a, h[1] - 0.035, 0.], &[[0.008, 0.], [0.005, 0.004], [0., 0.004]], 8, STEEL, 0.);
     }
 }
 
@@ -655,6 +753,92 @@ mod tests {
     fn hang(mut s: Shape, h: Hung, a: f32) -> Shape {
         s.place(0, &Transform::from_translation(h.hinge * U).with_rotation(h.turn(a)));
         s
+    }
+
+    /// Две грани разного цвета в одной плоскости мерцают: ни одна не ближе. Грани рисуются с обеих сторон, поэтому и спина
+    /// к спине — тоже беда. Считаем только то, что видно: снаружи, из салона, на распахнутой двери и там, где двери нет.
+    #[test]
+    fn van_faces_do_not_fight() {
+        let v = van();
+        let put = |mut s: Shape, at: Vec3| { s.turn(0, at * U, 0.); s };
+        let body = [("кузов", v.body), ("салон", v.cabin), ("капот", put(v.hood, HOOD)), ("бардачок", put(v.glove, GLOVE_LID)), ("лючок", put(v.flap, FLAP))];
+        let names = ["дверь водителя", "дверь пассажира", "левая створка", "правая створка"];
+        let doors: Vec<(&str, Shape)> = v.doors.into_iter().zip(DOORS).zip(names).map(|((d, h), n)| (n, hang(d.panel, h, 0.))).collect();
+        let bare: Vec<&(&str, Shape)> = body.iter().collect();
+        let whole: Vec<&(&str, Shape)> = body.iter().chain(&doors).collect();
+        let mut sets = vec![whole, bare];
+        sets.extend(doors.iter().map(|d| vec![d]));
+        let found: std::collections::BTreeSet<String> = std::thread::scope(|t| {
+            let jobs: Vec<_> = sets.iter().map(|set| t.spawn(|| fights(set))).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        found.iter().for_each(|f| println!("{f}"));
+        assert!(found.is_empty(), "мерцает мест: {}", found.len());
+    }
+
+    fn fights(parts: &[&(&str, Shape)]) -> Vec<String> {
+        let all: Vec<([Vec3; 3], [f32; 3], &str)> = parts.iter().flat_map(|(name, s)| s.faces().zip(s.tints()).map(move |(f, c)| (f.map(|p| p / U), c, *name))).collect();
+        let plane = |f: &[Vec3; 3]| {
+            let n = (f[1] - f[0]).cross(f[2] - f[0]).normalize_or_zero();
+            let n = if [n.x, n.y, n.z].into_iter().find(|x| x.abs() > 1e-3).is_some_and(|x| x < 0.) { -n } else { n };
+            (n, n.dot(f[0]))
+        };
+        let shapes: Vec<&Shape> = parts.iter().map(|p| &p.1).collect();
+        // видно, если с какой-то стороны до точки хоть по одному лучу есть четверть метра пустоты
+        let seen = |p: Vec3, n: Vec3| [n, -n].into_iter().any(|n| {
+            let u = n.any_orthonormal_vector();
+            [Vec3::ZERO, u, -u, n.cross(u), -n.cross(u)].into_iter().any(|t| hits(&shapes, p + n * 0.0012, n + t, 0.25) == 0)
+        });
+        let mut planes = std::collections::HashMap::<[i32; 4], Vec<usize>>::new();
+        for (i, (f, _, _)) in all.iter().enumerate() {
+            let (n, d) = plane(f);
+            if n != Vec3::ZERO {
+                planes.entry([(n.x * 200.).round() as i32, (n.y * 200.).round() as i32, (n.z * 200.).round() as i32, (d / 0.002).round() as i32]).or_default().push(i);
+            }
+        }
+        let mut found = vec![];
+        for (key, list) in &planes {
+            // и соседний слой: граница могла пройти как раз между ними
+            let near: Vec<usize> = [0, 1].iter().filter_map(|k| planes.get(&[key[0], key[1], key[2], key[3] + k])).flatten().copied().collect();
+            for (&i, &j) in list.iter().flat_map(|i| near.iter().map(move |j| (i, j))).filter(|(i, j)| i < j) {
+                let ((a, ca, na), (b, cb, nb)) = (&all[i], &all[j]);
+                let ((n, d), (_, e)) = (plane(a), plane(b));
+                if (d - e).abs() > 0.0006 || ca.iter().zip(cb).all(|(x, y)| (x - y).abs() < 0.012) {
+                    continue;
+                }
+                let (u, w) = (n.any_orthonormal_vector(), n.cross(n.any_orthonormal_vector()));
+                let flat = |f: &[Vec3; 3]| f.map(|p| Vec2::new(p.dot(u), p.dot(w)));
+                let Some((area, mid)) = overlap(flat(a), flat(b)) else { continue };
+                let mid = u * mid.x + w * mid.y + n * d;
+                if area > 5e-5 && seen(mid, n) {
+                    found.push(format!("{na} и {nb}: {:.0} см², плоскость {n:.2}, у {mid:.3}, цвета {ca:.2?} {cb:.2?}", area * 1e4));
+                }
+            }
+        }
+        found
+    }
+
+    /// Общая часть двух треугольников: площадь и середина.
+    fn overlap(a: [Vec2; 3], b: [Vec2; 3]) -> Option<(f32, Vec2)> {
+        let area = |p: &[Vec2]| (0..p.len()).map(|i| (p[i] - p[0]).perp_dot(p[(i + 1) % p.len()] - p[0])).sum::<f32>() * 0.5;
+        let way = area(&b).signum();
+        let mut poly = a.to_vec();
+        for i in 0..3 {
+            let (p, q) = (b[i], b[(i + 1) % 3]);
+            let side = |v: Vec2| (q - p).perp_dot(v - p) * way;
+            let old = std::mem::take(&mut poly);
+            for k in 0..old.len() {
+                let (v, w) = (old[k], old[(k + 1) % old.len()]);
+                let (s, t) = (side(v), side(w));
+                if s >= 0. {
+                    poly.push(v);
+                }
+                if s * t < 0. {
+                    poly.push(v.lerp(w, s / (s - t)));
+                }
+            }
+        }
+        (poly.len() > 2).then(|| (area(&poly).abs(), poly.iter().sum::<Vec2>() / poly.len() as f32))
     }
 
     #[test]

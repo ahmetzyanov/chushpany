@@ -177,10 +177,11 @@ impl Pedals {
     }
 }
 
-impl From<Intent> for Pedals {
-    fn from(it: Intent) -> Self {
+impl Pedals {
+    /// Ручник — рычаг: нажал — затянул, нажал ещё раз — отпустил. `hand` — затянут ли он сейчас.
+    pub fn press(it: Intent, hand: bool) -> Self {
         let k = if it.digital && it.mv.x != 0. && it.mv.y != 0. { std::f32::consts::SQRT_2 } else { 1. };
-        Pedals { wheel: (-it.mv.x * k).clamp(-1., 1.), gas: (it.mv.y * k).clamp(-1.3, 1.3), hand: it.jump_held }
+        Pedals { wheel: (-it.mv.x * k).clamp(-1., 1.), gas: (it.mv.y * k).clamp(-1.3, 1.3), hand: hand ^ it.jump }
     }
 }
 
@@ -613,7 +614,7 @@ fn hitboxes(mut wires: Wires, race: Res<Race>) {
 fn bots(roster: Res<Roster>, skill: Res<BotSkill>, race: Res<Race>, mut intents: ResMut<Intents>) {
     for i in roster.ids().filter(|&i| roster.players[i].is_bot) {
         let u = race.cars[i].pilot(race.road, i, skill.get(i), &race.cars);
-        intents.set(i, Intent { mv: Vec2::new(-u.wheel, u.gas), jump_held: u.hand, ..default() });
+        intents.set(i, Intent { mv: Vec2::new(-u.wheel, u.gas), jump: u.hand != race.cars[i].pedals.hand, ..default() });
     }
 }
 
@@ -639,7 +640,9 @@ fn logic(
     for k in 0..n as i32 {
         let t = clock.elapsed - dt + dt * (k + 1) as f32 / n;
         race.tick(t, dt / n, clock.limit, |i, race| {
-            Pedals::from(intents.get(i)).powered(&race.cars[i], effects.of(i).pace())
+            // нажатие — одно на кадр, сколько бы тактов в нём ни было
+            let it = intents.get(i);
+            Pedals::press(Intent { jump: it.jump && k == 0, ..it }, race.cars[i].pedals.hand).powered(&race.cars[i], effects.of(i).pace())
         });
     }
     for (i, (c, (d, done, hit, soaked))) in race.cars.iter().zip(was).enumerate() {
@@ -884,12 +887,12 @@ mod tests {
 
     #[test]
     fn keyboard_diagonal_is_full_gas_and_full_wheel() {
-        let u: Pedals = Intent { mv: Vec2::new(-1., 1.).normalize(), digital: true, ..default() }.into();
+        let u = Pedals::press(Intent { mv: Vec2::new(-1., 1.).normalize(), digital: true, ..default() }, false);
         assert!(u.wheel > 0.99 && u.gas > 0.99);
-        let u: Pedals = Intent { mv: Vec2::new(0.3, 1.), ..default() }.into();
+        let u = Pedals::press(Intent { mv: Vec2::new(0.3, 1.), ..default() }, false);
         assert_eq!((u.wheel, u.gas), (-0.3, 1.));
         for x in [0.47, 0.49, 0.5] {
-            let u: Pedals = Intent { mv: Vec2::new(x, 0.5), ..default() }.into();
+            let u = Pedals::press(Intent { mv: Vec2::new(x, 0.5), ..default() }, false);
             assert_eq!((u.wheel, u.gas), (-x, 0.5));
         }
     }

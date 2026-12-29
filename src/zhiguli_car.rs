@@ -9,6 +9,7 @@ pub(crate) mod props;
 mod utility;
 pub(crate) mod van;
 pub use body::Body;
+pub use interior::{brake, brake_at, brake_grip};
 
 pub const U: f32 = 12.;
 const DARK: Vec3 = Vec3::new(0.10, 0.11, 0.12);
@@ -555,9 +556,10 @@ fn lounge(mut doors: Option<&mut Doors>, model: Body, cargo: bool) -> Shape {
             let width = |h| if model == Body::Zhiguli { wide(h) } else { 0.808 };
             for x in [POST, HINGE_X] {
                 for (a, b) in [(bottom, 0.53), (0.53, 0.66), (0.66, 0.94)] {
-                    let edge = [[x, b, 0.715], [x, b, width(b)], [x, a, width(a)], [x, a, 0.715]].map(|[x, h, z]| at([x, h, z * k]));
-                    d.panel.plain(edge, vinyl);
-                    s.plain(edge, soot);
+                    // торец двери — на волос внутрь от проёма: в одной плоскости они мерцают
+                    let edge = |x: f32| [[x, b, 0.715], [x, b, width(b)], [x, a, width(a)], [x, a, 0.715]].map(|[x, h, z]| at([x, h, z * k]));
+                    d.panel.plain(edge(if x == POST { x + 0.003 } else { x - 0.003 }), vinyl);
+                    s.plain(edge(x), soot);
                 }
             }
             brick(&mut s, [POST, HINGE_X], [0.22, bottom - 0.001], side(0.715, 0.768), soot, mark::PLAIN);
@@ -569,7 +571,7 @@ fn lounge(mut doors: Option<&mut Doors>, model: Body, cargo: bool) -> Shape {
             d.panel.turn(start, offset, 0.);
         }
     }
-    brick(&mut s, [0.77, 0.8], [0.3, 0.955], [-0.715, 0.715], soot, mark::PLAIN);
+    brick(&mut s, [0.77, 0.8], [0.303, 0.955], [-0.712, 0.712], soot, mark::PLAIN);
     let mut wall = |v: [[f32; 3]; 4], out: Vec3, c: Vec3| s.skin(v.map(at), bare, out, c * tone(out), mark::PLAIN);
     wall([[back, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [back, 0.3, 0.72]], Vec3::Z, soot);
     if !cargo {
@@ -789,7 +791,7 @@ mod tests {
             }
             add(helm(model));
         }
-        assert_eq!(print, 15298467706800640837);
+        assert_eq!(print, 9576932381043797549);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::{
-    car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, JAM, KNOCKS, LOW, METRE, SCALE, STEP, Seat, TRANSFER},
+    car_entry::{AROUND, DURATION, Entry, HANDLE, HINGE, JAM, KNOCKS, Knock, LATCH, LOW, Leaf, METRE, SCALE, Seat, TRANSFER},
     minigames::zhiguli::{Car, HULL, Pedals, crash, dir, overlap},
     zhiguli_car::{Body, PAINTS, deal},
 };
@@ -56,6 +56,33 @@ fn corners(r: &Rect) -> [Vec2; 4] {
     [r.max, Vec2::new(r.max.x, r.min.y), r.min, Vec2::new(r.min.x, r.max.y)]
 }
 
+/// Передняя дверь и тот, кто за неё держится: щелчок — пошла сама, повёл мышью или отошёл с ней — ведёт рука.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Gate {
+    pub leaf: Leaf,
+    pub hand: Option<Grip>,
+}
+
+impl Gate {
+    pub fn ajar(angle: f32) -> Self {
+        Gate { leaf: Leaf { angle, latched: angle <= 0., ..default() }, hand: None }
+    }
+}
+
+/// Рука на двери: чья, на каком расстоянии от глаза, где была в осях машины и сколько уже прошла, в метрах.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Grip {
+    pub slot: u8,
+    far: f32,
+    at: Vec2,
+    work: f32,
+}
+
+/// Ширина полотна, докуда распахивается и где за него берутся, долей от петли.
+const LONG: f32 = crate::zhiguli_car::HINGE_X - crate::zhiguli_car::POST;
+const WIDE: f32 = 1.24;
+const GRAB: f32 = 0.83;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Ride {
     /// Краска — `zhiguli_car::enamel`.
@@ -66,8 +93,12 @@ pub(super) struct Ride {
     pub z: f32,
     /// Водитель держит газ и рабочий тормоз одновременно.
     pub both: bool,
+    /// Водитель затянул ручник. Без водителя машина на ручнике всегда, а сел — отпустил.
+    pub brake: bool,
     pub driver: Option<(u8, Entry)>,
     pub passenger: Option<(u8, Entry)>,
+    /// Двери: водителя и пассажира.
+    pub doors: [Gate; 2],
 }
 
 impl Ride {
@@ -88,6 +119,60 @@ impl Ride {
         let slope = plan::tilt(self.at(), self.z);
         Transform::from_translation(self.at().extend(self.z)).with_rotation(Quat::from_rotation_y(-slope.atan()) * self.car.rot())
     }
+    /// Точка полотна на доле `k` от петли, в осях машины.
+    fn leaf_at(&self, seat: Seat, angle: f32, k: f32) -> Vec2 {
+        let hinge = seat.mirror(HINGE + self.body().cab() * METRE).truncate();
+        hinge + Vec2::new(-angle.cos_x(), angle.sin_x() * seat.side()) * LONG * METRE * k
+    }
+    /// Поворот полотна вокруг петли.
+    pub fn door(&self, seat: Seat) -> Transform {
+        let nudge = self.at_door(seat).map_or(0., Entry::nudge);
+        let turn = Quat::from_rotation_z(-(self.doors[seat as usize].leaf.angle + nudge) * seat.side());
+        Transform::from_translation(seat.mirror(HINGE + self.body().cab() * METRE)).with_rotation(turn)
+    }
+    /// Глаз игрока и его взгляд в осях машины.
+    fn eye(&self, p: &LPlayer) -> (Vec3, Vec3) {
+        let (eye, way) = self.local_ray(p.eye(), look_dir(p.look));
+        (self.entry(p.slot).map_or(eye + Vec3::Z * LOW, Entry::eye), way)
+    }
+    /// За какую дверь этот чушпан сейчас возьмётся: смотрит на неё и достаёт. Из салона — только за свою.
+    pub fn grabs(&self, p: &LPlayer) -> Option<Seat> {
+        if !self.near(p.m.z) || p.lying() || p.up && p.own > 0 {
+            return None;
+        }
+        let own = self.entry(p.slot);
+        if own.is_some_and(|e| !e.seated()) || own.is_none() && self.local(p.pos).length() > 80. {
+            return None;
+        }
+        let (eye, way) = self.eye(p);
+        Seat::BOTH.into_iter().find(|&seat| {
+            if own.is_some_and(|e| e.seat != seat) || self.at_door(seat).is_some_and(|e| e.holds() && !e.seated()) {
+                return false;
+            }
+            // годится любое место двери по высоте
+            let to = self.leaf_at(seat, self.doors[seat as usize].leaf.angle, if own.is_some() { 0.5 } else { GRAB }) - eye.truncate();
+            let floor = self.body().cab().z * METRE;
+            let to = to.extend((way.z * to.length()).clamp(floor + 0.3 * METRE - eye.z, floor + 1.4 * METRE - eye.z));
+            let (far, near) = if own.is_some() { (1.6, 0.8) } else { (2., 0.93) };
+            // закрытую чужой борт не заслоняет: из-за машины не открыть
+            let side = own.is_some() || eye.y * seat.side() > HINGE.y * 0.9;
+            side && to.length() < far * METRE && to.normalize_or_zero().dot(way) > near
+        })
+    }
+    /// Кто стоит в `q` (в осях машины), вплотную к распахнутой двери: куда его отодвинуть.
+    fn by_door(&self, q: Vec2, slot: Option<u8>) -> Option<Vec2> {
+        Seat::BOTH.into_iter().find_map(|seat| {
+            let d = &self.doors[seat as usize];
+            if d.leaf.angle < 0.15 || d.hand.is_some_and(|h| Some(h.slot) == slot) || self.at_door(seat).is_some_and(|e| e.holds()) {
+                return None;
+            }
+            let hinge = self.leaf_at(seat, 0., 0.);
+            let along = (self.leaf_at(seat, d.leaf.angle, 1.) - hinge) / (LONG * METRE);
+            let (t, gap) = (along.dot(q - hinge), along.perp_dot(q - hinge));
+            let deep = ROUND * 0.6 - gap.abs();
+            (deep > 0. && (2.0..LONG * METRE + 1.).contains(&t)).then(|| along.perp() * deep * if gap < 0. { -1. } else { 1. })
+        })
+    }
     fn near(&self, z: f32) -> bool {
         (self.z - z).abs() < self.height()
     }
@@ -104,7 +189,7 @@ impl Ride {
     }
     pub fn release(&mut self, slot: u8) {
         if self.driver.is_some_and(|d| d.0 == slot) {
-            (self.driver, self.car.pedals, self.both) = (None, PARKED, false);
+            (self.driver, self.car.pedals, self.both, self.brake) = (None, PARKED, false, false);
         }
         if self.passenger.is_some_and(|d| d.0 == slot) {
             self.passenger = None;
@@ -170,6 +255,19 @@ impl Ride {
         }
         None
     }
+    /// Вбегает в распахнутую дверь у свободного места: садится туда, куда вбежал.
+    fn runs_in(&self, p: &LPlayer, way: Vec2) -> Option<Entry> {
+        if !self.near(p.m.z) || self.car.vel.length() >= 2. || !p.m.ground || p.lying() || way.y < 0.5 {
+            return None;
+        }
+        let q = self.local(p.pos);
+        let seat = if q.y > 0. { Seat::Driver } else { Seat::Passenger };
+        let (hinge, post) = (self.leaf_at(seat, 0., 0.).x, self.leaf_at(seat, 0., 1.).x);
+        let into = -dir(self.car.yaw).perp().dot(p.ahead()) * seat.side();
+        let free = if seat == Seat::Driver { self.driver } else { self.passenger }.is_none() && self.at_door(seat).is_none();
+        let fits = (post + 1.0..hinge - 2.).contains(&q.x) && (HINGE.y..BODY_HALF.y + ROUND + 3.).contains(&q.y.abs());
+        (free && fits && into > 0.6 && self.doors[seat as usize].leaf.angle > OPEN).then(|| Entry { seat, ..Entry::new(q, self.body()) })
+    }
     /// Подъехала носом к шлагбауму и встала: отсюда водитель отмечается, как у двери.
     pub fn gate(&self) -> bool {
         let (p, nose) = (self.at(), dir(self.car.yaw));
@@ -204,9 +302,10 @@ impl Ride {
         };
         check(body, from, way);
         for (faces, seat) in [(left, Seat::Driver), (right, Seat::Passenger)] {
-            if let Some(e) = self.at_door(seat).filter(|e| e.angle() != 0.) {
-                let pivot = seat.mirror(HINGE + e.cab());
-                let turn = dir(-e.angle());
+            let angle = self.doors[seat as usize].leaf.angle * seat.side();
+            if angle != 0. {
+                let pivot = seat.mirror(HINGE + self.body().cab() * METRE);
+                let turn = dir(angle);
                 let rotate = |v: Vec3| turn.rotate(v.truncate()).extend(v.z);
                 check(faces, pivot + rotate(from - pivot), rotate(way));
             } else {
@@ -256,7 +355,7 @@ fn free(cars: &[Ride], z: f32, at: Vec2) -> bool {
 }
 
 /// Куда на самом деле шагнёт пеший: сквозь машину не пройти.
-pub(super) fn around(cars: &[Ride], z: f32, from: Vec2, mut to: Vec2) -> Vec2 {
+pub(super) fn around(cars: &[Ride], slot: Option<u8>, z: f32, from: Vec2, mut to: Vec2) -> Vec2 {
     let half = BODY_HALF + ROUND;
     // Луч с самой границы тоже должен пересекать грань, даже после поворота в оси машины.
     let inner = half - 0.001;
@@ -278,6 +377,12 @@ pub(super) fn around(cars: &[Ride], z: f32, from: Vec2, mut to: Vec2) -> Vec2 {
         }
         to = c.world(b);
     }
+    // открытая дверь тоже стоит на дороге
+    for c in cars.iter().filter(|c| c.near(z)) {
+        if let Some(by) = c.by_door(c.local(to), slot) {
+            to += dir(c.car.yaw).rotate(by);
+        }
+    }
     to
 }
 
@@ -290,11 +395,9 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     let (k, mut e, mut take) = if let Some((k, e)) = cars.iter().enumerate().find_map(|(k, c)| Some((k, c.entry(p.slot)?))) {
         (k, e, it.alt)
     } else {
-        if !it.alt {
-            return false;
-        }
-        // Порядок игроков общий: нажали вдвоём — за руль сядет первый.
-        let Some((k, e)) = cars.iter().enumerate().find_map(|(k, c)| Some((k, c.board(p, cars)?))) else { return false };
+        // Порядок игроков общий: нажали вдвоём — за руль сядет первый. Вбежал в открытую дверь — сел и без E.
+        let found = cars.iter().enumerate().find_map(|(k, c)| Some((k, if it.alt { c.board(p, cars) } else { c.runs_in(p, way) }?)));
+        let Some((k, e)) = found else { return false };
         (p.m, p.vel, p.go, p.up, p.cue, p.moving) = (Moves { ground: true, z: p.m.z, ..default() }, Vec2::ZERO, Vec2::ZERO, false, false, false);
         (k, e, false)
     };
@@ -333,11 +436,11 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     // Пассажир может обойти машину, но ждёт у правой двери, пока её не освободит водитель.
     let wait = e.seat == Seat::Passenger && cars[k].at_door(Seat::Passenger).is_some_and(|first| first.seat == Seat::Driver);
     let (was, jammed) = (e.time, !e.exiting && !e.via_passenger() && e.time > DURATION);
-    let done = e.advance(take, if wait { dt.min(-was).max(0.) } else { dt });
+    // дверь распахнули до него: открывать её незачем
+    let open = cars[k].doors[e.door_seat() as usize].leaf.angle > OPEN.max(e.angle().abs() + 0.15) && e.skips();
+    let sat = e.seated();
+    let done = e.advance(take, if wait { dt.min(-was).max(0.) } else if open { dt * 2.5 } else { dt });
     let past = |t: f32| (was < t) != (e.time < t);
-    if past(0.5) || past(SHUT) {
-        fx.push(Fx::Door(p.pos, past(SHUT) != e.exiting));
-    }
     if jammed {
         if KNOCKS.iter().any(|t| past(DURATION + JAM * (1. - t))) {
             fx.push(Fx::Door(p.pos, true));
@@ -350,10 +453,10 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     }
     let c = &mut cars[k];
     if e.seat == Seat::Driver {
-        // огонь и ручник — разные кнопки: в машине не приседают, так что ручник едет вместо приседа,
-        // а обе педали сразу — вместо бега
+        // обе педали сразу едут вместо бега
         c.both = e.seated() && it.alt_held;
-        c.car.pedals = if e.seated() { Intent { mv: way, digital: it.digital, jump_held: it.jump_held, ..default() }.into() } else { PARKED };
+        c.brake = e.seated() && (sat && c.brake) ^ it.jump;
+        c.car.pedals = if e.seated() { Pedals::press(Intent { mv: way, digital: it.digital, ..default() }, c.brake) } else { PARKED };
     }
     *c.place(e.seat) = (!done).then_some((p.slot, e));
     p.pos = c.world(e.position().truncate());
@@ -361,7 +464,103 @@ pub(super) fn ride(cars: &mut [Ride], p: &mut LPlayer, it: &Intent, way: Vec2, d
     true
 }
 
+/// Дверь распахнута достаточно, чтобы пролезть.
+const OPEN: f32 = 0.62;
+
+/// ЛКМ пустой лапой: щелчок по двери, а дальше, не отпуская, её ведёт рука. `true` — занят дверью и не толкается.
+pub(super) fn handle(cars: &mut [Ride], p: &LPlayer, it: &Intent) -> bool {
+    for c in cars.iter_mut() {
+        let Some((n, mut g)) = c.doors.iter().enumerate().find_map(|(n, d)| Some((n, d.hand.filter(|h| h.slot == p.slot)?))) else { continue };
+        let (eye, way) = c.eye(p);
+        let at = (eye + way * g.far).truncate();
+        g.work += at.distance(g.at) / METRE;
+        let lost = !it.action_held || p.lying() || !c.near(p.m.z) || at.distance(c.leaf_at(Seat::BOTH[n], c.doors[n].leaf.angle, GRAB)) > 2.2 * METRE;
+        c.doors[n].hand = (!lost).then_some(g);
+        return !lost;
+    }
+    if !it.action {
+        return false;
+    }
+    let Some((c, seat)) = cars.iter_mut().find_map(|c| c.grabs(p).map(|s| (c, s))) else { return false };
+    let (eye, way) = c.eye(p);
+    let d = &mut c.doors[seat as usize];
+    d.leaf.click();
+    // держится один: второй только щёлкает
+    if d.hand.is_none() {
+        let far = 1.2 * METRE;
+        d.hand = Some(Grip { slot: p.slot, far, at: (eye + way * far).truncate(), work: 0. });
+    }
+    true
+}
+
 impl LobbySim {
+    /// Двери: лапа того, кто садится, щелчок, рука, качка — и что им мешает открыться.
+    fn swing(&mut self, dt: f32, fx: &mut Vec<Fx>) {
+        for k in 0..self.cars.len() {
+            for seat in Seat::BOTH {
+                let c = &self.cars[k];
+                let (n, mut d) = (seat as usize, c.doors[seat as usize]);
+                let was = d.leaf.latched;
+                let mut thud = false;
+                if let Some(e) = c.at_door(seat).filter(|e| e.holds()) {
+                    // открывая, не прикроет уже распахнутую
+                    let opens = (e.time < 1.5) != e.exiting;
+                    let angle = e.angle().abs().max(if opens { d.leaf.angle } else { 0. }).min(WIDE);
+                    d = Gate { leaf: Leaf { angle, latched: angle == 0., ..default() }, hand: None };
+                } else if c.at_door(seat).is_some_and(|e| if e.exiting { (0.0..0.5).contains(&e.time) } else { (2.93..DURATION).contains(&e.time) }) {
+                    d.leaf = default();
+                } else if !d.leaf.latched || d.leaf.push != 0. || d.hand.is_some() {
+                    let mut hand = d.leaf.pushed(1.1, dt).unwrap_or_else(|()| { thud = true; None });
+                    if let Some(g) = &mut d.hand {
+                        let Some(p) = self.players.iter().find(|p| p.slot == g.slot) else {
+                            // ушёл из игры с дверью в лапе
+                            self.cars[k].doors[n].hand = None;
+                            continue;
+                        };
+                        let (eye, way) = c.eye(p);
+                        let at = (eye + way * g.far).truncate();
+                        if g.work > 0.12 {
+                            // повёл мышью заметно — дверь слушается руки, а не щелчка
+                            d.leaf.push = 0.;
+                            let way = Vec2::new(d.leaf.angle.sin_x(), d.leaf.angle.cos_x() * seat.side());
+                            hand = Some((at - g.at).dot(way) / (METRE * LONG * GRAB * dt.max(1e-3)));
+                        }
+                        g.at = at;
+                    }
+                    // груз тянет туда, куда не едет кузов; ветер прижимает
+                    let mid = c.leaf_at(seat, d.leaf.angle, 0.5) / METRE;
+                    let (sin, cos) = (d.leaf.angle.sin_x(), d.leaf.angle.cos_x());
+                    let v = c.car.vel.dot(dir(c.car.yaw));
+                    let a = 1.5 * (mid * c.car.spin * c.car.spin - c.car.acc).dot(Vec2::new(sin, cos * seat.side())) / LONG - 0.063 * v * v.abs().min(13.) * sin;
+                    let from = d.leaf.angle;
+                    let knock = d.leaf.swing(hand.map(|w| (w, 25.)), a, [0.55, WIDE, LATCH], dt);
+                    thud |= matches!(knock, Some(Knock::Wide(_) | Knock::Touch(_)));
+                    // упёрлась в стену, столб или соседнюю машину
+                    let stuck = |a: f32| [0.7, 1.].iter().any(|&part| {
+                        let at = c.world(c.leaf_at(seat, a, part));
+                        WALLS[plan::level(c.z)].iter().any(|r| r.contains(at / METRE))
+                            || self.cars.iter().enumerate().any(|(j, o)| j != k && o.near(c.z) && o.local(at).abs().cmplt(BODY_HALF).all())
+                    });
+                    if d.leaf.angle > 0.1 && stuck(d.leaf.angle) {
+                        thud |= d.leaf.vel.abs() > 1.;
+                        while d.leaf.angle > 0. && stuck(d.leaf.angle) {
+                            d.leaf.angle = (d.leaf.angle - 0.06).max(0.);
+                        }
+                        (d.leaf.angle, d.leaf.vel, d.leaf.push) = (d.leaf.angle.min(from.max(0.)), -0.2 * d.leaf.vel.abs(), d.leaf.push.min(0.));
+                    }
+                }
+                if d == c.doors[n] {
+                    continue;
+                }
+                if was != d.leaf.latched || thud {
+                    let at = c.world(c.leaf_at(seat, d.leaf.angle, 0.6));
+                    fx.push(Fx::Door(at, d.leaf.latched || thud));
+                }
+                self.cars[k].doors[n] = d;
+            }
+        }
+    }
+
     /// Машина, в которой сидит (или садится, или вылезает) игрок.
     pub(crate) fn driving(&self, slot: u8) -> bool {
         self.ride(slot).is_some_and(|(_, e)| e.seat == crate::car_entry::Seat::Driver)
@@ -478,6 +677,7 @@ impl LobbySim {
         for _ in 0..parts as usize {
             self.roll(dt / parts);
         }
+        self.swing(dt, fx);
         for (slot, c, e) in self.cars.iter().flat_map(|c| c.occupants().map(move |(slot, e)| (slot, c, e))) {
             if let Some(p) = self.players.iter_mut().find(|p| p.slot == slot) {
                 p.pos = c.world(e.position().truncate());
@@ -491,7 +691,7 @@ impl LobbySim {
         }
         for c in self.cars.iter().filter(|c| !c.asleep()) {
             for p in &mut self.players {
-                if !c.near(p.m.z) || p.lying() || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() {
+                if !c.near(p.m.z) || p.lying() || self.cars.iter().any(|c| c.entry(p.slot).is_some()) || c.local(p.pos).abs().cmpge(BODY_HALF + ROUND + 1.).any() && c.by_door(c.local(p.pos), None).is_none() {
                     continue;
                 }
                 // стоит на пути, а не позади
@@ -512,8 +712,14 @@ pub(super) fn save(cars: &[Ride], w: &mut W) {
     w.u8(cars.len() as u8);
     for c in cars {
         // Высоту пандуса восстанавливаем из координаты. В снимок достаточно номера яруса.
-        let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1 | (plan::level(c.z) as u8) << 2 | (c.both as u8) << 4;
+        let seats = c.driver.is_some() as u8 | (c.passenger.is_some() as u8) << 1 | (plan::level(c.z) as u8) << 2 | (c.both as u8) << 4 | (c.brake as u8) << 5;
         c.car.save(w.u8(c.paint).u16(c.car.kit).u8(seats));
+        for d in &c.doors {
+            w.f32(d.leaf.angle).f32(d.leaf.vel).f32(d.leaf.push).u8(d.leaf.latched as u8 | (d.hand.is_some() as u8) << 1);
+            if let Some(g) = d.hand {
+                w.u8(g.slot).f32(g.far).f32(g.at.x).f32(g.at.y).f32(g.work);
+            }
+        }
         for (slot, e) in c.occupants() {
             w.u8(slot).f32(e.from.x).f32(e.from.y).f32(e.time).u8(if e.out { 3 } else { e.exiting as u8 | (e.front as u8) << 1 });
         }
@@ -530,11 +736,25 @@ pub(super) fn load(r: &mut R, players: &[LPlayer]) -> Option<Vec<Ride>> {
     for _ in 0..n {
         let (paint, kit, seats) = (r.u8()?.min(PAINTS - 1), r.u16()?, r.u8()?);
         let paint = if Body::of(kit).palette().contains(&paint) { paint } else { 0 };
-        if seats >= 32 || seats & 16 != 0 && seats & 1 == 0 {
+        if seats >= 64 || seats & 48 != 0 && seats & 1 == 0 {
             return None;
         }
-        let mut c = Ride { paint, car: Car::load(r, kit)?, both: seats & 16 != 0, ..default() };
+        let mut c = Ride { paint, car: Car::load(r, kit)?, both: seats & 16 != 0, brake: seats & 32 != 0, ..default() };
         c.z = plan::road(c.at(), *plan::LEVELS.get(((seats >> 2) & 3) as usize)?);
+        for d in &mut c.doors {
+            let (angle, vel, push, flags) = (r.f32()?, r.f32()?, r.f32()?, r.u8()?);
+            d.leaf = Leaf { angle, vel, latched: flags & 1 != 0, push };
+            if flags > 3 || !(0.0..=WIDE).contains(&angle) || !vel.is_finite() || !push.is_finite() {
+                return None;
+            }
+            if flags & 2 != 0 {
+                let g = Grip { slot: r.u8()?, far: r.f32()?, at: Vec2::new(r.f32()?, r.f32()?), work: r.f32()? };
+                if !g.far.is_finite() || !g.at.is_finite() || !g.work.is_finite() {
+                    return None;
+                }
+                d.hand = Some(g);
+            }
+        }
         for (i, seat) in Seat::BOTH.into_iter().enumerate() {
             if seats & (1 << i) == 0 {
                 continue;
@@ -568,7 +788,97 @@ pub(super) const LOOK: Vec2 = Vec2::new(-1.33, -0.16);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::minigames::paintball::pack;
+
+    /// Двери как у «Газели»: щёлкнул — открыл и закрыл, повёл мышью — ведёт рука; на повороте незакрытая распахивается,
+    /// закрытая держится, в стену и соседа не проходит. Гость видит то же самое.
+    #[test]
+    fn parking_doors_swing_like_the_van() {
+        for body in Body::ALL {
+            let mut sim = at_doors(1., body);
+            sim.players[1].pos = Vec2::new(200., 60.);
+            let hold = |sim: &mut LobbySim, n: usize, action: bool, mut look: Vec2, turn: f32| {
+                let mut fx = vec![];
+                for i in 0..n {
+                    look.x += turn;
+                    let it = Intent { aim: pack(look), action: action && i == 0, action_held: action && turn != 0., ..default() };
+                    fx.extend(sim.step(|s| if s == 3 { it } else { Intent::default() }, DT));
+                }
+                fx
+            };
+            let doors = |fx: &[Fx]| fx.iter().filter(|f| matches!(f, Fx::Door(..))).count();
+            let look = sim.players[0].look;
+            assert_eq!(sim.cars[0].grabs(&sim.players[0]), Some(Seat::Driver), "{body:?}");
+            let fx = hold(&mut sim, 90, true, look, 0.);
+            assert!((1..3).contains(&doors(&fx)) && sim.cars[0].doors[0].leaf.angle > 0.8, "{body:?} {:?}", sim.cars[0].doors[0]);
+            assert!(!fx.iter().any(|f| matches!(f, Fx::Push { .. })), "толкался вместо двери");
+            assert_eq!(LobbySim::decode(&sim.encode()), Some(sim.clone()));
+            assert_eq!(sim.cars[0].doors[1], Gate::default());
+            // оглянулся на ручку — закрыл
+            let c = &sim.cars[0];
+            let at = c.world(c.leaf_at(Seat::Driver, c.doors[0].leaf.angle, GRAB));
+            let to = at - sim.players[0].pos;
+            hold(&mut sim, 90, true, Vec2::new(to.to_angle(), -0.2), 0.);
+            assert!(sim.cars[0].doors[0].leaf.latched, "{body:?} {:?}", sim.cars[0].doors[0]);
+        }
+        // держит и ведёт мышью: дверь идёт за рукой и встаёт, где отпустил
+        let mut sim = at_doors(1., Body::Zhiguli);
+        sim.cars[0].doors[0].leaf = Leaf { angle: 0.6, latched: false, ..default() };
+        let c = &sim.cars[0];
+        let to = c.world(c.leaf_at(Seat::Driver, 0.6, GRAB)) - sim.players[0].pos;
+        let mut look = Vec2::new(to.to_angle(), -0.2);
+        let mut guest = sim.clone();
+        for i in 0..40 {
+            look.x += 0.012;
+            let it = Intent { aim: pack(look), action: i == 0, action_held: true, ..default() };
+            sim.step(|s| if s == 3 { it } else { Intent::default() }, DT);
+            guest.step(|s| if s == 3 { it } else { Intent::default() }, DT);
+            guest = LobbySim::decode(&guest.encode()).unwrap();
+        }
+        assert_eq!(sim, guest);
+        let d = sim.cars[0].doors[0];
+        assert!(d.hand.is_some() && d.leaf.push == 0. && (0.6..1.2).contains(&d.leaf.vel), "{d:?}");
+
+        // крутой поворот вправо: левую незакрытую уносит, правая на замке
+        let mut sim = at_doors(1., Body::Zhiguli);
+        sim.players.iter_mut().for_each(|p| p.pos = Vec2::new(200., 60.));
+        sim.cars[0].doors[0].leaf.latched = false;
+        for _ in 0..40 {
+            sim.cars[0].car.acc = Vec2::new(0., -6.);
+            sim.swing(DT, &mut vec![]);
+        }
+        assert!(sim.cars[0].doors[0].leaf.angle > 0.4 && sim.cars[0].doors[1].leaf.latched);
+
+        // рядом стоит другая машина: дверь упирается в неё
+        let mut sim = garage(9);
+        sim.cars.truncate(2);
+        for (i, c) in sim.cars.iter_mut().enumerate() {
+            c.car = Car::put(Body::Zhiguli.with_seed(0), Vec2::new(-380., -10. + i as f32 * 2.2 * METRE) / METRE, 0.);
+            c.z = 0.;
+        }
+        sim.cars[0].doors[0].leaf.click();
+        for _ in 0..120 { sim.swing(DT, &mut vec![]); }
+        assert!((0.1..0.9).contains(&sim.cars[0].doors[0].leaf.angle), "{:?}", sim.cars[0].doors[0]);
+    }
+
+    /// Вбежал в открытую дверь — сел на то место, куда вбежал, и закрыл за собой; в закрытую — упёрся.
+    #[test]
+    fn parking_running_into_an_open_door_sits_down() {
+        for (seat, open) in Seat::BOTH.into_iter().flat_map(|s| [(s, true), (s, false)]) {
+            let mut sim = at_doors(seat.side(), Body::Zhiguli);
+            sim.players[1].pos = Vec2::new(200., 60.);
+            if open {
+                sim.cars[0].doors[seat as usize].leaf = Leaf { angle: 1.1, latched: false, ..default() };
+            }
+            let c = &sim.cars[0];
+            sim.players[0].pos = c.world(Vec2::new(-3., 34. * seat.side()));
+            sim.players[0].look = Vec2::new(wrap(c.car.yaw - 1.57 * seat.side()), 0.);
+            for _ in 0..240 { only(&mut sim, false, Vec2::Y); if sim.ride(3).is_some_and(|r| r.1.seated()) { break; } }
+            let sat = sim.ride(3).map(|r| (r.1.seat, r.1.seated()));
+            assert_eq!(sat, open.then_some((seat, true)));
+            assert!(sim.cars[0].doors[seat as usize].leaf.latched);
+        }
+    }
+    use crate::{car_entry::STEP, minigames::paintball::pack};
 
     const DT: f32 = 1. / 60.;
 
@@ -671,7 +981,7 @@ mod tests {
         c.car.reposition((p.pos - STEP) / METRE, 0.);
         assert!(c.board(p, &[]).is_none());
         let at = c.at();
-        assert_eq!(around(&sim.cars, p.m.z, p.pos, at), at);
+        assert_eq!(around(&sim.cars, None, p.m.z, p.pos, at), at);
     }
 
     #[test]
@@ -977,9 +1287,11 @@ mod tests {
             let handle = (0.806 + model.cab().z) * METRE - LOW;
             assert!(side(&c, handle).is_some(), "{model:?} door");
             c.driver = Some((3, Entry { time: 1.4, ..Entry::new(c.step(), model) }));
+            c.doors[0].leaf.angle = WIDE;
             assert!(side(&c, handle).is_none(), "{model:?} opening");
             // Водитель заходит справа. Пуля летит через правый проём, левая дверь закрыта.
             c.driver.as_mut().unwrap().1.from.y *= -1.;
+            c.doors.swap(0, 1);
             assert!(side(&c, handle).is_some(), "{model:?} left");
             assert!(c.bullet_hit(from.with_z(handle).with_y(-45.), Vec3::Y, 45.).is_none(), "{model:?} right");
             let roof = c.bullet_hit(Vec3::Z * 60., Vec3::NEG_Z, 60.).unwrap();
@@ -1072,6 +1384,7 @@ mod tests {
         assert!(car.bullet_hit(origin, ray, 100.).is_none());
         assert!(car.bullet_hit(origin.with_z(12.), ray, 45.).is_some());
         car.passenger.as_mut().unwrap().1.time = 1.4;
+        car.doors[1].leaf.angle = WIDE;
         assert!(car.bullet_hit(origin.with_z(12.), ray, 45.).is_none());
         assert!(car.bullet_hit(origin.with_z(12.), ray, 100.).is_some());
     }
@@ -1157,8 +1470,14 @@ mod tests {
             let (feet, _) = sim.target_body(&sim.players[i]);
             assert!(sim.cars[0].local(feet.truncate()).y * side > BODY_HALF.y);
 
-            press(&mut sim, Intent { jump_held: true, ..default() });
+            // нажал — затянул и держать не надо, нажал ещё раз — отпустил
+            press(&mut sim, Intent { jump: true, jump_held: true, ..default() });
+            wait(&mut sim, Intent::default());
             assert_eq!(sim.cars[0].car.pedals.hand, i == 0, "ручник — только у водителя");
+            assert_eq!(LobbySim::decode(&sim.encode()).unwrap(), sim);
+            press(&mut sim, Intent { jump: true, jump_held: true, ..default() });
+            wait(&mut sim, Intent::default());
+            assert!(!sim.cars[0].car.pedals.hand);
             press(&mut sim, Intent { alt: true, ..default() });
             assert!(sim.ride(slot).unwrap().1.exiting && !sim.players[i].up, "вылезает с оружием наперевес");
         }

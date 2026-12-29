@@ -15,7 +15,7 @@ use crate::{
         props::{self, BARE_RIM, FLAT, THICK},
         van::{self as hull, DOORS, FLAP, GLOVE_LID, HOOD, KEY, KEY_ON, NECK, RADIATOR},
     },
-    zhiguli_tune::{self as tune, DROP},
+    zhiguli_tune as tune,
 };
 
 /// Шаг, с которым сдвигается начало отсчёта картинки: вдали от нуля f32 дрожит.
@@ -44,7 +44,10 @@ pub(super) struct Seen {
     /// Ход вдоль носа, м/с.
     pub along: f32,
     pub acc: Vec2,
-    /// Подскок кузова, м, и его скорость; дрожь от мотора и дороги, 0..1.
+    /// Насколько кузов приподняли рессоры, м, и дорога под каждым колесом.
+    heave: f32,
+    rise: [f32; 4],
+    /// Толчок от удара двери или мотора: сдвиг кузова, м, и его скорость; дрожь от мотора и дороги, 0..1.
     pub hop: Vec2,
     pub buzz: f32,
     key: f32,
@@ -52,6 +55,17 @@ pub(super) struct Seen {
     needles: [f32; 3],
     lean: Vec2,
     flap: f32,
+    pub lever: crate::car_entry::Lever,
+}
+
+/// Сколько оборотов затянуто: с этого затянутой гайку считают и правила (`Hold::Nuts`).
+fn turns(tight: f32) -> usize {
+    ((tight.clamp(0., 1.) * (props::NUTS * props::TURNS) as f32 + 0.3).ceil() as usize).min(props::NUTS * props::TURNS) * (tight > 0.) as usize
+}
+
+/// Гайки колеса `w` смотрят наружу.
+fn outward(w: usize) -> Quat {
+    Quat::from_rotation_z(if Van::hub(w).y < 0. { PI } else { 0. })
 }
 
 impl Seen {
@@ -60,9 +74,11 @@ impl Seen {
     }
     /// Баллонный ключ на колесе `w`: крест стоит торчком к гайке и крутится вместе с ней.
     pub fn wrench(&self, v: &Van, w: usize) -> Transform {
-        let hub = Van::hub(w);
-        let at = Vec3::new(hub.x, hub.y + 0.27 * hub.y.signum(), super::van::RIM);
-        let turn = Quat::from_rotation_y(v.wheels[w].nuts * 5. * hub.y.signum()) * Quat::from_rotation_z(FRAC_PI_2);
+        let (hub, tight) = (Van::hub(w), v.wheels[w].nuts);
+        // на той гайке, которую крутят сейчас
+        let nut = Quat::from_rotation_y(self.roll[w]) * outward(w) * props::nut_at(((tight * props::NUTS as f32 - 0.01).max(0.) as usize).min(props::NUTS - 1));
+        let at = Vec3::new(hub.x, hub.y + 0.27 * hub.y.signum(), super::van::RIM) + nut;
+        let turn = Quat::from_rotation_y(tight * 26. * hub.y.signum()) * Quat::from_rotation_z(FRAC_PI_2);
         self.tf * Transform::from_translation(at * METRE).with_rotation(turn).with_scale(Vec3::splat(METRE / U))
     }
 }
@@ -78,6 +94,7 @@ enum Part {
     Glass,
     Cabin,
     Helm,
+    Brake,
     Door(u8),
     Pane(u8),
     Hood,
@@ -87,6 +104,8 @@ enum Part {
     Flap,
     Tyre(u8),
     Disc(u8),
+    /// Шпильки и гайки: сколько затянуто, видно.
+    Nuts(u8),
     Jack,
     /// Баллонный ключ на колесе, пока его крутят.
     Wrench(u8),
@@ -99,6 +118,8 @@ enum Part {
     Lamp(u8),
     Tail(u8),
     Bulb,
+    /// Лампа на приборке.
+    Warn(u8),
     Arm(u8),
     Spikes(u8),
     Sky,
@@ -109,10 +130,16 @@ struct Kit {
     whole: Handle<Mesh>,
     flat: Handle<Mesh>,
     rim: Handle<Mesh>,
+    /// По числу затянутых оборотов.
+    nuts: Vec<Handle<Mesh>>,
     can: Handle<Mesh>,
     water: Handle<Mesh>,
     jack: Handle<Mesh>,
     ammo: Handle<Mesh>,
+    book: Handle<Mesh>,
+    /// Раскрытая: сетка меняется, пока листают, и на какой странице она сейчас собрана.
+    open: Handle<Mesh>,
+    leafed: (f32, f32),
     doors: [Handle<Mesh>; 4],
     panes: [Handle<Mesh>; 4],
     /// Как лежит оторванная дверь.
@@ -159,6 +186,7 @@ pub(super) struct Scene {
     paint: Handle<Sheet3d>,
     /// Вещи и ржавые машины — тем же листом, но без краски фургона.
     bare: Handle<Sheet3d>,
+    pages: Handle<Sheet3d>,
     rust: Handle<Sheet3d>,
     parts: Vec<(Part, Entity)>,
     things: Vec<Vec<Entity>>,
@@ -296,6 +324,7 @@ pub(super) fn build(
     run: &Run,
     art: &Art,
     leaves: &Leaves,
+    pics: &Pics,
     ld: &mut ArtLoader,
     images: &mut Assets<Image>,
     meshes: &mut Assets<Mesh>,
@@ -313,6 +342,7 @@ pub(super) fn build(
         // грязно-белый: на нём видно и дорогу, и свет
         paint: sheet(Lay::Cut, &car, LinearRgba::from(car::enamel(17))),
         bare: sheet(Lay::Cut, &car, LinearRgba::WHITE),
+        pages: sheet(Lay::Cut, &ld.load("manual.webp", true), LinearRgba::WHITE),
         rust: sheet(Lay::Cut, &car, LinearRgba::new(0.20, 0.075, 0.032, 1.)),
         jack: -1.,
         dirt: images.add(blank(MUD)),
@@ -326,7 +356,7 @@ pub(super) fn build(
     // ---- фургон
     let van = hull::van();
     let mut add = |s: Shape| meshes.add(s.mesh());
-    let mut solid = vec![(Part::Body, add(van.body)), (Part::Glass, add(van.glass)), (Part::Cabin, add(van.cabin)), (Part::Hood, add(van.hood)), (Part::Glove, add(van.glove)), (Part::Key, add(van.key)), (Part::Flap, add(van.flap)), (Part::Helm, add(car::helm(Model::Gazelle)))];
+    let mut solid = vec![(Part::Body, add(van.body)), (Part::Glass, add(van.glass)), (Part::Cabin, add(van.cabin)), (Part::Hood, add(van.hood)), (Part::Glove, add(van.glove)), (Part::Key, add(van.key)), (Part::Flap, add(van.flap)), (Part::Helm, add(car::helm(Model::Gazelle))), (Part::Brake, add(car::brake()))];
     let needle = add(van.needle);
     solid.extend((0..3).map(|i| (Part::Needle(i), needle.clone())));
     for (k, (d, h)) in van.doors.into_iter().zip(DOORS).enumerate() {
@@ -336,8 +366,10 @@ pub(super) fn build(
     }
     let kit = &mut scene.kit;
     (kit.whole, kit.flat, kit.rim) = (add(tune::wheel(&hull::kit())), add(props::flat()), add(props::rim()));
-    (kit.can, kit.water, kit.jack, kit.ammo) = (add(props::jerrycan()), add(props::water()), add(props::jack(0.12)), add(props::cartridges()));
-    solid.extend((0..4).flat_map(|w| [(Part::Tyre(w), kit.whole.clone()), (Part::Disc(w), kit.rim.clone())]));
+    kit.nuts = (0..=props::NUTS * props::TURNS).map(|n| add(props::nuts(n))).collect();
+    (kit.can, kit.water, kit.jack, kit.ammo, kit.book) = (add(props::jerrycan()), add(props::water()), add(props::jack(0.12)), add(props::cartridges()), add(props::manual()));
+    (kit.open, kit.leafed) = (add(manual::book(0., -1.)), (0., -1.));
+    solid.extend((0..4).flat_map(|w| [(Part::Tyre(w), kit.whole.clone()), (Part::Disc(w), kit.rim.clone()), (Part::Nuts(w), kit.nuts[0].clone())]));
     let cross = add(props::wrench());
     solid.extend((0..4).map(|w| (Part::Wrench(w), cross.clone())));
     for (part, mesh) in solid {
@@ -378,6 +410,9 @@ pub(super) fn build(
         flat(Part::Tail(k), &glare, Vec2::splat(0.55) * METRE, Color::NONE);
     }
     flat(Part::Bulb, &glare, Vec2::splat(0.5) * METRE, Color::NONE);
+    for (k, image) in pics.signs.iter().take(manual::LAMPS).enumerate() {
+        flat(Part::Warn(k as u8), image, Vec2::splat(0.041) * METRE, Color::NONE);
+    }
     // клуб: белый, рваный по краю; цвет даёт частица
     let puff = stamp(images, 64, 64, 255, |p| {
         let ragged = (p.x * 7. + 1.).sin() * (p.y * 6. + 2.).sin() * 0.11 + (p.x * 15.).sin() * (p.y * 13. + 1.).cos() * 0.05;
@@ -578,19 +613,21 @@ pub(super) fn watch(time: Res<Time>, run: Res<Run>, mut scene: ResMut<Scene>, ri
     for w in 0..4 {
         let t = &v.wheels[w];
         s.roll[w] = (s.roll[w] + (s.along + t.spin * 7.) * dt / super::van::RIM).rem_euclid(TAU);
+        s.rise[w] += (t.rise - s.rise[w]) * ease(40.);
     }
-    // рессоры: кочка бьёт вверх, кузов отыгрывает
+    // бугры кузов отработал в симуляции, здесь — мелкие толчки изнутри
+    s.heave += (v.bob.x - s.heave) * ease(40.);
     let hop = &mut s.hop;
-    hop.y += (v.jolt * 0.55 - 210. * hop.x - 13. * hop.y) * dt;
+    hop.y += (-210. * hop.x - 13. * hop.y) * dt;
     hop.x = (hop.x + hop.y * dt).clamp(-0.07, 0.09);
     let ride: [f32; 4] = std::array::from_fn(|w| v.ride(w));
     let height = ride.iter().sum::<f32>() * 0.25;
     let pitch = ((ride[0] + ride[1] - ride[2] - ride[3]) * 0.25 / super::van::AXLE.x).atan();
     let roll = ((ride[0] + ride[2] - ride[1] - ride[3]) * 0.25 / super::van::AXLE.y).atan();
     let rough = match v.spot.ground {
-        Soil::Asphalt => 0.45,
-        Soil::Verge => 1.,
-        _ => 0.7,
+        Soil::Asphalt => 0.1,
+        Soil::Verge => 0.7,
+        _ => 0.5,
     };
     let t = time.elapsed_secs();
     s.buzz += ((v.on as u8 as f32 * 0.22 + rough * (s.speed / 10.).min(1.2)) - s.buzz) * ease(6.);
@@ -599,9 +636,10 @@ pub(super) fn watch(time: Res<Time>, run: Res<Run>, mut scene: ResMut<Scene>, ri
     let shake = Vec2::new((t * 41.).sin() + (t * 67.).sin(), (t * 37.).sin() + (t * 59.).cos()) * 0.0014 * s.buzz;
     let turn = Quat::from_rotation_z(s.yaw);
     s.base = Transform::from_translation(place).with_rotation(turn);
-    s.tf = Transform::from_translation(place + Vec3::Z * (height + hop.x - DROP) * METRE)
+    s.tf = Transform::from_translation(place + Vec3::Z * (height + s.heave + s.hop.x) * METRE)
         .with_rotation(turn * Quat::from_rotation_y(-(pitch + s.lean.y) + shake.x) * Quat::from_rotation_x(roll - s.lean.x + shake.y + idle));
     s.key += (if v.on { KEY_ON } else { v.key * KEY_ON } - s.key) * ease(18.);
+    s.lever.step(v.hand, dt);
     s.glove += (v.glove * 1.2 - s.glove) * ease(18.);
     let pour = run.crew.iter().any(|m| m.on && m.grip == Some(Hold::Filler));
     go(&mut s.flap, if pour || run.crew.iter().any(|m| m.on && m.item.is_some_and(|k| matches!(run.things[k as usize].ware, Ware::Can(_))) && !m.rides()) { 1.9 } else { 0. }, dt * 4.);
@@ -654,7 +692,7 @@ pub(super) fn shine(
     let tail = s.at(Vec3::new(-2.2, 0., 0.9));
     l.beam[1] = tail.extend(if v.brake && v.on { 2.6 } else { 0.22 });
     // плафон моргает на кочках
-    let blink = if s.hop.y.abs() > 0.5 && (t * 47.).sin() > 0.2 { 0.35 } else { 1. };
+    let blink = if (s.hop.y.abs() > 0.5 || v.jolt.abs() > 5.) && (t * 47.).sin() > 0.2 { 0.35 } else { 1. };
     l.beam[2] = s.at(Vec3::new(-0.85, 0., 2.0)).extend((0.16 + 0.42 * night) * blink * tired);
     let front = run.road.pose(0, run.storm.max(run.road.paths[0][0].d), 0.).0.x - (run.road.paths[0][0].d - run.storm).max(0.);
     let pitch = (s.tf.rotation * Vec3::X).z;
@@ -671,7 +709,7 @@ pub(super) fn shine(
     l.sand = if k > 0. { Vec4::new(smooth(k / 0.12) / (murk(k) * METRE), room * METRE, scene.blown, (k * 6.).min(1.)) } else { Vec4::ZERO };
     look.murk = l.sand.xy();
     let light = *l;
-    let list = [&scene.ground, &scene.way, &scene.yard.1, &scene.yard.2, &scene.paint, &scene.bare, &scene.rust].map(|h| h.clone());
+    let list = [&scene.ground, &scene.way, &scene.yard.1, &scene.yard.2, &scene.paint, &scene.bare, &scene.rust, &scene.pages].map(|h| h.clone());
     relight(light, &list, &troupe, &mut sheets, &mut clays);
     for h in &scene.kit.skins {
         if let Some(mut c) = clays.get_mut(h) {
@@ -753,7 +791,7 @@ pub(super) fn place(
         }
     }
     if inside {
-        mirrors.sat = matches!(run.crew[sight.who].stand, Stand::Seat(_));
+        mirrors.sat = matches!(run.crew[sight.who].stand, Stand::Seat(0 | 1));
         mirrors.back = mirrors::Back { gap: run.gap(), night: scene.night, flash: scene.bolt.x };
         for (k, (mid, size)) in Model::Gazelle.mirrors().into_iter().enumerate() {
             let at = match k {
@@ -785,6 +823,7 @@ pub(super) fn place(
             Part::Body | Part::Cabin => (body, true),
             Part::Glass => (body, !inside),
             Part::Helm => (cab * car::wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-s.helm)), true),
+            Part::Brake => (cab * car::brake_at(Model::Gazelle, s.lever.up), true),
             Part::Door(k) | Part::Pane(k) => {
                 let (d, h) = (&v.doors[k as usize], &DOORS[k as usize]);
                 // незапертая гремит, на усталых петлях провисла
@@ -801,27 +840,32 @@ pub(super) fn place(
             Part::Key => (hang(KEY, Quat::from_rotation_x(s.key)), true),
             Part::Needle(i) => (hang(hull::DIALS[i as usize], hull::needle(i as usize, s.needles[i as usize])), true),
             Part::Flap => (hang(FLAP, Quat::from_rotation_z(s.flap)), true),
-            Part::Tyre(w) | Part::Disc(w) => {
+            Part::Tyre(w) | Part::Disc(w) | Part::Nuts(w) => {
                 let k = w as usize;
                 let tyre = v.wheels[k].tyre;
-                let tread = matches!(part, Part::Tyre(_));
+                let (tread, nuts) = (matches!(part, Part::Tyre(_)), matches!(part, Part::Nuts(_)));
                 let steer = if w < 2 { s.helm / 3.4 } else { 0. };
                 let still = tread && tyre == Some(Tyre::Flat);
-                let mut tf = car::wheel_on(&kit, k, steer, if still { 0. } else { s.roll[k] });
-                // колёса стоят на земле, а кренится только кузов
+                // колёса стоят на дороге прямо, без стенса, а качается только кузов
+                let mut tf = Transform::from_translation(kit.wheel(k).0.extend(0.) * U).with_rotation(Quat::from_rotation_z(steer) * Quat::from_rotation_y(if still { 0. } else { s.roll[k] }));
                 tf.translation.z = match tyre {
                     Some(Tyre::Rim) => BARE_RIM,
                     Some(Tyre::Flat) => FLAT,
                     _ => super::van::RIM,
                 } * U
-                    + (v.jack.filter(|j| j.wheel == w).map_or(0., |j| j.lift) * 0.12 - 0.13 * v.wheels[k].sink - 0.05 * v.wheels[k].pit) * U;
-                if let Some(mut m) = mesh.filter(|_| tread) {
-                    let want = if tyre == Some(Tyre::Flat) { &scene.kit.flat } else { &scene.kit.whole };
+                    + (v.jack.filter(|j| j.wheel == w).map_or(0., |j| j.lift) * 0.12 - 0.13 * v.wheels[k].sink + s.rise[k]) * U;
+                if nuts {
+                    // у голого диска чашка глубже, чем у колеса
+                    let deep = if matches!(tyre, Some(Tyre::Flat | Tyre::Rim)) { -0.03 } else { 0. };
+                    tf = tf * Transform::from_rotation(outward(k)) * Transform::from_xyz(0., deep * U, 0.);
+                }
+                if let Some(mut m) = mesh.filter(|_| tread || nuts) {
+                    let want = if nuts { &scene.kit.nuts[turns(v.wheels[k].nuts)] } else if tyre == Some(Tyre::Flat) { &scene.kit.flat } else { &scene.kit.whole };
                     if m.0 != *want {
                         m.0 = want.clone();
                     }
                 }
-                (s.base.with_scale(size) * tf, if tread { matches!(tyre, Some(Tyre::Whole | Tyre::Flat)) } else { matches!(tyre, Some(Tyre::Flat | Tyre::Rim)) })
+                (s.base.with_scale(size) * tf, if nuts { true } else if tread { matches!(tyre, Some(Tyre::Whole | Tyre::Flat)) } else { matches!(tyre, Some(Tyre::Flat | Tyre::Rim)) })
             }
             Part::Jack => {
                 if let Some(j) = v.jack {
@@ -879,6 +923,19 @@ pub(super) fn place(
                 color(Vec3::new(3., 1.9, 0.9), (0.2 + 0.8 * scene.night) * if v.on { 1. } else { 0.4 } * through(p), art);
                 (Transform::from_translation(p).with_rotation(crate::space::face(&cam, 1.)), true)
             }
+            Part::Warn(k) => {
+                let k = k as usize;
+                // горит только для того, кто за рулём: остальным скажет он
+                let lit = if inside && run.crew[sight.who].stand == Stand::Seat(0) {
+                    // ручник — не беда: горит ровно
+                    if k == manual::Sign::Brake as usize { v.hand as u8 as f32 } else { manual::blink(sight.lamps[k]) }
+                } else {
+                    0.
+                };
+                color(Vec3::splat(0.05).lerp(manual::GLOW[k], lit), 0.35 + 0.65 * lit, art);
+                let turn = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X));
+                (s.tf * Transform::from_translation(hull::warn(k) * METRE).with_rotation(turn), true)
+            }
             Part::Arm(k) => {
                 let (c, b) = (&run.road.posts[k as usize], &run.bars[k as usize]);
                 let yaw = c.t.to_angle() + if c.side < 0. { PI } else { 0. };
@@ -907,12 +964,12 @@ pub(super) fn place(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn things(
     mut commands: Commands,
-    run: Res<Run>,
+    (run, sight): (Res<Run>, Res<Sight>),
     mut scene: ResMut<Scene>,
     (mut cast, mut ld): (ResMut<Cast>, ResMut<ArtLoader>),
     mut meshes: ResMut<Assets<Mesh>>,
     mut clays: ResMut<Assets<Clay>>,
-    mut q: Query<(&mut Transform, &mut Visibility), With<NoFrustumCulling>>,
+    mut q: Query<(&mut Transform, &mut Visibility, Option<&mut Mesh2d>), With<NoFrustumCulling>>,
 ) {
     let scene = &mut *scene;
     let scope = DespawnOnExit(G);
@@ -937,6 +994,9 @@ pub(super) fn things(
             Ware::Water(_) => vec![spawn(&kit.water, &scene.bare)],
             Ware::Jack => vec![spawn(&kit.jack, &scene.bare)],
             Ware::Ammo => vec![spawn(&kit.ammo, &scene.bare)],
+            Ware::Book => vec![spawn(&kit.book, &scene.bare), spawn(&kit.open, &scene.pages)],
+            // на снятом гаек нет, а у донора они с обеих сторон: подойти можно с любой
+            Ware::Wheel(Tyre::Whole) if t.bolts > 0. => vec![spawn(&kit.whole, &scene.bare), spawn(&kit.nuts[0], &scene.bare), spawn(&kit.nuts[0], &scene.bare)],
             Ware::Wheel(Tyre::Whole) => vec![spawn(&kit.whole, &scene.bare)],
             Ware::Wheel(Tyre::Flat) => vec![spawn(&kit.flat, &scene.bare), spawn(&kit.rim, &scene.bare)],
             Ware::Wheel(Tyre::Rim) => vec![spawn(&kit.rim, &scene.bare)],
@@ -947,6 +1007,14 @@ pub(super) fn things(
             }
         };
         scene.things.push(all);
+    }
+    // чужую книгу видно раскрытой, а на какой странице — знает только тот, кто листает
+    if let Some(i) = run.things.iter().find_map(|t| if let (Ware::Book, At::Hands(i)) = (t.ware, t.at) { Some(i as usize) } else { None }) {
+        let now = if sight.eyes && sight.who == i { sight.pages.shown(sight.look.x) } else { (1., -1.) };
+        if now != scene.kit.leafed {
+            scene.kit.leafed = now;
+            let _ = meshes.insert(scene.kit.open.id(), manual::book(now.0, now.1).mesh());
+        }
     }
     let size = Vec3::splat(METRE / U);
     for (k, (t, all)) in run.things.iter().zip(&scene.things).enumerate() {
@@ -969,21 +1037,37 @@ pub(super) fn things(
         let place = match t.at {
             At::World => Some(Transform::from_translation(scene.world(t.pos.extend(t.z))).with_rotation(Quat::from_rotation_z(yaw)) * rest),
             At::Cargo => Some(scene.van.tf * Transform::from_translation(t.pos.extend(super::van::FLOOR + 0.015 + t.z) * METRE).with_rotation(Quat::from_rotation_z(t.yaw)) * rest),
+            At::Rack(super::crew::POCKET) => Some(scene.van.tf * Transform::from_translation((super::crew::POCKET_AT - Vec3::Z * 0.11) * METRE) * rest),
+            // запаска ходит вместе со створкой
+            At::Rack(n) => {
+                let (h, (part, out, z)) = (&DOORS[n as usize], super::crew::SPARE_AT);
+                let p = Vec3::new(-out, -h.hinge.y * part, z);
+                Some(scene.van.tf * Transform::from_translation(h.hinge * METRE).with_rotation(h.turn(scene.van.doors[n as usize])) * Transform::from_translation(p * METRE).with_rotation(Quat::from_rotation_z(FRAC_PI_2)).with_scale(size))
+            }
             // в слоте вещь не видна
             At::Hands(i) => scene.held[i as usize].filter(|_| run.crew[i as usize].item == Some(k as u16)).map(|h| match t.ware {
                 Ware::Door(k, _) => h * Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)) * Transform::from_scale(size) * scene.kit.lying[k as usize],
                 Ware::Wheel(_) => h * Transform::from_scale(size),
+                Ware::Book => h * Transform::from_scale(Vec3::splat(METRE)),
                 // ствол в лапах рисует сама фигура
                 Ware::Gun(..) => Transform::from_scale(Vec3::ZERO),
                 _ => h * rest,
             }),
             At::Gone => None,
         };
-        for &e in all {
-            if let Ok((mut tf, mut vis)) = q.get_mut(e) {
-                vis.set_if_neq(if place.is_some_and(|p| p.scale.x > 0.) { Visibility::Visible } else { Visibility::Hidden });
+        for (n, &e) in all.iter().enumerate() {
+            let nuts = t.ware == Ware::Wheel(Tyre::Whole) && n > 0;
+            let shape = match t.ware {
+                Ware::Book => (n == 1) == matches!(t.at, At::Hands(_)),
+                _ => !nuts || t.bolts > 0.,
+            };
+            if let Ok((mut tf, mut vis, mesh)) = q.get_mut(e) {
+                vis.set_if_neq(if shape && place.is_some_and(|p| p.scale.x > 0.) { Visibility::Visible } else { Visibility::Hidden });
+                if let Some(mut m) = mesh.filter(|_| nuts) {
+                    m.set_if_neq(Mesh2d(scene.kit.nuts[turns(t.bolts)].clone()));
+                }
                 if let Some(p) = place {
-                    *tf = p;
+                    *tf = if nuts { p * Transform::from_rotation(Quat::from_rotation_z(PI * (n - 1) as f32)) } else { p };
                 }
             }
         }

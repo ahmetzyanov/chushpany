@@ -13,15 +13,18 @@ const WALK: f32 = SPEED / METRE;
 const REACH: f32 = 1.6;
 /// Насколько точка прицела может промахнуться мимо того, за что берёшься, рад.
 const LOOSE: f32 = 0.1;
-/// Дверь по щелчку ходит сама: с такой скоростью, рад/с, и не дольше стольких секунд.
-const PUSH: f32 = 3.;
-const PUSHES: f32 = 1.6;
 /// Мышь стоит столько — рука работает сама, вполсилы.
 const IDLE: f32 = 0.12;
 /// Пока рука работает, голова идёт за ней вчетверо медленнее.
 pub(super) const LAZY: f32 = 0.25;
 /// Ноги висящего: на подножке, глаза — вровень со стеклом.
 pub(super) const STEP: f32 = 0.55;
+/// Лестница: где на ней висят, в осях машины; крыша: высота настила и докуда по нему ходят.
+pub(super) const LADDER: Vec2 = Vec2::new(crate::zhiguli_car::van::LADDER, -1.2);
+pub(super) const ROOF: f32 = crate::zhiguli_car::van::ROOF;
+const DECK: (Vec2, Vec2) = (Vec2::new(-1.72, -0.55), Vec2::new(0.55, 0.55));
+/// Лезет, м/с.
+const CLIMB: f32 = 1.5;
 /// Ручки дверей и где они на полотне.
 pub(super) const GRAB: (f32, f32) = (0.83, 1.1);
 
@@ -45,8 +48,12 @@ pub(super) enum Stand {
     Ground,
     /// В кузове, в осях машины.
     Aboard,
+    /// 0 и 1 — водитель и пассажир, 2..5 — в кузове, лицом назад.
     Seat(u8),
     Hang(u8),
+    /// На лестнице на правом борту: насколько поднялся — `Mate::rung`. На крыше, в осях машины.
+    Ladder,
+    Roof,
 }
 
 /// За что можно взяться. Первые держат, пока не отпустишь; последние случаются сразу.
@@ -75,6 +82,8 @@ pub(super) enum Hold {
     Off(u8),
     Mount(u8),
     Take(u16),
+    /// Повесить колесо на заднюю дверь (`SPARE`), вернуть пособие в карман (`POCKET`).
+    Stow(u8),
     Sit(u8),
     /// Отдать товарищу то, что в лапах.
     Give(u8),
@@ -90,12 +99,16 @@ pub(super) enum Hop {
     Out(u8),
     Off,
     Up,
+    /// На лестницу: с земли — на нижнюю ступеньку, с крыши — на верхнюю.
+    Rungs,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum At {
     World,
     Cargo,
+    /// Закреплено: `SPARE` или `POCKET`.
+    Rack(u8),
     Hands(u8),
     Gone,
 }
@@ -125,6 +138,16 @@ impl Ware {
     /// Занимает обе руки и в слот не лезет: с ним за ручку не взяться.
     pub fn big(self) -> bool {
         matches!(self, Ware::Wheel(_) | Ware::Door(..))
+    }
+    /// Радиус, на который вещь никого в себя не пускает, м.
+    pub fn wide(self) -> f32 {
+        match self {
+            Ware::Wheel(_) => 0.3,
+            Ware::Door(..) => 0.35,
+            Ware::Can(_) => 0.14,
+            Ware::Gun(..) => 0.12,
+            _ => 0.1,
+        }
     }
     /// Двуручный ствол: в слот лезет, но с двери из него не стрелять.
     pub fn long(self) -> bool {
@@ -186,6 +209,8 @@ pub(super) struct Mate {
     pub sand: f32,
     /// Пересаживается.
     pub busy: f32,
+    /// Насколько поднялся по лестнице, 0..1.
+    pub rung: f32,
     /// Повис, не отпуская «вперёд»: внутрь пойдёт, только когда нажмёт заново.
     eager: bool,
 }
@@ -221,6 +246,7 @@ impl Mate {
             lost: 0.,
             sand: 0.,
             busy: 0.,
+            rung: 0.,
             eager: false,
         }
     }
@@ -240,6 +266,8 @@ impl Mate {
             Stand::Aboard => FLOOR + up,
             Stand::Seat(_) => FLOOR,
             Stand::Hang(_) => STEP,
+            Stand::Ladder => STEP + self.rung * (ROOF - STEP),
+            Stand::Roof => ROOF + up,
         }
     }
     pub fn tall(&self) -> f32 {
@@ -251,13 +279,39 @@ impl Mate {
     }
 }
 
+/// Сколько мест: два в кабине и три в кузове, спиной к ним.
+pub(super) const SEATS: u8 = 5;
+/// Кузов начинается за лавкой: дальше к кабине не пройти ни ногам, ни вещам.
+pub(super) const WALL: f32 = -0.76;
+/// Крепления: колесо снаружи на правой задней створке, пособие в кармане на левом борту.
+pub(super) const SPARE: u8 = 3;
+pub(super) const POCKET: u8 = 0;
+/// Запаска на створке: доля от петли, вынос наружу и высота. Карман: середина в осях машины.
+pub(super) const SPARE_AT: (f32, f32, f32) = (0.47, 0.115, 0.8);
+pub(super) const POCKET_AT: Vec3 = Vec3::new(-1.12, 0.67, 1.06);
+
 pub(super) fn seat(k: u8) -> Vec2 {
-    Vec2::new(0.51, if k == 0 { 0.36 } else { -0.36 })
+    match k {
+        0 => Vec2::new(0.51, 0.36),
+        1 => Vec2::new(0.51, -0.36),
+        _ => Vec2::new(-0.3, (k as f32 - 3.) * -0.47),
+    }
+}
+/// Глаза сидящего: чуть из-за спинки, куда бы он ни сидел лицом.
+pub(super) fn seat_eye(k: u8) -> Vec2 {
+    seat(k) - Vec2::X * if k < 2 { 0.14 } else { -0.14 }
 }
 
 /// Где висят на двери: первый — ближе к ручке, второй — к петлям.
 pub(super) fn hook(k: u8, angle: f32, second: bool) -> Vec2 {
     FRAMES[k as usize].at(angle, if second { 0.36 } else { 0.8 }, 0.24)
+}
+
+/// С крыши — на землю у ближнего борта.
+fn overboard(p: Vec2) -> Vec2 {
+    let out = |x: f32, far: f32| if x < 0. { -far } else { far };
+    let far = HULL + R + 0.05;
+    if p.x.abs() / HULL.x > p.y.abs() / HULL.y { Vec2::new(out(p.x, far.x), p.y) } else { Vec2::new(p.x, out(p.y, far.y)) }
 }
 
 /// Какая задняя створка закрывает это место.
@@ -269,6 +323,21 @@ impl Run {
     pub fn ware(&self, i: usize) -> Option<Ware> {
         self.crew[i].item.map(|k| self.things[k as usize].ware)
     }
+    /// Где закреплённая вещь: место в осях машины.
+    pub fn rack(&self, n: u8) -> Vec3 {
+        if n == POCKET {
+            return POCKET_AT;
+        }
+        let (part, out, z) = SPARE_AT;
+        FRAMES[n as usize].at(self.van.doors[n as usize].angle, part, out).extend(z)
+    }
+    pub fn racked(&self, n: u8) -> Option<usize> {
+        self.things.iter().position(|t| t.at == At::Rack(n))
+    }
+    /// Читает пособие: оно в лапах, и они ничем не заняты. ЛКМ тогда листает (это дело экрана), E — убирает.
+    pub fn reads(&self, i: usize) -> bool {
+        self.crew[i].grip.is_none() && self.crew[i].stand != Stand::Seat(0) && self.crew[i].down <= 0. && self.ware(i) == Some(Ware::Book)
+    }
     /// Где чушпан, в мире.
     pub fn spot(&self, i: usize) -> Vec2 {
         let m = &self.crew[i];
@@ -279,7 +348,7 @@ impl Run {
         let m = &self.crew[i];
         let p = if m.rides() { m.pos } else { self.van.local(m.pos) };
         // сидящий глядит чуть из-за спинки
-        let p = if let Stand::Seat(k) = m.stand { Vec2::new(0.37, seat(k).y) } else { p };
+        let p = if let Stand::Seat(k) = m.stand { seat_eye(k) } else { p };
         (p.extend(m.feet() + m.tall()), Vec2::new(wrap(m.look.x - self.van.yaw), m.look.y))
     }
     pub fn driver(&self) -> Option<usize> {
@@ -321,8 +390,9 @@ impl Run {
                 let mine = match me.stand {
                     Stand::Ground => true,
                     Stand::Hang(h) => h == k || self.hangs(k) < 2,
-                    Stand::Seat(s) => s == k,
+                    Stand::Seat(s) => s == k && s < 2,
                     Stand::Aboard => k >= 2,
+                    Stand::Ladder | Stand::Roof => false,
                 };
                 if free && mine {
                     // сидя тянут за подлокотник: до ручки распахнутой двери не достать
@@ -349,11 +419,24 @@ impl Run {
                 _ => false,
             };
             if from && !self.seated(k) {
-                add(Hold::Sit(k), if me.stand == Stand::Aboard { Vec2::new(0.24, 0.36 * side) } else { seat(k) }, 1.15, 0.24);
+                // поверх спинок лавки
+                add(Hold::Sit(k), if matches!(me.stand, Stand::Seat(0 | 1)) { seat(k) } else { Vec2::new(0.2, 0.36 * side) }, 1.45, 0.2);
             }
             if walks && free && v.lamps[k as usize] > 0.04 {
                 add(Hold::Lamp(k), Vec2::new(2.04, 0.57 * side), 0.78, 0.2);
             }
+        }
+        if matches!(me.stand, Stand::Aboard | Stand::Seat(2..)) {
+            for k in (2..SEATS).filter(|&k| !self.seated(k)) {
+                add(Hold::Sit(k), seat(k), 0.95, 0.2);
+            }
+            if ware == Some(Ware::Book) && self.racked(POCKET).is_none() {
+                add(Hold::Stow(POCKET), POCKET_AT.truncate(), POCKET_AT.z, 0.2);
+            }
+        }
+        if walks && matches!(ware, Some(Ware::Wheel(_))) && v.doors[SPARE as usize].on && self.racked(SPARE).is_none() {
+            let p = self.rack(SPARE);
+            add(Hold::Stow(SPARE), p.truncate(), p.z, 0.3);
         }
         if let Stand::Hang(k @ 0..2) = me.stand {
             let side = FRAMES[k as usize].side;
@@ -404,15 +487,27 @@ impl Run {
             }
         }
         // на двери одна лапа занята: большое не взять
-        let hung = |s: Stand| matches!(s, Stand::Hang(_));
+        let hung = |s: Stand| matches!(s, Stand::Hang(_) | Stand::Ladder);
         for (k, t) in self.things.iter().enumerate() {
             let p = match t.at {
                 At::World => v.local(t.pos),
                 At::Cargo => t.pos,
+                At::Rack(n) => {
+                    let from = if n == POCKET { matches!(me.stand, Stand::Aboard | Stand::Seat(2..)) } else { walks };
+                    if from && (n == POCKET && me.bag.contains(&None) || n != POCKET && free) {
+                        let p = self.rack(n);
+                        add(Hold::Take(k as u16), p.truncate(), p.z, if n == POCKET { 0.14 } else { 0.28 });
+                    }
+                    continue;
+                }
                 _ => continue,
             };
+            // сидя берут только то, чем стреляют
+            if matches!(me.stand, Stand::Seat(_)) && !matches!(t.ware, Ware::Gun(..) | Ware::Ammo) {
+                continue;
+            }
             // руку сквозь борт не просунешь
-            if (t.at == At::Cargo) != (me.stand == Stand::Aboard) && !self.reachable(here, p) {
+            if (t.at == At::Cargo) != matches!(me.stand, Stand::Aboard | Stand::Seat(2..)) && !self.reachable(here, p) {
                 continue;
             }
             let z = t.z + if t.at == At::Cargo { FLOOR } else { 0. } + 0.15;
@@ -426,10 +521,14 @@ impl Run {
         }
         for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| *j != i && m.on) {
             let p = if m.rides() { m.pos } else { v.local(m.pos) };
-            if m.rides() != me.rides() && !self.reachable(here, p) && !matches!(m.stand, Stand::Hang(_)) {
+            if m.rides() != me.rides() && !self.reachable(here, p) && !hung(m.stand) {
                 continue;
             }
-            let outside = matches!(m.stand, Stand::Ground | Stand::Hang(_));
+            // сквозь крышу не дотянуться: на неё подают только с лестницы
+            if (m.stand == Stand::Roof) != (me.stand == Stand::Roof) && ![m.stand, me.stand].contains(&Stand::Ladder) {
+                continue;
+            }
+            let outside = matches!(m.stand, Stand::Ground | Stand::Hang(_) | Stand::Ladder);
             let z = m.feet() + m.tall() * 0.7;
             if m.down > 0. || me.stand == Stand::Aboard && outside {
                 if free {
@@ -495,10 +594,11 @@ impl Run {
     }
 
     /// Куда E посадит или высадит прямо сейчас, в осях машины. Правила и подсказка на экране спрашивают одно и то же.
-    /// Со стволом в лапах E — ещё и руки: навёл точку на дело — берётся за него. Только с земли дверь — всегда подножка.
+    /// Со стволом в лапах E — ещё и руки: навёл точку на дело — берётся за него. Только с земли дверь — всегда посадка.
     pub fn hop(&self, i: usize) -> Option<(Hop, Vec3)> {
         let (m, v) = (&self.crew[i], &self.van);
-        if !m.on || m.down > 0. || m.busy > 0. || m.firm {
+        // с книгой в лапах E — убрать её
+        if !m.on || m.down > 0. || m.busy > 0. || m.firm || self.reads(i) {
             return None;
         }
         let aimed = if self.shoots(i) { self.target(i) } else { None };
@@ -507,7 +607,12 @@ impl Run {
         }
         let gaze = dir(m.look.x - v.yaw);
         let free = |k: u8| v.doors[k as usize].on && self.hangs(k) < 2;
-        let step = |k: u8| hook(k, v.doors[k as usize].angle, self.hangs(k) == 1);
+        let sits = |k: u8| k > 1 || !self.seated(k);
+        // дверь распахнута, а место свободно — целятся в проём, а не в край полотна
+        let step = |k: u8| {
+            let a = v.doors[k as usize].angle;
+            if m.stand == Stand::Ground && v.doors[k as usize].open() && sits(k) { FRAMES[k as usize].at(0., 0.6, 0.1) } else { hook(k, a, self.hangs(k) == 1) }
+        };
         // подсказка — на самом полотне: за него и ухватится
         let leaf_at = |k: u8| FRAMES[k as usize].at(v.doors[k as usize].angle, 0.62, 0.).extend(1.2);
         let rolls = v.speed() > 1.5;
@@ -515,13 +620,24 @@ impl Run {
             Stand::Ground if self.ware(i).is_some_and(Ware::big) || self.slips(i) => None,
             Stand::Ground => {
                 let here = v.local(m.pos);
+                // лестница — если смотрит на неё, а не на дело рядом
+                let to = LADDER - here;
+                let rungs = Some(to.length()).filter(|&far| far < 1. && (far < 0.35 || to.dot(gaze) > far * 0.5) && !self.climbed() && self.target(i).is_none());
                 (0..4u8)
                     .filter(|&k| free(k))
                     .map(|k| (k, step(k)))
+                    .filter(|(_, p)| rungs.is_none_or(|far| p.distance(here) < far))
                     .filter(|(_, p)| { let to = *p - here; let far = to.length(); far < 1.25 && (far < 0.4 || to.dot(gaze) > far * 0.35) })
                     .min_by(|a, b| a.1.distance_squared(here).total_cmp(&b.1.distance_squared(here)))
-                    .map(|(k, _)| (Hop::Cling(k), leaf_at(k)))
+                    .map(|(k, _)| {
+                        // дверь открыта и место свободно — садится; закрыто или занято — на подножку: дверь открывают рукой
+                        (if sits(k) && v.doors[k as usize].open() { Hop::In(k) } else { Hop::Cling(k) }, leaf_at(k))
+                    })
+                    .or(rungs.map(|_| (Hop::Rungs, Vec3::new(LADDER.x, -0.9, 1.25))))
             }
+            Stand::Ladder => Some((Hop::Off, Vec3::new(LADDER.x, -1.7, 0.35))),
+            // слезают там же, где залезли
+            Stand::Roof => ((m.pos - Vec2::new(LADDER.x, DECK.0.y)).length() < 0.6 && gaze.y < 0.3 && !self.climbed()).then_some((Hop::Rungs, Vec3::new(LADDER.x, -0.8, ROOF + 0.15))),
             Stand::Hang(k) => {
                 let f = &FRAMES[k as usize];
                 let inward = if f.rear { Vec2::X } else { Vec2::NEG_Y * f.side };
@@ -532,6 +648,8 @@ impl Run {
                     Some((Hop::Off, (m.pos - inward * 0.9).extend(0.35)))
                 }
             }
+            // из кузова встаёт туда же, куда и сел
+            Stand::Seat(k @ 2..) => Some((Hop::Up, Vec3::new(WALL - 0.3, seat(k).y, 1.2))),
             Stand::Seat(k) => {
                 let side = FRAMES[k as usize].side;
                 if v.doors[k as usize].open() && gaze.y * side > -0.2 {
@@ -644,6 +762,15 @@ impl Run {
             return;
         }
         self.crew[i].spent |= !firm;
+        if self.reads(i) {
+            // в карман, если он под рукой, иначе в слот; слоты полны — просто выпустил
+            let home = self.spots(i).iter().any(|s| s.0 == Hold::Stow(POCKET));
+            return match self.crew[i].bag.contains(&self.crew[i].item) {
+                _ if home => self.hold(i, Hold::Stow(POCKET), false),
+                true => self.wield(i, None),
+                false => self.drop_item(i),
+            };
+        }
         let m = &self.crew[i];
         // висит и смотрит мимо — толкает дверь, на которой висит
         let own = if let Stand::Hang(k) = m.stand { Some(Hold::Handle(k)) } else { None };
@@ -673,7 +800,9 @@ impl Run {
                 }
                 // щелчок — дверь пошла сама; повёл мышью, не отпуская, — дальше рукой
                 let d = &mut self.van.doors[k as usize];
-                d.push = if d.angle > 0.3 || !d.latched && d.angle < 0.12 { -PUSHES } else { PUSHES };
+                let mut leaf = d.leaf();
+                leaf.click();
+                d.set(leaf);
                 self.say(Fx::Grab(i as u8));
                 self.crew[i].grip = Some(h).filter(|_| !firm);
             }
@@ -721,6 +850,13 @@ impl Run {
                 (m.stand, m.pos, m.vel, m.busy) = (Stand::Seat(k), seat(k), Vec2::ZERO, if k == 0 { 0.9 } else { 0.3 });
                 m.m = Moves { ground: true, ..default() };
             }
+            Hold::Stow(n) => {
+                let Some(k) = self.lose(i) else { return };
+                let t = &mut self.things[k as usize];
+                (t.at, t.vel, t.z, t.vz) = (At::Rack(n), Vec2::ZERO, 0., 0.);
+                let at = self.van.world(self.rack(n).truncate());
+                self.say(if n == SPARE { Fx::Clunk(at) } else { Fx::Draw(i as u8) });
+            }
             Hold::Give(j) => {
                 self.stow(i);
                 let Some(k) = self.lose(i) else { return };
@@ -762,7 +898,7 @@ impl Run {
     }
 
     /// Достать из слота в лапы или, `None`, всё убрать.
-    fn wield(&mut self, i: usize, k: Option<u16>) {
+    pub(super) fn wield(&mut self, i: usize, k: Option<u16>) {
         self.stow(i);
         let ware = k.map(|k| self.things[k as usize].ware);
         let m = &mut self.crew[i];
@@ -776,8 +912,9 @@ impl Run {
     pub fn draws(&self, i: usize, k: u16) -> bool {
         let ware = self.things[k as usize].ware;
         match self.crew[i].stand {
-            Stand::Hang(_) => !ware.long(),
-            Stand::Seat(_) => matches!(ware, Ware::Gun(..)),
+            Stand::Hang(_) | Stand::Ladder => !ware.long() && ware != Ware::Book,
+            Stand::Seat(0) => matches!(ware, Ware::Gun(..)),
+            Stand::Seat(_) => matches!(ware, Ware::Gun(..) | Ware::Book),
             _ => true,
         }
     }
@@ -815,7 +952,7 @@ impl Run {
     fn settle(&mut self, i: usize) {
         match self.ware(i) {
             Some(w) if w.big() => self.drop_item(i),
-            Some(Ware::Gun(..)) | None => {}
+            Some(Ware::Gun(..) | Ware::Book) | None => {}
             _ => self.wield(i, None),
         }
     }
@@ -877,10 +1014,20 @@ impl Run {
         let (at, pos, vel) = match m.stand {
             Stand::Aboard | Stand::Seat(_) => {
                 let p = m.pos + turn(ahead, -self.van.yaw) * 0.3;
-                (At::Cargo, p.clamp(Vec2::new(-1.85, -0.6), Vec2::new(0.1, 0.6)), Vec2::ZERO)
+                (At::Cargo, p.clamp(Vec2::new(-1.85, -0.6), Vec2::new(WALL, 0.6)), Vec2::ZERO)
             }
-            Stand::Hang(_) => (At::World, self.van.world(m.pos) + ahead * 0.2, self.van.flow(m.pos)),
-            Stand::Ground => (At::World, m.pos + ahead * 0.45, m.vel + m.pace),
+            Stand::Hang(_) | Stand::Ladder => (At::World, self.van.world(m.pos) + ahead * 0.2, self.van.flow(m.pos)),
+            // с крыши — за борт
+            Stand::Roof => (At::World, self.van.world(overboard(m.pos)), self.van.flow(m.pos)),
+            Stand::Ground => {
+                let (here, p) = (self.van.local(m.pos), self.van.local(m.pos + ahead * 0.75));
+                // стоит у открытой кормы лицом внутрь — кладёт в кузов
+                if here.x < TAIL && p.x > TAIL - 0.35 && p.y.abs() < 0.7 && self.van.doors[leaf(p.y)].open() {
+                    (At::Cargo, Vec2::new(p.x.clamp(-1.8, -1.4), p.y.clamp(-0.5, 0.5)), Vec2::ZERO)
+                } else {
+                    (At::World, m.pos + ahead * 0.45, m.vel + m.pace)
+                }
+            }
         };
         let z = m.feet() + 0.4 - if at == At::Cargo { FLOOR } else { 0. };
         let t = &mut self.things[k as usize];
@@ -952,7 +1099,7 @@ impl Run {
                     if self.van.glove >= 1. {
                         self.van.glove = 1.;
                         self.release(i);
-                        self.things.push(Thing::new(Ware::Gun(Weapon::Pistol, 8), At::Cargo, Vec2::new(0.1, -0.3)));
+                        self.things.push(Thing::new(Ware::Gun(Weapon::Pistol, 8), At::Cargo, Vec2::new(WALL - 0.1, -0.3)));
                         if self.crew[i].bag.contains(&None) {
                             self.pick(i, self.things.len() as u16 - 1);
                         }
@@ -1065,19 +1212,17 @@ impl Run {
         }
         for (k, t) in tugs.iter_mut().enumerate() {
             let d = &mut self.van.doors[k];
-            if d.push == 0. {
+            let mut leaf = d.leaf();
+            let hand = leaf.pushed(if FRAMES[k].rear { 1.9 } else { 1.1 }, dt);
+            d.set(leaf);
+            if !d.on {
+                d.push = 0.;
                 continue;
             }
-            let way = d.push.signum();
-            if way < 0. && !d.latched && d.angle < 0.03 {
-                // прикрыта, да не защёлкнута: дожал
-                (d.latched, d.push) = (true, 0.);
-                self.say(Fx::Van(Clank::Slam(k as u8, 0.35)));
-                continue;
-            }
-            d.push = if !d.on || d.latched && way < 0. || way > 0. && d.angle > if FRAMES[k].rear { 1.9 } else { 1.1 } || d.push.abs() <= dt { 0. } else { d.push - way * dt };
-            if d.push != 0. {
-                t.hand = Some(t.hand.unwrap_or(0.) + way * PUSH);
+            match hand {
+                Ok(Some(w)) => t.hand = Some(t.hand.unwrap_or(0.) + w),
+                Ok(None) => {}
+                Err(()) => self.say(Fx::Van(Clank::Slam(k as u8, 0.35))),
             }
         }
         tugs
@@ -1132,6 +1277,56 @@ impl Run {
 
     // ------------------------------------------------------------ ноги
 
+    /// Лестница занята: лезут по одному.
+    fn climbed(&self) -> bool {
+        self.crew.iter().any(|m| m.on && m.stand == Stand::Ladder)
+    }
+
+    /// Взялся за лестницу: с земли — внизу, с крыши — наверху. Руки нужны обе.
+    fn rungs(&mut self, i: usize) {
+        if self.slips(i) {
+            return self.say(Fx::Slip(i as u8));
+        }
+        match self.ware(i) {
+            Some(w) if w.big() => self.drop_item(i),
+            Some(w) if w.long() || w == Ware::Book => self.wield(i, None),
+            _ => {}
+        }
+        self.say(Fx::Grab(i as u8));
+        let m = &mut self.crew[i];
+        m.rung = if m.stand == Stand::Roof { 0.92 } else { 0. };
+        (m.stand, m.pos, m.vel, m.pace, m.grip, m.away) = (Stand::Ladder, LADDER, Vec2::ZERO, Vec2::ZERO, None, false);
+        m.m = Moves { ground: true, ..default() };
+    }
+
+    /// По крыше ходят, как по кузову, только стен нет: поручень по краю держит шаг, но не того, кого сорвало или кто прыгнул.
+    /// Присел — держится.
+    fn roam(&mut self, i: usize, way: Vec2, it: &Intent, dt: f32) {
+        let (throw, lying) = (-self.van.acc, self.crew[i].down > 0.);
+        let m = &mut self.crew[i];
+        let hold = if lying { 1.6 } else if it.duck || m.grip.is_some() { HOLD } else { FEET };
+        let want = turn(way, -self.van.yaw) * WALK * 0.72 * if it.duck { 0.45 } else { 1. };
+        let slips = throw.length() > hold;
+        if slips {
+            m.vel += throw * dt;
+        }
+        m.vel -= m.vel.clamp_length_max(if slips || lying { 1.8 } else { 6. } * dt);
+        let ahead = turn(dir(m.look.x), -self.van.yaw);
+        let on_foot = Intent { mv: want.normalize_or_zero(), jump: it.jump, duck: it.duck, ..default() };
+        let (step, _) = m.m.step(&self.on, Vec2::ZERO, want * dt * METRE, ahead, &on_foot, SPEED, dt);
+        let from = m.pos;
+        m.pos += step / METRE + m.vel * dt;
+        let inside = m.pos.clamp(DECK.0, DECK.1);
+        if !slips && !lying && m.m.ground && m.vel.length() < 0.5 {
+            m.pos = inside;
+        } else if m.pos.distance(inside) > 0.2 {
+            let vel = m.vel + want;
+            return self.leave(i, vel);
+        }
+        m.pace = (m.pos - from) / dt;
+        m.m.stride((m.pos - from) * METRE, ahead, dt);
+    }
+
     /// Повис на двери.
     pub(super) fn hang(&mut self, i: usize, k: u8) {
         if self.hangs(k) >= 2 {
@@ -1152,7 +1347,7 @@ impl Run {
     /// Оказался в кузове.
     pub(super) fn climb(&mut self, i: usize, at: Vec2) {
         let m = &mut self.crew[i];
-        (m.stand, m.pos, m.vel, m.pace, m.grip, m.away) = (Stand::Aboard, at.clamp(Vec2::new(-1.8, -0.52), Vec2::new(0.18, 0.52)), Vec2::ZERO, Vec2::ZERO, None, false);
+        (m.stand, m.pos, m.vel, m.pace, m.grip, m.away) = (Stand::Aboard, at.clamp(Vec2::new(-1.8, -0.52), Vec2::new(WALL, 0.52)), Vec2::ZERO, Vec2::ZERO, None, false);
         m.m = Moves { ground: true, ..default() };
     }
 
@@ -1181,8 +1376,9 @@ impl Run {
         // с сиденья и из проёма — сразу за борт, чтобы не застрять в нём
         let mut p = m.pos;
         match m.stand {
-            Stand::Seat(k) => p = Vec2::new(0.75, FRAMES[k as usize].side * (HULL.y + R + 0.1)),
-            Stand::Aboard => p.x = -HULL.x - R - 0.05,
+            Stand::Seat(k @ 0..2) => p = Vec2::new(0.75, FRAMES[k as usize].side * (HULL.y + R + 0.1)),
+            Stand::Aboard | Stand::Seat(_) => p.x = -HULL.x - R - 0.05,
+            Stand::Roof => p = overboard(p),
             _ => {}
         }
         let vel = self.van.flow(p) + turn(push, self.van.yaw);
@@ -1205,7 +1401,7 @@ impl Run {
             self.crew[i].down = DOWN;
             return;
         }
-        if matches!(self.crew[i].stand, Stand::Hang(_)) {
+        if matches!(self.crew[i].stand, Stand::Hang(_) | Stand::Ladder) {
             self.leave(i, Vec2::ZERO);
             if self.crew[i].down > 0. {
                 return;
@@ -1216,7 +1412,7 @@ impl Run {
         // раненый водитель сползает в кузов: место свободно
         if let Stand::Seat(_) = self.crew[i].stand {
             let y = self.crew[i].pos.y;
-            self.climb(i, Vec2::new(-0.1, y * 0.5));
+            self.climb(i, Vec2::new(WALL, y));
         }
         let m = &mut self.crew[i];
         (m.down, m.vel, m.knife, m.busy) = (DOWN, vel, false, 0.);
@@ -1231,6 +1427,11 @@ impl Run {
         match what {
             Hop::Cling(k) => self.cling(i, k),
             Hop::In(k) => self.enter(i, k),
+            Hop::Rungs => self.rungs(i),
+            Hop::Off if self.crew[i].stand == Stand::Ladder => {
+                self.leave(i, Vec2::NEG_Y * 1.4);
+                self.crew[i].m.vz = 30.;
+            }
             Hop::Off => {
                 let Stand::Hang(k) = self.crew[i].stand else { return false };
                 let f = &FRAMES[k as usize];
@@ -1239,8 +1440,8 @@ impl Run {
             }
             Hop::Out(k) => self.leave(i, Vec2::Y * FRAMES[k as usize].side * 1.2),
             Hop::Up => {
-                let y = self.crew[i].pos.y.signum();
-                self.climb(i, Vec2::new(0.05, 0.2 * y));
+                let y = self.crew[i].pos.y;
+                self.climb(i, Vec2::new(WALL, y));
                 self.crew[i].busy = 0.35;
             }
         }
@@ -1326,6 +1527,20 @@ impl Run {
                     m.m.stride((m.pos - from) * METRE, ahead, dt);
                 }
                 Stand::Aboard => self.sway(i, way, &it, dt),
+                Stand::Roof => self.roam(i, way, &it, dt),
+                // W — вверх, S — вниз, куда бы ни глядел
+                Stand::Ladder => {
+                    let m = &mut self.crew[i];
+                    m.pos = LADDER;
+                    m.rung += it.mv.y * CLIMB / (ROOF - STEP) * dt;
+                    if m.rung >= 1. {
+                        (m.stand, m.pos, m.rung) = (Stand::Roof, Vec2::new(LADDER.x, DECK.0.y + 0.05), 0.);
+                    } else if m.rung < 0. || it.jump {
+                        m.rung = m.rung.max(0.);
+                        self.leave(i, Vec2::NEG_Y * 1.2);
+                    }
+                }
+                Stand::Seat(k @ 2..) => self.crew[i].pos = seat(k),
                 Stand::Seat(k) => {
                     // дверь открыта, не держится — в крутом повороте вылетает; водитель держится за руль
                     let f = &FRAMES[k as usize];
@@ -1496,7 +1711,16 @@ impl Run {
         let (step, _) = m.m.step(&self.on, Vec2::ZERO, want * dt * METRE, ahead, &on_foot, SPEED, dt);
         let from = m.pos;
         m.pos += step / METRE + m.vel * dt;
-        m.pos.x = m.pos.x.min(0.2);
+        // дошёл до лавки и жмёт дальше — сел лицом назад
+        let stuck = m.pos.x > WALL && want.x > 0.4 && !slips && !lying && m.busy <= 0. && m.grip.is_none();
+        m.pos.x = m.pos.x.min(WALL);
+        if stuck {
+            let y = m.pos.y;
+            if let Some(k) = (2..SEATS).filter(|&k| !self.seated(k) && (seat(k).y - y).abs() < 0.3).min_by(|&a, &b| (seat(a).y - y).abs().total_cmp(&(seat(b).y - y).abs())) {
+                return self.hold(i, Hold::Sit(k), false);
+            }
+        }
+        let m = &mut self.crew[i];
         let side = HULL.y - 0.05 - R;
         if m.pos.y.abs() > side {
             // ударился о борт
@@ -1532,7 +1756,7 @@ impl Run {
         for i in 0..self.crew.len() {
             for j in 0..i {
                 let (a, b) = (&self.crew[i], &self.crew[j]);
-                let walks = |s: Stand| matches!(s, Stand::Ground | Stand::Aboard);
+                let walks = |s: Stand| matches!(s, Stand::Ground | Stand::Aboard | Stand::Roof);
                 if !a.on || !b.on || a.stand != b.stand || !walks(a.stand) || a.down > 0. || b.down > 0. {
                     continue;
                 }
@@ -1553,6 +1777,8 @@ impl Run {
     /// Груз лежит сам по себе: колесо катается, канистры скользят, в повороте всё улетает в открытые двери.
     pub(super) fn cargo(&mut self, dt: f32) {
         let van = self.van.clone();
+        self.unhook(&van);
+        self.apart();
         for k in 0..self.things.len() {
             let t = &mut self.things[k];
             if t.bolts > 0. {
@@ -1592,8 +1818,8 @@ impl Run {
                         t.pos.y = t.pos.y.clamp(wide - 0.62, 0.62 - wide);
                         t.vel.y *= -0.3;
                     }
-                    if t.pos.x > 0.15 {
-                        (t.pos.x, t.vel.x) = (0.15, t.vel.x * -0.3);
+                    if t.pos.x > WALL + 0.1 - wide {
+                        (t.pos.x, t.vel.x) = (WALL + 0.1 - wide, t.vel.x * -0.3);
                     }
                     let door = &van.doors[leaf(t.pos.y)];
                     if t.pos.x < wide - 1.85 {
@@ -1612,6 +1838,7 @@ impl Run {
                     }
                 }
                 At::World => {
+                    let struck = keep_out(&van, t);
                     if t.vel == Vec2::ZERO && t.z <= 0. {
                         continue;
                     }
@@ -1635,12 +1862,43 @@ impl Run {
                         let n = out.normalize_or_zero();
                         t.vel -= n * t.vel.dot(n) * 1.4;
                     }
-                    if hard {
+                    if hard || struck > 1.5 {
                         let at = t.pos;
                         self.say(Fx::Clunk(at));
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Дверь сорвало — запаска падает рядом; а висит — створка об этом знает.
+    fn unhook(&mut self, van: &Van) {
+        let spare = self.racked(SPARE);
+        self.van.doors[SPARE as usize].spare = spare.is_some();
+        if let Some(k) = spare.filter(|_| !van.doors[SPARE as usize].on) {
+            let p = self.rack(SPARE);
+            let t = &mut self.things[k];
+            (t.at, t.pos, t.vel, t.z) = (At::World, van.world(p.truncate() - Vec2::X * 0.3), van.flow(p.truncate()) * 0.7, 0.5);
+        }
+    }
+
+    /// Вещи в кузове не лежат друг в друге.
+    fn apart(&mut self) {
+        for a in 0..self.things.len() {
+            for b in 0..a {
+                let (p, q) = (self.things[a], self.things[b]);
+                if p.at != At::Cargo || q.at != At::Cargo {
+                    continue;
+                }
+                let gap = p.pos - q.pos;
+                let (far, need) = (gap.length(), p.ware.wide() + q.ware.wide());
+                if far < need {
+                    let n = if far > 1e-3 { gap / far } else { Vec2::Y };
+                    let by = n * (need - far) * 0.15;
+                    self.things[a].pos += by;
+                    self.things[b].pos -= by;
+                }
             }
         }
     }
@@ -1703,6 +1961,47 @@ impl Run {
         }
         self.road.pose(0, d, 0.)
     }
+}
+
+/// Вещь на дороге против фургона: борт, морда и распахнутая дверь отталкивают её и уносят с собой. С какой силой стукнуло.
+/// Плоское — дверь, ствол, патроны — на земле проходит под днищем.
+fn keep_out(van: &Van, t: &mut Thing) -> f32 {
+    let r = t.ware.wide();
+    let l = van.local(t.pos);
+    if l.length_squared() > 12. || t.z < 0.25 && matches!(t.ware, Ware::Door(..) | Ware::Gun(..) | Ware::Ammo | Ware::Book) {
+        return 0.;
+    }
+    let mut most = 0f32;
+    let mut push = |t: &mut Thing, out: Vec2, flow: Vec2| {
+        let n = turn(out, van.yaw).normalize_or_zero();
+        t.pos += turn(out, van.yaw);
+        let hit = (flow - t.vel).dot(n);
+        if hit > 0. {
+            // сбитое отлетает чуть вбок, а не едет перед бампером
+            t.vel += n * hit * 1.15 + turn(Vec2::Y * if l.y < 0. { -0.25 } else { 0.25 } * hit, van.yaw);
+            t.vz = t.vz.max((hit * 0.12).min(1.6));
+            most = most.max(hit);
+        }
+    };
+    let far = HULL + r;
+    if l.abs().cmplt(far).all() {
+        let deep = far - l.abs();
+        let sign = |x: f32| if x < 0. { -1. } else { 1. };
+        push(t, if deep.x < deep.y { Vec2::X * sign(l.x) * deep.x } else { Vec2::Y * sign(l.y) * deep.y }, van.flow(l));
+    }
+    for (f, d) in FRAMES.iter().zip(&van.doors) {
+        if !d.on || d.angle < 0.15 {
+            continue;
+        }
+        let q = van.local(t.pos) - f.hinge;
+        let along = f.along(d.angle);
+        let (u, gap) = (q.dot(along), along.perp_dot(q));
+        if (0.1..f.long + r * 0.5).contains(&u) && gap.abs() < r {
+            let n = along.perp() * if gap < 0. { -1. } else { 1. };
+            push(t, n * (r - gap.abs()), van.flow(f.hinge + along * u) + turn(f.swing(d.angle), van.yaw) * d.vel * u);
+        }
+    }
+    most
 }
 
 /// Горловина бака: слева, сразу за водительской дверью.

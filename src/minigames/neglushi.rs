@@ -67,6 +67,8 @@ enum Ware {
     Gun(Weapon, u8),
     /// Оторванная дверь: которая и сколько в петлях.
     Door(u8, f32),
+    /// Пособие: какая лампа что значит и чем это чинят.
+    Book,
 }
 
 /// Что случилось: экран добавит звук, пыль и толчок камеры. На игру не влияет.
@@ -148,15 +150,16 @@ impl Run {
             .map(|&on| {
                 let (stand, pos) = match n {
                     0 | 1 => (Stand::Seat(n as u8), crew::seat(n as u8)),
-                    _ => (Stand::Aboard, Vec2::new(-0.35 - ((n - 2) / 2) as f32 * 0.45, if n % 2 == 0 { 0.32 } else { -0.32 })),
+                    2..5 => (Stand::Seat(n as u8), crew::seat(n as u8)),
+                    _ => (Stand::Aboard, Vec2::new(crew::WALL - ((n - 5) / 2) as f32 * 0.45, if n % 2 == 0 { 0.32 } else { -0.32 })),
                 };
                 n += on as usize;
                 Mate::new(on, stand, pos, van.yaw)
             })
             .collect();
-        let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), Vec2::new(-1.6, 0.45)), (Ware::Can(1.), Vec2::new(-1.65, -0.45)), (Ware::Jack, Vec2::new(-1.2, -0.52))]
+        let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), At::Rack(crew::SPARE), Vec2::ZERO), (Ware::Can(1.), At::Cargo, Vec2::new(-1.65, -0.45)), (Ware::Jack, At::Cargo, Vec2::new(-1.2, -0.52)), (Ware::Book, At::Rack(crew::POCKET), Vec2::ZERO)]
             .into_iter()
-            .map(|(w, p)| Thing::new(w, At::Cargo, p))
+            .map(|(w, at, p)| Thing::new(w, at, p))
             .collect();
         things.extend(road.loot.iter().map(|&(w, p)| Thing::new(w, At::World, p)));
         // с ржавых машин тоже снимают колёса: они уже стоят на кирпичах
@@ -265,7 +268,7 @@ impl Run {
         // на геймпаде «взять» и магазин на одной кнопке: пустой пистолет, а брать нечего — перезаряжает, а не бросает
         let mut its = its.to_vec();
         for (i, it) in its.iter_mut().enumerate().filter(|(_, it)| it.alt && it.reload) {
-            let boards = matches!(self.hop(i), Some((crew::Hop::Cling(_) | crew::Hop::In(_), _)));
+            let boards = matches!(self.hop(i), Some((crew::Hop::Cling(_) | crew::Hop::In(_) | crew::Hop::Rungs, _)));
             it.alt = !self.empty(i) || self.crew[i].grip.is_some() || self.target(i).is_some() || boards;
         }
         let its = &its[..];
@@ -280,7 +283,11 @@ impl Run {
             if it.knife {
                 self.blade(i);
             }
-            if !(it.alt && self.leap(i)) && (it.alt || it.action && !self.shoots(i)) {
+            if self.crew[i].stand == Stand::Seat(0) && self.ware(i) == Some(Ware::Book) {
+                // за рулём не читают
+                self.wield(i, None);
+            }
+            if !(it.alt && self.leap(i)) && (it.alt || it.action && !self.shoots(i) && !self.reads(i)) {
                 self.press(i, it.alt);
             }
         }
@@ -298,7 +305,12 @@ impl Run {
     }
 
     fn drive(&mut self, its: &[Intent], tugs: [Tug; 4], dt: f32) {
-        let u = self.driver().map_or(Vec2::ZERO, |i| Vec2::new(-its[i].mv.x, its[i].mv.y));
+        let driver = self.driver();
+        let u = driver.map_or(Vec2::ZERO, |i| Vec2::new(-its[i].mv.x, its[i].mv.y));
+        if driver.is_some_and(|i| its[i].jump) {
+            self.van.hand ^= true;
+            self.say(Fx::Van(Clank::Hand));
+        }
         let shove = self.shove(its);
         let mut out = vec![];
         let road = self.road.clone();
@@ -362,7 +374,7 @@ impl Run {
                 }
                 Clank::Bump(k, _) if k > 0.35 => {
                     // удар бросает всех, кто стоит, вперёд
-                    for m in self.crew.iter_mut().filter(|m| m.on && m.stand == Stand::Aboard) {
+                    for m in self.crew.iter_mut().filter(|m| m.on && matches!(m.stand, Stand::Aboard | Stand::Roof)) {
                         m.vel += Vec2::X * k * if m.grip.is_some() { 0.8 } else { 2.6 };
                     }
                 }
@@ -461,8 +473,8 @@ struct Rig;
 #[derive(Component, Clone)]
 struct Leaf(u8);
 
-/// Сколько идёт заставка и сколько темнеет перед стартом: по ним считает `flow`.
-pub(crate) use view::film::{FADE, LONG};
+/// Сколько идёт заставка: по ней считает `flow`.
+pub(crate) use view::film::LONG;
 
 pub fn plugin(app: &mut App) {
     view::plugin(app);
@@ -541,7 +553,7 @@ impl Run {
         };
         let (mut item, mut grip) = (None, None);
         match what {
-            "cargo" => (self.crew[0].stand, self.crew[0].pos, self.crew[0].look.x) = (Stand::Aboard, Vec2::new(-0.3, 0.1), wrap(v.yaw + PI)),
+            "cargo" => (self.crew[0].stand, self.crew[0].pos, self.crew[0].look.x) = (Stand::Aboard, Vec2::new(-0.8, 0.1), wrap(v.yaw + PI)),
             "hang" | "wipe" | "pour" | "flee" => {
                 v.doors[0] = open(1.);
                 (self.crew[1].stand, self.crew[1].pos) = (Stand::Seat(0), crew::seat(0));
@@ -553,12 +565,46 @@ impl Run {
                     _ => {}
                 }
             }
+            // три гайки на месте, четвёртая вывернута наполовину, пятой нет
+            "nuts" => {
+                still(v);
+                (v.wheels[1].nuts, v.jack) = (0.72, Some(Jack { wheel: 1, lift: 1., set: true }));
+                near(v, Vec2::new(1.2, -1.35), 0);
+            }
             "wheel" => {
                 still(v);
                 (v.wheels[1].nuts, v.wheels[1].tyre, v.jack) = (0.5, Some(Tyre::Flat), Some(Jack { wheel: 1, lift: 1., set: true }));
                 near(v, Vec2::new(1.2, -1.75), 0);
                 near(v, Vec2::new(0.2, -1.9), 2);
                 grip = Some(Hold::Nuts(1));
+            }
+            // на лестнице; на крыше; за рулём с затянутым ручником; колесо, у которого часть гаек отпущена
+            "ladder" => {
+                (self.crew[0].stand, self.crew[0].pos, self.crew[0].rung, self.crew[0].look) = (Stand::Ladder, crew::LADDER, 0.35, Vec2::new(wrap(v.yaw + 1.57), -0.15));
+                if let Some(m) = self.crew.get_mut(1) {
+                    (m.stand, m.pos, m.look.x) = (Stand::Roof, Vec2::new(-1., 0.1), v.yaw);
+                }
+            }
+            "roof" => (self.crew[0].stand, self.crew[0].pos, self.crew[0].look) = (Stand::Roof, Vec2::new(-1.4, 0.2), Vec2::new(v.yaw, -0.35)),
+            "brake" => {
+                v.hand = true;
+                (self.crew[0].stand, self.crew[0].pos, self.crew[0].look) = (Stand::Seat(0), crew::seat(0), Vec2::new(wrap(v.yaw - 0.3), -0.75));
+            }
+            // сидит в кузове лицом назад; читает пособие; за рулём, а горит полприборки
+            "back" | "book" => {
+                // место уступает тот, кто на нём сидел: он за рулём
+                if let Some(m) = self.crew.get_mut(3) {
+                    (m.stand, m.pos) = (Stand::Seat(0), crew::seat(0));
+                }
+                (self.crew[0].stand, self.crew[0].pos, self.crew[0].look) = (Stand::Seat(3), crew::seat(3), Vec2::new(wrap(v.yaw + PI), -0.12));
+                if what == "book" {
+                    let k = self.racked(crew::POCKET).unwrap() as u16;
+                    self.pick(0, k);
+                }
+            }
+            "dash" => {
+                (self.crew[0].stand, self.crew[0].look) = (Stand::Seat(0), Vec2::new(v.yaw, -0.18));
+                (v.wheels[1].tyre, v.heat, v.fuel) = (Some(Tyre::Flat), van::STEAM, 0.1);
             }
             // лопнуло, а домкрат ещё в кузове: значок над колесом
             "flat" => {
@@ -669,7 +715,10 @@ impl Run {
             return Intent { aim: paintball::pack(m.look + c), action_held: true, ..default() };
         }
         if m.stand != Stand::Seat(0) {
-            return Intent { aim: paintball::pack(Vec2::new(v.yaw, -0.1)), ..default() };
+            // с лавки в кузове смотрит на бурю
+            let back = if matches!(m.stand, Stand::Seat(2..)) { PI } else { 0. };
+            let down = if self.reads(i) { -0.44 } else { -0.1 };
+            return Intent { aim: paintball::pack(Vec2::new(wrap(v.yaw + back), down)), ..default() };
         }
         if !v.on && v.fuel > 0. {
             // смотрит на ключ и держит кнопку, пока не схватит

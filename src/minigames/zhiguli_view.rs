@@ -87,6 +87,7 @@ struct Look {
     along: f32,
     gas: f32,
     free: bool,
+    hand: bool,
     spin: f32,
     /// Прозрачность: 1 — обычная.
     veil: f32,
@@ -117,6 +118,7 @@ struct Show {
     gaze: f32,
     /// Насколько повёрнуты рули, радианы (плюс — влево), и как раскачалась ёлочка: угол и скорость.
     helm: Vec<f32>,
+    levers: Vec<crate::car_entry::Lever>,
     pine: [Vec2; 2],
     /// Кто сидит (чушпан, шапка) и где у него макушка: в шапке и без. Считается по всем вершинам — не каждый кадр.
     crown: Vec<((usize, usize), [f32; 2])>,
@@ -144,6 +146,7 @@ enum What {
     Cabin,
     /// Руль.
     Helm,
+    Brake,
     /// Приборы и их стрелки на своей торпеде, ёлочка под зеркалом.
     Dial(usize),
     Hand(usize),
@@ -591,6 +594,7 @@ pub(super) fn setup(
     let mut cabins = std::collections::HashMap::new();
     let kits: Vec<Kit> = race.cars.iter().map(|c| if race.road.rally() { Kit::rally(c.body()) } else { Kit::roll(c.kit) }).collect();
     let mut shells = std::collections::HashMap::new();
+    let lever = meshes.add(brake().mesh());
     let fires = Fire::ALL.map(|f| (f, f.image(&mut images)));
     for i in roster.ids() {
         let kit = &kits[i];
@@ -613,7 +617,7 @@ pub(super) fn setup(
                 commands.spawn((Bit(i, what), Mesh2d(mesh.clone()), MeshMaterial2d(sheet.clone()), NoFrustumCulling, hidden()));
             }
         };
-        for (what, mesh) in [(What::Shell, &*body), (What::Glass, &*glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh)] {
+        for (what, mesh) in [(What::Shell, &*body), (What::Glass, &*glass), (What::Cabin, &*interior), (What::Helm, &*wheel_mesh), (What::Brake, &lever)] {
             solid(what, mesh);
         }
         for k in 0..4 {
@@ -645,7 +649,7 @@ pub(super) fn setup(
     if settings.enabled {
         commands.spawn((AudioPlayer(motors.add(Motors::default())), PlaybackSettings::ONCE.with_volume(Volume::SILENT), scope));
     }
-    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], kits, roll: vec![Vec2::ZERO; n], helm: vec![0.; n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
+    commands.insert_resource(Show { motors: vec![Gearbox::default(); n], cars: vec![Look::default(); n], kits, roll: vec![Vec2::ZERO; n], helm: vec![0.; n], levers: vec![default(); n], crown: vec![((usize::MAX, 0), [0.; 2]); n], last: vec![[None; 4]; n], bump: vec![0.; n], leaf, ink, orbit: 1., rate: 1., ..default() });
     panel(&mut commands, &art, &roster, &race, &mut images, [dial, needle]);
 }
 
@@ -660,6 +664,7 @@ fn watch(
     race: Res<Race>,
     q: Query<(&Critter, &Transform)>,
     mut show: ResMut<Show>,
+    mut out: MessageWriter<Sfx>,
 ) {
     let dt = time.delta_secs();
     let show = &mut *show;
@@ -695,6 +700,7 @@ fn watch(
             along: ahead,
             gas: u.gas,
             free: u.hand || !racing,
+            hand: u.hand,
             spin: car.burn.min(1.),
             stop: !racing || car.stop(),
             veil: match clock.elapsed {
@@ -734,6 +740,11 @@ fn watch(
     for ((c, m), turn) in show.cars.iter().zip(&mut show.motors).zip(&mut show.helm) {
         m.step(dt, c.along, c.gas, c.free, c.spin);
         *turn += (c.steer * 3.4 - *turn) * (1. - (-16. * dt).exp());
+    }
+    for (i, (c, lever)) in show.cars.iter().zip(&mut show.levers).enumerate() {
+        if lever.step(c.hand, dt) && i == me && racing {
+            out.write(Sfx::Van(crate::van_sound::VanSfx::Latch));
+        }
     }
     let [at, speed] = &mut show.pine;
     let (h, c) = (dt.min(0.03), &show.cars[me]);
@@ -877,7 +888,7 @@ fn seat(
         let size = ((roof - sill) / (tall - eyes)).min(0.62);
         let base = Transform::from_translation(cab + Vec3::new(SEAT * U, HELM[2] * U, roof - tall * size)).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)).with_scale(Vec3::splat(size));
         let (wheel, turn, back) = (Transform::from_translation(cab) * wheel_at(), show.helm[i], base.to_matrix().inverse());
-        let hands = [-1f32, 1.].map(|side| {
+        let mut hands = [-1f32, 1.].map(|side| {
             // со стороны поворота перехватывают раньше
             let (slip, lift) = regrip(turn.abs(), if side * turn > 0. { 0.75 } else { 1.35 });
             let a = side * 1.2 + slip * sign(turn);
@@ -889,6 +900,9 @@ fn seat(
             let fist = Quat::from_mat3(&Mat3::from_cols(on.cross(up), on, up)) * Quat::from_rotation_x(0.338);
             (back.transform_point3(rim(RING + 0.03 * lift, -0.05 * lift)), Quat::from_rotation_z(FRAC_PI_2) * fist)
         });
+        // правая дёргает ручник
+        let lever = show.levers[i];
+        hands[0].0 = hands[0].0.lerp(back.transform_point3(brake_grip(show.kits[i].body, lever.up) * U), lever.hold);
         let roll = (c.acc.y * 0.022).clamp(-0.24, 0.24);
         let drive = Drive {
             hands,
@@ -1013,6 +1027,7 @@ fn dress(
             }
             What::Glass | What::Cabin => *tf = body,
             What::Helm => *tf = cab * wheel_at() * Transform::from_rotation(Quat::from_rotation_x(-show.helm[*i])),
+            What::Brake => *tf = cab * brake_at(show.kits[*i].body, show.levers[*i].up),
             What::Pine => {
                 let [swing, _] = show.pine;
                 *tf = cab * Transform::from_translation(at([0.19, 1.245, 0.])).with_rotation(Quat::from_rotation_x(swing.y) * Quat::from_rotation_y(-swing.x));
