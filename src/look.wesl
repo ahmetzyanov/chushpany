@@ -14,6 +14,8 @@ struct Film {
     part: vec4<f32>,
     // рыбий глаз, выдержка в ступенях, зерно
     knob: vec4<f32>,
+    // мгла у глаз: густота, откуда начинается; что ближе — едет вместе с камерой
+    murk: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -165,7 +167,8 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let open = pow(clamp(1.0 - shut / 10.0 * 1.15, 0.0, 1.0), 1.4);
     // само светящееся не темнеет
-    let dim = mix(1.0, open, 0.9 * smoothstep(1.6, 0.5, bright(c)));
+    let clear = exp(-max(length(p - film.eye.xyz) - film.murk.y, 0.0) * film.murk.x);
+    let dim = mix(1.0, open, 0.9 * smoothstep(1.6, 0.5, bright(c)) * clear);
 
     // мокрый асфальт: в лужах — зеркало, вокруг — размытый отсвет
     if p.z > -0.5 && p.z < 0.7 && n.z > 0.93 && away > 4.0 {
@@ -182,7 +185,7 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         dir.z = abs(dir.z) + 0.002;
         let seen = mirror(p + vec3<f32>(0.0, 0.0, 0.05), dir, 0.4 + away * 0.01 * (0.6 + 0.8 * dot_noise));
         let slant = 0.03 + 0.97 * pow(1.0 - max(dot(-look, m), 0.0), 5.0);
-        let k = clamp(slant * mix(0.45, 1.0, wet), 0.0, 0.95) * seen.a * (1.0 - grass);
+        let k = clamp(slant * mix(0.45, 1.0, wet), 0.0, 0.95) * seen.a * (1.0 - grass) * clear;
         return vec4<f32>(min(seen.rgb, vec3<f32>(3.0)) * k, dim * (1.0 - k));
     }
     return vec4<f32>(0.0, 0.0, 0.0, dim);
@@ -265,7 +268,7 @@ fn film_fragment(in: Shot) -> @location(0) vec4<f32> {
     // смаз от поворота головы; руки со стволом едут вместе с камерой
     let z = far_at(uv);
     let was = film.was * vec4<f32>(place(uv, z), 1.0);
-    var go = (uv - (vec2<f32>(was.x, -was.y) / was.w * 0.5 + 0.5)) * 0.35 * smoothstep(9.0, 16.0, film.part.z / z);
+    var go = (uv - (vec2<f32>(was.x, -was.y) / was.w * 0.5 + 0.5)) * 0.35 * smoothstep(film.murk.z, film.murk.z * 1.7, film.part.z / z);
     go *= min(1.0, 0.03 / max(length(go), 1e-5));
     // цвета расходятся к краю
     let split = (uv - 0.5) * r2 * 0.011 * cam;

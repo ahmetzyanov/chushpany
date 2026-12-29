@@ -19,6 +19,7 @@ use bevy::{
 };
 
 use crate::{
+    mirrors::Lens,
     settings::{Opt, Settings},
     sharp::Sharp,
 };
@@ -47,6 +48,10 @@ pub struct Look {
     /// Оглушён, смотрим его глазами: насколько двоится, 0..1.
     // ponytail: у «мультика» прохода плёнки нет — там не двоится
     pub twin: f32,
+    /// Мгла у глаз: густота на единицу и откуда она начинается. Углы и лужи за ней не темнеют и не блестят.
+    pub murk: Vec2,
+    /// Что ближе — едет вместе с камерой и на повороте не смазывается: лапы со стволом, в машине — и зеркала за окном.
+    pub mine: f32,
 }
 
 impl Default for Look {
@@ -56,7 +61,7 @@ impl Default for Look {
             Ok("bodycam") => Kind::Bodycam,
             _ => Kind::Real,
         };
-        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0. }
+        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0., murk: Vec2::ZERO, mine: 9. }
     }
 }
 
@@ -68,7 +73,7 @@ impl Look {
         self.on() && settings.on(Opt::Msaa)
     }
     /// Во сколько раз шире снята сцена: линза сжимает края, а середина остаётся в своём размере — прицел не врёт.
-    fn wide(&self) -> f32 {
+    pub fn wide(&self) -> f32 {
         if self.kind == Kind::Bodycam { 1. + self.lens } else { 1. }
     }
     /// Из позиции мыши в координаты камеры до искажения линзой.
@@ -156,6 +161,7 @@ struct Knobs {
     eye: Vec4,
     part: Vec4,
     knob: Vec4,
+    murk: Vec4,
 }
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -225,7 +231,7 @@ fn extract(
 }
 
 /// Матрицы этого кадра. Не при извлечении: свежую камеру Bevy кладёт после него и правку затирает.
-fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, With<ExtractedCamera>>) {
+fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, (With<ExtractedCamera>, Without<Lens>)>) {
     if !film.on {
         return;
     }
@@ -244,12 +250,13 @@ fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, With<Extract
             eye,
             part: Vec4::new(part, part, view.clip_from_view.w_axis.z, bodycam as u8 as f32),
             knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, look.twin),
+            murk: look.murk.extend(look.mine).extend(0.),
         });
     }
 }
 
 /// Глубину сцены Bevy отдаёт только на запись, а отражениям её читать.
-fn readable_depth(mut commands: Commands, film: Res<Film>, device: Res<RenderDevice>, mut cache: ResMut<TextureCache>, views: Query<(Entity, &ViewDepthStencilTexture)>) {
+fn readable_depth(mut commands: Commands, film: Res<Film>, device: Res<RenderDevice>, mut cache: ResMut<TextureCache>, views: Query<(Entity, &ViewDepthStencilTexture), Without<Lens>>) {
     for (e, old) in views.iter().filter(|_| film.on) {
         let t = old.texture();
         let texture = cache.get(&device, TextureDescriptor {
@@ -266,10 +273,10 @@ fn readable_depth(mut commands: Commands, film: Res<Film>, device: Res<RenderDev
     }
 }
 
-fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa)>, mut film: ResMut<Film>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>, full: Res<FullscreenShader>, mut textures: ResMut<TextureCache>, mut ctx: RenderContext) {
-    let (target, depth, msaa) = view.into_inner();
-    // первый кадр после входа и выхода: камера ещё не та
-    if !film.on || msaa.samples() == 1 || target.main_texture_format() != HDR {
+fn shoot(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa, Has<Lens>)>, mut film: ResMut<Film>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>, full: Res<FullscreenShader>, mut textures: ResMut<TextureCache>, mut ctx: RenderContext) {
+    let (target, depth, msaa, mirror) = view.into_inner();
+    // зеркало попадёт в кадр вместе со стеклом; первый кадр после входа и выхода: камера ещё не та
+    if mirror || !film.on || msaa.samples() == 1 || target.main_texture_format() != HDR {
         return;
     }
     let film = &mut *film;

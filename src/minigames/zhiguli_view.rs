@@ -953,7 +953,7 @@ fn dress(
     roster: Res<Roster>,
     race: Res<Race>,
     (look, settings): (Res<crate::look::Look>, Res<crate::settings::Settings>),
-    show: Res<Show>,
+    (show, mut mirrors): (Res<Show>, ResMut<crate::mirrors::Mirrors>),
     cams: Query<&Transform, With<Camera2d>>,
     mut sheets: ResMut<Assets<Sheet3d>>,
     lit: Query<&MeshMaterial2d<Sheet3d>, With<Lit>>,
@@ -965,6 +965,13 @@ fn dress(
     let me = eyes(&roster);
     let face = space::face(cam, 1.);
     let prepass = race.road.rally() && look.real(&settings);
+    if let Some(c) = show.cars.get(me).filter(|_| show.cab) {
+        mirrors.sat = true;
+        for (k, (mid, size)) in show.kits[me].body.mirrors().into_iter().enumerate() {
+            // своя машина нарисована на волос крупнее, см. `size` ниже
+            mirrors.set(k, c.body() * Transform::from_translation(mid * U * 1.004), size * U * 1.004, 1.);
+        }
+    }
     for (Bit(i, what), mut tf, mut vis, sprite, paint) in &mut bits {
         let Some(c) = show.cars.get(*i) else { continue };
         let layer = paint.and_then(|m| sheets.get(&m.0)).map(|s| s.lay);

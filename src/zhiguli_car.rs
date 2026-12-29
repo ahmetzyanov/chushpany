@@ -5,7 +5,9 @@ use std::f32::consts::PI;
 
 mod body;
 mod interior;
+pub(crate) mod props;
 mod utility;
+pub(crate) mod van;
 pub use body::Body;
 
 pub const U: f32 = 12.;
@@ -283,9 +285,9 @@ fn panels(s: &mut Shape, door: Option<&mut Door>, a: f32, b: f32, draw: impl Fn(
 }
 
 /// Общая геометрия кузова, дверей и окон для стрельбы и отрисовки.
-fn frame(mut doors: Option<&mut Doors>, outline: bool, model: Body) -> [Shape; 2] {
+fn frame(mut doors: Option<&mut Doors>, outline: bool, model: Body, cargo: bool) -> [Shape; 2] {
     if model != Body::Zhiguli {
-        return utility::frame(doors, model, outline);
+        return utility::frame(doors, model, outline, cargo);
     }
     let mut s = Shape::new(CAR_LEAF);
     let face = |s: &mut Shape, side: Side, v: [[f32; 3]; 4]| {
@@ -369,14 +371,19 @@ fn frame(mut doors: Option<&mut Doors>, outline: bool, model: Body) -> [Shape; 2
 /// Без стёкол, контура, наклеек и тюнинга. Двери проверяются отдельно вокруг своих петель.
 pub fn metal(model: Body) -> [Vec<[Vec3; 3]>; 3] {
     let mut doors = Door::pair();
-    let [body, _] = frame(Some(&mut doors), false, model);
+    let [body, _] = frame(Some(&mut doors), false, model, false);
     let [left, right] = doors;
     [body, left.panel, right.panel].map(|s| s.faces().collect())
 }
 
 /// Кузов со всем, что на него навешано, и отдельно его стёкла.
-pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
-    let [mut s, mut glass] = frame(doors.as_deref_mut(), true, kit.body);
+pub fn shell(doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
+    hull(doors, kit, false)
+}
+
+/// `cargo` — без кормы, капота и куска борта под горловину: их ставит `van.rs`.
+fn hull(mut doors: Option<&mut Doors>, kit: &Kit, cargo: bool) -> [Shape; 2] {
+    let [mut s, mut glass] = frame(doors.as_deref_mut(), true, kit.body, cargo);
     // колёсные ниши и днище с вырезами под колёса
     let black = |k: f32| Vec3::new(0.012, 0.015, 0.014) * k;
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
@@ -405,7 +412,7 @@ pub fn shell(mut doors: Option<&mut Doors>, kit: &Kit) -> [Shape; 2] {
     if kit.body == Body::Zhiguli {
         bumpers(&mut s, doors.is_none());
     } else {
-        utility::fittings(&mut s, doors.as_deref_mut(), kit.body);
+        utility::fittings(&mut s, doors.as_deref_mut(), kit.body, cargo);
     }
     brick(&mut s, [TAIL - 0.1, TAIL + 0.3], [0.215, 0.26], [-0.52, -0.47], Vec3::splat(0.14), mark::CAR);
     zhiguli_tune::dress(&mut s, doors.as_deref_mut(), kit);
@@ -510,7 +517,12 @@ fn pad(s: &mut Shape, mid: [f32; 3], half: [f32; 3], turn: f32, c: Vec3) {
 }
 
 /// Салон: обшивка, торпеда, сиденья.
-pub fn cabin(mut doors: Option<&mut Doors>, model: Body) -> Shape {
+pub fn cabin(doors: Option<&mut Doors>, model: Body) -> Shape {
+    lounge(doors, model, false)
+}
+
+/// `cargo` — только передок: за сиденьями пусто, грузовой отсек, приборы и бардачок ставит `van.rs`.
+fn lounge(mut doors: Option<&mut Doors>, model: Body, cargo: bool) -> Shape {
     let mut s = Shape::new(CAR_LEAF);
     let bare = [leaf_uv(Side::Bare, [0.; 3]); 4];
     let soot = Vec3::new(0.022, 0.024, 0.026);
@@ -521,7 +533,7 @@ pub fn cabin(mut doors: Option<&mut Doors>, model: Body) -> Shape {
         Body::Niva => (Vec3::new(0.085, 0.079, 0.063), Vec3::new(0.275, 0.172, 0.088), Vec3::new(0.125, 0.12, 0.11)),
     };
     let offset = model.cab() * U;
-    let back = if model == Body::Zhiguli { -1.36 } else { -1.935 - model.cab().x };
+    let back = if cargo { van::FRONT - model.cab().x } else if model == Body::Zhiguli { -1.36 } else { -1.935 - model.cab().x };
     let ceiling = model.roof() - model.cab().z - 0.015;
     let bottom = if model.van() { model.profile().sill - model.cab().z } else { 0.3 };
     for k in [1., -1.] {
@@ -560,23 +572,31 @@ pub fn cabin(mut doors: Option<&mut Doors>, model: Body) -> Shape {
     brick(&mut s, [0.77, 0.8], [0.3, 0.955], [-0.715, 0.715], soot, mark::PLAIN);
     let mut wall = |v: [[f32; 3]; 4], out: Vec3, c: Vec3| s.skin(v.map(at), bare, out, c * tone(out), mark::PLAIN);
     wall([[back, 0.3, -0.72], [0.8, 0.3, -0.72], [0.8, 0.3, 0.72], [back, 0.3, 0.72]], Vec3::Z, soot);
-    wall([[back, 0.955, -0.72], [back, 0.955, 0.72], [back, 0.3, 0.72], [back, 0.3, -0.72]], Vec3::X, soot);
+    if !cargo {
+        wall([[back, 0.955, -0.72], [back, 0.955, 0.72], [back, 0.3, 0.72], [back, 0.3, -0.72]], Vec3::X, soot);
+    }
     if !model.van() {
         wall([[back, 0.955, -0.73], [-1.1, 0.955, -0.73], [-1.1, 0.955, 0.73], [back, 0.955, 0.73]], Vec3::Z, soot * 1.6);
     }
     let length = if model.van() { back + 0.18 } else if model == Body::Niva { -1.46 } else { -0.84 };
-    wall([[length, ceiling, -0.5], [0.1, ceiling, -0.5], [0.1, ceiling, 0.5], [length, ceiling, 0.5]], -Vec3::Z, Vec3::splat(0.5));
+    if !cargo {
+        wall([[length, ceiling, -0.5], [0.1, ceiling, -0.5], [0.1, ceiling, 0.5], [length, ceiling, 0.5]], -Vec3::Z, Vec3::splat(0.5));
+    }
     // торпеда: верх, козырёк, доска «под дерево», низ
     let from = s.len();
     let shape = [(0.8, 0.945), (0.5, 0.96), (0.455, 0.94), (0.47, 0.86), (0.475, 0.78), (0.56, 0.64), (0.8, 0.64)];
-    for (w, c) in shape.windows(2).zip([soot * 1.5, soot * 2., soot * 1.5, wood, soot, soot]) {
+    for (i, (w, c)) in shape.windows(2).zip([soot * 1.5, soot * 2., soot * 1.5, wood, soot, soot]).enumerate() {
         let ((a, b), (d, e)) = (w[0], w[1]);
         let out = Vec3::new(b - e, 0., d - a) * -1.;
-        s.skin([[a, b, -0.71], [a, b, 0.71], [d, e, 0.71], [d, e, -0.71]].map(at), bare, out, c * tone(out), mark::PLAIN);
+        // в доске и под ней — вырез под настоящий бардачок
+        let spans: &[[f32; 2]] = if cargo && (i == 3 || i == 4) { &[[-0.71, van::GLOVE[0]], [van::GLOVE[1], 0.71]] } else { &[[-0.71, 0.71]] };
+        for &[l, r] in spans {
+            s.skin([[a, b, l], [a, b, r], [d, e, r], [d, e, l]].map(at), bare, out, c * tone(out), mark::PLAIN);
+        }
     }
     s.outline(from, 0.14);
     let p = mark::PLAIN;
-    interior::dashboard(&mut s, model, wood, soot);
+    interior::dashboard(&mut s, model, wood, soot, cargo);
     // зеркало: в нём закат
     brick(&mut s, [0.2, 0.22], [1.245, 1.325], [-0.12, 0.12], soot, p);
     for (x, z, low, wide, tall) in [(0.199, 0., 1.253, 0.112, 0.064), (0.557, 0.875, 0.997, 0.066, 0.076), (0.557, -0.875, 0.997, 0.066, 0.076)] {
@@ -587,14 +607,16 @@ pub fn cabin(mut doors: Option<&mut Doors>, model: Body) -> Shape {
             mirror.skin([v(b, z - wide), v(b, z + wide), v(a, z + wide), v(a, z - wide)], bare, -Vec3::X, c, p);
         }
     }
-    interior::details(&mut s, model, ceiling, cloth, soot);
+    interior::details(&mut s, model, ceiling, cloth, soot, cargo);
     // передние сиденья и диван сзади
     for z in [0.36, -0.36] {
         pad(&mut s, [-0.12, 0.5, z], [0.25, 0.09, 0.24], 0., cloth);
         pad(&mut s, [-0.39, 0.76, z], [0.07, 0.25, 0.23], 0.18, cloth);
     }
-    pad(&mut s, [-0.95, 0.5, 0.], [0.24, 0.1, 0.66], 0., cloth);
-    pad(&mut s, [-1.2, 0.74, 0.], [0.08, 0.22, 0.66], 0.25, cloth);
+    if !cargo {
+        pad(&mut s, [-0.95, 0.5, 0.], [0.24, 0.1, 0.66], 0., cloth);
+        pad(&mut s, [-1.2, 0.74, 0.], [0.08, 0.22, 0.66], 0.25, cloth);
+    }
     s.turn(0, offset, 0.);
     s
 }
@@ -743,6 +765,31 @@ mod tests {
             plain.sort();
             assert!(plain.windows(2).all(|w| w[0] < w[1]), "{paints:?}");
         }
+    }
+
+    /// Фургон «Не глуши» собирается из тех же функций: гонка, ралли и паркинг не должны сдвинуться ни на бит.
+    /// Меняешь сами машины нарочно — впиши новое число. Синусы на других системах округляются иначе.
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn cars_of_other_games_are_the_same_to_the_bit() {
+        let mut print = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |s: Shape| {
+            for (_, v) in s.mesh().attributes() {
+                v.get_bytes().iter().for_each(|&b| print = (print ^ b as u64).wrapping_mul(0x100_0000_01b3));
+            }
+        };
+        for model in Body::ALL {
+            for kit in [Kit::rally(model), Kit::roll(model.with_seed(1)), Kit::roll(model.with_seed(9))] {
+                shell(None, &kit).into_iter().for_each(&mut add);
+                add(cabin(None, model));
+                let mut pair = Door::pair();
+                shell(Some(&mut pair), &kit).into_iter().for_each(&mut add);
+                add(cabin(Some(&mut pair), model));
+                pair.into_iter().for_each(|d| [d.panel, d.glass].into_iter().for_each(&mut add));
+            }
+            add(helm(model));
+        }
+        assert_eq!(print, 15298467706800640837);
     }
 
     #[test]

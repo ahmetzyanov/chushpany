@@ -71,9 +71,10 @@ pub enum Bind {
     Knife,
     Inspect,
     Gestures,
+    Talk,
 }
 impl Bind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -93,6 +94,7 @@ impl Bind {
         Self::Knife,
         Self::Inspect,
         Self::Gestures,
+        Self::Talk,
     ];
     pub fn label(self) -> &'static str {
         [
@@ -115,10 +117,11 @@ impl Bind {
             "Нож",
             "Осмотреть",
             "Колесо жестов",
+            "Говорить",
         ][self as usize]
     }
     fn key(self) -> &'static str {
-        ["up", "down", "left", "right", "action", "alt", "pause", "take", "view", "fire", "aim", "duck", "reload", "swap", "main", "side", "knife", "inspect", "gestures"]
+        ["up", "down", "left", "right", "action", "alt", "pause", "take", "view", "fire", "aim", "duck", "reload", "swap", "main", "side", "knife", "inspect", "gestures", "talk"]
             [self as usize]
     }
 }
@@ -156,6 +159,9 @@ pub enum Ctl {
     Main,
     Side,
     Knife,
+    /// «Не глуши»: третий слот и нож на поясе.
+    Third,
+    Blade,
     /// Сменить вид (игры в объёме): V, на геймпаде Y.
     View,
     /// Взять, повернуть, открыть (подвал): E, на геймпаде X.
@@ -173,7 +179,7 @@ impl Ctl {
             Ctl::Right => &[Bind::Right],
             Ctl::Move => &[Bind::Up, Bind::Left, Bind::Down, Bind::Right],
             Ctl::Action | Ctl::Fire | Ctl::Hit | Ctl::Hop => &[Bind::Action],
-            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Knife | Ctl::Take => &[],
+            Ctl::Look | Ctl::View | Ctl::Slide | Ctl::Scope | Ctl::Reload | Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Knife | Ctl::Third | Ctl::Blade | Ctl::Take => &[],
             Ctl::Alt | Ctl::Duck | Ctl::Run => &[Bind::Alt],
             Ctl::Jump => &[Bind::Up, Bind::Action],
         }
@@ -208,6 +214,7 @@ const DEFAULT_KEYS: Keys = [
     [Some(Button::Key(KeyCode::Digit3)), None],
     [Some(Button::Key(KeyCode::KeyF)), None],
     [Some(Button::Key(KeyCode::KeyG)), None],
+    [Some(Button::Key(KeyCode::KeyB)), None],
 ];
 
 /// Клавиши, которые можно назначить, и как они подписаны.
@@ -453,7 +460,8 @@ pub struct SettingsPlugin {
 
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
-        let mut s = if self.persist { load() } else { Settings::default() };
+        // `CHUSHPANY_SET="opt.Mirror=1 opt.Shadows=0"` — настройки прогона или снимка
+        let mut s = if self.persist { load() } else { std::env::var("CHUSHPANY_SET").map_or_else(|_| default(), |v| Settings::from_text(&v.replace(' ', "\n"))) };
         if s.id.is_empty() {
             s.id = format!("{:016x}", rand::random::<u64>());
         }

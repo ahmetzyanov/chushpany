@@ -14,6 +14,7 @@ use crate::common::Weapon;
 use crate::settings::Opt;
 use crate::flow::{AppState, Paused};
 use crate::synth::*;
+use crate::van_sound::VanSfx;
 
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sfx {
@@ -57,6 +58,8 @@ pub enum Sfx {
     Gulp,
     CigarDraw,
     CigarExhale,
+    /// «Не глуши»: фургон и дорога.
+    Van(VanSfx),
 }
 
 /// Звук со стороны: `pan` −1 слева, 1 справа. Только для экрана, на игру не влияет.
@@ -99,7 +102,7 @@ impl AudioSettings {
 /// Готовый звук в памяти: 16 бит, моно или стерео, один раз или по кругу.
 #[derive(Asset, TypePath, Clone)]
 pub struct Pcm {
-    data: Arc<[i16]>,
+    pub data: Arc<[i16]>,
     channels: u16,
     looped: bool,
 }
@@ -148,7 +151,7 @@ impl Source for PcmReader {
 // ================================================================= эффекты
 
 /// Крошка под подошвой и разлетающиеся осколки — пачка коротких нерегулярных импульсов.
-fn grit(seed: u32, dur: f32, fc: f32) -> Vec<f32> {
+pub fn grit(seed: u32, dur: f32, fc: f32) -> Vec<f32> {
     let (mut rng, mut filter) = (Rng::new(seed), Svf::default());
     let mut amp = 1.0;
     voice(dur, |t| {
@@ -161,7 +164,7 @@ fn grit(seed: u32, dur: f32, fc: f32) -> Vec<f32> {
 }
 
 /// Шум через полосовой фильтр, центр которого ведёт `fc(t)`, громкость — `amp(t)`.
-fn swish(secs: f32, seed: u32, q: f32, fc: impl Fn(f32) -> f32, amp: impl Fn(f32) -> f32) -> Vec<f32> {
+pub fn swish(secs: f32, seed: u32, q: f32, fc: impl Fn(f32) -> f32, amp: impl Fn(f32) -> f32) -> Vec<f32> {
     let (mut rng, mut f) = (Rng::new(seed), Svf::default());
     voice(secs, |t| f.step(rng.next(), fc(t), q).1 * amp(t))
 }
@@ -178,7 +181,7 @@ fn brass(f: f32, dur: f32, vib: f32) -> Vec<f32> {
 }
 
 /// Падение: синус, съезжающий от `f0` к `f1`, и глухой шум удара.
-fn thump(f0: f32, f1: f32, decay: f32, noise: f32, noise_fc: f32) -> Vec<f32> {
+pub fn thump(f0: f32, f1: f32, decay: f32, noise: f32, noise_fc: f32) -> Vec<f32> {
     let (mut o, mut rng, mut lp) = (Osc::default(), Rng::new(11), Lp::new(noise_fc));
     voice(decay * 5.0, |t| {
         let body = o.sine(f1 + (f0 - f1) * (-t / (decay * 0.5)).exp()) * (-t / decay).exp();
@@ -212,6 +215,7 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
         Sfx::MagIn(gun) => (gun_sample!(gun, "_in"), 0.105),
         Sfx::Pull(gun) => (gun_sample!(gun, "_pull"), 0.065),
         Sfx::Lock(gun) => (gun_sample!(gun, "_lock"), 0.11),
+        Sfx::Van(s) => crate::van_sound::synth(s, 0),
         Sfx::HandleGun => (sample(include_bytes!("../assets/audio/handle.pcm")), 0.035),
         Sfx::CatchGun => (sample(include_bytes!("../assets/audio/catch.pcm")), 0.073),
         Sfx::Beep => {
@@ -397,7 +401,7 @@ fn synth(s: Sfx) -> (Vec<f32>, f32) {
     }
 }
 
-fn to_pcm(v: &[f32], target: f32) -> Pcm {
+pub fn to_pcm(v: &[f32], target: f32) -> Pcm {
     let peak = v.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let k = (target / loudness(v).max(1e-6)).min(0.9 / peak.max(1e-6));
     let fade = len(0.005);
@@ -408,6 +412,14 @@ fn to_pcm(v: &[f32], target: f32) -> Pcm {
 
 #[derive(Resource)]
 struct SfxBank(Vec<(Sfx, Handle<Pcm>)>);
+impl SfxBank {
+    /// У звука бывает несколько дублей — любой из них.
+    fn pick(&self, s: Sfx) -> Option<&Handle<Pcm>> {
+        let takes = self.0.iter().filter(|(k, _)| *k == s);
+        let n = takes.clone().count().max(1);
+        takes.map(|(_, h)| h).nth(rand::random_range(0..n))
+    }
+}
 
 fn setup(mut commands: Commands, mut sources: ResMut<Assets<Pcm>>) {
     let bank = ALL
@@ -420,12 +432,22 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<Pcm>>) {
     commands.insert_resource(SfxBank(bank));
 }
 
+/// Звуков фургона с дублями под сотню: считаем по одному за кадр, когда заставка уже прошла.
+fn van_takes(mut n: Local<usize>, mut bank: ResMut<SfxBank>, mut sources: ResMut<Assets<Pcm>>) {
+    let takes = VanSfx::TAKES as usize;
+    if let Some(&s) = VanSfx::ALL.get(*n / takes) {
+        let (v, level) = crate::van_sound::synth(s, (*n % takes) as u32);
+        bank.0.push((Sfx::Van(s), sources.add(to_pcm(&v, level))));
+        *n += 1;
+    }
+}
+
 fn channel(s: Sfx) -> crate::settings::Opt {
     use crate::settings::Opt;
     match s {
         Sfx::Shot(_) | Sfx::FarShot(_) | Sfx::MagOut(_) | Sfx::MagIn(_) | Sfx::Pull(_) | Sfx::Lock(_) | Sfx::HandleGun | Sfx::CatchGun => Opt::Shots,
         Sfx::Patter | Sfx::Slip | Sfx::Jump => Opt::Steps,
-        Sfx::Hit | Sfx::Splat | Sfx::Thud => Opt::Hits,
+        Sfx::Hit | Sfx::Splat | Sfx::Thud | Sfx::Van(VanSfx::BulletTin | VanSfx::BulletWood | VanSfx::BulletDirt | VanSfx::Fall) => Opt::Hits,
         Sfx::Click | Sfx::Beep | Sfx::Coin | Sfx::Cap | Sfx::Win | Sfx::Fail | Sfx::Go => Opt::Clicks,
         _ => Opt::Ambient,
     }
@@ -471,7 +493,7 @@ fn play(
         // шумы чуть меняют высоту от раза к разу, чтобы не звучать пулемётом; музыкальные — нет
         let musical = matches!(s, Sfx::Beep | Sfx::Go | Sfx::Win | Sfx::Fail | Sfx::Coin | Sfx::Cap | Sfx::Honk | Sfx::Bell);
         let speed = if musical { 1.0 } else { 1.0 + (rand::random::<f32>() - 0.5) * 0.12 };
-        if let Some((_, h)) = bank.0.iter().find(|(k, _)| k == s) {
+        if let Some(h) = bank.pick(*s) {
             commands.spawn((AudioPlayer(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.gain(settings.sfx * prefs.factor(channel(*s))))).with_speed(speed)));
         }
     }
@@ -492,7 +514,7 @@ fn play_at(
         return;
     };
     for e in reader.read() {
-        let Some(mono) = bank.0.iter().find(|(k, _)| *k == e.s).and_then(|(_, h)| sources.get(h)) else { continue };
+        let Some(mono) = bank.pick(e.s).and_then(|h| sources.get(h)) else { continue };
         let ears = split(e.pan).map(|g| g * e.gain.min(2.0));
         let data = mono.data.iter().flat_map(|&x| ears.map(|g| (x as f32 * g) as i16)).collect();
         let speed = 1.0 + (rand::random::<f32>() - 0.5) * 0.12;
@@ -502,7 +524,7 @@ fn play_at(
 }
 
 /// Громкость левого и правого уха: вместе всегда одинаково громко.
-fn split(pan: f32) -> [f32; 2] {
+pub fn split(pan: f32) -> [f32; 2] {
     let p = pan.clamp(-1.0, 1.0);
     [(0.5 - p * 0.5).sqrt(), (0.5 + p * 0.5).sqrt()]
 }
@@ -517,7 +539,7 @@ pub enum Track {
 }
 
 /// Музыка смолкла по сюжету мини-игры (табуретки: магнитола замолчала). Сбрасывает сама игра.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub struct Hush(pub bool);
 
 #[derive(Component)]
@@ -646,7 +668,9 @@ impl Plugin for SfxPlugin {
             .init_resource::<MusicBank>()
             .init_resource::<Hush>()
             .init_resource::<Heard>()
+            .add_plugins(crate::van_sound::plugin)
             .add_systems(Startup, setup)
+            .add_systems(PostUpdate, van_takes.run_if(not(in_state(AppState::Boot))).run_if(|s: Res<AudioSettings>| s.enabled))
             .add_systems(PostUpdate, (play, play_at, music));
     }
 }
@@ -685,6 +709,23 @@ mod tests {
         for gun in Weapon::GUNS {
             let (own, other) = (peak(Sfx::Shot(gun)), peak(Sfx::FarShot(gun)));
             assert!(own > 16000 && other > 0 && other < own / 2, "{gun:?}: {own}, {other}");
+        }
+    }
+
+    /// У каждого звука фургона в банке все дубли, и любой из них находится.
+    #[test]
+    fn van_takes_fill_the_bank() {
+        let mut app = App::new();
+        app.insert_resource(SfxBank(vec![])).init_resource::<Assets<Pcm>>().add_systems(Update, van_takes);
+        let takes = VanSfx::TAKES as usize;
+        for _ in 0..VanSfx::ALL.len() * takes + 2 {
+            app.update();
+        }
+        let bank = app.world().resource::<SfxBank>();
+        assert_eq!(bank.0.len(), VanSfx::ALL.len() * takes);
+        for s in VanSfx::ALL {
+            let heard: std::collections::HashSet<_> = (0..100).filter_map(|_| bank.pick(Sfx::Van(s))).map(|h| h.id()).collect();
+            assert_eq!(heard.len(), takes, "{s:?}");
         }
     }
 

@@ -67,7 +67,8 @@ const FAR: f32 = 1700.0;
 
 // ================================================================= состояние
 
-/// Настройки ночи с доски объявлений.
+/// Настройки ночи с доски объявлений. Режимов два: ночь мини-игр и «Не глуши» — один заезд, для него
+/// остальные строки ничего не значат.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Night {
     pub bots: u8,
@@ -75,12 +76,14 @@ pub struct Night {
     pub difficulty: u8,
     pub rounds: u8,
     pub repeats: u8,
+    /// «Не глуши» вместо мини-игр.
+    pub van: bool,
 }
 
 impl Default for Night {
     fn default() -> Self {
         // темп ночи (docs/TEMPO.html): 6 испытаний по 2 раунда — ~13 минут
-        Night { bots: 5, difficulty: 1, rounds: 6, repeats: 2 }
+        Night { bots: 5, difficulty: 1, rounds: 6, repeats: 2, van: false }
     }
 }
 
@@ -101,8 +104,11 @@ fn dice(luck: &mut u32) -> f32 {
 pub const MAX_BOTS: u8 = (MAX_PLAYERS - 1) as u8;
 
 impl Night {
-    /// Ботов на самом деле: всего игроков от 2 до `MAX_PLAYERS`.
+    /// Ботов на самом деле: всего игроков от 2 до `MAX_PLAYERS`. В фургон боты не садятся.
     pub fn bots_for(&self, humans: usize) -> usize {
+        if self.van {
+            return 0;
+        }
         (self.bots as usize).clamp(2usize.saturating_sub(humans), MAX_PLAYERS.saturating_sub(humans))
     }
 }
@@ -842,7 +848,7 @@ impl LobbySim {
         }
         w.u8(self.score[0]).u8(self.score[1]).bool(self.dark);
         let n = self.night;
-        w.u8(n.bots).u8(n.difficulty).u8(n.rounds).u8(n.repeats);
+        w.u8(n.bots).u8(n.difficulty).u8(n.rounds).u8(n.repeats).bool(n.van);
         w.f32(self.door_t).bool(self.go).f32(self.clock);
         for d in self.down {
             w.f32(d);
@@ -898,7 +904,7 @@ impl LobbySim {
         (s.ball, s.ball_v) = (three(r)?, three(r)?);
         s.score = [r.u8()?, r.u8()?];
         s.dark = r.bool()?;
-        s.night = Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()? };
+        s.night = Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()?, van: r.bool()? };
         s.door_t = r.f32()?;
         s.go = r.bool()?;
         s.clock = r.f32()?;
@@ -947,6 +953,12 @@ impl Plugin for LobbyPlugin {
             // после ночи все снова у лестницы (у всех в один такт)
             .add_systems(OnExit(AppState::Podium), |sim: Option<ResMut<LobbySim>>| {
                 if let Some(mut s) = sim {
+                    s.regroup();
+                }
+            })
+            // у «Не глуши» пьедестала нет: в подвал — сразу с итогов
+            .add_systems(OnExit(AppState::Results), |sim: Option<ResMut<LobbySim>>, m: Res<crate::flow::MatchState>| {
+                if let Some(mut s) = sim.filter(|_| m.trip()) {
                     s.regroup();
                 }
             })
@@ -1002,6 +1014,7 @@ fn roster_events(
                 p.name = name.clone();
                 toast.0 = format!("{name} вернулся");
             }
+            None if sim.night.van => toast.0 = format!("{name} спустился, ждёт в подвале"),
             None => toast.0 = format!("{name} спустился, сыграет со следующего испытания"),
         }
     }
@@ -1160,8 +1173,8 @@ fn step(
                     fx.0.push(Fx::Mirror(at));
                 }
             }
-            Cmd::Night { bots, difficulty, rounds, repeats } => {
-                sim.night = Night { bots: bots.min(MAX_BOTS), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9) };
+            Cmd::Night { bots, difficulty, rounds, repeats, van } => {
+                sim.night = Night { bots: bots.min(MAX_BOTS), difficulty: difficulty.min(2), rounds: rounds.clamp(1, 20), repeats: repeats.clamp(1, 9), van };
                 sim.crowd();
             }
             // сервер пропускает старт только от хозяина
@@ -1735,8 +1748,8 @@ fn paint_marks(sim: Res<LobbySim>, net: Res<Net>, paused: Res<crate::flow::Pause
 
 // ================================================================= доска объявлений
 
-const B_ROWS: usize = 5;
-const B_LABELS: [&str; B_ROWS - 1] = ["Боты", "Сила ботов", "Испытаний", "Раундов в каждом"];
+const B_ROWS: usize = 6;
+const B_LABELS: [&str; B_ROWS - 2] = ["Боты", "Сила ботов", "Испытаний", "Раундов в каждом"];
 const ROUND_OPTS: [u8; 3] = [4, 6, 8];
 const REPEAT_OPTS: [u8; 4] = [1, 2, 3, 5];
 /// Строки доски — с 200, чтобы не путаться с меню паузы.
@@ -1748,6 +1761,14 @@ struct BoardRoot;
 struct BoardValue(usize);
 #[derive(Component, Clone)]
 struct BoardNote;
+/// Строка, которой в «Не глуши» нет: ботов, испытаний и раундов там не бывает.
+#[derive(Component, Clone)]
+struct NightOnly;
+/// Карточка режима на доске: `true` — «Не глуши». Невыбранная — тусклая, на выбранной галочка.
+#[derive(Component, Clone)]
+struct ModeCard(bool);
+#[derive(Component, Clone)]
+struct ModeTick(bool);
 
 pub fn diff_name(d: u8) -> &'static str {
     ["сонные", "бодрые", "злые"][d.min(2) as usize]
@@ -1767,10 +1788,14 @@ fn board(
     mut settings: Option<ResMut<Settings>>,
     roots: Query<Entity, With<BoardRoot>>,
     mut texts: Query<(&mut Text, Option<&BoardValue>, Option<&BoardNote>)>,
-    mut sfx: MessageWriter<Sfx>,
+    (art, mut nodes, mut cards): (Res<Art>, Query<(&mut Node, Option<&ModeTick>), Or<(With<NightOnly>, With<ModeTick>)>>, Query<(&ModeCard, &mut Outline, &Children)>),
+    mut pictures: Query<&mut ImageNode>,
+    (mut sfx, mut show): (MessageWriter<Sfx>, Local<Option<Option<String>>>),
 ) {
     let host = sim.host() == Some(net.slot);
     let me = sim.player(net.slot);
+    // для снимков: CHUSHPANY_BOARD=1 или van — доска открыта сама, на этом режиме
+    let show = show.get_or_insert_with(|| std::env::var("CHUSHPANY_BOARD").ok());
     // свой вид запоминаем: в следующий раз придёшь таким же (и после перезапуска — в настройках)
     if let Some(p) = me {
         if (lobby.character, lobby.hat) != (p.character as usize, p.hat as usize) {
@@ -1787,16 +1812,22 @@ fn board(
     }
     if !ui.open {
         let near = me.is_some_and(|p| p.spot() == Some(Spot::Board));
-        if near && input.take && !paused.0 {
+        let shown = me.and_then(|_| show.take());
+        if (near && input.take && !paused.0) || shown.is_some() {
             ui.open = true;
             ui.draft = sim.night;
+            ui.draft.van |= shown.as_deref() == Some("van");
             sel.0 = B0;
             sfx.write(Sfx::Click);
             commands.spawn((root_center(), BoardRoot, Modal(15), GlobalZIndex(15), DespawnOnExit(AppState::Lobby), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)))).with_children(|p| {
                 p.spawn(panel(640.0)).with_children(|p| {
                     p.spawn(title("Доска объявлений", 32.0));
+                    p.spawn(Node { justify_content: JustifyContent::Center, margin: UiRect::vertical(Val::Px(6.0)), ..hbox(26.0) }).with_children(|p| {
+                        mode_card(p, false, "Мини-игры", &["luzha", "petarda", "vyshibaly"].map(|k| art.posters.get(k).cloned().unwrap_or_default()));
+                        mode_card(p, true, "Не глуши", &[art.posters.get("neglushi").cloned().unwrap_or_default()]);
+                    });
                     for (i, l) in B_LABELS.iter().enumerate() {
-                        spinner_row(p, B0 + i, l);
+                        spinner_row(p, B0 + 1 + i, l);
                     }
                     p.spawn((text_center("", SMALL, PANEL_DIM), BoardNote));
                     row_button(p, B0 + B_ROWS - 1, "Закрыть", 32.0);
@@ -1808,13 +1839,17 @@ fn board(
     if !(B0..B0 + B_ROWS).contains(&sel.0) {
         sel.0 = B0;
     }
-    if input.up {
-        sel.0 = B0 + (sel.0 - B0 + B_ROWS - 1) % B_ROWS;
-        sfx.write(Sfx::Click);
-    }
-    if input.down {
-        sel.0 = B0 + (sel.0 - B0 + 1) % B_ROWS;
-        sfx.write(Sfx::Click);
+    // у «Не глуши» между карточками и «Закрыть» строк нет
+    let van = if host { ui.draft.van } else { sim.night.van };
+    let there = |r: usize| !van || r == 0 || r == B_ROWS - 1;
+    for (go, by) in [(input.up, B_ROWS - 1), (input.down, 1)] {
+        if go {
+            while {
+                sel.0 = B0 + (sel.0 - B0 + by) % B_ROWS;
+                !there(sel.0 - B0)
+            } {}
+            sfx.write(Sfx::Click);
+        }
     }
     let d = input.right as i32 - input.left as i32;
     if d != 0 && host {
@@ -1824,14 +1859,15 @@ fn board(
             opts[(i + d).clamp(0, opts.len() as i32 - 1) as usize]
         };
         match sel.0 - B0 {
-            0 => n.bots = (n.bots as i32 + d).clamp(0, MAX_BOTS as i32) as u8,
-            1 => n.difficulty = (n.difficulty as i32 + d).clamp(0, 2) as u8,
-            2 => n.rounds = step(&ROUND_OPTS, n.rounds),
-            3 => n.repeats = step(&REPEAT_OPTS, n.repeats),
+            0 => n.van = d > 0,
+            1 => n.bots = (n.bots as i32 + d).clamp(0, MAX_BOTS as i32) as u8,
+            2 => n.difficulty = (n.difficulty as i32 + d).clamp(0, 2) as u8,
+            3 => n.rounds = step(&ROUND_OPTS, n.rounds),
+            4 => n.repeats = step(&REPEAT_OPTS, n.repeats),
             _ => {}
         }
         let n = *n;
-        out.0.push(Cmd::Night { bots: n.bots, difficulty: n.difficulty, rounds: n.rounds, repeats: n.repeats });
+        out.0.push(Cmd::Night { bots: n.bots, difficulty: n.difficulty, rounds: n.rounds, repeats: n.repeats, van: n.van });
         sfx.write(Sfx::Click);
     }
     if input.back || input.take || (input.confirm && sel.0 == B0 + B_ROWS - 1) {
@@ -1853,10 +1889,29 @@ fn board(
     // ponytail: прикидка по таймерам (худший случай): раунд 35 + отсчёт 3 на каждый, правила 15, итоги 10, ларёк с голосом ~25
     let minutes = (n.rounds as usize * (n.repeats as usize * 38 + 50)).div_ceil(60);
     let host_name = sim.players.first().map(|p| p.name.clone()).unwrap_or_default();
-    let note = if host { format!("Ночь примерно на {minutes} мин") } else { format!("Ночь примерно на {minutes} мин. Настраивает хозяин: {host_name}") };
+    let long = if n.van { "Один заезд, 15–20 мин".to_string() } else { format!("Ночь примерно на {minutes} мин") };
+    let note = if host { long } else { format!("{long}. Настраивает хозяин: {host_name}") };
+    for (mut node, tick) in &mut nodes {
+        let d = if tick.map_or(!n.van, |t| t.0 == n.van) { Display::Flex } else { Display::None };
+        if node.display != d {
+            node.display = d;
+        }
+    }
+    for (card, mut edge, kids) in &mut cards {
+        let on = card.0 == n.van;
+        edge.set_if_neq(Outline::new(Val::Px(3.0), Val::ZERO, if !on { Color::NONE } else if sel.0 == B0 { T_ORANGE } else { CHALK }));
+        for &k in kids {
+            if let Ok(mut img) = pictures.get_mut(k) {
+                let c = if on { Color::WHITE } else { Color::srgb(0.42, 0.42, 0.42) };
+                if img.color != c {
+                    img.color = c;
+                }
+            }
+        }
+    }
     for (mut t, v, nt) in &mut texts {
         let s = if let Some(v) = v {
-            values[v.0 - B0].clone()
+            values[v.0 - B0 - 1].clone()
         } else if nt.is_some() {
             note.clone()
         } else {
@@ -1868,9 +1923,33 @@ fn board(
     }
 }
 
+/// Карточка режима: афиши веером и подпись. Нажатие мышью — то же, что стрелка в её сторону.
+fn mode_card(p: &mut ChildSpawnerCommands, van: bool, label: &str, posters: &[Handle<Image>]) {
+    let (w, h) = (200.0, 172.0);
+    p.spawn((
+        Node { width: Val::Px(w), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::vertical(Val::Px(10.0)), row_gap: Val::Px(8.0), ..default() },
+        BackgroundColor(T_INK.with_alpha(0.55)),
+        Hot(B0, if van { Act::Right } else { Act::Left }),
+        OwnLook,
+        ModeCard(van),
+    ))
+    .with_children(|p| {
+        let n = posters.len();
+        // афиши лежат веером: абсолютные, чтобы нахлёстывались
+        for (k, img) in posters.iter().enumerate() {
+            let side = k as f32 - (n as f32 - 1.0) * 0.5;
+            let pic = Node { position_type: PositionType::Absolute, top: Val::Px(10.0), left: Val::Px(w * 0.5 - h / 3.0 + side * 38.0), width: Val::Px(h / 1.5), height: Val::Px(h), ..default() };
+            p.spawn((ImageNode::new(img.clone()), pic, UiTransform::from_rotation(Rot2::degrees(side * 7.0)), ZIndex(1 - side.abs() as i32)));
+        }
+        p.spawn(Node { height: Val::Px(h), ..default() });
+        p.spawn(big(label, 20.0, CHALK));
+        p.spawn((corner([Some(-10.0), Some(-10.0), None, None], 34.0, Display::None), Ico(Icon::Check, Color::WHITE), ZIndex(3), ModeTick(van)));
+    });
+}
+
 /// Строка-переключатель «Название   ◀ значение ▶».
 fn spinner_row(p: &mut ChildSpawnerCommands, row: usize, label: &str) {
-    p.spawn(setting_row(row, 6.0)).with_children(|p| {
+    p.spawn((setting_row(row, 6.0), NightOnly)).with_children(|p| {
         p.spawn((text(label, SMALL, CHALK), RowText(row, CHALK), Node { width: Val::Px(180.0), flex_shrink: 0.0, ..default() }));
         p.spawn(grow());
         p.spawn((text_center("◀", SMALL, CHALK), RowText(row, CHALK), Hot(row, Act::Left), Node { width: Val::Px(28.0), ..default() }));
@@ -2507,6 +2586,7 @@ mod tests {
         assert!(fx.contains(&Fx::Goal(0)));
         assert_eq!(Night { bots: 9, ..default() }.bots_for(3), 7);
         assert_eq!(Night { bots: 0, ..default() }.bots_for(1), 1);
+        assert_eq!(Night { bots: 5, van: true, ..default() }.bots_for(1), 0);
     }
 }
 
@@ -2529,6 +2609,9 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<BoardRoot>();
     r.comp::<BoardValue>();
     r.comp::<BoardNote>();
+    r.comp::<NightOnly>();
+    r.comp::<ModeCard>();
+    r.comp::<ModeTick>();
     r.comp::<WardrobeCell>();
     r.comp::<WardrobeRoot>();
     r.comp::<WardrobePanel>();

@@ -210,12 +210,16 @@ const fn paint(c: f32) -> Stuff {
     // точка крыши: чистая краска
     Stuff(Vec2::new(560., 790.), Vec3::splat(c), mark::CAR)
 }
-const fn matte(r: f32, g: f32, b: f32) -> Stuff {
+pub const fn matte(r: f32, g: f32, b: f32) -> Stuff {
     Stuff(BARE, Vec3::new(r, g, b), mark::SOLID)
 }
 /// Лак, хром и стекло: гладкие, в них видно лампы.
 pub const fn shiny(r: f32, g: f32, b: f32) -> Stuff {
     Stuff(BARE, Vec3::new(r, g, b), mark::CAR)
+}
+/// Светится само: стрелки и шкалы ночью.
+pub const fn glow(r: f32, g: f32, b: f32) -> Stuff {
+    Stuff(Vec2::new(560., 790.), Vec3::new(r, g, b), mark::SIGN)
 }
 pub const BODY: Stuff = paint(1.);
 pub const RUBBER: Stuff = matte(0.018, 0.019, 0.021);
@@ -225,8 +229,13 @@ pub const RED: Stuff = shiny(0.6, 0.03, 0.02);
 
 type P = [f32; 3];
 
+/// Одна грань; `out` — куда смотрит, оси мира.
+pub fn face(s: &mut Shape, v: [P; 4], out: Vec3, Stuff(uv, c, m): Stuff) {
+    s.skin(v.map(at), [uv; 4], out, c, m);
+}
+
 /// Гранёная деталь между двумя четырёхугольниками; углы у них в одном порядке.
-fn hexa(s: &mut Shape, a: [P; 4], b: [P; 4], Stuff(uv, c, m): Stuff) {
+pub fn hexa(s: &mut Shape, a: [P; 4], b: [P; 4], Stuff(uv, c, m): Stuff) {
     let (a, b, from) = (a.map(at), b.map(at), s.len());
     let mid = a.iter().chain(&b).sum::<Vec3>() / 8.;
     let sides = [0, 1, 2, 3].map(|i| [a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i]]);

@@ -499,6 +499,10 @@ pub struct Rides(pub Option<(usize, Vec2)>);
 #[derive(Component, Clone)]
 pub struct Disguised;
 
+/// Фигура только для глаз: симуляция о ней не знает, в сверке мира её нет (`net::checksum`).
+#[derive(Component, Clone)]
+pub struct Puppet;
+
 /// Повесьте на сущность, чтобы z считался из y (вид сверху). spawn_critter вешает сам.
 #[derive(Component, Clone)]
 pub struct YSort {
@@ -1105,6 +1109,7 @@ fn parents_tf(
 /// Всё состояние модуля — для предсказания (`net::shadow`). Новый компонент или ресурс — сюда же.
 pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     r.comp::<Critter>();
+    r.comp::<Puppet>();
     r.comp::<YSort>();
     r.comp::<Shot>();
     r.comp::<Rides>();

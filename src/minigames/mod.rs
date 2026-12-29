@@ -28,6 +28,7 @@ pub mod luzha;
 pub(crate) mod moves;
 pub mod melki;
 pub mod musorovoz;
+pub(crate) mod neglushi;
 pub mod nozhichki;
 pub mod palych;
 pub mod petarda;
@@ -90,12 +91,16 @@ pub enum Game {
     /// Прятки на ночном рынке. Пойманные помогают охотнику.
     Shukher,
     Rally,
+    /// Кооператив: все в одном фургоне, места общие.
+    Neglushi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ffa,
     Teams,
+    /// Все заодно: место у всех одно — доехали или нет.
+    Coop,
 }
 
 impl Mode {
@@ -103,6 +108,7 @@ impl Mode {
         match self {
             Mode::Ffa => "все против всех",
             Mode::Teams => "командами",
+            Mode::Coop => "все вместе",
         }
     }
     /// Значок режима на карточках: мечи — все против всех, половинки — команды.
@@ -110,6 +116,7 @@ impl Mode {
         match self {
             Mode::Ffa => "⚔",
             Mode::Teams => "◐",
+            Mode::Coop => "●",
         }
     }
 }
@@ -127,7 +134,7 @@ pub struct GameInfo {
 }
 
 impl Game {
-    pub const ALL: [Game; 32] = [
+    pub const ALL: [Game; 33] = [
         Game::Musorovoz,
         Game::Divan,
         Game::Palych,
@@ -160,16 +167,17 @@ impl Game {
         Game::Glide,
         Game::Shukher,
         Game::Rally,
+        Game::Neglushi,
     ];
 
     /// Игра в объёме: на афише билет «3D».
     pub fn deep(self) -> bool {
-        matches!(self, Game::Shukher | Game::Surf | Game::Glide | Game::Zhiguli | Game::Rally | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
+        matches!(self, Game::Neglushi | Game::Shukher | Game::Surf | Game::Glide | Game::Zhiguli | Game::Rally | Game::Paintball | Game::Balkon | Game::Luzha | Game::Futbol | Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Taburetki | Game::Musorovoz | Game::Zelenka | Game::Dvoyniki) || self == Game::Petarda && petarda3d::on()
     }
     /// Закреплённый вид: из глаз или сбоку. Не зависит от голосования в прошлой игре.
     pub fn fixed_view(self) -> Option<bool> {
         match self {
-            Game::Petarda | Game::Palych => Some(true),
+            Game::Petarda | Game::Palych | Game::Neglushi => Some(true),
             Game::Kanat | Game::Vyshibaly => Some(false),
             _ => None,
         }
@@ -192,6 +200,10 @@ impl Game {
     /// На сколько команд делить `n` игроков строго поровну; `None` — так не делится, не играем.
     /// Все против всех — одна «команда».
     pub fn team_count(self, n: usize) -> Option<usize> {
+        // в фургон больше восьми не лезет
+        if self == Game::Neglushi && n > 8 {
+            return None;
+        }
         let ks = self.team_counts();
         if ks.is_empty() {
             return Some(1);
@@ -464,6 +476,15 @@ impl Game {
                 controls: &[(Ctl::Move, "ходить, целиться"), (Ctl::Alt, "бег"), (Ctl::Slide, "подкат"), (Ctl::Hit, "пнуть, толкнуть"), (Ctl::View, "вид")],
                 limit: 35.0,
             },
+            Game::Neglushi => GameInfo {
+                key: "neglushi",
+                title: "Не глуши",
+                mode: Mode::Coop,
+                rules: "Доведите фургон до конца дороги, пока не догнала буря",
+                controls: &[(Ctl::Move, "ходить, рулить"), (Ctl::Fire, "навести точку: взять, открыть, работать"), (Ctl::Take, "сесть, слезть; взяться со стволом в лапах"), (Ctl::Swap, "слоты"), (Ctl::Blade, "нож"), (Ctl::Reload, "магазин"), (Ctl::Run, "бежать")],
+                // часов нет, торопит буря: она проходит всю дорогу за полчаса, а это — запас
+                limit: 3600.0,
+            },
             Game::Duel => GameInfo {
                 key: "duel",
                 title: "Дуэль",
@@ -524,6 +545,7 @@ impl Plugin for MiniGamesPlugin {
         surf::plugin(app);
         glide::plugin(app);
         shukher::plugin(app);
+        neglushi::plugin(app);
     }
 }
 
@@ -531,7 +553,7 @@ impl Plugin for MiniGamesPlugin {
 #[test]
 fn teams_split_evenly() {
     for g in Game::ALL {
-        assert_eq!(g.team_counts().is_empty(), g.info().mode == Mode::Ffa, "{g:?}: режим и команды");
+        assert_eq!(g.team_counts().is_empty(), g.info().mode != Mode::Teams, "{g:?}: режим и команды");
         for n in 2..=crate::net::proto::MAX_PLAYERS {
             if let Some(k) = g.team_count(n) {
                 assert_eq!(n % k, 0, "{g:?} на {n}");
@@ -593,4 +615,5 @@ pub(crate) fn sim_types(r: &mut crate::net::shadow::Reg) {
     surf::sim_types(r);
     glide::sim_types(r);
     shukher::sim_types(r);
+    neglushi::sim_types(r);
 }

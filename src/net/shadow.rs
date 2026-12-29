@@ -421,7 +421,9 @@ pub fn predict(world: &mut World, now: Now) -> bool {
 /// (на экране они по настоящим тактам).
 fn step(w: &mut World, last: &[(u8, Intent)], slot: u8, t: u32, mine: Intent) {
     let mine = Intent { lag: super::lag(t, mine.lag), ..mine };
-    let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else { Intent { mv: Vec2::ZERO, ..i.held() } })).collect();
+    // за рулём газ держат долго: фургон угадываем с ним, иначе всех в нём дёргает
+    let drives = *w.resource::<State<Game>>().get() == Game::Neglushi;
+    let inputs = last.iter().map(|(s, i)| (*s, if *s == slot { mine } else if drives { i.held() } else { Intent { mv: Vec2::ZERO, ..i.held() } })).collect();
     *w.resource_mut::<TickIn>() = TickIn { tick: t, inputs, ..default() };
     let mut time = Time::<()>::default();
     time.advance_to(Duration::from_nanos(DT_NS * (t - 1) as u64));
@@ -671,10 +673,10 @@ fn swap<T: Component<Mutability = Mutable> + Clone>(main: &mut World, e: Entity,
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn client(state: AppState) -> App {
+    pub fn client(state: AppState) -> App {
         use crate::art;
         let mut seed = World::new();
         seed.init_resource::<crate::flow::Config>();
@@ -738,7 +740,7 @@ mod tests {
 
         for g in [
             Kroty, Kucha, Fortochka, Shelkovitsa, Pochta, Shashlyk, Raid, Stometrovka, Palych, Vyshibaly, Futbol,
-            Musorovoz, Taburetki, Paintball, Petarda, Balkon, Zelenka, Dvoyniki, Shukher, Luzha, Nozhichki,
+            Musorovoz, Taburetki, Paintball, Petarda, Balkon, Zelenka, Dvoyniki, Shukher, Luzha, Nozhichki, Neglushi,
         ] {
             let mut app = client(AppState::MiniGame);
             let main = app.world_mut();
@@ -749,16 +751,18 @@ mod tests {
             main.insert_resource(GameRng(rand::SeedableRng::seed_from_u64(42)));
             main.insert_resource(State::new(g));
             main.insert_resource(RoundClock { limit: g.info().limit, ..default() });
-            // Первый игрок на балконе стреляет, а на рынке ждёт. Ходим вторым.
-            main.resource_mut::<Net>().slot = 1;
-            main.resource_mut::<Roster>().players = (0..2).map(|i| PlayerInfo {
+            // Первый игрок на балконе стреляет, а на рынке ждёт. Ходим вторым; в фургоне двое сидят — там третьим.
+            let last = if g == Neglushi { 2 } else { 1 };
+            main.resource_mut::<Net>().slot = last;
+            main.resource_mut::<Roster>().players = (0..=last as usize).map(|i| PlayerInfo {
                 name: i.to_string(), character: i, hat: 0, is_bot: false, caps: 0, mess: 0,
-                color: Color::WHITE, slot: Some(i as u8), you: i == 1,
+                color: Color::WHITE, slot: Some(i as u8), you: i == last as usize,
             }).collect();
-            main.insert_resource(Effects::new(2));
+            main.insert_resource(Effects::new(last as usize + 1));
             main.run_schedule(OnEnter(g));
             let idle = Intent { aim: crate::minigames::paintball::pack(Vec2::ZERO), ..default() };
-            step(main, &[(0, idle), (1, idle)], 1, 1, idle);
+            let all: Vec<_> = (0..=last).map(|i| (i, idle)).collect();
+            step(main, &all, 1, 1, idle);
             let (me, _, _) = super::super::predict::mine(main).unwrap_or_else(|| panic!("{g:?}: нет игрока"));
             let mut shadow = build(main);
             let mut first = |it: Intent| {

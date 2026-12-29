@@ -92,6 +92,12 @@ impl Arms {
         let hand = Self::new(gun).hand;
         *self = Self { hand, want: hand, ..Self::new(main) };
     }
+    /// Поднял с земли: в магазине столько, сколько в нём оставили («Не глуши»).
+    pub fn loaded(gun: Weapon, left: u8) -> Self {
+        let mut arms = Self::new(gun);
+        arms.ammo[(gun == Weapon::Pistol) as usize] = left;
+        arms
+    }
     /// Снимок для новичка в подвале.
     pub fn save(&self, w: &mut W) {
         w.u8(self.main as u8).u8(self.hand).u8(self.want).u8(self.last).u8(self.ammo[0]).u8(self.ammo[1]).u32(self.loads).u32(self.shots).u32(self.shows);

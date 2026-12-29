@@ -53,6 +53,13 @@ pub struct Light {
     pub veil: Vec4,
     /// Во что упёрся взгляд по кругу: `LOOKS` направлений от +x против часовой. За этим — тень.
     pub reach: [Vec4; LOOKS / 4],
+    /// Открытая дорога («Не глуши»): ноль — обычный двор, 1 — закат, 2 — ночь; докуда бьют фары и сколько на левой и правой грязи.
+    /// Тогда `beam[0]` — фары фургона, а `beam[1]` и `beam[2]` — стоп-сигналы и плафон: место и сила.
+    pub day: Vec4,
+    /// Буря: где по x её фронт, густота на единицу, молния (целая часть — где, дробная — яркость), клевок фар.
+    pub storm: Vec4,
+    /// Песок у самых глаз: густота на единицу (ноль — чисто), от какого расстояния он начинается, сколько пролетел ветер, насколько видны полосы.
+    pub sand: Vec4,
 }
 pub const LOOKS: usize = 256;
 
@@ -60,7 +67,7 @@ impl Light {
     /// `lamps` — место и радиус пятна, не больше 24; `fog` — где дымка начинается и где густая.
     pub fn new(lamps: impl IntoIterator<Item = Vec3>, fog: Vec2) -> Self {
         // фонаря нет — радиус почти нулевой
-        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: [Vec4::ZERO; 3], decks: Vec4::ZERO, fog: fog.extend(0.).extend(0.), veil: Vec4::ZERO, reach: [Vec4::ZERO; LOOKS / 4] };
+        let mut l = Light { x: [Vec4::ZERO; 6], y: [Vec4::ZERO; 6], r: [Vec4::splat(1e6); 6], beam: [Vec4::ZERO; 3], decks: Vec4::ZERO, fog: fog.extend(0.).extend(0.), veil: Vec4::ZERO, reach: [Vec4::ZERO; LOOKS / 4], day: Vec4::ZERO, storm: Vec4::ZERO, sand: Vec4::ZERO };
         for (i, p) in lamps.into_iter().enumerate() {
             (l.x[i / 4][i % 4], l.y[i / 4][i % 4], l.r[i / 4][i % 4]) = (p.x, p.y, 1. / p.z);
         }
@@ -207,6 +214,11 @@ pub struct Depth3d {
     #[texture(0)]
     #[sampler(1)]
     image: Handle<Image>,
+}
+impl Depth3d {
+    pub fn new(image: Handle<Image>) -> Self {
+        Depth3d { image }
+    }
 }
 
 impl Material2d for Depth3d {

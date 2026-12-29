@@ -5,6 +5,8 @@ const fn c(r: u8, g: u8, b: u8) -> Color {
     Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+/// Чем залито окно там, куда игра не рисует.
+pub const BACKDROP: Color = c(0x12, 0x0f, 0x17);
 pub const INK: Color = c(0x1e, 0x1a, 0x22); // контур, самый тёмный
 pub const NIGHT: Color = c(0x2f, 0x2c, 0x55); // небо
 pub const DUSK: Color = c(0x4a, 0x3a, 0x68); // небо ниже

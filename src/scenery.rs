@@ -78,6 +78,7 @@ pub fn stars(commands: &mut Commands, scope: impl Bundle + Clone, seed: u64, n: 
 pub fn spawn_letterbox(camera: &mut ChildSpawnerCommands) {
     let c = Color::srgb(0.07, 0.06, 0.09);
     for (x, y, w, h) in [(-1160.0, 0.0, 2000.0, 4000.0), (1160.0, 0.0, 2000.0, 4000.0), (0.0, 1090.0, 320.0, 2000.0), (0.0, -1090.0, 320.0, 2000.0)] {
-        camera.spawn((Sprite::from_color(c, Vec2::new(w, h)), Transform::from_xyz(x, y, 900.0)));
+        // в объёме поля висят у камеры за спиной: зеркалам их видеть незачем
+        camera.spawn((Sprite::from_color(c, Vec2::new(w, h)), Transform::from_xyz(x, y, 900.0), bevy::camera::visibility::RenderLayers::layer(crate::mirrors::EYES)));
     }
 }

@@ -425,7 +425,7 @@ fn seat(mut commands: Commands, sim: Res<LobbySim>, mut scene: ResMut<Scene>, mu
 fn camera(
     time: Res<Time>,
     (sim, net): (Res<LobbySim>, Res<Net>),
-    (view, wardrobe, fleet): (Res<Eyes>, Res<WardrobeUi>, Res<cars::Fleet>),
+    (view, wardrobe, fleet, prefs): (Res<Eyes>, Res<WardrobeUi>, Res<cars::Fleet>, Res<Settings>),
     mut halls: Query<(&Hall, &mut Visibility)>,
     mut sight: ResMut<Sight>,
     mut troupe: ResMut<Troupe>,
@@ -512,8 +512,10 @@ fn camera(
         sight.cam = Transform::from_xyz(x, y, z).looking_at(Vec3::new(a, b, c), Vec3::Z);
     }
     *tf = sight.cam;
+    // в зеркала видно и то, что за спиной
+    let back = entry.filter(|_| how == Cam::Eyes && crate::mirrors::real(&prefs)).map(|(k, _)| fleet.astern(k, sight.cam));
     for (hall, mut vis) in &mut halls {
-        vis.set_if_neq(if cars::seen(&sight.cam, hall.0) { Visibility::Visible } else { Visibility::Hidden });
+        vis.set_if_neq(if cars::seen(&sight.cam, hall.0) || back.is_some_and(|b| cars::seen(&b, hall.0)) { Visibility::Visible } else { Visibility::Hidden });
     }
     // Вблизи глаз прячем голову, чтобы она не перекрывала обзор.
     let near = matches!(how, Cam::Eyes | Cam::Back) && sight.cam.translation.distance(eye) < 9.;

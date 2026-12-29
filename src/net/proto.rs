@@ -7,10 +7,12 @@
 //!
 //! Кодировка двоичная: тег u8, поля по порядку, числа little-endian.
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 pub const TICK_HZ: u32 = 60;
 pub const MAX_PLAYERS: usize = 10;
 pub const DEFAULT_PORT: u16 = 7714;
+/// Кусок голоса (`src/voice.rs`) не длиннее: больше сервер не возьмёт.
+pub const MAX_VOICE: usize = 256;
 /// Код подвала: 4 цифры, их легко продиктовать и набрать на любой раскладке.
 pub const CODE_LEN: usize = 4;
 
@@ -58,7 +60,8 @@ pub enum Cmd {
     /// Покупка в ларьке: товар и цель (номер в составе матча).
     Buy { item: u8, target: u8 },
     /// Настройки ночи с доски объявлений (только хозяин подвала).
-    Night { bots: u8, difficulty: u8, rounds: u8, repeats: u8 },
+    /// `van` — едем в «Не глуши», а не играем ночь мини-игр.
+    Night { bots: u8, difficulty: u8, rounds: u8, repeats: u8, van: bool },
     /// Хозяин: все у двери, отсчёт прошёл — начинаем ночь.
     Start,
     /// Голос за мини-игру перед испытанием: номер варианта 0..3.
@@ -103,6 +106,8 @@ pub enum ToServer {
     Checksum { tick: u32, hash: u64 },
     /// Метка в мире, координаты ×16. Составы команд известны только игре.
     Marker { to: Vec<u8>, at: [i32; 3] },
+    /// 20 мс голоса (`src/voice.rs`): сервер сразу раздаёт остальным и нигде не хранит. `seq` — номер куска у говорящего.
+    Voice { seq: u16, data: Vec<u8> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +130,8 @@ pub enum ToClient {
     /// `hash` — SHA-256 самоподписанного сертификата (пусто — обычный), `token` — чей это WebSocket.
     Fast { port: u16, hash: Vec<u8>, token: Vec<u8> },
     Marker { slot: u8, at: [i32; 3] },
+    /// Голос игрока `slot`: идёт мимо тактов, на игру не влияет.
+    Voice { slot: u8, seq: u16, data: Vec<u8> },
 }
 
 // ---------------------------------------------------------------- байты
@@ -242,8 +249,8 @@ fn w_cmd(w: &mut W, c: &Cmd) {
         Cmd::Buy { item, target } => {
             w.u8(1).u8(*item).u8(*target);
         }
-        Cmd::Night { bots, difficulty, rounds, repeats } => {
-            w.u8(2).u8(*bots).u8(*difficulty).u8(*rounds).u8(*repeats);
+        Cmd::Night { bots, difficulty, rounds, repeats, van } => {
+            w.u8(2).u8(*bots).u8(*difficulty).u8(*rounds).u8(*repeats).bool(*van);
         }
         Cmd::Start => {
             w.u8(3);
@@ -264,7 +271,7 @@ fn r_cmd(r: &mut R) -> Option<Cmd> {
     Some(match r.u8()? {
         0 => Cmd::Ready,
         1 => Cmd::Buy { item: r.u8()?, target: r.u8()? },
-        2 => Cmd::Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()? },
+        2 => Cmd::Night { bots: r.u8()?, difficulty: r.u8()?, rounds: r.u8()?, repeats: r.u8()?, van: r.bool()? },
         3 => Cmd::Start,
         4 => Cmd::Vote { pick: r.u8()? },
         5 => Cmd::Look { character: r.u8()?, hat: r.u8()? },
@@ -274,7 +281,7 @@ fn r_cmd(r: &mut R) -> Option<Cmd> {
     })
 }
 
-fn w_frame(w: &mut W, f: &Frame) {
+pub fn w_frame(w: &mut W, f: &Frame) {
     w.u32(f.tick).u16(f.inputs.len() as u16);
     for (s, i) in &f.inputs {
         w.u8(*s);
@@ -295,7 +302,7 @@ fn w_frame(w: &mut W, f: &Frame) {
     }
 }
 
-fn r_frame(r: &mut R) -> Option<Frame> {
+pub fn r_frame(r: &mut R) -> Option<Frame> {
     let tick = r.u32()?;
     let mut f = Frame { tick, ..Default::default() };
     for _ in 0..r.len()? {
@@ -347,6 +354,9 @@ impl ToServer {
             ToServer::Marker { to, at: [x, y, z] } => {
                 w.u8(8).bytes(to).u32(*x as u32).u32(*y as u32).u32(*z as u32);
             }
+            ToServer::Voice { seq, data } => {
+                w.u8(7).u16(*seq).bytes(data);
+            }
         }
         w.0
     }
@@ -370,6 +380,7 @@ impl ToServer {
             5 => ToServer::InLobby { tick: r.u32()? },
             6 => ToServer::Checksum { tick: r.u32()?, hash: r.u64()? },
             8 => ToServer::Marker { to: r.bytes()?, at: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
+            7 => ToServer::Voice { seq: r.u16()?, data: r.bytes()? },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -417,6 +428,9 @@ impl ToClient {
             ToClient::Marker { slot, at: [x, y, z] } => {
                 w.u8(11).u8(*slot).u32(*x as u32).u32(*y as u32).u32(*z as u32);
             }
+            ToClient::Voice { slot, seq, data } => {
+                w.u8(10).u8(*slot).u16(*seq).bytes(data);
+            }
         }
         w.0
     }
@@ -441,6 +455,7 @@ impl ToClient {
             8 => ToClient::Desync { tick: r.u32()?, heal: r.bool()? },
             9 => ToClient::Fast { port: r.u16()?, hash: r.bytes()?, token: r.bytes()? },
             11 => ToClient::Marker { slot: r.u8()?, at: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32] },
+            10 => ToClient::Voice { slot: r.u8()?, seq: r.u16()?, data: r.bytes()? },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -501,7 +516,7 @@ mod tests {
         let f = Frame {
             tick: 77,
             inputs: vec![(0, NetInput { mx: -100, my: 71, held: 3, pressed: 1, seq: 65535, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }), (5, NetInput::default())],
-            cmds: vec![(0, Cmd::Ready), (2, Cmd::Gesture { pick: 5 }), (1, Cmd::View { pick: 1 }), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3 }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
+            cmds: vec![(0, Cmd::Ready), (2, Cmd::Gesture { pick: 5 }), (1, Cmd::View { pick: 1 }), (5, Cmd::Buy { item: 2, target: 4 }), (0, Cmd::Night { bots: 3, difficulty: 2, rounds: 5, repeats: 3, van: true }), (0, Cmd::Start), (3, Cmd::Vote { pick: 2 }), (4, Cmd::Look { character: 11, hat: 7 })],
             joins: vec![Joined { slot: 5, name: "Дохлик".into(), character: 3, hat: 1 }],
             leaves: vec![2],
         };
@@ -514,6 +529,7 @@ mod tests {
             ToClient::Refused("нет".into()),
             ToClient::Desync { tick: 7, heal: true },
             ToClient::Fast { port: 7714, hash: vec![7; 32], token: vec![1; 16] },
+            ToClient::Voice { slot: 9, seq: 65535, data: vec![5; 163] },
         ] {
             assert_eq!(ToClient::decode(&m.encode()), Some(m));
         }
@@ -523,6 +539,8 @@ mod tests {
             ToServer::Input(NetInput { mx: 1, my: -1, held: 2, pressed: 2, seq: 7, view: 9, aim: [-21000, 1234], digital: true, duck_press: true }),
             ToServer::Checksum { tick: 120, hash: 42 },
             ToServer::Marker { to: vec![1, 23], at: [420, -543, 17] },
+            ToServer::Voice { seq: 65535, data: vec![5; 163] },
+            ToServer::Voice { seq: 0, data: vec![] },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));
         }
@@ -530,6 +548,8 @@ mod tests {
         assert_eq!(ToClient::decode(&[3, 1, 0]), None);
         assert_eq!(ToServer::decode(&[0, 1]), None);
         assert_eq!(ToClient::decode(&[3, 0, 0, 0, 0, 255, 255]), None);
+        assert_eq!(ToServer::decode(&[7, 1, 0, 255, 255, 255, 255, 9]), None);
+        assert_eq!(ToClient::decode(&[10, 1, 0]), None);
         assert_eq!(clean_name("  \u{7}Ёжик-Пыжик-Длинный  "), "Ёжик-Пыжик-Д");
         assert!(valid_code("0042") && !valid_code("42a1") && !valid_code("123"));
     }

@@ -10,7 +10,7 @@ use crate::common::{put_hat, Critter, CritterBody, CritterHat, Intent, Range, Ro
 use crate::flow::{AppState, Config, LobbySettings, MenuInput, Paused};
 use crate::lobby::{LobbySim, Night, MAX_BOTS};
 use crate::look::{Look, KINDS};
-use crate::minigames::{Game, Mode};
+use crate::minigames::Game;
 use crate::net::{LocalInput, Net};
 use crate::settings::{Settings, SettingsUi};
 use crate::space::{Eyes, Inside};
@@ -82,7 +82,7 @@ impl Dbg {
         match row {
             R_GAME => match self.game() {
                 None => "голосование".into(),
-                Some(g) => format!("{} {}", if g.info().mode == Mode::Teams { "◐" } else { "⚔" }, g.info().title),
+                Some(g) => format!("{} {}", g.info().mode.icon(), g.info().title),
             },
             R_RANGE => RANGES[view.range as usize].1.into(),
             R_BOTS => {

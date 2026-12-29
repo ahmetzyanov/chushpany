@@ -23,6 +23,7 @@ mod flow;
 mod lobby;
 mod look;
 mod minigames;
+mod mirrors;
 mod motor;
 mod net;
 mod palette;
@@ -33,6 +34,8 @@ mod space;
 mod synth;
 mod ui;
 mod update;
+mod van_sound;
+mod voice;
 #[cfg(target_arch = "wasm32")]
 mod weblog;
 mod zhiguli_car;
@@ -250,17 +253,19 @@ fn main() {
         })
         .run_if(state_changed::<AppState>.or_eager(state_changed::<Game>)),
     );
-    app.insert_resource(ClearColor(Color::srgb(0.07, 0.06, 0.09)))
+    app.insert_resource(ClearColor(palette::BACKDROP))
     .insert_resource(cfg.clone())
     .insert_resource(space::Eyes { hitboxes, gun, range: if range { common::Range::Moving } else { default() }, ..default() })
     .insert_resource(space::Inside(space::Inside::default().0 || range))
     .add_plugins((
         common::CommonPlugin,
         audio::SfxPlugin { enabled: !mute && !autoplay && !headless },
+        voice::plugin,
         settings::SettingsPlugin { persist: !autoplay },
         space::SpacePlugin,
         sharp::SharpPlugin,
         look::LookPlugin,
+        mirrors::MirrorsPlugin,
         effects_view::plugin,
         emote::wheel::plugin,
         flow::FlowPlugin,

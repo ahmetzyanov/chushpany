@@ -154,6 +154,8 @@ pub struct MatchState {
     /// Чем кончился последний ларёк: записи на ставне и журнал на первой карточке испытания.
     pub log: Vec<Outcome>,
     pub last: Option<RoundSummary>,
+    /// Доля дороги, которую проехали в «Не глуши».
+    pub way: f32,
     pub matches_played: usize,
 }
 
@@ -172,14 +174,18 @@ impl MatchState {
         teams
     }
     pub fn is_final(&self) -> bool {
-        self.round + 1 == self.total
+        self.round + 1 == self.total && !self.trip()
+    }
+    /// Режим «Не глуши»: один заезд вместо ночи. Без голосования, крышечек, ларька и пьедестала.
+    pub fn trip(&self) -> bool {
+        self.schedule.first() == Some(&Game::Neglushi)
     }
     /// Число раундов задаёт длину единственной гонки — круги или кольца.
     fn single_race(&self) -> bool {
         matches!(self.current(), Game::Zhiguli | Game::Rally | Game::Glide)
     }
     pub fn rounds(&self) -> usize {
-        if self.single_race() { 1 } else { self.repeats }
+        if self.single_race() || self.trip() { 1 } else { self.repeats }
     }
     /// Перед испытанием: голосование, если мини-игра ещё не выбрана (с `--game` она задана сразу),
     /// для игры с двумя видами — ещё и за вид.
@@ -228,6 +234,8 @@ pub struct MenuInput {
     pub left: bool,
     pub right: bool,
     pub confirm: bool,
+    /// Подтвердили именно Enter: заставка «Не глуши» показывает пробел, и жмут его за ней следом.
+    pub enter: bool,
     pub back: bool,
     /// Взять, открыть (подвал).
     pub take: bool,
@@ -262,9 +270,16 @@ pub(crate) fn read_input(
     mut device: ResMut<Device>,
 ) {
     let kj = |b: Bind| settings.active(b, &keys, &mouse, true);
-    // в подвале ходят и стреляют, как в «Стрелке»
-    let game = if *state.get() == AppState::Lobby { Game::Paintball } else { *game.get() };
+    // в подвале и у фургона ходят и стреляют, как в «Стрелке», а берутся за вещи на E
+    let van = *game.get() == Game::Neglushi && *state.get() != AppState::Lobby;
+    let hands = *state.get() == AppState::Lobby || van;
+    let game = if hands { Game::Paintball } else { *game.get() };
     let mut it = keyboard_intent(game, &settings, &keys, &mouse);
+    if van {
+        // 1, 2, 3 — слоты (третий — обе кнопки разом), Q — нож
+        let (three, knife) = (kj(Bind::Knife), kj(Bind::Swap));
+        (it.main, it.side, it.knife) = (kj(Bind::Main) || three, kj(Bind::Side) || three, knife);
+    }
     let mut stick = Vec2::ZERO;
     let mut pad_confirm = false;
     let mut pad_back = false;
@@ -293,7 +308,8 @@ pub(crate) fn read_input(
             it.alt_held |= pad.pressed(GamepadButton::LeftThumb);
             it.duck |= pad.pressed(GamepadButton::East);
             it.reload |= pad.just_pressed(GamepadButton::West);
-            let other = pad.just_pressed(GamepadButton::RightTrigger);
+            // у фургона RB листает слоты (`neglushi_view::take_aim`)
+            let other = !van && pad.just_pressed(GamepadButton::RightTrigger);
             (it.main, it.side) = (it.main | other, it.side | other);
             it.knife |= pad.just_pressed(GamepadButton::RightThumb);
         } else {
@@ -336,6 +352,7 @@ pub(crate) fn read_input(
     m.left |= kj(Bind::Left) || kjc(KeyCode::ArrowLeft) || edge(-stick.x, -ps.x);
     m.right |= kj(Bind::Right) || kjc(KeyCode::ArrowRight) || edge(stick.x, ps.x);
     m.confirm |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter) || kj(Bind::Action) || pad_confirm;
+    m.enter |= kjc(KeyCode::Enter) || kjc(KeyCode::NumpadEnter);
     m.back |= kjc(KeyCode::Escape) || kjc(KeyCode::Backspace) || pad_back;
     m.pause |= kj(Bind::Pause) || kjc(KeyCode::Escape) || pad_pause;
     // Не переключаем уже открытую паузу, если keydown пришёл кадром раньше.
@@ -346,7 +363,7 @@ pub(crate) fn read_input(
     m.quit |= kjc(KeyCode::KeyQ);
     m.take |= take;
     // в подвале нажатие «второго» — взять; бегут, пока оно зажато
-    if *state.get() == AppState::Lobby {
+    if hands {
         it.alt = take;
     }
     *prev_stick = stick;
@@ -514,7 +531,7 @@ struct IntroButton;
 struct CountNum;
 /// Карточка перед раундом: игрок нажал «Готов!», идёт отсчёт.
 #[derive(Component, Clone)]
-struct IntroReady(bool);
+pub(crate) struct IntroReady(pub(crate) bool);
 #[derive(Component, Clone)]
 struct HudTimer;
 #[derive(Component, Clone)]
@@ -592,7 +609,7 @@ impl Plugin for FlowPlugin {
 
 fn setup_camera(mut commands: Commands) {
     // спрайтам и интерфейсу сглаживание краёв не нужно, а MSAA×4 — четыре сэмпла на точку экрана
-    commands.spawn((Camera2d, Msaa::Off)).with_children(scenery::spawn_letterbox);
+    commands.spawn((Camera2d, Msaa::Off, bevy::camera::visibility::RenderLayers::from_layers(&[0, crate::mirrors::EYES]))).with_children(scenery::spawn_letterbox);
 }
 
 /// Мир 320×180 вписан в окно целиком (рисованные карты и спрайты сглажены, целый масштаб им не нужен).
@@ -637,7 +654,7 @@ fn setup_art(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut layo
 fn game_map(g: Game) -> &'static str {
     match g.info().key {
         "luzha" => "flood",
-        "rally" => "zhiguli",
+        "rally" | "neglushi" => "zhiguli",
         "none" | "raid" | "surf" | "glide" => "roof",
         "paintball" | "dvoyniki" | "balkon" | "shukher" => "zelenka",
         k => k,
@@ -755,6 +772,7 @@ fn mode_color(m: Mode) -> Color {
     match m {
         Mode::Ffa => T_RED,
         Mode::Teams => PAPER,
+        Mode::Coop => T_GOLD,
     }
 }
 
@@ -845,6 +863,9 @@ pub fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str
 
 /// Печати «где мы»: испытание n / всего (на рассвете — «РАССВЕТ ×2») и точки раундов ●○.
 fn trial_stamps(p: &mut ChildSpawnerCommands, mstate: &MatchState, pips: bool) {
+    if mstate.trip() {
+        return;
+    }
     if mstate.is_final() {
         stamp(p, "РАССВЕТ ×2", T_RED);
     } else {
@@ -1101,6 +1122,7 @@ const HELP_STEPS: &[(&str, &str)] = &[
     ("3. Итоги", "крышечки за место в серии: чем выше, тем больше. Последнего\nждёт беда — он грязнеет до конца ночи, но остаётся в игре."),
     ("4. Ларёк", "одна подлянка за визит и голос за следующую игру.\nПоследнему в серии первая подлянка даром — месть."),
     ("5. Рассвет", "последнее испытание, крышечки за него двойные.\nОтыграться можно до самого утра."),
+    ("«Не глуши»", "другой режим, выбирается на доске в подвале.\nВсе вместе в одном фургоне, без мест и крышечек."),
 ];
 
 fn spawn_help(commands: &mut Commands) {
@@ -1165,6 +1187,9 @@ impl StartMatch<'_> {
             self.rng.0 = StdRng::seed_from_u64(seed);
         }
         let human_is_bot = self.cfg.autoplay && !self.cfg.monkey;
+        // «Не глуши»: одна дорога, и едут по ней только люди (боты — лишь в автопрогоне)
+        let van = night.van || self.cfg.only_game == Some(Game::Neglushi);
+        let guests: Vec<&Guest> = guests.iter().filter(|g| !van || human_is_bot || g.slot.is_some()).collect();
         let players: Vec<PlayerInfo> = guests
             .iter()
             .enumerate()
@@ -1193,9 +1218,9 @@ impl StartMatch<'_> {
         self.pranks.0.clear();
         // часы прошлой ночи (у пришедшего позже их нет) входят в сверку по сети: обнуляем у всех
         *self.clock = RoundClock::default();
-        let total = night.rounds.max(1) as usize;
+        let total = if van { 1 } else { night.rounds.max(1) as usize };
         // мини-игры выбирают голосованием перед каждым испытанием; `--game` — для проверок, без голосования
-        let schedule: Vec<Game> = self.cfg.only_game.map(|g| vec![g; total]).unwrap_or_default();
+        let schedule: Vec<Game> = self.cfg.only_game.or(van.then_some(Game::Neglushi)).map(|g| vec![g; total]).unwrap_or_default();
         let played = self.mstate.matches_played;
         // на полигоне (времени без конца) ни голосования за вид, ни правил: сразу 3·2·1 и во двор, вид — на V
         let view = self.cfg.limit.is_some_and(f32::is_infinite).then_some(false);
@@ -1405,7 +1430,8 @@ struct Voter {
 }
 
 /// Выключены из голосования (через --game запускаются).
-const DISABLED: [Game; 11] = [Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka, Game::Kroty, Game::Kucha, Game::Pochta, Game::Divan, Game::Shashlyk, Game::Shelkovitsa, Game::Skakalka];
+/// «Не глуши» — не мини-игра, а отдельный режим (`MatchState::trip`): в голосовании его не бывает.
+const DISABLED: [Game; 12] = [Game::Neglushi, Game::Fortochka, Game::Duel, Game::Raid, Game::Tarzanka, Game::Kroty, Game::Kucha, Game::Pochta, Game::Divan, Game::Shashlyk, Game::Shelkovitsa, Game::Skakalka];
 
 /// Варианты: ещё не игранные этой ночью, вперемешку. Кончились — снова все.
 /// Командные — только если `n` игроков делятся на команды поровну.
@@ -1630,6 +1656,7 @@ pub fn mode_icon(m: Mode) -> Icon {
     match m {
         Mode::Ffa => Icon::Duel,
         Mode::Teams => Icon::Teams,
+        Mode::Coop => Icon::People,
     }
 }
 
@@ -2027,6 +2054,19 @@ fn enter_intro(
     apply_round_pranks(&mut mstate, &mut pending, &mut effects, &roster, &mut rng, info.limit);
     crate::minigames::balkon::view::repaint(&rng);
     let scope = DespawnOnExit(AppState::Intro);
+    if mstate.trip() && (!cfg.autoplay || std::env::var_os("CHUSHPANY_FILM").is_some()) {
+        // «Не глуши»: вместо карточки с правилами — заставка (`neglushi_film_view.rs`); в углу — кто уже насмотрелся
+        let corner = Node { position_type: PositionType::Absolute, right: Val::Px(26.), bottom: Val::Px(18.), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(8.), ..default() };
+        commands.spawn((corner, scope.clone(), GlobalZIndex(5))).with_children(|p| {
+            ready_strip(p, &art, &roster);
+            p.spawn(hbox(6.)).with_children(|p| {
+                p.spawn(cue(Press::Ok));
+                p.spawn(ico(Icon::Next, 26., CHALK));
+            });
+        });
+        commands.spawn((StateTimer(film_left()), IntroReady(false), scope));
+        return;
+    }
     let first = mstate.sub == 0 && info.limit.is_finite();
     const SCORE_W: f32 = 120.0;
     const SCORE_GAP: f32 = 12.0;
@@ -2091,10 +2131,15 @@ fn enter_intro(
     commands.spawn((StateTimer(wait), IntroReady(counting), scope));
 }
 
+/// Сколько идёт заставка «Не глуши». Для снимков `CHUSHPANY_FILM=12` начинает её с двенадцатой секунды.
+fn film_left() -> f32 {
+    crate::minigames::neglushi::LONG - std::env::var("CHUSHPANY_FILM").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn intro_update(
-    (game, troupe, loader): (Res<State<Game>>, Option<Res<crate::minigames::balkon::view::Troupe>>, Option<Res<crate::art::ArtLoader>>),
-    input: Res<MenuInput>,
+    (game, mstate, troupe, loader): (Res<State<Game>>, Res<MatchState>, Option<Res<crate::minigames::balkon::view::Troupe>>, Option<Res<crate::art::ArtLoader>>),
+    (input, device): (Res<MenuInput>, Res<Device>),
     paused: Res<Paused>,
     net: Res<Net>,
     tick: Res<TickIn>,
@@ -2114,25 +2159,41 @@ fn intro_update(
         return;
     }
     ready.collect(&tick, &roster);
-    if input.confirm && !paused.0 {
+    let Ok((mut t, mut counting)) = timer.single_mut() else { return };
+    let film = mstate.trip();
+    let pad = *device == Device::Pad;
+    if (if film { input.enter || pad && input.confirm } else { input.confirm }) && !paused.0 {
         ready.send(&mut out);
     }
-    let Ok((mut t, mut counting)) = timer.single_mut() else { return };
-    if !counting.0 && (ready.all(&roster) || t.0 <= 0.0) {
+    // заставку автопрогон смотрит до конца: пропускать некому
+    let all = ready.all(&roster) && !(film && ready.count(&roster).1 == 0);
+    if !counting.0 && (all || t.0 <= 0.0) {
         counting.0 = true;
-        t.0 = COUNT_T;
+        // заставка, досмотренная до конца, уже потемнела сама
+        t.0 = if !film { COUNT_T } else if all { crate::minigames::neglushi::FADE } else { 0. };
     }
+    let loading = loader.is_some_and(|ld| !ld.idle());
     if !counting.0 {
+        // заставка без сети ждёт, пока загрузятся модели
+        if film && !net.online && (loading || troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none()))) {
+            t.0 = film_left();
+        }
         set_bar(&mut bars, t.0 / RULES_T);
         *last_sec = 0;
         return;
     }
-    let loading = loader.is_some_and(|ld| !ld.idle());
     // При быстром старте сцена и модели могут ещё грузиться. В сети отсчёт у всех общий.
-    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher | Game::Rally)
+    if !net.online && matches!(game.get(), Game::Kanat | Game::Vyshibaly | Game::Palych | Game::Shukher | Game::Rally | Game::Neglushi)
         && (troupe.is_none_or(|tr| tr.gait.iter().any(|g| g.look.is_none())) || loading)
     {
         t.0 = t.0.max(1.);
+    }
+    if film {
+        // после заставки — сразу в кабину: ни отсчёта, ни сигнала
+        if t.0 <= 0. {
+            next.set(AppState::MiniGame);
+        }
+        return;
     }
     set_bar(&mut bars, 0.0);
     let sec = t.0.ceil() as i32;
@@ -2334,7 +2395,9 @@ fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<Match
     if mstate.rounds() > 1 {
         sub.push_str(&format!("раунд {}/{} · ", mstate.sub + 1, mstate.rounds()));
     }
-    sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.total));
+    if !mstate.trip() {
+        sub.push_str(&format!("испытание {}/{}", mstate.round + 1, mstate.total));
+    }
     // слева сверху: название и где мы
     commands.spawn((abs(Some(16.0), None, Some(10.0), None), scope.clone())).with_children(|p| {
         p.spawn(hud_title(info.title, 34.0, HUD_TEXT));
@@ -2346,7 +2409,8 @@ fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<Match
         });
     });
     // по центру: время и полоска
-    if mstate.current() != Game::Domofon {
+    // в «Не глуши» торопит буря, а не часы
+    if !matches!(mstate.current(), Game::Domofon | Game::Neglushi) {
         commands
             .spawn((Node { width: Val::Percent(100.0), align_items: AlignItems::Center, ..abs(Some(0.0), None, Some(6.0), None) }, scope.clone()))
             .with_children(|p| {
@@ -2361,6 +2425,10 @@ fn enter_minigame(mut commands: Commands, roster: Res<Roster>, mstate: Res<Match
         .with_child((hud_text("", SMALL, HUD_TEXT), TextLayout::justify(Justify::Right), HudRight));
     // В одну строку: не заслоняем игроков и шкалы у нижнего края арены.
     let keys = Node { bottom: Val::Px(if mstate.current() == Game::Divan { 50.0 } else { 14.0 }), left: Val::Px(16.0), position_type: PositionType::Absolute, ..hbox(20.0) };
+    if mstate.trip() {
+        // «Не глуши» показывает кнопку там, где она нужна
+        return;
+    }
     commands.spawn((keys, scope)).with_children(|p| {
         // ствол меняют цифрами, а они уже стоят у самих стволов
         for (ctl, what) in mstate.keys(&roster).filter(|k| k.0 != Ctl::Swap) {
@@ -2464,6 +2532,13 @@ fn round_over(
         return;
     }
     mstate.sub = 0;
+    if mstate.trip() {
+        // дело общее: ни мест, ни крышечек. Место 0 — доехал, 1 — остался на дороге
+        let losers = (0..n).filter(|&i| r.places[i] > 0).collect();
+        mstate.last = Some(RoundSummary { game: Some(mstate.current()), places: r.places, gained: vec![0; n], losers, note: r.note, forced });
+        next.set(AppState::Results);
+        return;
+    }
     // итог серии: место по сумме очков
     let places: Vec<u32> = (0..n).map(|i| mstate.points.iter().filter(|&&x| x > mstate.points[i]).count() as u32).collect();
     let worst = *places.iter().max().unwrap_or(&0);
@@ -2667,6 +2742,11 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
         let anim = if loser { Anim::Fail } else if sum.places[i] == 0 { Anim::Win } else { Anim::Idle };
         commands.entity(e).entry::<Critter>().and_modify(move |mut c| c.anim = anim);
     }
+    if mstate.trip() {
+        trip_over(&mut commands, &art, &roster, &mstate, &sum, scope.clone());
+        commands.spawn((StateTimer(if cfg.autoplay { 0.8 } else { RESULTS_T }), scope));
+        return;
+    }
     let info = sum.game.unwrap_or(Game::None).info();
     let series = mstate.sub_places.len() > 1;
     commands
@@ -2709,6 +2789,43 @@ fn enter_results(mut commands: Commands, art: Res<Art>, roster: Res<Roster>, mst
     commands.spawn((StateTimer(if cfg.autoplay { 0.8 } else { RESULTS_T }), scope));
 }
 
+/// Чем кончился заезд «Не глуши»: дорога полоской, докуда по ней доехали — там и мордочки.
+fn trip_over(commands: &mut Commands, art: &Art, roster: &Roster, mstate: &MatchState, sum: &RoundSummary, scope: impl Bundle) {
+    let won = sum.places.contains(&0);
+    let way = mstate.way.clamp(0.0, 1.0);
+    let top = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), position_type: PositionType::Absolute, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::top(Val::Px(18.0)), ..default() };
+    commands.spawn((top, scope)).with_children(|p| {
+        p.spawn(panel(760.0)).with_children(|p| {
+            p.spawn(title(if won { "Доехали!" } else { "Не доехали" }, 48.0));
+            if let Some(note) = &sum.note {
+                p.spawn(text_center(note.clone(), SMALL, PAPER));
+            }
+            const FACE: f32 = 40.0;
+            let line = Node { height: Val::Px(FACE + 34.0), margin: UiRect::axes(Val::Px(34.0), Val::Px(6.0)), ..default() };
+            p.spawn(line).with_children(|p| {
+                let bar = |to: f32| Node { position_type: PositionType::Absolute, left: Val::ZERO, bottom: Val::Px(8.0), width: Val::Percent(to * 100.0), height: Val::Px(8.0), ..default() };
+                p.spawn((bar(1.0), BackgroundColor(PANEL_LINE)));
+                p.spawn((bar(way), BackgroundColor(if won { T_MINT } else { T_RED })));
+                let goal = Node { position_type: PositionType::Absolute, right: Val::Px(-14.0), bottom: Val::Px(-2.0), width: Val::Px(28.0), height: Val::Px(28.0), ..default() };
+                p.spawn((Ico(Icon::Star, if won { T_GOLD } else { PANEL_DIM }), goal));
+                // у левого края стопка мордочек растёт вправо, у правого — влево: за полоску не вылезает
+                let at = Node { position_type: PositionType::Absolute, left: Val::Percent(way * 100.0), top: Val::ZERO, ..hbox(6.0) };
+                p.spawn((at, UiTransform::from_translation(Val2::percent(-way * 100.0, 0.0)))).with_children(|p| {
+                    for (i, pl) in roster.players.iter().enumerate() {
+                        let mut face = art.face(pl.character);
+                        let out = sum.places.get(i).is_some_and(|&x| x > 0) && won;
+                        face.color = if out { Color::srgb(0.36, 0.36, 0.36) } else { Color::WHITE };
+                        p.spawn((face, Node { width: Val::Px(FACE), height: Val::Px(FACE), ..default() }, Outline::new(Val::Px(2.0), Val::ZERO, pl.color)));
+                    }
+                });
+            });
+            primary_button(p, "В подвал", ());
+            timer_bar(p, 240.0);
+            ready_strip(p, art, roster);
+        });
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn results_update(
     input: Res<MenuInput>,
@@ -2721,6 +2838,7 @@ fn results_update(
     mut bars: Query<&mut Node, With<TimerBar>>,
     mut mstate: ResMut<MatchState>,
     mut next: ResMut<NextState<AppState>>,
+    mut exit: MessageWriter<AppExit>,
     real: Res<Time<Real>>,
 ) {
     ready.shown += real.delta_secs();
@@ -2734,7 +2852,15 @@ fn results_update(
     if !done {
         return;
     }
-    if mstate.is_final() {
+    if mstate.trip() {
+        // заезд один: сразу обратно в подвал
+        mstate.matches_played += 1;
+        if cfg.autoplay && cfg.exit_after_match && mstate.matches_played >= cfg.matches {
+            exit.write(AppExit::Success);
+        } else {
+            next.set(AppState::Lobby);
+        }
+    } else if mstate.is_final() {
         next.set(AppState::Podium);
     } else {
         mstate.round += 1;
@@ -4186,8 +4312,10 @@ mod tests {
             w.insert_resource(State::new(Game::Rally));
             w.init_resource::<NextState<AppState>>();
             w.init_resource::<MenuInput>();
+        w.init_resource::<Device>();
             w.init_resource::<Ready>();
             w.init_resource::<Net>();
+            w.init_resource::<MatchState>();
             w.resource_mut::<Net>().online = online;
             // Лист с кузовами и модели водителей загружаются независимо.
             let mut drivers = crate::minigames::balkon::view::Troupe::new(w.resource::<Roster>().len());
@@ -4208,6 +4336,40 @@ mod tests {
         }
     }
 
+    /// Заставка «Не глуши»: без сети ждёт модели с начала, а когда насмотрелись все — темнеет и сразу везёт, без 3·2·1.
+    #[test]
+    fn film_waits_for_models_and_can_be_skipped() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::minigames::neglushi::{FADE, LONG};
+        let mut w = shop_world();
+        w.insert_resource(State::new(Game::Neglushi));
+        w.insert_resource(MatchState { schedule: vec![Game::Neglushi], total: 1, ..default() });
+        w.init_resource::<NextState<AppState>>();
+        w.init_resource::<MenuInput>();
+        w.init_resource::<Device>();
+        w.init_resource::<Net>();
+        w.insert_resource(Ready { who: vec![false; 2], ..default() });
+        w.insert_resource(crate::minigames::balkon::view::Troupe::new(2));
+        let e = w.spawn((StateTimer(5.), IntroReady(false))).id();
+        let step = |w: &mut World| {
+            w.run_system_once(intro_update).unwrap();
+            (w.get::<StateTimer>(e).unwrap().0, w.get::<IntroReady>(e).unwrap().0, matches!(*w.resource::<NextState<AppState>>(), NextState::Pending(AppState::MiniGame)))
+        };
+        assert_eq!(step(&mut w), (LONG, false, false), "модели едут — заставка стоит");
+        for g in &mut w.resource_mut::<crate::minigames::balkon::view::Troupe>().gait {
+            g.look = Some((0, 0, None));
+        }
+        w.get_mut::<StateTimer>(e).unwrap().0 = 9.;
+        assert_eq!(step(&mut w), (9., false, false));
+        w.resource_mut::<Ready>().who = vec![true, false];
+        assert_eq!(step(&mut w), (9., false, false), "один насмотрелся — второй ещё нет");
+        w.resource_mut::<Ready>().who = vec![true; 2];
+        assert_eq!(step(&mut w), (FADE, true, false));
+        w.get_mut::<StateTimer>(e).unwrap().0 = 0.;
+        assert!(step(&mut w).2);
+        assert_eq!(w.resource::<Messages<Sfx>>().len(), 0, "сигналов отсчёта нет");
+    }
+
     fn shop_world() -> World {
         let player = |i| PlayerInfo { name: "x".into(), character: 0, hat: 0, is_bot: false, caps: 0, mess: 0, color: PAPER, slot: Some(i), you: i == 0 };
         let mut w = World::new();
@@ -4222,6 +4384,42 @@ mod tests {
         w.insert_resource(GameRng(StdRng::seed_from_u64(1)));
         w.init_resource::<Time<Real>>();
         w
+    }
+
+    /// «Не глуши» — отдельный режим: без голосования, ботов, крышечек, ларька и пьедестала. Мини-игры — как были.
+    #[test]
+    fn trip_is_its_own_mode() {
+        use bevy::ecs::system::RunSystemOnce;
+        let begin = |van: bool| {
+            let mut w = shop_world();
+            for init in [World::init_resource::<Config>, World::init_resource::<BotSkill>, World::init_resource::<Effects>, World::init_resource::<Intents>, World::init_resource::<RoundClock>, World::init_resource::<MatchState>, World::init_resource::<NextState<AppState>>, World::init_resource::<NextState<Game>>, World::init_resource::<MenuInput>, World::init_resource::<Ready>, World::init_resource::<Messages<AppExit>>, World::init_resource::<Messages<RoundOver>>] {
+                init(&mut w);
+            }
+            w.run_system_once(move |mut s: StartMatch| {
+                let guest = |slot| Guest { slot, name: "x".into(), character: 0, hat: 0 };
+                s.start(&[guest(Some(0)), guest(Some(4)), guest(None)], &Night { van, ..default() }, 0, Some(5));
+            })
+            .unwrap();
+            w
+        };
+        let next = |w: &World| match w.resource::<NextState<AppState>>() {
+            NextState::Pending(s) | NextState::PendingIfDifferent(s) => Some(*s),
+            _ => None,
+        };
+        let w = begin(false);
+        assert_eq!((w.resource::<Roster>().len(), next(&w)), (3, Some(AppState::Vote)));
+        let mut w = begin(true);
+        assert_eq!((w.resource::<Roster>().len(), next(&w)), (2, Some(AppState::Intro)));
+        let m = w.resource::<MatchState>();
+        assert!(m.trip() && !m.is_final() && m.current() == Game::Neglushi && m.rounds() == 1);
+        // второй остался на дороге: итоги без крышечек, а с них — сразу в подвал
+        w.write_message(RoundOver { places: vec![0, 1], note: None });
+        w.run_system_once(round_over).unwrap();
+        assert_eq!(next(&w), Some(AppState::Results));
+        assert!(w.resource::<Roster>().players.iter().all(|p| p.caps == 0 && p.mess == 0));
+        assert_eq!(w.resource::<MatchState>().last.as_ref().unwrap().losers, [1]);
+        w.run_system_once(results_update).unwrap();
+        assert_eq!((next(&w), w.resource::<MatchState>().matches_played), (Some(AppState::Lobby), 1));
     }
 
     #[test]
@@ -4363,6 +4561,7 @@ mod tests {
         let mut w = shop_world();
         w.insert_resource(Sel(0));
         w.init_resource::<MenuInput>();
+        w.init_resource::<Device>();
         let tag = |k| (ShopBit::Price(k), Node::default(), BackgroundColor(PAPER));
         let banana = w.spawn(tag(0)).id();
         let steal = w.spawn(tag(3)).id();
@@ -4442,6 +4641,7 @@ mod tests {
         w.resource_mut::<ShopUi>().bot_at = vec![None, Some(5.0)];
         w.insert_resource(Sel(SHOP_GAMES));
         w.init_resource::<MenuInput>();
+        w.init_resource::<Device>();
         w.resource_mut::<VoteUi>().t = 4.0;
         w.run_system_once(shop_update).unwrap();
         assert!(w.resource::<PendingPranks>().0.is_empty(), "рано");

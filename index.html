@@ -125,7 +125,7 @@
       window.AudioContext = new Proxy(window.AudioContext, {
         construct(target, args) { const c = new target(...args); ctxs.push(c); return c; },
       });
-      const wake = () => ctxs.forEach((c) => c.state !== "running" && c.resume());
+      const wake = () => ctxs.forEach((c) => c.state !== "running" && c.state !== "closed" && c.resume());
       for (const ev of ["pointerdown", "keydown", "touchend"]) addEventListener(ev, wake, { capture: true });
     })();
     // Полоска загрузки: считаем байты wasm по мере скачивания. Но тогда браузер не хранит скомпилированную
@@ -279,6 +279,49 @@
         },
         close() { ready = true; clearTimeout(slow); try { wt.close(); } catch {} },
       };
+    };
+  </script>
+  <script id="game-mic">
+    // Микрофон для голоса (src/voice.rs): cb(отсчёты, частота) примерно раз в 20 мс, пока не позовут stop().
+    // stop гасит и сами дорожки, чтобы у вкладки пропал значок записи. Отказали или микрофона нет — слышно только других.
+    // Проверка — tools/mic.test.mjs.
+    window.chushpanyMic = (cb) => {
+      let stopped = false, tracks = [], ctx;
+      const close = () => {
+        tracks.forEach((t) => t.stop());
+        ctx?.close();
+        [tracks, ctx] = [[], null];
+      };
+      // звук копим в звуковом потоке: будить страницу на каждые 128 отсчётов незачем
+      const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+        buf = new Float32Array(1024); n = 0;
+        process([[pcm]]) {
+          if (!pcm) return true;
+          this.buf.set(pcm, this.n);
+          this.n += pcm.length;
+          if (this.n === this.buf.length) { this.port.postMessage(this.buf); this.n = 0; }
+          return true;
+        }
+      })`;
+      const open = async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        tracks = stream.getTracks();
+        // пока спрашивали разрешение, голос уже выключили
+        if (stopped) return close();
+        // вынули наушники — берём микрофон, который теперь по умолчанию
+        tracks[0].onended = () => { close(); setTimeout(() => stopped || start(), 3000); };
+        const c = ctx = new AudioContext();
+        const url = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
+        try { await c.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+        if (ctx !== c) return;
+        const node = new AudioWorkletNode(c, "mic", { channelCount: 1, channelCountMode: "explicit" });
+        node.port.onmessage = ({ data }) => { if (ctx === c) cb(data, c.sampleRate); };
+        // на выход узел отдаёт тишину, но без выхода браузер его не считает
+        c.createMediaStreamSource(stream).connect(node).connect(c.destination);
+      };
+      const start = () => open().catch((e) => { close(); console.info("[чушпаны] микрофон не открылся:", e.name); });
+      start();
+      return { stop() { stopped = true; close(); } };
     };
   </script>
 </head>

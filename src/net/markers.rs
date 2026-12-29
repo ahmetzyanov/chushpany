@@ -11,7 +11,7 @@ use crate::{
     ui::Modal,
 };
 use bevy::{
-    camera::visibility::NoFrustumCulling, prelude::*, render::render_resource::AsBindGroup,
+    camera::visibility::{NoFrustumCulling, RenderLayers}, prelude::*, render::render_resource::AsBindGroup,
     shader::ShaderRef, sprite_render::{Material2d, Material2dPlugin}, window::{CursorOptions, PrimaryWindow},
 };
 
@@ -196,7 +196,7 @@ fn place(mut commands: Commands, players: Players, art: Res<Art>, mut materials:
         let Some((index, color)) = players.player(mark.slot) else { continue };
         let ring = ImageNode::new(art.ring_hd.clone()).with_color(color);
         let hand = commands.spawn((
-            PendingHand(index), Transform::default(), Visibility::Hidden, NoFrustumCulling,
+            PendingHand(index), Transform::default(), Visibility::Hidden, NoFrustumCulling, RenderLayers::layer(crate::mirrors::EYES),
             MeshMaterial2d(materials.add(Pointer { rim: color.to_linear() })), DespawnOnExit(*players.state.get()),
         )).id();
         commands.spawn((

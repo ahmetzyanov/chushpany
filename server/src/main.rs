@@ -39,6 +39,8 @@ const NIGHT_LOG: usize = 60 * 60 * TICK_HZ as usize;
 /// Сколько ждать снимок подвала перед стартом ночи; не пришёл — ночь без входа посреди.
 const BASE_WAIT: Duration = Duration::from_secs(3);
 const MAX_SNAPSHOT: usize = 64 * 1024;
+/// Кусков голоса в секунду от игрока: говорящий шлёт 50, остальное — запас на рывок сети.
+const VOICE_RATE: u16 = 60;
 /// Нажатий нет столько тактов подряд — связь у игрока встала: отпускаем за него кнопки, чтобы чушпан
 /// не убежал сам в стену или под машину. Меньше нельзя: на пинге 250 один потерянный пакет — это ~0,3 с тишины.
 const RELEASE: u16 = TICK_HZ as u16 / 2;
@@ -163,6 +165,8 @@ struct Member {
     rtt: u16,
     /// Когда пришёл последний пинг: игра шлёт его раз в секунду, свёрнутая вкладка — нет.
     pinged: Instant,
+    /// Голос: с какого момента считаем секунду и сколько кусков в ней пришло.
+    voice: (Instant, u16),
     st: St,
 }
 
@@ -202,6 +206,15 @@ impl Member {
         self.input.pressed = 0;
         self.input.duck_press = false;
         i
+    }
+
+    /// Можно ли раздать ещё кусок голоса: лишнее сверх `VOICE_RATE` в секунду выбрасываем.
+    fn voice_ok(&mut self) -> bool {
+        if self.voice.0.elapsed() >= Duration::from_secs(1) {
+            self.voice = (Instant::now(), 0);
+        }
+        self.voice.1 = self.voice.1.saturating_add(1);
+        self.voice.1 <= VOICE_RATE
     }
 
     /// Пинг для всех; `u16::MAX` — игра свёрнута (живы только сокетом).
@@ -537,7 +550,7 @@ impl Server {
         }
         let Some(c) = self.clients.get_mut(&id) else { return };
         c.user = Some(user.clone());
-        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Waiting };
+        let member = Member { conn: id, slot: 0, user: user.clone(), name, character, hat, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), voice: (Instant::now(), 0), st: St::Waiting };
         let code = match join {
             None => {
                 let Some(open) = db_ok(self.db.open_lobbies(), "счёт подвалов") else {
@@ -761,6 +774,17 @@ impl Server {
                 l.sums[k].got.push((slot, hash));
                 let all = l.members.iter().filter(|m| m.st == St::Live && !m.healing).count();
                 self.judge(code, k, all);
+            }
+            ToServer::Voice { seq, data } => {
+                // что внутри, сервер не смотрит; в `history` не кладём: вернувшемуся старые слова ни к чему
+                if me.st != St::Live || data.len() > MAX_VOICE || !me.voice_ok() {
+                    return;
+                }
+                let to: Vec<u64> = l.members.iter().filter(|m| m.st == St::Live && m.conn != id).map(|m| m.conn).collect();
+                let msg = ToClient::Voice { slot, seq, data };
+                for c in to {
+                    self.send(c, &msg);
+                }
             }
             ToServer::Hello { .. } | ToServer::Ping { .. } => {}
         }
@@ -1118,7 +1142,7 @@ mod tests {
     /// пачка после рывка и лишний запас склеиваются; номер 0 отпускает всё сразу.
     #[test]
     fn input_queue_one_per_tick() {
-        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Live };
+        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), voice: (Instant::now(), 0), st: St::Live };
         let at = |seq, mx, pressed| NetInput { mx, pressed, seq, ..NetInput::default() };
         for i in [at(1, 1, 1), at(2, -1, 0), at(1, 1, 1), at(3, 0, 0)] {
             m.queue_input(i);
@@ -1148,7 +1172,7 @@ mod tests {
     /// Связь встала: полсекунды держим последнее нажатие, дальше отпускаем; ожила — снова слушаемся.
     #[test]
     fn silent_player_stops() {
-        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), st: St::Live };
+        let mut m = Member { conn: 0, slot: 0, user: String::new(), name: String::new(), character: 0, hat: 0, input: NetInput::default(), queue: VecDeque::new(), full: 0, quiet: 0, healing: false, rtt: 0, pinged: Instant::now(), voice: (Instant::now(), 0), st: St::Live };
         m.queue_input(NetInput { mx: 100, held: 1, seq: 1, ..NetInput::default() });
         let mx: Vec<i8> = (0..RELEASE + 5).map(|_| m.next_input().mx).collect();
         assert!(mx[..RELEASE as usize].iter().all(|x| *x == 100), "{mx:?}");
@@ -1166,10 +1190,8 @@ mod tests {
         assert_eq!(verdict(&[], None), None);
     }
 
-    /// Хозяин вышел и вернулся на свой слот: ночь начинает уже следующий, а его старт не берём.
-    #[test]
-    fn host_passes_on() {
-        let mut srv = Server {
+    fn server() -> Server {
+        Server {
             db: Db::open(":memory:").unwrap(),
             max_lobbies: 1,
             clients: HashMap::new(),
@@ -1183,14 +1205,60 @@ mod tests {
             loss: 0.0,
             quic_cut: None,
             fast: None,
-        };
+        }
+    }
+
+    /// Игрок вошёл: его номер и дальний конец провода.
+    fn enter(srv: &mut Server, user: &str, join: Option<String>) -> (u64, TcpStream) {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let id = srv.next_id;
+        srv.add_client(WebSocket::from_raw_socket(door.accept().unwrap().0, tungstenite::protocol::Role::Server, None));
+        srv.handle(id, ToServer::Hello { version: VERSION, build: "web".into(), user: user.into(), name: "Шнырь".into(), character: 0, hat: 0, join });
+        (id, far)
+    }
+
+    /// Голос слышат все в подвале, кроме самого говорящего и того, кто ещё входит; в историю он не попадает.
+    /// Лишнее (длинное, чаще 60 раз в секунду) пропадает, но никого не выкидывает.
+    #[test]
+    fn voice_goes_to_others() {
+        let mut srv = server();
+        let (a, far_a) = enter(&mut srv, "aaaaaaaa", None);
+        let code = srv.clients[&a].lobby.clone().unwrap();
+        let (b, far_b) = enter(&mut srv, "bbbbbbbb", Some(code.clone()));
+        srv.handle(a, ToServer::Voice { seq: 1, data: vec![1; 163] }); // b ещё без подвала
+        srv.handle(b, ToServer::Voice { seq: 1, data: vec![1; 163] });
+        srv.handle(a, ToServer::Snapshot { tick: 1, data: vec![] });
+        srv.handle(a, ToServer::Voice { seq: 2, data: vec![2; MAX_VOICE + 1] });
+        for seq in 3..200 {
+            srv.handle(a, ToServer::Voice { seq, data: vec![3; 163] });
+        }
+        srv.handle(b, ToServer::Voice { seq: 7, data: vec![] });
+        let heard = |far: TcpStream| {
+            far.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut ws = WebSocket::from_raw_socket(far, tungstenite::protocol::Role::Client, None);
+            let mut v = vec![];
+            while let Ok(m) = ws.read() {
+                if let Some(ToClient::Voice { slot, seq, data }) = ToClient::decode(&m.into_data()) {
+                    v.push((slot, seq, data.len()));
+                }
+            }
+            v
+        };
+        // первый кусок и ещё 59: длинный в счёт не идёт
+        assert_eq!(heard(far_b), (3..62).map(|seq| (0, seq, 163)).collect::<Vec<_>>());
+        assert_eq!(heard(far_a), [(1, 7, 0)]);
+        assert!(srv.clients.values().all(|c| c.dead.is_none()) && srv.lobbies[&code].history.is_empty());
+    }
+
+    /// Хозяин вышел и вернулся на свой слот: ночь начинает уже следующий, а его старт не берём.
+    #[test]
+    fn host_passes_on() {
+        let mut srv = server();
         let mut far = vec![];
         let mut enter = |srv: &mut Server, user: &str, join: Option<String>| {
-            far.push(TcpStream::connect(door.local_addr().unwrap()).unwrap());
-            let id = srv.next_id;
-            srv.add_client(WebSocket::from_raw_socket(door.accept().unwrap().0, tungstenite::protocol::Role::Server, None));
-            srv.handle(id, ToServer::Hello { version: VERSION, build: "web".into(), user: user.into(), name: "Шнырь".into(), character: 0, hat: 0, join });
+            let (id, end) = enter(srv, user, join);
+            far.push(end);
             id
         };
         let a = enter(&mut srv, "aaaaaaaa", None);

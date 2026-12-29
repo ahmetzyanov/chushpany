@@ -62,8 +62,8 @@ fn page_entries(ui: &SettingsUi) -> (Vec<Entry>, usize) {
     let rows = entries(ui.group);
     // Разделяем экран и частоту кадров, общие клавиши и стрельбу.
     let count = match ui.group {
-        0 | 1 => 9,
-        2 => 11,
+        1 => 9,
+        2 | 4 => 11,
         _ => 10,
     };
     let pages = rows.len().div_ceil(count);

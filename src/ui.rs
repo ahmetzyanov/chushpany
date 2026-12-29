@@ -666,7 +666,8 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &Mouse
         Press::Do(Ctl::Swap) => [Bind::Main, Bind::Side, Bind::Knife].map(|b| s.name(b)).into(),
         Press::Do(Ctl::Main) => vec![s.name(Bind::Main)],
         Press::Do(Ctl::Side) => vec![s.name(Bind::Side)],
-        Press::Do(Ctl::Knife) => vec![s.name(Bind::Knife)],
+        Press::Do(Ctl::Knife | Ctl::Third) => vec![s.name(Bind::Knife)],
+        Press::Do(Ctl::Blade) => vec![s.name(Bind::Swap)],
         Press::Do(ctl) => ctl.binds().iter().map(|&b| s.name(b)).collect(),
         Press::Gas => vec![s.name(Bind::Up)],
         Press::Brake => vec![s.name(Bind::Down)],
@@ -698,8 +699,8 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
             (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, if rt { "RT" } else { "LT" })
         }
         Press::Brake => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "LT"),
-        Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),
-        Press::Do(Ctl::Knife) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "R"),
+        Press::Do(Ctl::Swap | Ctl::Main | Ctl::Side | Ctl::Third) => (Cap { radius: 9.0, ..round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)) }, "RB"),
+        Press::Do(Ctl::Knife | Ctl::Blade) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "R"),
         // левый стик нажать
         Press::Do(Ctl::Run) => (round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79)), "L"),
         Press::Do(Ctl::View) => (round(c(0xf5, 0xc5, 0x3d), c(0xa8, 0x7c, 0x17)), "Y"),

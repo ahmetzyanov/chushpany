@@ -22,6 +22,12 @@ struct Light {
     fog: vec4<f32>,
     veil: vec4<f32>,
     reach: array<vec4<f32>, 64>,
+    // открытая дорога: 0 — нет, 1 — закат, 2 — ночь; дальность фар; грязь на левой и правой
+    day: vec4<f32>,
+    // буря: фронт по x, густота, молния (где . насколько), клевок фар
+    storm: vec4<f32>,
+    // песок у глаз: густота, откуда начинается, сколько пролетел ветер, сила полос
+    sand: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> light: Light;
 
@@ -63,6 +69,225 @@ fn sky(v: vec3<f32>) -> vec3<f32> {
     let low = noise(p + vec2<f32>(0.0, 0.16)) * 0.55 + noise((p + vec2<f32>(0.0, 0.16)) * 2.1 + 7.0) * 0.3 + noise(p * 4.3) * 0.15;
     let cloud = mix(vec3<f32>(0.2, 0.29, 0.32), vec3<f32>(0.72, 0.47, 0.3), smoothstep(-0.02, 0.1, n - low));
     return mix(c, cloud, smoothstep(0.54, 0.6, n) * 0.62 * smoothstep(0.02, 0.14, h));
+}
+
+// ---------------------------------------------------------------- открытая дорога («Не глуши»): закат, ночь, фары и буря
+
+const SUNSET = vec3<f32>(0.956, 0.238, 0.170);
+const MOON = vec3<f32>(0.350, -0.600, 0.720);
+const LAMP = vec3<f32>(1.0, 0.86, 0.64);
+
+fn open_road() -> bool {
+    return light.day.x > 0.0;
+}
+
+// Насколько стемнело.
+fn late() -> f32 {
+    return clamp(light.day.x - 1.0, 0.0, 1.0);
+}
+
+// Небо без облаков; им же освещено всё вокруг.
+fn evening(v: vec3<f32>) -> vec3<f32> {
+    let h = max(v.z, 0.0);
+    let ahead = 0.5 + 0.5 * dot(v.xy, SUNSET.xy) / max(length(v.xy), 0.001);
+    let warm = mix(vec3<f32>(0.23, 0.155, 0.175), vec3<f32>(0.055, 0.085, 0.165), sqrt(smoothstep(0.0, 0.75, h)))
+        + vec3<f32>(0.95, 0.36, 0.085) * exp(-h * 6.5) * (0.06 + 0.94 * ahead * ahead * ahead);
+    let cold = mix(vec3<f32>(0.024, 0.031, 0.050), vec3<f32>(0.007, 0.011, 0.024), sqrt(smoothstep(0.0, 0.7, h)));
+    // последняя полоска зари держится до самой ночи
+    let k = late();
+    return mix(warm, cold, k) + vec3<f32>(0.10, 0.030, 0.008) * exp(-h * 16.0) * pow(ahead, 6.0) * k * (1.0 - k * 0.7);
+}
+
+// Одна фара. Ближний свет: широкий веер со срезом сверху и горячее пятно вдаль. `n` — куда смотрит грань, ноль — воздух.
+fn bulb(p: vec3<f32>, n: vec3<f32>, at: vec3<f32>, to: vec2<f32>, dirt: f32) -> f32 {
+    let d = p - at;
+    let far = dot(d, d);
+    let l = d * inverseSqrt(max(far, 1.0));
+    let along = dot(l.xy, to);
+    if along <= 0.05 {
+        return 0.0;
+    }
+    let side = (l.y * to.x - l.x * to.y) / along;
+    let up = l.z / along - light.storm.w;
+    let fan = exp(-side * side * 3.6) * smoothstep(0.075, -0.045, up) * smoothstep(-1.6, -0.25, up);
+    let spot = exp(-side * side * 34.0 - (up + 0.02) * (up + 0.02) * 420.0);
+    let open = 1.0 - dirt;
+    // грязь съедает сначала дальнее пятно, потом и веер
+    let e = (fan * 0.5 * (0.05 + 0.95 * open) + spot * 2.6 * open * open) / (1.0 + far / (light.day.y * light.day.y));
+    let facing = select(0.42 + 0.58 * max(-dot(n, l), 0.0), 1.0, dot(n, n) < 0.5) * select(1.0, 0.25, dot(n, l) > 0.25);
+    return e * facing;
+}
+
+fn headlights(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let to = light.beam[0].zw;
+    if dot(to, to) < 0.5 {
+        return 0.0;
+    }
+    let left = vec2<f32>(-to.y, to.x) * 10.8;
+    let z = light.decks.x + 15.0;
+    // засветло фары едва видны
+    return (bulb(p, n, vec3<f32>(light.beam[0].xy + left, z), to, light.day.z) + bulb(p, n, vec3<f32>(light.beam[0].xy - left, z), to, light.day.w)) * mix(0.3, 1.0, late());
+}
+
+// Лампочка: место и сила — плафон в кузове и стоп-сигналы.
+fn bead(p: vec3<f32>, n: vec3<f32>, at: vec4<f32>, soft: f32) -> f32 {
+    let d = at.xyz - p;
+    let far = dot(d, d);
+    return at.w * soft / (far + soft) * (0.35 + 0.65 * max(dot(n, d) * inverseSqrt(max(far, 0.01)), 0.0)) * smoothstep(9.0 * soft, 2.0 * soft, far);
+}
+
+// Стена бури на луче длиной `far`: плоскость поперёк дороги, вверху рваная, внутри — мгла.
+fn wall(c: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
+    let thick = light.storm.y;
+    if thick <= 0.0 {
+        return c;
+    }
+    let eye = view.world_position;
+    let gap = eye.x - light.storm.x;
+    var start = 0.0;
+    var end = far;
+    if gap > 0.0 {
+        if dir.x > -0.001 {
+            return c;
+        }
+        start = -gap / dir.x;
+    } else if dir.x > 0.001 {
+        end = min(far, -gap / dir.x);
+    }
+    if end <= start {
+        return c;
+    }
+    let at = eye + dir * start;
+    let clock = light.fog.z;
+    // клубы ползут вверх и вбок, крупные медленнее мелких
+    let q = vec2<f32>(at.y * 0.00115, at.z * 0.0017) + vec2<f32>(clock * 0.035, -clock * 0.05);
+    let puff = noise(q) * 0.5 + noise(q * 2.3 + vec2<f32>(3.1, clock * -0.06)) * 0.3 + noise(q * 5.1 + vec2<f32>(9.7, clock * -0.11)) * 0.2;
+    let top = 2700.0 * (0.62 + 0.76 * puff);
+    let high = select(1.0, smoothstep(top, top * 0.72, at.z), gap > 0.0);
+    let k = late();
+    let part = high * (1.0 - exp(-(end - start) * thick));
+    let up = clamp(at.z / top, 0.0, 1.0);
+    let lump = 0.42 + 1.1 * smoothstep(0.25, 0.75, puff);
+    var dust = mix(vec3<f32>(0.150, 0.074, 0.036), vec3<f32>(0.0105, 0.0080, 0.0068), k) * lump;
+    dust += vec3<f32>(0.34, 0.125, 0.035) * (1.0 - k) * up * lump * 0.8;
+    // молния внутри: видно сами клубы
+    let bolt = fract(light.storm.z);
+    let spot = (at.y - eye.y - floor(light.storm.z) * 700.0) / 1500.0;
+    dust += vec3<f32>(0.55, 0.62, 0.95) * bolt * bolt * 2.2 * lump * lump * (0.12 + exp(-spot * spot * 3.0 - up * 1.5));
+    return mix(c, dust, part);
+}
+
+// Шум, который по второй оси замкнут в кольцо из `ring` клеток.
+fn swirl(p: vec2<f32>, ring: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x = vec2<f32>(i.x, i.x + 1.0) - 512.0 * floor(vec2<f32>(i.x, i.x + 1.0) / 512.0);
+    let y = vec2<f32>(i.y, i.y + 1.0) - ring * floor(vec2<f32>(i.y, i.y + 1.0) / ring);
+    return mix(mix(hash(vec2<f32>(x.x, y.x)), hash(vec2<f32>(x.y, y.x)), u.x), mix(hash(vec2<f32>(x.x, y.y)), hash(vec2<f32>(x.y, y.y)), u.x), u.y);
+}
+
+// Песчаный ветер вокруг глаза. Дует вдоль дороги (ось x), поэтому полосы лежат на трёх трубах вокруг этой оси:
+// сбоку они мчатся мимо, по ветру и против него сходятся в точку. Чем гуще песок, тем ближе он прячет всё.
+fn sandy(c: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
+    let thick = light.sand.x;
+    let room = light.sand.y;
+    if thick <= 0.0 || far <= room {
+        return c;
+    }
+    let k = late();
+    let up = 0.75 + 0.5 * smoothstep(-0.5, 0.9, dir.z);
+    let dust = mix(vec3<f32>(0.33, 0.185, 0.085), vec3<f32>(0.030, 0.0205, 0.0125), k) * up;
+    let bolt = fract(light.storm.z);
+    let glow = vec3<f32>(0.55, 0.62, 0.95) * bolt * bolt * 0.3;
+    var o = mix(c, dust + glow, 1.0 - exp((room - far) * thick));
+    let off = max(length(dir.yz), 0.001);
+    // под конец ближние полосы закрывают и то, что у самых глаз: слепит не ровная краска, а сам ветер
+    let blind = smoothstep(0.06, 0.4, thick);
+    let around = atan2(dir.y, dir.z) / 6.2831853;
+    var tube = 190.0;
+    for (var i = 0; i < 3; i++) {
+        let t = tube / off;
+        let last = select(0.0, blind, i == 2);
+        if t > room && (t < far || last > 0.0) {
+            let x = (t * dir.x - light.sand.z) / tube;
+            let bend = around + 0.012 * sin(x * 0.9 + f32(i) * 2.0);
+            let n = swirl(vec2<f32>(x * 0.55, bend * 34.0), 34.0) * 0.6 + swirl(vec2<f32>(x * 1.3 + 40.0, bend * 89.0), 89.0) * 0.4;
+            // и у кабины, и у самой вещи полоса сходит на нет, а не обрезана
+            let shown = max(exp((room - t) * thick * 0.6) * smoothstep(0.0, 0.35, far / t - 1.0), last * 0.7) * smoothstep(room, room * 1.7 + 1.0, t);
+            let a = smoothstep(0.42, 0.85, n) * light.sand.w * shown * smoothstep(0.03, 0.25, off);
+            o = mix(o, dust * (0.55 + 1.9 * n) + glow, a * 0.85);
+        }
+        tube *= 0.36;
+    }
+    return o;
+}
+
+// Всё, что между глазом и вещью: дымка в цвет зари, лучи фар в пыли и буря.
+fn open_air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    let far = length(away);
+    let dir = away / max(far, 0.001);
+    let gap = view.world_position.x - light.storm.x;
+    // чем ближе фронт, тем больше пыли летит впереди него
+    let near = smoothstep(1900.0, -150.0, gap) * step(0.0000001, light.storm.y);
+    let haze = evening(normalize(vec3<f32>(dir.xy, 0.07))) * 0.85;
+    var o = mix(c, haze, 1.0 - exp(-far / mix(light.fog.y, light.fog.y * 0.3, near)));
+    o = wall(o, dir, far);
+    if far > 60.0 && dot(light.beam[0].zw, light.beam[0].zw) > 0.5 {
+        let reach = min(far, 1500.0);
+        var glow = 0.0;
+        var was = 0.0;
+        // шесть проб: вблизи чаще
+        for (var i = 1; i <= 6; i++) {
+            let x = f32(i) / 6.0;
+            let t = reach * x * x;
+            let p = view.world_position + dir * (was + t) * 0.5;
+            glow += headlights(p, vec3<f32>(0.0)) * (t - was) * exp(-t / 1100.0);
+            was = t;
+        }
+        o += LAMP * glow * (0.00016 + 0.0011 * near * near);
+    }
+    return sandy(o, dir, far);
+}
+
+// Небо со всем, что на нём: облака, солнце у горизонта, звёзды, луна и буря за спиной.
+fn open_sky(v: vec3<f32>) -> vec3<f32> {
+    let k = late();
+    let h = max(v.z, 0.0);
+    var c = evening(v);
+    let to = dot(v, SUNSET);
+    c += vec3<f32>(1.0, 0.42, 0.12) * pow(max(to, 0.0), 40.0) * 0.55 * (1.0 - k);
+    c = mix(c, vec3<f32>(5.0, 2.6, 0.95), smoothstep(0.99925, 0.99955, to) * (1.0 - smoothstep(0.0, 0.5, k)));
+    let g = vec2<f32>(atan2(v.x, -v.y), v.z) * 105.0;
+    let twinkle = step(0.987, hash(floor(g))) * (1.0 - smoothstep(0.0, 0.26, length(fract(g) - 0.5)));
+    c += vec3<f32>(0.5, 0.56, 0.7) * twinkle * smoothstep(0.05, 0.4, h) * k * k;
+    let m = dot(v, MOON);
+    c += vec3<f32>(0.05, 0.065, 0.09) * pow(max(m, 0.0), 220.0) * k;
+    c = mix(c, vec3<f32>(0.95, 1.0, 1.1) * (0.75 + 0.35 * noise(v.xz * 90.0)), smoothstep(0.99935, 0.99965, m) * k);
+    // облака растянуты вдоль горизонта, снизу их поджигает солнце
+    let p = v.xy / (h + 0.16) * vec2<f32>(0.75, 1.9);
+    let n = noise(p) * 0.52 + noise(p * 2.2 + 7.0) * 0.3 + noise(p * 4.6 + 3.0) * 0.18;
+    let ahead = 0.5 + 0.5 * dot(v.xy, SUNSET.xy) / max(length(v.xy), 0.001);
+    let lit = mix(vec3<f32>(0.16, 0.10, 0.125), vec3<f32>(0.95, 0.30, 0.105), ahead * ahead * exp(-h * 2.4));
+    c = mix(c, mix(lit, vec3<f32>(0.013, 0.017, 0.027), k), smoothstep(0.44, 0.68, n) * 0.8 * smoothstep(0.015, 0.14, h));
+    return sandy(wall(c, v, 1e6), v, 1e6);
+}
+
+// Свет на поверхность под открытым небом: заря, луна, фары, плафон и стоп-сигналы.
+fn outdoors(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    let k = late();
+    let up = n.z * 0.5 + 0.5;
+    let warm = mix(vec3<f32>(0.052, 0.045, 0.040), vec3<f32>(0.150, 0.146, 0.185), up) + vec3<f32>(0.22, 0.100, 0.044) * pow(0.5 + 0.5 * dot(n, SUNSET), 3.0);
+    let cold = mix(vec3<f32>(0.0065, 0.0068, 0.0080), vec3<f32>(0.0190, 0.0265, 0.0430), up);
+    let day = 1.0 - k;
+    var e = mix(warm, cold, k);
+    e += vec3<f32>(1.75, 0.80, 0.30) * smoothstep(0.0, 0.5, dot(n, SUNSET)) * day * day * 0.75;
+    e += vec3<f32>(0.026, 0.037, 0.060) * max(dot(n, MOON), 0.0) * k;
+    e += LAMP * headlights(p, n) * 2.7;
+    e += vec3<f32>(1.0, 0.055, 0.02) * bead(p, n, light.beam[1], 240.0);
+    e += vec3<f32>(1.0, 0.66, 0.34) * bead(p, n, light.beam[2], 260.0);
+    let bolt = fract(light.storm.z);
+    return e + vec3<f32>(0.24, 0.28, 0.42) * bolt * bolt * (0.3 + 0.7 * max(-n.x, 0.0));
 }
 
 // Вблизи точка листа крупнее точки экрана: сглаживаем кубически, иначе видны квадраты и зерно.
@@ -190,7 +415,7 @@ fn night(t: vec4<f32>, edge: f32, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> 
 }
 
 // Машина: краска цвета игрока, две ступени тени, тёплая под фонарём; на верхних гранях и стёклах — небо мазком.
-fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: vec3<f32>) -> vec3<f32> {
+fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, own: vec3<f32>, look: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
     let painted = smoothstep(0.35, 0.9, t.a);
     var c = t.rgb * shade * mix(vec3<f32>(1.0), tint.rgb, painted);
@@ -200,7 +425,7 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     c *= mix(vec3<f32>(0.62, 0.70, 0.78), vec3<f32>(1.22, 1.0, 0.76), pool);
     // отражение: полоса зари у горизонта, рваная, как от кисти
     let r = reflect(look, n);
-    let band = r.z + (noise(p.xy * 0.35 + p.z) - 0.5) * 0.08;
+    let band = r.z + (noise(own.xy * 0.35 + own.z) - 0.5) * 0.08;
     let sheen = smoothstep(0.1, 0.13, band) * smoothstep(0.34, 0.3, band);
     let lacquer = step(0.12, dot(t.rgb, vec3<f32>(0.33)) + painted);
     c += sheen * mix(vec3<f32>(0.05, 0.08, 0.09), vec3<f32>(0.16, 0.11, 0.05), pool) * lacquer;
@@ -246,6 +471,13 @@ fn veiled(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
 
 // Дымка — только на соседних кварталах.
 fn misty(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    if open_road() {
+        let p = away + view.world_position;
+        let k = late();
+        let e = mix(vec3<f32>(1.15, 0.92, 0.80), vec3<f32>(0.20, 0.25, 0.36), k) + LAMP * headlights(p, vec3<f32>(0.0)) * 1.9
+            + vec3<f32>(1.0, 0.055, 0.02) * bead(p, vec3<f32>(0.0), light.beam[1], 240.0) + vec3<f32>(1.0, 0.66, 0.34) * bead(p, vec3<f32>(0.0), light.beam[2], 260.0);
+        return open_air(c * e, away);
+    }
     let fog = smoothstep(light.fog.x, light.fog.y, length(away)) * 0.8;
     let haze = linear(dusk(normalize(vec3<f32>(away.xy, 0.0)))) * 0.2;
     return veiled(mix(c, haze, fog), away + view.world_position);
@@ -280,8 +512,11 @@ struct Placed {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // место и нормаль на самой вещи, в мировых единицах: по ним кладём зерно, иначе вещь едет, а узор стоит
+    @location(3) own: vec3<f32>,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) instance_index: u32,
+    @location(6) own_normal: vec3<f32>,
 }
 
 @if(!CLAY && !WATER)
@@ -289,7 +524,10 @@ struct Placed {
 fn vertex(vertex: Vertex) -> Placed {
     let raw = decompress_vertex(vertex, vertex.instance_index);
     var out: Placed;
-    out.world_position = mesh2d_position_local_to_world(get_world_from_local(vertex.instance_index), vec4<f32>(raw.position, 1.0));
+    let model = get_world_from_local(vertex.instance_index);
+    out.world_position = mesh2d_position_local_to_world(model, vec4<f32>(raw.position, 1.0));
+    out.own = raw.position * vec3<f32>(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+    out.own_normal = raw.normal;
     out.position = mesh2d_position_world_to_clip(out.world_position);
     out.world_normal = mesh2d_normal_local_to_world(raw.normal, vertex.instance_index);
     out.uv = raw.uv;
@@ -338,7 +576,7 @@ fn sieve(at: vec2<f32>, seen: f32) {
 
 @if(!CLAY && !WATER && !DEPTH && !REAL && !CAR_DEPTH)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
     let away = p - view.world_position;
     let mark = in.color.a;
@@ -369,6 +607,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         var v = normalize(away);
         if flood {
             v.z = abs(v.z);
+        }
+        if open_road() {
+            return vec4<f32>(open_sky(v), 1.0);
         }
         return vec4<f32>(linear(sky(v) * 0.72), 1.0);
     }
@@ -408,13 +649,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         @if(SINGLE && !SOLID) {
             sieve(in.position.xy, pane);
         }
-        return vec4<f32>(misty(coat(t, c, in.world_normal, p, normalize(away)), away), pane);
+        return vec4<f32>(misty(coat(t, c, in.world_normal, p, in.own, normalize(away)), away), pane);
     }
     @if(SINGLE && !SOLID) {
         sieve(in.position.xy, tint.a);
     }
     if car {
-        c = coat(t, c, in.world_normal, p, normalize(away));
+        c = coat(t, c, in.world_normal, p, in.own, normalize(away));
     } else if clay {
         c = solid(c, normal, in.uv, p, away, (mark - 0.992) / 0.006);
     } else if mark < 0.93 {
@@ -977,6 +1218,10 @@ fn lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
 @if(REAL)
 fn torch(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
     @if(TORCH) {
+        // фонарик у глаз, а не за зеркалом: у камеры зеркала ближняя граница — само стекло, дальше четырёх единиц
+        if view.clip_from_view[3].z > 4.0 {
+            return Lit(vec3<f32>(0.0), vec3<f32>(0.0));
+        }
         let to = view.world_position + view.world_from_view[0].xyz * 1.6 - view.world_from_view[1].xyz * 1.4 - p;
         let d2 = dot(to, to);
         let l = to * inverseSqrt(d2);
@@ -998,6 +1243,15 @@ fn torch(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> Lit {
 @if(REAL)
 fn surface(base: vec3<f32>, n: vec3<f32>, p: vec3<f32>, away: vec3<f32>, rough: f32, f0: f32, ao: f32) -> vec3<f32> {
     let v = -normalize(away);
+    if open_road() {
+        let r = reflect(-v, n);
+        let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        // у горизонта вместо неба — тёмный лес
+        let around = mix(evening(vec3<f32>(r.xy, 0.0)) * 0.18, evening(r), smoothstep(0.02, 0.26, r.z));
+        // фара в глянце: блик тянется к лампе
+        let shine = LAMP * headlights(p, vec3<f32>(0.0)) * pow(max(dot(r, vec3<f32>(-light.beam[0].zw, 0.12)), 0.0), mix(90.0, 6.0, rough)) * 5.0;
+        return base * outdoors(n, p) * mix(ao, 1.0, 0.25) + (around * (1.0 - rough * 0.6) * ao + shine) * fres;
+    }
     let a = lamps(p, n, v, rough);
     let b = torch(p, n, v, rough);
     let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
@@ -1025,6 +1279,9 @@ fn halo_four(lx: vec4<f32>, ly: vec4<f32>, radius: vec4<f32>, dir: vec3<f32>, fa
 
 @if(REAL)
 fn air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+    if open_road() {
+        return open_air(c, away);
+    }
     let far = length(away);
     let dir = away / far;
     var halo = 0.0;
@@ -1157,7 +1414,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
 @if(!CLAY && !WATER && !DEPTH && REAL && !CAR_DEPTH)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
     let away = p - view.world_position;
     let v = -normalize(away);
@@ -1198,14 +1455,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
     var h = bright(base) * 0.5;
     var tone = vec3<f32>(1.0);
+    // земля и комната — в мире: их лужи обязаны совпасть с `look.wesl`; остальное носит узор на себе
+    let still = ground || room;
+    var own = select(in.own, p, still);
+    let side = select(select(cross(dpdx(in.own), dpdy(in.own)), in.own_normal, dot(in.own_normal, in.own_normal) > 0.5), n, still);
     if !room && flood && p.z < light.fog.z - 0.05 {
         p.z = 2.0 * light.fog.z - p.z;
         n.z = -n.z;
+        // отражение запечено в ту же сетку: узор на нём — от настоящей вещи
+        own = p;
         tone = vec3<f32>(0.42, 0.55, 0.60);
     }
     // WebGPU: производные считаем до выхода любой точки из группы, включая небо и вырезки.
-    let a = abs(n);
-    let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y));
+    let a = abs(side);
+    let q = select(select(own.xz, own.yz, a.x > a.y), own.xy, a.z > max(a.x, a.y));
     let width = max(fwidth(q.x), fwidth(q.y));
     let fine = grit(q, width, 5.0) * 0.5 + grit(q, width, 13.0) * 0.5;
     var wet_floor = 0.0;
@@ -1281,7 +1544,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             h *= 0.6;
         } else {
             // ржавчина и грязь пятнами
-            base *= 0.6 + 0.65 * fbm(vec2<f32>(p.x + p.y, p.z) * 0.35);
+            base *= 0.6 + 0.65 * fbm(vec2<f32>(own.x + own.y, own.z) * 0.35);
             rough = 0.62;
             h = h * 0.6 + fine * 0.015;
         }
@@ -1295,6 +1558,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         }
     }
     if mark < 0.5 {
+        if open_road() {
+            return vec4<f32>(open_sky(-v), 1.0);
+        }
         return vec4<f32>(firmament(vec3<f32>(-v.xy, select(-v.z, abs(v.z), flood))), 1.0);
     }
     @if(!SOLID) {

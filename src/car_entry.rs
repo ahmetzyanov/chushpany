@@ -101,6 +101,8 @@ pub struct Armed {
     /// Сколько секунд машина стоит и насколько лапа уже легла на окно, 0..1.
     pub still: f32,
     pub rest: f32,
+    /// Правая и левая заняты делом в кабине: к чему тянутся, в осях машины, и насколько уже дотянулись, 0..1.
+    pub reach: [(Vec3, f32); 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -431,6 +433,10 @@ impl Entry {
             let at = self.muzzle(0., arm.look.x).lerp(self.muzzle(1., arm.look.x) + turn * sight * scale, arm.lean);
             (target.lerp(local(at), arm.out), grip.slerp(rotation.inverse() * turn, arm.out))
         });
+        let (mut hands, mut hug) = (hands, hug);
+        for ((h, r), &(to, k)) in hands.iter_mut().zip(&mut hug).zip(&arm.reach) {
+            (h.0, r.2) = (h.0.lerp(local(to), k), r.2 * (1. - k));
+        }
         let pull = ease(t, 1.85, 2.29) * (1. - ease(t, 2.35, 2.95)) + jam * 0.7 + knock * 0.6;
         // целится — грудь доворачивается к цели, остальное добирает шея
         let aside = self.limit(arm.look.x);
