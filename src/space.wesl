@@ -190,7 +190,7 @@ fn night(t: vec4<f32>, edge: f32, shade: vec3<f32>, p: vec3<f32>, mark: f32) -> 
 }
 
 // Машина: краска цвета игрока, две ступени тени, тёплая под фонарём; на верхних гранях и стёклах — небо мазком.
-fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: vec3<f32>) -> vec3<f32> {
+fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, own: vec3<f32>, look: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
     let painted = smoothstep(0.35, 0.9, t.a);
     var c = t.rgb * shade * mix(vec3<f32>(1.0), tint.rgb, painted);
@@ -200,7 +200,7 @@ fn coat(t: vec4<f32>, shade: vec3<f32>, normal: vec3<f32>, p: vec3<f32>, look: v
     c *= mix(vec3<f32>(0.62, 0.70, 0.78), vec3<f32>(1.22, 1.0, 0.76), pool);
     // отражение: полоса зари у горизонта, рваная, как от кисти
     let r = reflect(look, n);
-    let band = r.z + (noise(p.xy * 0.35 + p.z) - 0.5) * 0.08;
+    let band = r.z + (noise(own.xy * 0.35 + own.z) - 0.5) * 0.08;
     let sheen = smoothstep(0.1, 0.13, band) * smoothstep(0.34, 0.3, band);
     let lacquer = step(0.12, dot(t.rgb, vec3<f32>(0.33)) + painted);
     c += sheen * mix(vec3<f32>(0.05, 0.08, 0.09), vec3<f32>(0.16, 0.11, 0.05), pool) * lacquer;
@@ -280,8 +280,11 @@ struct Placed {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // место и нормаль на самой вещи, в мировых единицах: по ним кладём зерно, иначе вещь едет, а узор стоит
+    @location(3) own: vec3<f32>,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) instance_index: u32,
+    @location(6) own_normal: vec3<f32>,
 }
 
 @if(!CLAY && !WATER)
@@ -289,7 +292,10 @@ struct Placed {
 fn vertex(vertex: Vertex) -> Placed {
     let raw = decompress_vertex(vertex, vertex.instance_index);
     var out: Placed;
-    out.world_position = mesh2d_position_local_to_world(get_world_from_local(vertex.instance_index), vec4<f32>(raw.position, 1.0));
+    let model = get_world_from_local(vertex.instance_index);
+    out.world_position = mesh2d_position_local_to_world(model, vec4<f32>(raw.position, 1.0));
+    out.own = raw.position * vec3<f32>(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+    out.own_normal = raw.normal;
     out.position = mesh2d_position_world_to_clip(out.world_position);
     out.world_normal = mesh2d_normal_local_to_world(raw.normal, vertex.instance_index);
     out.uv = raw.uv;
@@ -338,7 +344,7 @@ fn sieve(at: vec2<f32>, seen: f32) {
 
 @if(!CLAY && !WATER && !DEPTH && !REAL && !CAR_DEPTH)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
     let away = p - view.world_position;
     let mark = in.color.a;
@@ -408,13 +414,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
         @if(SINGLE && !SOLID) {
             sieve(in.position.xy, pane);
         }
-        return vec4<f32>(misty(coat(t, c, in.world_normal, p, normalize(away)), away), pane);
+        return vec4<f32>(misty(coat(t, c, in.world_normal, p, in.own, normalize(away)), away), pane);
     }
     @if(SINGLE && !SOLID) {
         sieve(in.position.xy, tint.a);
     }
     if car {
-        c = coat(t, c, in.world_normal, p, normalize(away));
+        c = coat(t, c, in.world_normal, p, in.own, normalize(away));
     } else if clay {
         c = solid(c, normal, in.uv, p, away, (mark - 0.992) / 0.006);
     } else if mark < 0.93 {
@@ -1157,7 +1163,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
 @if(!CLAY && !WATER && !DEPTH && REAL && !CAR_DEPTH)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var p = in.world_position.xyz;
     let away = p - view.world_position;
     let v = -normalize(away);
@@ -1198,14 +1204,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var base = select(mix(t.rgb, soft * 0.75, ink * 0.8), vec3<f32>(1.0), plain);
     var h = bright(base) * 0.5;
     var tone = vec3<f32>(1.0);
+    // земля и комната — в мире: их лужи обязаны совпасть с `look.wesl`; остальное носит узор на себе
+    let still = ground || room;
+    var own = select(in.own, p, still);
+    let side = select(select(cross(dpdx(in.own), dpdy(in.own)), in.own_normal, dot(in.own_normal, in.own_normal) > 0.5), n, still);
     if !room && flood && p.z < light.fog.z - 0.05 {
         p.z = 2.0 * light.fog.z - p.z;
         n.z = -n.z;
+        // отражение запечено в ту же сетку: узор на нём — от настоящей вещи
+        own = p;
         tone = vec3<f32>(0.42, 0.55, 0.60);
     }
     // WebGPU: производные считаем до выхода любой точки из группы, включая небо и вырезки.
-    let a = abs(n);
-    let q = select(select(p.xz, p.yz, a.x > a.y), p.xy, a.z > max(a.x, a.y));
+    let a = abs(side);
+    let q = select(select(own.xz, own.yz, a.x > a.y), own.xy, a.z > max(a.x, a.y));
     let width = max(fwidth(q.x), fwidth(q.y));
     let fine = grit(q, width, 5.0) * 0.5 + grit(q, width, 13.0) * 0.5;
     var wet_floor = 0.0;
@@ -1281,7 +1293,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             h *= 0.6;
         } else {
             // ржавчина и грязь пятнами
-            base *= 0.6 + 0.65 * fbm(vec2<f32>(p.x + p.y, p.z) * 0.35);
+            base *= 0.6 + 0.65 * fbm(vec2<f32>(own.x + own.y, own.z) * 0.35);
             rough = 0.62;
             h = h * 0.6 + fine * 0.015;
         }
