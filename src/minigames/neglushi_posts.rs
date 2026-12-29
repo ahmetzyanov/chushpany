@@ -69,7 +69,7 @@ pub(super) enum Who {
 }
 
 /// Где луч входит в коробку вокруг нуля.
-fn slab(from: Vec3, way: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+pub(super) fn slab(from: Vec3, way: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
     let (mut a, mut b) = (0f32, f32::MAX);
     for k in 0..3 {
         if way[k].abs() < 1e-6 {
@@ -116,41 +116,53 @@ impl Run {
                 best = (t, s);
             }
         };
-        if way.z < -1e-4 {
-            take(Some(-from.z / way.z), Struck::Dirt);
+        // земля: шагаем вдоль пули, пока не окажемся под ней, а последний шаг делим по высоте
+        let over = |t: f32| from.z + way.z * t - self.road.up((from + way * t).truncate());
+        let (mut t, mut was) = (0., over(0.).max(0.));
+        while t < far {
+            let next = (t + 1.5).min(far);
+            let now = over(next);
+            if now < 0. {
+                take(Some(t + (next - t) * was / (was - now)), Struck::Dirt);
+                break;
+            }
+            (t, was) = (next, now);
         }
         let flat = way.truncate();
         let mid = from.truncate() + flat * far * 0.5;
         for s in self.road.near(mid, far * 0.5).filter(|s| s.what != What::Marker && s.what != What::Branch) {
             let l = s.local(from.truncate());
             let w = Vec2::new(flat.dot(s.t), s.t.perp_dot(flat));
-            take(slab(l.extend(from.z), w.extend(way.z), (-s.half).extend(0.), s.half.extend(s.tall)), Struck::Wood);
+            // высоту основания считаем, только если мимо не пролетает
+            if slab(l.extend(0.), w.extend(0.), (-s.half).extend(-1.), s.half.extend(1.)).is_some() {
+                take(slab(l.extend(from.z - self.road.up(s.at)), w.extend(way.z), (-s.half).extend(-1.), s.half.extend(s.tall)), Struck::Wood);
+            }
         }
         // люди пешком и на дверях, щиты
-        let mate = |m: &crew::Mate, at: Vec2| if m.down > 0. { body(at.extend(m.feet()), 0.3, 0.14) } else { body(at.extend(m.feet()), m.tall() + 0.14, 0.2) };
+        let mate = |m: &crew::Mate, at: Vec3| if m.down > 0. { body(at, 0.3, 0.14) } else { body(at, m.tall() + 0.14, 0.2) };
         for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| m.on && who != Who::Mate(*j)) {
             if matches!(m.stand, Stand::Aboard | Stand::Seat(_)) {
                 continue;
             }
-            let at = self.spot(j);
+            let feet = if m.rides() { self.van.out(m.pos.extend(m.feet())) } else { m.pos.extend(self.road.up(m.pos) + m.feet()) };
             if matches!(self.ware(j), Some(Ware::Door(..))) && m.stand == Stand::Ground {
                 let ahead = dir(m.look.x);
-                let rel = from.truncate() - at;
-                let l = Vec3::new(rel.dot(ahead), ahead.perp_dot(rel), from.z);
+                let rel = from.truncate() - m.pos;
+                let l = Vec3::new(rel.dot(ahead), ahead.perp_dot(rel), from.z - feet.z);
                 let w = Vec3::new(flat.dot(ahead), ahead.perp_dot(flat), way.z);
                 take(slab(l, w, Vec3::new(0.26, -0.5, 0.05), Vec3::new(0.34, 0.5, 1.25)), Struck::Shield(j as u8));
             }
-            take(mate(m, at).enter(from, way), Struck::Mate(j as u8));
+            take(mate(m, feet).enter(from, way), Struck::Mate(j as u8));
         }
         for (k, f) in self.foes.iter().enumerate().filter(|(k, f)| f.dead.is_none() && who != Who::Foe(*k)) {
             if f.at.distance_squared(mid) < (far * 0.5 + 1.).powi(2) {
-                take(body(f.at.extend(0.), TALL - HIDE * (1. - f.up), 0.2).enter(from, way), Struck::Foe(k as u16));
+                take(body(f.at.extend(self.road.up(f.at)), TALL - HIDE * (1. - f.up), 0.2).enter(from, way), Struck::Foe(k as u16));
             }
         }
         // машина: кто едет в ней, стреляет наружу через окна
         let inside = matches!(who, Who::Mate(i) if self.crew[i].rides() && self.crew[i].stand != Stand::Roof);
         let v = &self.van;
-        let (l, w) = (v.local(from.truncate()).extend(from.z), turn(flat, -v.yaw).extend(way.z));
+        let (l, w) = (v.inside(from), v.axes().transpose() * way);
         if inside || best.0 < 0.1 {
             return best;
         }
@@ -180,7 +192,7 @@ impl Run {
         };
         if hole {
             for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| m.on && who != Who::Mate(*j) && matches!(m.stand, Stand::Aboard | Stand::Seat(_))) {
-                if let Some(t) = mate(m, m.pos).enter(l, w).filter(|&t| t < best.0) {
+                if let Some(t) = mate(m, m.pos.extend(m.feet())).enter(l, w).filter(|&t| t < best.0) {
                     return (t, Struck::Mate(j as u8));
                 }
             }
@@ -262,18 +274,17 @@ impl Run {
             let (gun, off, hurt) = (m.arms.gun(), m.arms.spread(1. + moving * 0.8), m.arms.hurt());
             m.shot = Some(self.t);
             let look = m.look + off;
-            let eye = { let (e, _) = self.eye(i); self.van.world(e.truncate()).extend(e.z) };
+            let (eye, way) = self.ray(i, look);
             let knife = gun == Weapon::Knife;
             if knife {
                 // ножом прощаем промах вбок
-                let hit = [0., 0.3, -0.3].into_iter().map(|a| { let w = look_dir(look + Vec2::new(a, 0.)); (w, self.trace(eye, w, Who::Mate(i), KNIFE).1) }).find(|h| matches!(h.1, Struck::Foe(_)));
+                let hit = [0., 0.3, -0.3].into_iter().map(|a| { let w = self.ray(i, look + Vec2::new(a, 0.)).1; (w, self.trace(eye, w, Who::Mate(i), KNIFE).1) }).find(|h| matches!(h.1, Struck::Foe(_)));
                 self.say(Fx::Slash(i as u8, hit.is_some()));
                 if let Some((w, s)) = hit {
                     self.strike(s, w, gun, hurt);
                 }
                 continue;
             }
-            let way = look_dir(look);
             let (far, s) = self.trace(eye, way, Who::Mate(i), 90.);
             self.say(Fx::Shot { from: eye, to: eye + way * far, gun, who: Some(i as u8), hit: s });
             self.strike(s, way, gun, hurt);
@@ -302,13 +313,14 @@ impl Run {
                 self.say(Fx::Clunk(at));
                 continue;
             }
+            let ground = self.road.up(at);
             let f = &mut self.foes[k];
             f.t += dt;
             // прячется и высовывается; подошли вплотную — уже не прячется
             let peek = f.t.rem_euclid(3.6) < 2.3 || near < 7. || f.burst > 0;
             f.up += ((peek as u8 as f32) - f.up).clamp(-4. * dt, 4. * dt);
             f.next -= dt;
-            let eye = at.extend(EYE - HIDE * (1. - f.up));
+            let eye = at.extend(ground + EYE - HIDE * (1. - f.up));
             let want = f.aim - eye;
             if want != Vec3::ZERO && f.aim != Vec3::ZERO {
                 let yaw = want.y.atan2_x(want.x);
@@ -347,22 +359,23 @@ impl Run {
     /// Кого выбрал бандит: по людям снаружи охотнее, по колёсам и дверям — раз уж они едут мимо.
     fn pick_target(&self, k: usize, eye: Vec3, rng: &mut GameRng) -> Option<Vec3> {
         let mut list: Vec<(Vec3, f32)> = vec![];
-        for (j, m) in self.crew.iter().enumerate().filter(|(_, m)| m.on && m.down <= 0. && !m.away) {
+        for m in self.crew.iter().filter(|m| m.on && m.down <= 0. && !m.away) {
             let weight = match m.stand {
                 Stand::Ground | Stand::Roof => 1.,
                 Stand::Hang(_) | Stand::Ladder => 0.9,
                 Stand::Seat(_) => 0.25,
                 Stand::Aboard => 0.15,
             };
-            list.push((self.spot(j).extend(m.feet() + m.tall() * 0.6), weight));
+            let z = m.feet() + m.tall() * 0.6;
+            list.push((if m.rides() { self.van.out(m.pos.extend(z)) } else { m.pos.extend(self.road.up(m.pos) + z) }, weight));
         }
         let v = &self.van;
         let side = if v.local(eye.truncate()).y > 0. { 0 } else { 1 };
         for w in [side, side + 2] {
-            list.push((v.world(Van::hub(w)).extend(RIM), 0.35));
+            list.push((v.out(Van::hub(w).extend(RIM)), 0.35));
         }
-        list.push((v.world(FRAMES[side].at(v.doors[side].angle, 0.5, 0.)).extend(0.95), 0.4));
-        list.push((v.pos.extend(1.), 0.4));
+        list.push((v.out(FRAMES[side].at(v.doors[side].angle, 0.5, 0.).extend(0.95)), 0.4));
+        list.push((v.out(Vec3::Z), 0.4));
         list.retain(|(p, _)| {
             let to = *p - eye;
             let far = to.length();

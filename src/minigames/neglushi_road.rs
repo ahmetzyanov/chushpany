@@ -1,6 +1,7 @@
 //! Дорога «Не глуши»: по зерну собирает цепочку кусков, развилки, деревья, столбы, места с вещами и блокпосты.
 //! Всё в метрах, считается один раз на старте и дальше не меняется. Осевая всегда идёт вправо (x растёт),
 //! поэтому дорога сама себя не пересечёт, а ближайшая точка находится по x без перебора.
+//! Высота земли — `up`: по ней и едут, и рисуют, и стреляют. Дома у дороги — `neglushi_sites.rs`.
 use super::*;
 use crate::zhiguli_car::Body;
 use rand::{SeedableRng, rngs::StdRng};
@@ -86,6 +87,23 @@ pub(super) enum Trouble {
     Boil,
 }
 
+/// Что вокруг дороги.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Scape {
+    Steppe,
+    Forest,
+    /// Поле подсолнухов на пологих волнах.
+    Field,
+    /// Скалы с обеих сторон.
+    Gorge,
+    /// С одной стороны гора, с другой обрыв.
+    Cliff,
+    /// Обрыв с обеих сторон.
+    Ridge,
+    /// Берег озера.
+    Shore,
+}
+
 /// Точка осевой: место, куда едут, кривизна (плюс — влево), полуширина, метр от старта и номер куска.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
@@ -104,7 +122,61 @@ pub(super) struct Piece {
     pub trouble: Option<Trouble>,
     /// Насколько вокруг лес: 0 — степь, 1 — чаща.
     pub wood: f32,
+    pub scape: Scape,
 }
+
+/// Поперечный разрез земли через каждые `CELL` метров по x.
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Row {
+    /// Высота дороги.
+    z: f32,
+    /// Насколько поднимается (или обрывается) склон слева и справа, и в полный ли рост там дальние холмы.
+    side: [f32; 2],
+    far: [f32; 2],
+    /// Бугристо ли поле и сколько голого камня.
+    wild: f32,
+    rock: f32,
+}
+const CELL: f32 = 2.;
+
+/// Река или ручей поперёк дороги: середина, куда едут, полуширина дна, берег, глубина русла, высота дороги.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct River {
+    pub at: Vec2,
+    pub t: Vec2,
+    pub half: f32,
+    pub bank: f32,
+    pub deep: f32,
+    pub z: f32,
+    /// Полудлина настила; ноль — моста нет, едут вброд.
+    pub deck: f32,
+}
+impl River {
+    /// Вдоль дороги и поперёк, от середины. Русло виляет.
+    pub fn local(&self, q: Vec2) -> Vec2 {
+        let d = q - self.at;
+        let y = self.t.perp_dot(d);
+        Vec2::new(d.dot(self.t) - if self.deck > 0. { 5. * (y * 0.03).sin_x() } else { 0. }, y)
+    }
+    /// Насколько глубоко точка в русле, 0..1.
+    fn bed(&self, q: Vec2) -> f32 {
+        1. - smooth((self.local(q).x.abs() - self.half) / self.bank)
+    }
+    /// Высота воды.
+    pub fn level(&self) -> f32 {
+        self.z - if self.deck > 0. { self.deep - 1.1 } else { 0.06 }
+    }
+}
+
+/// Озеро: от какого до какого x, с какой стороны (0 — слева) и высота воды.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lake {
+    pub x: (f32, f32),
+    pub side: usize,
+    pub z: f32,
+}
+/// Где кончается берег и начинается вода, м от осевой.
+pub(super) const BEACH: f32 = 15.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum What {
@@ -113,13 +185,26 @@ pub(super) enum What {
     Marker,
     Pole,
     Rail,
+    /// Отбойник над обрывом.
+    Guard,
     /// Ветка просеки: бьёт только двери и тех, кто снаружи.
     Branch,
-    /// Укрытие и будка на блокпосте, сараи и ржавые машины в местах.
+    /// Укрытие и будка на блокпосте, ржавые машины в местах.
     Cover,
     Booth,
-    Shed,
     Wreck,
+    /// Дома: стена, стена под окном, полка, прилавок, стол, лежанка, печь, колонка и опора навеса.
+    Wall,
+    Sill,
+    Shelf,
+    Counter,
+    Table,
+    Bed,
+    Stove,
+    Pump,
+    Pillar,
+    /// Игровой автомат: лицом туда, куда смотрит `t`.
+    Slot,
 }
 
 /// Препятствие: прямоугольник, повёрнутый по `t`.
@@ -199,8 +284,16 @@ pub(super) struct Road {
     pub pieces: Vec<Piece>,
     /// По возрастанию x.
     pub solids: Vec<Solid>,
-    pub loot: Vec<(Ware, Vec2)>,
+    /// Вещи: что, где и на какой высоте от пола.
+    pub loot: Vec<(Ware, Vec2, f32)>,
+    pub sites: Vec<Site>,
+    /// Игровые автоматы: где стоят и куда смотрят.
+    pub slots: Vec<(Vec2, Vec2)>,
     pub posts: Vec<Checkpoint>,
+    pub rows: Vec<Row>,
+    pub row0: f32,
+    pub rivers: Vec<River>,
+    pub lakes: Vec<Lake>,
     /// По возрастанию x.
     pub pits: Vec<Pit>,
     pub len: f32,
@@ -226,7 +319,29 @@ pub(super) fn dice(a: i32, b: i32) -> f32 {
     ((h ^ (h >> 15)) >> 8) as f32 / 16_777_216.
 }
 
-fn smooth(x: f32) -> f32 {
+/// Мягкий шум 0..1 с клеткой в единицу.
+pub(super) fn noise(p: Vec2) -> f32 {
+    let (i, f) = (p.floor(), p - p.floor());
+    let k = f * f * (3. - 2. * f);
+    let at = |x: i32, y: i32| dice(i.x as i32 + x, i.y as i32 + y);
+    (at(0, 0) + (at(1, 0) - at(0, 0)) * k.x) * (1. - k.y) + (at(0, 1) + (at(1, 1) - at(0, 1)) * k.x) * k.y
+}
+
+/// Дальние холмы: у дороги ровно, вдали — гряда на фоне неба.
+fn hill(p: Vec2, far: f32) -> f32 {
+    let k = smooth((far - 46.) / 130.);
+    if k <= 0. {
+        return 0.;
+    }
+    k * (2. + 30. * noise(p / 118.) * (0.35 + 0.65 * noise(p / 47. + 9.)) + 24. * smooth((far - 170.) / 190.) * noise(p / 210. + 4.))
+}
+
+/// Склон высотой `h` в `far` метрах от осевой: гора начинается сразу за обочиной и крутая, обрыв положе.
+fn bank(h: f32, far: f32) -> f32 {
+    h * if h > 0. { smooth((far - 7.2) / 15.) } else { smooth((far - 6.2) / 26.) }
+}
+
+pub(super) fn smooth(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
 }
@@ -279,10 +394,11 @@ impl Road {
                 }
                 yaw = next;
             }
-            road.pieces.push(Piece { kind, from, to: d, trouble: None, wood: 0. });
+            road.pieces.push(Piece { kind, from, to: d, trouble: None, wood: 0., scape: Scape::Steppe });
         }
         road.len = d - 60.;
         road.wood(&mut rng);
+        road.raise(&mut rng);
         road.troubles(&mut rng);
         road.furnish(&mut rng);
         road.plant(&mut rng);
@@ -315,6 +431,10 @@ impl Road {
     /// (`ribbon` в `neglushi_land_view.rs` лепит по этому же), и каждый качает машину один раз.
     pub fn rise(&self, s: &Spot) -> f32 {
         let p = &self.pieces[s.piece];
+        // у домов двор укатан
+        if p.kind == Kind::Stash {
+            return 0.;
+        }
         let dirt = if s.path > 0 || matches!(p.kind, Kind::Cut | Kind::Swamp | Kind::Ford) { 0.85 * smooth((s.d - p.from).min(p.to - s.d) / 5.) } else { 0. };
         let amp = dirt.max(smooth((s.lane.abs() - s.half + 0.2) / 0.8));
         // бугор на каждые пять с половиной метров, местами пропуск
@@ -376,6 +496,9 @@ impl Road {
         let d = s.d + (q - s.p).dot(s.t).clamp(-STEP, STEP);
         let mut spot = Spot { path: k as u8, d, lane, way: s.t, half: s.half, piece: s.piece as usize, ground: Ground::Verge };
         spot.ground = self.ground(&spot);
+        if spot.lane.abs() > spot.half && let Some(o) = self.sites.iter().find(|o| o.paved(q) > 0.) {
+            spot.ground = o.ground();
+        }
         spot
     }
 
@@ -401,7 +524,11 @@ impl Road {
         }
         if s.lane.abs() > s.half {
             // объезд блокпоста — по раскисшей обочине
-            return if kind == Kind::Post && s.lane.abs() < 9. { Ground::Mud(0.25) } else { Ground::Verge };
+            return match kind {
+                Kind::Post if s.lane.abs() < 9. => Ground::Mud(0.25),
+                Kind::Stash if s.lane.abs() < 14. => Ground::Dirt,
+                _ => Ground::Verge,
+            };
         }
         match kind {
             Kind::Ford => {
@@ -420,6 +547,214 @@ impl Road {
         let r = r + 4.2;
         let a = self.solids.partition_point(|s| s.at.x < q.x - r);
         self.solids[a..].iter().take_while(move |s| s.at.x <= q.x + r).filter(move |s| (s.at.y - q.y).abs() <= r)
+    }
+
+    // ------------------------------------------------------------ высота
+
+    /// Кто вокруг и какая где высота. На мостах, в топи и у домов ровно: там и без горки хватает дела.
+    fn raise(&mut self, rng: &mut GameRng) {
+        const EASE: f32 = 30.;
+        let mut z = 0f32;
+        let mut bag: Vec<Scape> = vec![];
+        // наклон, волна, сколько волн, склоны, холмы
+        let mut plan: Vec<(f32, f32, f32, [f32; 2], [f32; 2])> = vec![];
+        for i in 0..self.pieces.len() {
+            let len = self.pieces[i].to - self.pieces[i].from;
+            let kind = self.pieces[i].kind;
+            let next = self.pieces.get(i + 1).map(|p| p.kind);
+            // перед блокпостом и у домов видно далеко
+            let open = matches!(next, Some(Kind::Post | Kind::Fork)) || i == 0;
+            let scape = match kind {
+                Kind::Straight if open => if i > 0 && rng.chance(0.5) { Scape::Field } else { Scape::Steppe },
+                Kind::Straight | Kind::Bends => {
+                    if bag.is_empty() {
+                        bag = vec![Scape::Gorge, Scape::Cliff, Scape::Ridge, Scape::Shore, Scape::Forest, Scape::Field, Scape::Cliff];
+                        rng.shuffle(&mut bag);
+                    }
+                    // у воды и в поле дорога прямая
+                    let k = bag.iter().rposition(|s| kind == Kind::Straight || !matches!(s, Scape::Shore | Scape::Field)).unwrap_or(0);
+                    bag.remove(k)
+                }
+                Kind::Cut | Kind::Swamp => Scape::Forest,
+                _ => Scape::Steppe,
+            };
+            let steep = match kind {
+                _ if i == 0 || scape == Scape::Shore => 0.,
+                Kind::Straight | Kind::Bends => rng.range(0.06, 0.11),
+                Kind::Cut => rng.range(0.03, 0.06),
+                Kind::Post => rng.range(0., 0.03),
+                _ => 0.,
+            };
+            let run = (len - EASE) * steep;
+            let up = if z + run > 26. { -1. } else if z - run < -18. || rng.chance(0.5) { 1. } else { -1. };
+            z += up * run;
+            let wave = if scape == Scape::Field { 0.05 } else if kind == Kind::Straight && i > 0 && scape != Scape::Shore { 0.02 } else { 0. };
+            let turn = rng.chance(0.5);
+            let two = |a: f32, b: f32| if turn { [a, b] } else { [b, a] };
+            let mut high = || rng.range(8., 15.);
+            let (side, far) = match scape {
+                Scape::Gorge => ([high(), high()], [1.; 2]),
+                Scape::Cliff => (two(high(), -high()), two(1., 0.15)),
+                Scape::Ridge => ([-high(), -high()], [0.15; 2]),
+                Scape::Shore => (two(-4.2, 3.), two(0., 1.)),
+                Scape::Forest => (two(high() * 0.3, high() * 0.2), [1.; 2]),
+                Scape::Field => ([0.; 2], [0.5; 2]),
+                Scape::Steppe => ([0.; 2], [1.; 2]),
+            };
+            let p = &mut self.pieces[i];
+            p.scape = scape;
+            p.wood = match scape {
+                Scape::Field | Scape::Gorge => p.wood.min(0.12),
+                Scape::Ridge | Scape::Shore => p.wood.min(0.35),
+                Scape::Forest => p.wood.max(0.6),
+                _ => p.wood,
+            };
+            plan.push((up * steep, wave, (len / 75.).round(), side, far));
+        }
+        // высота вдоль осевой, а потом — по ровной сетке x
+        let line = &self.paths[0];
+        let slope = |s: &Sample| {
+            let (p, (grade, wave, n, ..)) = (&self.pieces[s.piece as usize], plan[s.piece as usize]);
+            let (a, len) = (s.d - p.from, p.to - p.from);
+            (grade + wave * (a / len * n * TAU).sin_x()) * smooth(a / EASE) * smooth((len - a) / EASE)
+        };
+        let mut high = vec![0f32];
+        for s in line {
+            high.push(high[high.len() - 1] + slope(s) * STEP);
+        }
+        self.row0 = line[0].p.x - 60.;
+        let n = ((line[line.len() - 1].p.x + 60. - self.row0) / CELL) as usize;
+        self.rows = (0..n)
+            .map(|k| {
+                let x = self.row0 + k as f32 * CELL;
+                let i = line.partition_point(|s| s.p.x <= x).clamp(1, line.len() - 1);
+                let (a, b) = (&line[i - 1], &line[i]);
+                let u = ((x - a.p.x) / (b.p.x - a.p.x)).clamp(0., 1.);
+                let (p, (.., side, far)) = (&self.pieces[a.piece as usize], plan[a.piece as usize]);
+                let d = a.d + (b.d - a.d) * u;
+                let edge = smooth((d - p.from) / 26.) * smooth((p.to - d) / 26.);
+                Row {
+                    z: high[i - 1] + (high[i] - high[i - 1]) * u,
+                    side: side.map(|h| h * edge),
+                    far: far.map(|f| 1. + (f - 1.) * edge),
+                    wild: if matches!(p.kind, Kind::Stash | Kind::Fork | Kind::Finish | Kind::Post) { 0. } else { edge },
+                    rock: if matches!(p.scape, Scape::Gorge | Scape::Cliff) { edge } else { 0. },
+                }
+            })
+            .collect();
+        for p in self.pieces.clone() {
+            let (at, t) = self.pose(0, (p.from + p.to) * 0.5, 0.);
+            let z = self.row(at.x).z;
+            match p.kind {
+                Kind::Bridge => self.rivers.push(River { at, t, half: 8., bank: 13., deep: 5.2, z, deck: 27. }),
+                Kind::Ford => self.rivers.push(River { at, t, half: 13., bank: 11., deep: 0.5, z, deck: 0. }),
+                _ if p.scape == Scape::Shore => {
+                    let side = (self.row(at.x).side[1] < 0.) as usize;
+                    self.lakes.push(Lake { x: (self.pose(0, p.from, 0.).0.x, self.pose(0, p.to, 0.).0.x), side, z: z - 2.4 });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn row(&self, x: f32) -> Row {
+        let Some(last) = self.rows.len().checked_sub(2) else { return default() };
+        let u = ((x - self.row0) / CELL).clamp(0., last as f32 + 1.);
+        let i = (u as usize).min(last);
+        let (a, b, u) = (&self.rows[i], &self.rows[i + 1], u - i as f32);
+        let mix = |a: f32, b: f32| a + (b - a) * u;
+        Row {
+            z: mix(a.z, b.z),
+            side: [mix(a.side[0], b.side[0]), mix(a.side[1], b.side[1])],
+            far: [mix(a.far[0], b.far[0]), mix(a.far[1], b.far[1])],
+            wild: mix(a.wild, b.wild),
+            rock: mix(a.rock, b.rock),
+        }
+    }
+
+    /// Где большак на этом `x`; за его концами — ближайший конец.
+    pub fn cross(path: &[Sample], x: f32) -> (Vec2, Vec2) {
+        let i = path.partition_point(|s| s.p.x <= x).clamp(1, path.len() - 1);
+        let (a, b) = (&path[i - 1], &path[i]);
+        let u = ((x - a.p.x) / (b.p.x - a.p.x)).clamp(0., 1.);
+        (a.p.lerp(b.p, u), a.t.lerp(b.t, u))
+    }
+
+    /// Насколько далеко от любой дороги, м, и с какой стороны от большака: 0 — слева.
+    pub fn wild(&self, q: Vec2) -> (f32, usize) {
+        let mut out = (f32::MAX, 0);
+        for (k, path) in self.paths.iter().enumerate() {
+            let (first, last) = (path[0].p.x, path[path.len() - 1].p.x);
+            if k > 0 && (q.x < first - 60. || q.x > last + 60.) {
+                continue;
+            }
+            let (p, t) = Self::cross(path, q.x);
+            // на косой дороге до неё ближе, чем поперёк карты
+            let far = (q.y - p.y).abs() * t.x + (q.x - p.x).abs();
+            if k == 0 {
+                out.1 = (q.y < p.y) as usize;
+            }
+            out.0 = out.0.min(far);
+        }
+        out
+    }
+
+    /// Земля без мостов: её и лепит `neglushi_land_view.rs`.
+    pub fn soil(&self, q: Vec2) -> f32 {
+        if self.rows.is_empty() {
+            return 0.;
+        }
+        let row = self.row(q.x);
+        let (far, side) = self.wild(q);
+        let h = row.side[side];
+        // камень уступами, а не гладкой горкой
+        let steps = if row.rock > 0. && h > 0. { 1. + row.rock * 0.5 * (noise(q / 7.) - 0.5) * smooth((far - 8.) / 6.) } else { 1. };
+        let mut z = row.z + bank(h, far) * steps + hill(q, far) * row.far[side];
+        if row.wild > 0. && far > 7. {
+            z += row.wild * 2.2 * (noise(q / 15.) - 0.4) * smooth((far - 7.) / 14.);
+        }
+        for r in self.rivers.iter().filter(|r| (r.at.x - q.x).abs() < 260.) {
+            z += (r.z - r.deep - z) * r.bed(q);
+        }
+        z
+    }
+
+    /// На какой высоте стоят в этой точке: земля, настил моста, а в воде — по пояс.
+    pub fn up(&self, q: Vec2) -> f32 {
+        if self.rows.is_empty() {
+            return 0.;
+        }
+        for r in self.rivers.iter().filter(|r| r.deck > 0. && (r.at.x - q.x).abs() < r.deck + 4.) {
+            let d = q - r.at;
+            if d.dot(r.t).abs() < r.deck && r.t.perp_dot(d).abs() < BRIDGE + 0.9 {
+                return self.row(q.x).z;
+            }
+        }
+        let z = self.soil(q);
+        let wade = |level: f32, z: f32| z.max(level - 0.55);
+        if let Some(r) = self.rivers.iter().find(|r| r.deck > 0. && (r.at.x - q.x).abs() < 260. && r.bed(q) > 0.) {
+            return wade(r.level(), z);
+        }
+        match self.lakes.iter().find(|l| (l.x.0..l.x.1).contains(&q.x)) {
+            Some(l) if self.wild(q).1 == l.side => wade(l.z, z),
+            _ => z,
+        }
+    }
+
+    /// Глубина воды, м: меньше нуля — сухой берег, нет воды рядом — совсем мало.
+    pub fn deep(&self, q: Vec2) -> f32 {
+        if let Some(r) = self.rivers.iter().find(|r| (r.at.x - q.x).abs() < 260. && r.bed(q) > 0.) {
+            return r.level() - self.soil(q);
+        }
+        match self.lakes.iter().find(|l| (l.x.0..l.x.1).contains(&q.x)) {
+            Some(l) if self.wild(q).1 == l.side => l.z - self.soil(q),
+            _ => f32::MIN,
+        }
+    }
+
+    /// Сколько вокруг голого камня, 0..1.
+    pub fn rocky(&self, x: f32) -> f32 {
+        self.row(x).rock
     }
 
     // ------------------------------------------------------------ что где стоит
@@ -465,7 +800,7 @@ impl Road {
         }
     }
 
-    fn put(&mut self, what: What, (at, t): (Vec2, Vec2), half: Vec2, tall: f32, seed: f32) {
+    pub(super) fn put(&mut self, what: What, (at, t): (Vec2, Vec2), half: Vec2, tall: f32, seed: f32) {
         self.solids.push(Solid { what, at, t, half, tall, seed });
     }
 
@@ -499,7 +834,8 @@ impl Road {
                 }
                 Kind::Stash => {
                     finds += 1;
-                    self.stash(mid, finds, rng);
+                    let side = if rng.chance(0.5) { 1. } else { -1. };
+                    self.site(Place::pick(finds, rng), 0, mid, side, finds, rng);
                 }
                 Kind::Post => self.post(0, p.from + (p.to - p.from) * 0.72, rng),
                 Kind::Fork => {
@@ -507,37 +843,17 @@ impl Road {
                     self.post(0, mid, rng);
                     // на длинной ветке — своё место, иначе ехать туда незачем
                     let path = forks as u8;
-                    let (at, t) = self.pose(path, p.from + (p.to - p.from) * 0.2, 7.5);
-                    self.loot.push((Ware::Can(1.), at));
-                    self.loot.push((Ware::Ammo, at + t * 1.4));
-                    self.loot.push((Ware::Gun(Weapon::Rifle, 10), at - t * 1.2));
-                    self.put(What::Wreck, (at + t.perp() * 2.4, t), Vec2::new(2.1, 0.85), 1.4, rng.f());
+                    let d = p.from + (p.to - p.from) * 0.2;
+                    let (at, t) = self.pose(path, d, 0.);
+                    // дом — с наружной стороны, подальше от короткой ветки
+                    let out = t.perp_dot(at - Self::cross(&self.paths[0], at.x).0).signum();
+                    self.site(Place::House, path, d, out, 1, rng);
+                    let (at, t) = self.pose(path, d - 9., out * 7.5);
+                    self.loot.push((Ware::Gun(Weapon::Rifle, 10), at - t * 2.6, 0.));
+                    self.put(What::Wreck, (at + t.perp() * out * 2.4, t), Vec2::new(2.1, 0.85), 1.4, rng.f());
                 }
                 _ => {}
             }
-        }
-    }
-
-    /// Гараж, заправка или свалка у дороги. Канистра есть всегда: дальше бака до следующей не бывает.
-    fn stash(&mut self, d: f32, n: usize, rng: &mut GameRng) {
-        let side = if rng.chance(0.5) { 1. } else { -1. };
-        let shed = self.pose(0, d + 4., side * 12.5);
-        self.put(What::Shed, shed, Vec2::new(4.2, 2.6), 3.2, rng.f());
-        let wreck = self.pose(0, d - 8., side * rng.range(8.5, 10.));
-        let lean = rng.range(-0.5, 0.5);
-        self.put(What::Wreck, (wreck.0, dir(lean).rotate(wreck.1)), Vec2::new(2.1, 0.85), 1.4, rng.f());
-        let mut list = vec![Ware::Can(1.), Ware::Wheel(Tyre::Whole)];
-        list.push(if n % 2 == 1 { Ware::Water(1.) } else { Ware::Ammo });
-        if rng.chance(0.3) {
-            list.push(rng.pick(&[Ware::Gun(Weapon::Ak, 30), Ware::Gun(Weapon::Rifle, 10)]).unwrap());
-        }
-        for (i, w) in list.into_iter().enumerate() {
-            let (at, _) = self.pose(0, d - 3. + i as f32 * 2.6 + rng.range(-0.5, 0.5), side * rng.range(6.6, 8.6));
-            self.loot.push((w, at));
-        }
-        // свой домкрат легко забыть на обочине, а без него колёс не менять
-        if n % 2 == 0 {
-            self.loot.push((Ware::Jack, self.pose(0, d - 5.5, side * 6.8).0));
         }
     }
 
@@ -594,19 +910,38 @@ impl Road {
                 }
             }
         }
+        // отбойники там, где есть куда упасть
+        for i in (0..self.paths[0].len()).step_by(2) {
+            let s = self.paths[0][i];
+            if matches!(self.pieces[s.piece as usize].kind, Kind::Bridge) {
+                continue;
+            }
+            for (k, side) in [1., -1.].into_iter().enumerate() {
+                if self.row(s.p.x).side[k] < -1. {
+                    let at = s.p + s.t * STEP * 0.5 + s.t.perp() * side * (s.half + 0.62);
+                    list.push(Solid { what: What::Guard, at, t: s.t, half: Vec2::new(STEP + 0.05, 0.08), tall: 0.75, seed: rng.f() });
+                }
+            }
+        }
         let guards: Vec<Vec2> = self.posts.iter().flat_map(|p| p.guards.iter().map(|g| g.at).chain([p.at])).collect();
         let start = self.pose(0, START - 5., 0.).0;
         list.retain(|s| {
-            let edge = if s.what == What::Marker { 0.2 } else { 1.1 };
+            let edge = if matches!(s.what, What::Marker | What::Guard) { 0.2 } else { 1.1 };
             let road = self.paths.iter().any(|path| {
                 let (i, lane) = Self::nearest(path, s.at);
                 path[i].p.distance(s.at) < path[i].half + 12. && lane.abs() < path[i].half + edge
             });
             // место с вещами и двор перед сараем пустые; у блокпоста видно, кто где стоит
-            let yard = self.loot.iter().any(|l| l.1.distance(s.at) < 3.5) || self.solids.iter().any(|o| o.at.distance(s.at) < o.half.length() + 1.5);
+            let yard = s.what != What::Guard && self.loot.iter().any(|l| l.1.distance(s.at) < 3.5) || self.solids.iter().any(|o| o.at.distance(s.at) < o.half.length() + if s.what == What::Guard { 0. } else { 1.5 });
+            let yard = yard || s.what != What::Guard && self.sites.iter().any(|o| o.at.distance(s.at) < 11.5) || self.sites.iter().any(|o| o.paved(s.at) > -1.5);
+            // на голой скале, в воде и сквозь отбойник не растёт
+            let (far, side) = self.wild(s.at);
+            let row = self.row(s.at.x);
+            let bare = s.what == What::Tree && (row.rock > 0.3 && row.side[side] > 2. && far > 7. || row.side[side] < -1. && far < 8. || self.up(s.at) > self.soil(s.at) + 0.05)
+                || s.what == What::Marker && row.side[side] < -1.;
             // у старта просторно, а у ворот уже не лес, а улица: огни домов видно издалека
             let set = s.what == What::Tree && (start.distance(s.at) < 15. || self.find(s.at).d > self.len - 80. && s.seed > 0.12);
-            !road && !yard && !set && !guards.iter().any(|g| g.distance(s.at) < 6.)
+            !road && !yard && !set && !bare && !guards.iter().any(|g| g.distance(s.at) < 6.)
         });
         self.solids.extend(list);
     }
@@ -667,7 +1002,7 @@ fn plan(rng: &mut GameRng) -> Vec<(Kind, f32)> {
             }
             bag.pop().unwrap()
         };
-        let light = if d - stash > 800. { Kind::Stash } else { Kind::Straight };
+        let light = if d - stash > 620. { Kind::Stash } else { Kind::Straight };
         if light == Kind::Stash {
             stash = d;
         }
@@ -696,6 +1031,10 @@ fn plan(rng: &mut GameRng) -> Vec<(Kind, f32)> {
     out.push((Kind::Finish, 160.));
     out
 }
+
+#[path = "neglushi_sites.rs"]
+mod sites;
+pub(super) use sites::{BOARD, Place, Site, WALL};
 
 /// Кузов для столкновений — тот же, что у модели.
 pub(super) const VAN: Body = Body::Gazelle;

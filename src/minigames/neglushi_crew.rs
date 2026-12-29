@@ -1,6 +1,7 @@
 //! Люди «Не глуши»: ходьба, зацеп, падения, вещи и рука. Правило одно на всё: навёл точку и держишь ЛКМ — дело идёт,
 //! водишь мышью — идёт быстрее. Со стволом в лапах ЛКМ стреляет, а берутся за дело на E. Кто в машине, тот живёт в её осях: место на полу не едет, как бы она ни повернула.
 use super::road::{Ground as Soil, HALF, Kind, What};
+use super::posts::slab;
 use super::van::*;
 use super::*;
 
@@ -85,6 +86,8 @@ pub(super) enum Hold {
     /// Повесить колесо на заднюю дверь (`SPARE`), вернуть пособие в карман (`POCKET`).
     Stow(u8),
     Sit(u8),
+    /// Дёрнуть рычаг игрового автомата.
+    Slot(u8),
     /// Отдать товарищу то, что в лапах.
     Give(u8),
 }
@@ -126,11 +129,13 @@ pub(super) struct Thing {
     pub roll: f32,
     /// Прикручено к ржавой машине: 1 — намертво.
     pub bolts: f32,
+    /// Лежит на полке или на столе: `z` — её высота, пока не возьмут.
+    pub still: bool,
 }
 
 impl Thing {
     pub fn new(ware: Ware, at: At, pos: Vec2) -> Self {
-        Thing { ware, at, pos, vel: Vec2::ZERO, z: 0., vz: 0., yaw: pos.x * 1.7 + pos.y, roll: 0., bolts: 0. }
+        Thing { ware, at, pos, vel: Vec2::ZERO, z: 0., vz: 0., yaw: pos.x * 1.7 + pos.y, roll: 0., bolts: 0., still: false }
     }
 }
 
@@ -211,6 +216,8 @@ pub(super) struct Mate {
     pub busy: f32,
     /// Насколько поднялся по лестнице, 0..1.
     pub rung: f32,
+    /// Монеты в кармане.
+    pub coins: u16,
     /// Повис, не отпуская «вперёд»: внутрь пойдёт, только когда нажмёт заново.
     eager: bool,
 }
@@ -247,8 +254,12 @@ impl Mate {
             sand: 0.,
             busy: 0.,
             rung: 0.,
+            coins: 0,
             eager: false,
         }
+    }
+    pub fn paid(self, coins: u16) -> Self {
+        Mate { coins, ..self }
     }
     /// Машина ушла без него: сколько из отпущенного срока вышло. Голосующему ждать нечего, остальным — четырнадцать секунд.
     pub fn late(&self) -> f32 {
@@ -343,10 +354,26 @@ impl Run {
         let m = &self.crew[i];
         if m.rides() { self.van.world(m.pos) } else { m.pos }
     }
+    /// Точка над землёй, которая не едет с машиной, — в её осях.
+    pub fn off(&self, p: Vec2, z: f32) -> Vec3 {
+        self.van.inside(p.extend(self.road.up(p) + z))
+    }
+    /// Глаз и взгляд в мире: кто в машине, наклоняется вместе с ней.
+    pub fn ray(&self, i: usize, look: Vec2) -> (Vec3, Vec3) {
+        let (m, v) = (&self.crew[i], &self.van);
+        if m.rides() {
+            return (v.out(self.eye(i).0), v.axes() * look_dir(look - Vec2::X * v.yaw));
+        }
+        (m.pos.extend(self.road.up(m.pos) + m.feet() + m.tall()), look_dir(look))
+    }
     /// Глаз и взгляд в осях машины.
     pub fn eye(&self, i: usize) -> (Vec3, Vec2) {
         let m = &self.crew[i];
-        let p = if m.rides() { m.pos } else { self.van.local(m.pos) };
+        if !m.rides() {
+            let to = self.van.axes().transpose() * look_dir(m.look);
+            return (self.off(m.pos, m.feet() + m.tall()), Vec2::new(to.y.atan2_x(to.x), to.z.atan2_x(to.truncate().length())));
+        }
+        let p = m.pos;
         // сидящий глядит чуть из-за спинки
         let p = if let Stand::Seat(k) = m.stand { seat_eye(k) } else { p };
         (p.extend(m.feet() + m.tall()), Vec2::new(wrap(m.look.x - self.van.yaw), m.look.y))
@@ -482,16 +509,30 @@ impl Run {
             for (k, b) in self.bars.iter().enumerate() {
                 if free && !b.broken {
                     let c = &self.road.posts[k];
-                    add(Hold::Bar(k as u8), v.local(c.at + c.t.perp() * c.side * (HALF + 0.3)), 0.8, 0.3);
+                    let p = c.at + c.t.perp() * c.side * (HALF + 0.3);
+                    if p.distance_squared(me.pos) < 16. {
+                        let p = self.off(p, 0.8);
+                        add(Hold::Bar(k as u8), p.truncate(), p.z, 0.3);
+                    }
+                }
+            }
+            for (k, &(at, face)) in self.road.slots.iter().enumerate() {
+                // рычаг — сбоку, но дёргают, глядя на сам автомат; спереди
+                if at.distance_squared(me.pos) < 9. && face.dot(me.pos - at) > 0.2 && self.slots[k].t <= 0. {
+                    let p = self.off(at + face * 0.25, 0.8);
+                    add(Hold::Slot(k as u8), p.truncate(), p.z, 0.4);
                 }
             }
         }
         // на двери одна лапа занята: большое не взять
         let hung = |s: Stand| matches!(s, Stand::Hang(_) | Stand::Ladder);
         for (k, t) in self.things.iter().enumerate() {
+            let own = v.world(here);
             let p = match t.at {
-                At::World => v.local(t.pos),
-                At::Cargo => t.pos,
+                // за стеной не видно и не достать
+                At::World if t.pos.distance_squared(own) > 12. || self.walled(own, t.pos) => continue,
+                At::World => self.off(t.pos, t.z + 0.15),
+                At::Cargo => t.pos.extend(t.z + FLOOR + 0.15),
                 At::Rack(n) => {
                     let from = if n == POCKET { matches!(me.stand, Stand::Aboard | Stand::Seat(2..)) } else { walks };
                     if from && (n == POCKET && me.bag.contains(&None) || n != POCKET && free) {
@@ -507,20 +548,22 @@ impl Run {
                 continue;
             }
             // руку сквозь борт не просунешь
+            let (p, z) = (p.truncate(), p.z);
             if (t.at == At::Cargo) != matches!(me.stand, Stand::Aboard | Stand::Seat(2..)) && !self.reachable(here, p) {
                 continue;
             }
-            let z = t.z + if t.at == At::Cargo { FLOOR } else { 0. } + 0.15;
             if t.bolts > 0. {
                 if free {
-                    add(Hold::Bolts(k as u16), p, 0.35, 0.3);
+                    add(Hold::Bolts(k as u16), p, z + 0.2, 0.3);
                 }
-            } else if t.ware == Ware::Ammo || if t.ware.big() { free && !hung(me.stand) } else { me.bag.contains(&None) || free && ware.is_some() } {
+            } else if matches!(t.ware, Ware::Ammo | Ware::Coins(_)) || if t.ware.big() { free && !hung(me.stand) } else { me.bag.contains(&None) || free && ware.is_some() } {
                 add(Hold::Take(k as u16), p, z, 0.26);
             }
         }
         for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| *j != i && m.on) {
-            let p = if m.rides() { m.pos } else { v.local(m.pos) };
+            let tall = m.feet() + m.tall() * 0.7;
+            let p = if m.rides() { m.pos.extend(tall) } else { self.off(m.pos, tall) };
+            let (p, z) = (p.truncate(), p.z);
             if m.rides() != me.rides() && !self.reachable(here, p) && !hung(m.stand) {
                 continue;
             }
@@ -529,7 +572,6 @@ impl Run {
                 continue;
             }
             let outside = matches!(m.stand, Stand::Ground | Stand::Hang(_) | Stand::Ladder);
-            let z = m.feet() + m.tall() * 0.7;
             if m.down > 0. || me.stand == Stand::Aboard && outside {
                 if free {
                     add(Hold::Mate(j as u8), p, z, 0.32);
@@ -545,6 +587,15 @@ impl Run {
     fn reachable(&self, a: Vec2, b: Vec2) -> bool {
         [a, b].iter().all(|p| p.y.abs() < 1.05 && p.x < -1.15) && self.van.doors[leaf(a.y)].open()
             || (0..2).any(|k| self.van.doors[k].open() && [a, b].iter().all(|p| (0.1..1.5).contains(&p.x) && p.y * FRAMES[k].side > 0.1))
+    }
+
+    /// Между точками стена дома.
+    fn walled(&self, a: Vec2, b: Vec2) -> bool {
+        let (mid, way) = ((a + b) * 0.5, b - a);
+        self.road.near(mid, way.length() * 0.5).filter(|s| s.what == What::Wall).any(|s| {
+            let w = Vec2::new(way.dot(s.t), s.t.perp_dot(way));
+            slab(s.local(a).extend(0.), w.extend(0.), (-s.half).extend(-1.), s.half.extend(1.)).is_some_and(|t| t < 1.)
+        })
     }
 
     /// На что чушпан смотрит из того, до чего достаёт рука. Одна и та же в правилах и на экране.
@@ -843,6 +894,7 @@ impl Run {
                 self.say(Fx::Clunk(self.van.world(Van::hub(w as usize))));
             }
             Hold::Take(k) => self.pick(i, k),
+            Hold::Slot(k) => self.pull(i, k),
             Hold::Sit(k) => {
                 self.settle(i);
                 let m = &mut self.crew[i];
@@ -965,6 +1017,11 @@ impl Run {
             self.mags += 1;
             return;
         }
+        if let Ware::Coins(n) = ware {
+            self.things[k as usize].at = At::Gone;
+            self.crew[i].coins += n as u16;
+            return self.say(Fx::Coin(i as u8));
+        }
         if !ware.big() {
             // свободного слота нет — меняет на то, что в лапах
             if !self.crew[i].bag.contains(&None) {
@@ -976,7 +1033,7 @@ impl Run {
         // в лапы — если они пусты, иначе в слот; большое вытесняет остальное
         let hand = ware.big() || self.crew[i].item.is_none() && !self.crew[i].knife;
         let t = &mut self.things[k as usize];
-        (t.at, t.vel, t.z, t.vz) = (At::Hands(i as u8), Vec2::ZERO, 0., 0.);
+        (t.at, t.vel, t.z, t.vz, t.still) = (At::Hands(i as u8), Vec2::ZERO, 0., 0., false);
         // с двери двуручный сразу за спину
         if hand && !(ware.long() && matches!(self.crew[i].stand, Stand::Hang(_))) {
             self.wield(i, Some(k));
@@ -1383,8 +1440,9 @@ impl Run {
         }
         let vel = self.van.flow(p) + turn(push, self.van.yaw);
         let at = self.van.world(p);
+        // на склоне порог с одной стороны ниже, с другой выше
+        let z = (self.van.out(p.extend(m.feet())).z - self.road.up(at)).max(0.) * METRE;
         let m = &mut self.crew[i];
-        let z = m.feet() * METRE;
         (m.stand, m.pos, m.vel, m.grip, m.busy) = (Stand::Ground, at, vel, None, 0.);
         m.m = Moves { z, ground: false, ..default() };
         if vel.length() > TUMBLE {
@@ -1512,6 +1570,10 @@ impl Run {
                     let step = if m.down > 0. { Vec2::ZERO } else { step / METRE };
                     let from = m.pos;
                     m.pos += step + m.vel * dt;
+                    // на отвесное не залезть, а вниз — пожалуйста
+                    if self.road.up(m.pos) - self.road.up(from) > 1.2 * m.pos.distance(from) {
+                        (m.pos, m.vel) = (from, Vec2::ZERO);
+                    }
                     if m.m.ground {
                         m.vel *= slow;
                         if m.vel.length() < 0.05 {
@@ -1781,7 +1843,7 @@ impl Run {
         self.apart();
         for k in 0..self.things.len() {
             let t = &mut self.things[k];
-            if t.bolts > 0. {
+            if t.bolts > 0. || t.still {
                 continue;
             }
             let round = matches!(t.ware, Ware::Wheel(_));
@@ -1844,6 +1906,11 @@ impl Run {
                     }
                     let hard = fall(t);
                     let grip = if t.z > 0. { 0. } else if round { 0.8 } else { 5. };
+                    if round && t.z <= 0. {
+                        // под горку катится само; тянет слабее настоящего, чтобы на дороге всё-таки остановилось
+                        let up = |x: f32, y: f32| self.road.up(t.pos + Vec2::new(x, y));
+                        t.vel -= Vec2::new(up(0.5, 0.) - up(-0.5, 0.), up(0., 0.5) - up(0., -0.5)) * 6. * dt;
+                    }
                     t.vel -= t.vel.clamp_length_max(grip * dt);
                     let step = t.vel * dt;
                     t.pos += step;
@@ -1943,7 +2010,7 @@ impl Run {
                 }
                 let side = if i % 2 == 0 { 1. } else { -1. };
                 let (at, way) = self.hitch(goal, side);
-                self.crew[i] = Mate { away: true, look: self.crew[i].look, raw: self.crew[i].raw, bag: self.crew[i].bag, ..Mate::new(true, Stand::Ground, at, way.y.atan2_x(way.x)) };
+                self.crew[i] = Mate { away: true, look: self.crew[i].look, raw: self.crew[i].raw, bag: self.crew[i].bag, coins: self.crew[i].coins, ..Mate::new(true, Stand::Ground, at, way.y.atan2_x(way.x)) };
                 self.say(Fx::Left(i as u8));
             }
         }
@@ -1951,8 +2018,9 @@ impl Run {
 
     /// Место на обочине у метра `d`, где ничего не стоит и под ногами не вода.
     fn hitch(&self, d: f32, side: f32) -> (Vec2, Vec2) {
-        for k in 0..60 {
-            let (at, way) = self.road.pose(0, d - k as f32 * 4., side * (HALF + 0.9));
+        for k in 0..160 {
+            // с одной стороны бывает отбойник над обрывом
+            let (at, way) = self.road.pose(0, d - (k / 2) as f32 * 4., side * (HALF + 0.9) * if k % 2 == 0 { 1. } else { -1. });
             let s = self.road.find(at);
             let bad = matches!(self.road.pieces[s.piece].kind, Kind::Bridge | Kind::Post | Kind::Fork) || matches!(s.ground, Soil::Water(_));
             if !bad && self.road.near(at, 1.).all(|o| o.push(at, R + 0.3).is_none()) {
@@ -1968,7 +2036,7 @@ impl Run {
 fn keep_out(van: &Van, t: &mut Thing) -> f32 {
     let r = t.ware.wide();
     let l = van.local(t.pos);
-    if l.length_squared() > 12. || t.z < 0.25 && matches!(t.ware, Ware::Door(..) | Ware::Gun(..) | Ware::Ammo | Ware::Book) {
+    if l.length_squared() > 12. || t.z < 0.25 && matches!(t.ware, Ware::Door(..) | Ware::Gun(..) | Ware::Ammo | Ware::Book | Ware::Coins(_)) {
         return 0.;
     }
     let mut most = 0f32;

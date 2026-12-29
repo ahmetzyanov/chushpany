@@ -26,6 +26,8 @@ mod crew;
 mod posts;
 #[path = "neglushi_road.rs"]
 mod road;
+#[path = "neglushi_slots.rs"]
+mod slots;
 #[path = "neglushi_van.rs"]
 mod van;
 #[path = "neglushi_view.rs"]
@@ -67,6 +69,8 @@ enum Ware {
     Gun(Weapon, u8),
     /// Оторванная дверь: которая и сколько в петлях.
     Door(u8, f32),
+    /// Горсть монет: сразу в карман.
+    Coins(u8),
     /// Пособие: какая лампа что значит и чем это чинят.
     Book,
 }
@@ -100,6 +104,10 @@ enum Fx {
     Break(u8),
     /// Отстал: теперь голосует впереди.
     Left(u8),
+    /// Подобрал монеты. Дёрнул рычаг автомата; автомат остановился: сколько монет дал, 255 — выпала вещь.
+    Coin(u8),
+    Spin(u8),
+    Pay(u8, u8),
 }
 
 /// Весь заезд.
@@ -112,6 +120,8 @@ struct Run {
     things: Vec<Thing>,
     foes: Vec<Foe>,
     bars: Vec<Bar>,
+    /// Игровые автоматы, по порядку `Road::slots`.
+    slots: Vec<slots::Slot>,
     /// На каком метре дороги фронт бури.
     storm: f32,
     /// Запасные магазины к пистолету — общие.
@@ -154,14 +164,14 @@ impl Run {
                     _ => (Stand::Aboard, Vec2::new(crew::WALL - ((n - 5) / 2) as f32 * 0.45, if n % 2 == 0 { 0.32 } else { -0.32 })),
                 };
                 n += on as usize;
-                Mate::new(on, stand, pos, van.yaw)
+                Mate::new(on, stand, pos, van.yaw).paid(rng.int(0, 11) as u16)
             })
             .collect();
         let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), At::Rack(crew::SPARE), Vec2::ZERO), (Ware::Can(1.), At::Cargo, Vec2::new(-1.65, -0.45)), (Ware::Jack, At::Cargo, Vec2::new(-1.2, -0.52)), (Ware::Book, At::Rack(crew::POCKET), Vec2::ZERO)]
             .into_iter()
             .map(|(w, at, p)| Thing::new(w, at, p))
             .collect();
-        things.extend(road.loot.iter().map(|&(w, p)| Thing::new(w, At::World, p)));
+        things.extend(road.loot.iter().map(|&(w, p, z)| Thing { z, still: z > 0., ..Thing::new(w, At::World, p) }));
         // с ржавых машин тоже снимают колёса: они уже стоят на кирпичах
         for s in road.solids.iter().filter(|s| s.what == road::What::Wreck) {
             let at = s.at + s.t * 1.2 - s.t.perp() * 0.95 * if s.seed > 0.5 { 1. } else { -1. };
@@ -169,6 +179,7 @@ impl Run {
         }
         Run {
             storm: van.spot.d - 180.,
+            slots: vec![default(); road.slots.len()],
             road: Arc::new(road),
             van,
             crew,
@@ -198,7 +209,7 @@ impl Run {
         let mut n = 0;
         for m in self.crew.iter_mut().filter(|m| m.on) {
             let (row, side) = ((n / 2) as f32, if n % 2 == 0 { 1. } else { -1. });
-            *m = Mate::new(true, Stand::Ground, self.van.world(Vec2::new(-3.9 - 0.4 * row, side * (0.75 + 0.95 * row))), self.van.yaw);
+            *m = Mate::new(true, Stand::Ground, self.van.world(Vec2::new(-3.9 - 0.4 * row, side * (0.75 + 0.95 * row))), self.van.yaw).paid(m.coins);
             n += 1;
         }
     }
@@ -252,8 +263,8 @@ impl Run {
                 self.drop_all(i);
                 self.crew[i].on = false;
             } else {
-                let look = self.crew[i].look.x;
-                self.crew[i] = Mate::new(true, Stand::Aboard, Vec2::new(-0.6, 0.), look);
+                let m = &self.crew[i];
+                self.crew[i] = Mate::new(true, Stand::Aboard, Vec2::new(-0.6, 0.), m.look.x).paid(m.coins);
             }
         }
     }
@@ -300,6 +311,7 @@ impl Run {
         self.shoot(its, dt);
         self.guards(rng, dt);
         self.woes(rng, dt);
+        self.spin_slots(rng, dt);
         self.weather(dt);
         self.strays(dt);
     }
@@ -333,7 +345,8 @@ impl Run {
         // домкрат: бросили раньше времени — осел; уехали с него — остался на дороге
         if let Some(mut j) = self.van.jack {
             let hub = self.van.wheels[j.wheel as usize];
-            let gone = u.y != 0. && self.van.on && hub.tyre.is_some();
+            // или скатились: на склоне домкрат без ручника не держит
+            let gone = u.y != 0. && self.van.on && hub.tyre.is_some() || self.van.speed() > 0.4;
             if gone {
                 j.set = false;
             }
@@ -496,8 +509,8 @@ fn setup(mut commands: Commands, roster: Res<Roster>, art: Res<crate::art::Art>,
     let seed = rand::Rng::random::<u32>(&mut rng.0);
     let mut run = Run::new(env("CHUSHPANY_ROAD").map_or(seed, |s| s as u32), &on, &mut rng);
     run.auto = auto;
-    // метр или кусок дороги: `CHUSHPANY_AT=Ford`, за двадцать метров до него
-    let piece = |k: String| run.road.pieces.iter().find(|p| format!("{:?}", p.kind) == k).map(|p| p.from - 20.);
+    // метр, кусок дороги или местность: `CHUSHPANY_AT=Ford`, `CHUSHPANY_AT=Gorge`, за двадцать метров до него
+    let piece = |k: String| run.road.pieces.iter().find(|p| format!("{:?}", p.kind) == k || format!("{:?}", p.scape) == k).map(|p| p.from - 20.);
     let at = env("CHUSHPANY_AT").or_else(|| std::env::var("CHUSHPANY_AT").ok().and_then(piece));
     if let Some(d) = at {
         run.van = Van { on: true, ..Van::new(&run.road, d, run.hinges) };
@@ -678,7 +691,23 @@ impl Run {
             }
             "storm" => (self.storm, self.t) = (v.spot.d - 45., HEAD_START),
             "mud" => (v.glass, v.lamps) = (0.7, [0.9, 0.4]),
-            _ => {}
+            // дом у дороги: `Fuel` — с улицы, `Fuel1` — с порога, `Fuel2` — у самого автомата
+            _ => {
+                let (name, step) = what.split_at(what.trim_end_matches(char::is_numeric).len());
+                if let Some((k, o)) = self.road.sites.iter().enumerate().find(|(_, o)| format!("{:?}", o.place) == name) {
+                    *v = Van::new(&self.road, self.road.find(o.org).d, self.hinges);
+                    self.storm = v.spot.d - 300.;
+                    let (at, face) = self.road.slots[k];
+                    let spots = match step {
+                        "2" => [at + face * 0.8, o.on(0., 3.)],
+                        "1" => [o.on((o.door.0 + o.door.1) * 0.5, 0.5), at + face * 0.8],
+                        _ => [o.on(-7., -8.5), o.on((o.door.0 + o.door.1) * 0.5, 0.5)],
+                    };
+                    for (m, p) in self.crew.iter_mut().zip(spots) {
+                        (m.stand, m.pos) = (Stand::Ground, p);
+                    }
+                }
+            }
         }
         if let Some(w) = item {
             self.things.push(Thing::new(w, At::World, Vec2::ZERO));
@@ -703,7 +732,9 @@ impl Run {
     /// Куда глядеть, чтобы видеть точку машины `p`.
     fn gaze(&self, i: usize, p: Vec3) -> Vec2 {
         let to = p - self.eye(i).0;
-        Vec2::new(wrap(to.y.atan2_x(to.x) + self.van.yaw), to.z.atan2_x(to.truncate().length()))
+        // кто едет, наклоняется вместе с машиной, а пеший стоит прямо
+        let (to, yaw) = if self.crew[i].rides() { (to, self.van.yaw) } else { (self.van.axes() * to, 0.) };
+        Vec2::new(wrap(to.y.atan2_x(to.x) + yaw), to.z.atan2_x(to.truncate().length()))
     }
 
     /// Самый простой экипаж: сидящий за рулём заводит и едет, прочие просто смотрят вперёд.
@@ -713,6 +744,13 @@ impl Run {
             // водит рукой по кругу: сойдёт для любого дела
             let c = Vec2::new((self.t * 5.).sin_x(), (self.t * 5.).cos_x()) * 0.28;
             return Intent { aim: paintball::pack(m.look + c), action_held: true, ..default() };
+        }
+        // у дома глядит на автомат, а дотянется — играет, пока есть на что
+        if m.stand == Stand::Ground && let Some((k, &(at, _))) = self.road.slots.iter().enumerate().find(|(_, s)| s.0.distance(m.pos) < 24.) {
+            let hold = Hold::Slot(k as u8);
+            let to = self.spots(i).into_iter().find(|s| s.0 == hold).map_or(self.off(at, 0.9), |s| s.1);
+            let look = self.gaze(i, to);
+            return Intent { aim: paintball::pack(look), action: m.coins > 0 && self.slots[k].t <= 0. && self.target(i) == Some(hold) && self.t.fract() < 0.1, ..default() };
         }
         if m.stand != Stand::Seat(0) {
             // с лавки в кузове смотрит на бурю

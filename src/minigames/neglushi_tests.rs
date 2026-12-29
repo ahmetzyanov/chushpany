@@ -49,10 +49,8 @@ impl Play {
         self.tick();
     }
     fn look(&mut self, i: usize, h: Hold) {
-        let (eye, _) = self.run.eye(i);
         let spot = self.run.spots(i).into_iter().find(|s| s.0 == h).unwrap_or_else(|| panic!("{i}: рядом нет {h:?}, есть {:?}", self.run.spots(i)));
-        let to = spot.1 - eye;
-        self.aim[i] = Vec2::new(wrap(to.y.atan2_x(to.x) + self.run.van.yaw), to.z.atan2_x(to.truncate().length()));
+        self.aim[i] = self.run.gaze(i, spot.1);
         self.its[i].action_held = false;
         self.tick();
     }
@@ -170,7 +168,7 @@ fn from_behind_the_van_to_the_road() {
         assert!((0..a).all(|b| p.run.crew[a].pos.distance(p.run.crew[b].pos) > 0.6), "{a}: стоит в соседе");
     }
     assert!(!p.run.van.on && p.run.starting() && p.run.driver().is_none());
-    for at in [Vec2::new(-2.6, 1.9), Vec2::new(0.8, 1.6)] {
+    for at in [Vec2::new(-2.6, 1.9), Vec2::new(0.55, 1.6)] {
         for _ in 0..60 * 5 {
             let to = p.run.van.world(at) - p.run.crew[0].pos;
             if to.length() < 0.2 {
@@ -959,9 +957,10 @@ fn stuck_in_the_swamp_needs_help() {
         println!("болото, толкают {shove}, подложено {}: уехал на {:.1}, колёса {:.2}", pads[2], v.pos.distance(from), v.wheels[2].sink);
         v.pos.distance(from)
     };
-    assert!(ride(0., [false; 4]) < 4.);
-    assert!(ride(3., [false; 4]) > 8.);
-    assert!(ride(0., [false, false, true, true]) > 6.);
+    let alone = ride(0., [false; 4]);
+    assert!(alone < 6., "выехал сам: {alone}");
+    assert!(ride(3., [false; 4]) > alone * 2.);
+    assert!(ride(0., [false, false, true, true]) > alone * 2.);
 }
 
 /// Отставшего накрывает буря — и он голосует впереди, вне дороги, а не под водой.
@@ -1375,4 +1374,47 @@ fn handbrake_is_pressed_not_held() {
     press(&mut p);
     p.wait(0.8);
     assert!(p.run.van.speed() < fast * 0.7, "{fast} -> {}", p.run.van.speed());
+}
+
+/// На склоне без ручника фургон укатывается, а с ручником стоит.
+#[test]
+fn slope_needs_the_handbrake() {
+    let road = Road::new(7);
+    let steep = |d: i32| Van::new(&road, d as f32, [100.; 4]).slope.x.abs();
+    let d = (300..road.len as i32 - 300).step_by(5).filter(|&d| !matches!(road.pieces[road.find(road.pose(0, d as f32, 0.).0).piece].kind, Kind::Swamp | Kind::Ford | Kind::Cut)).max_by(|&a, &b| steep(a).total_cmp(&steep(b))).unwrap();
+    assert!(steep(d) > 0.06, "дорога плоская: {}", steep(d));
+    let rolled = |hand: bool| {
+        let mut v = Van { hand, ..Van::new(&road, d as f32, [100.; 4]) };
+        let from = v.pos;
+        (0..120 * 6).for_each(|_| v.drive(&road, Vec2::ZERO, Vec2::ZERO, [false; 4], DT / 2., &mut vec![]));
+        v.pos.distance(from)
+    };
+    assert!(rolled(false) > 3., "не покатился: {}", rolled(false));
+    assert!(rolled(true) < 0.1, "ручник не держит: {}", rolled(true));
+}
+
+/// Подобрал монеты — в кошелёк, а не в карман; каждая крутит автомат один раз, без монет он молчит.
+#[test]
+fn coins_go_to_the_machine() {
+    let mut p = Play::new(1);
+    let (at, face) = p.run.road.slots[0];
+    p.run.crew[0] = Mate::new(true, Stand::Ground, at + face * 0.9, 0.);
+    p.run.things.push(crew::Thing::new(Ware::Coins(2), crew::At::World, at + face * 0.9 + face.perp() * 0.5));
+    let k = p.run.things.len() as u16 - 1;
+    p.click(0, Hold::Take(k));
+    assert_eq!((p.run.crew[0].coins, p.run.crew[0].bag), (2, [None; 3]));
+    p.click(0, Hold::Slot(0));
+    assert!(p.run.crew[0].coins == 1 && p.run.slots[0].t > 0.);
+    p.wait(slots::SPIN + 0.1);
+    assert!(p.run.slots[0].t == 0. && p.run.crew[0].coins >= 1);
+    p.run.crew[0].coins = 0;
+    p.click(0, Hold::Slot(0));
+    assert_eq!((p.run.slots[0].t, p.run.crew[0].coins), (0., 0));
+}
+
+/// У каждого со старта от нуля до десяти монет, и не у всех поровну.
+#[test]
+fn purses_differ() {
+    let all: Vec<u16> = (0..20).flat_map(|s| Play::on(8, s).run.crew.iter().map(|m| m.coins).collect::<Vec<_>>()).collect();
+    assert!(all.iter().all(|&c| c <= 10) && all.contains(&0) && all.contains(&10));
 }

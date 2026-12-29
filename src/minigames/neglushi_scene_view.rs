@@ -122,6 +122,9 @@ enum Part {
     Warn(u8),
     Arm(u8),
     Spikes(u8),
+    /// Игровой автомат: рычаг и барабан.
+    Lever(u8),
+    Reel(u8, u8),
     Sky,
 }
 
@@ -137,6 +140,9 @@ struct Kit {
     jack: Handle<Mesh>,
     ammo: Handle<Mesh>,
     book: Handle<Mesh>,
+    /// Стопки монет: от одной до восьми. И картинки барабанов, по порядку `slots::SEVEN`…
+    coins: Vec<Handle<Mesh>>,
+    faces: Vec<Handle<Image>>,
     /// Раскрытая: сетка меняется, пока листают, и на какой странице она сейчас собрана.
     open: Handle<Mesh>,
     leafed: (f32, f32),
@@ -178,6 +184,7 @@ struct Speck {
 #[derive(Resource, Clone, Default)]
 pub(super) struct Scene {
     pub origin: Vec2,
+    road: Arc<Road>,
     slabs: Vec<(i32, Vec2, [Entity; 5])>,
     wrecks: Vec<(Entity, Vec2, f32)>,
     yard: (Handle<Depth3d>, Handle<Sheet3d>, Handle<Sheet3d>),
@@ -223,9 +230,16 @@ impl Scene {
     pub fn world(&self, p: Vec3) -> Vec3 {
         p * METRE - self.origin.extend(0.)
     }
+    /// То же, но `z` — от земли в этом месте.
+    pub fn on(&self, p: Vec3) -> Vec3 {
+        self.world(p + Vec3::Z * self.road.up(p.truncate()))
+    }
+    pub fn high(&self, p: Vec2) -> f32 {
+        self.road.up(p)
+    }
     /// Ноги чушпана симуляции: на машине его место — в её осях (`place` в `neglushi.rs`).
     pub fn feet(&self, tf: &Transform) -> Vec3 {
-        if tf.scale.x > 1.5 { self.van.tf.transform_point(tf.translation) } else { tf.translation - self.origin.extend(0.) }
+        if tf.scale.x > 1.5 { self.van.tf.transform_point(tf.translation) } else { self.on(tf.translation / METRE) }
     }
     /// Склейка заставки: фургон на новом месте, пыль и вмятины прежнего кадра ни при чём, лишние вещи убраны.
     pub fn cut(&mut self, commands: &mut Commands, things: usize) {
@@ -289,11 +303,10 @@ impl Scene {
     }
     /// Кузов помнит, где ему досталось: `p` — в мире, `hard` 0 — дырка от пули, больше — содранный бок.
     pub fn scar(&mut self, van: &Van, p: Vec3, hard: f32) {
-        let q = van.local(p.truncate());
         if self.scars.len() >= 40 {
             self.scars.remove(0);
         }
-        self.scars.push((q.extend(p.z), hard));
+        self.scars.push((van.inside(p), hard));
         self.fresh = true;
     }
     /// След пули: короткая светлая черта пролетает весь путь.
@@ -336,6 +349,7 @@ pub(super) fn build(
     let mut sheet = |lay: Lay, image: &Handle<Image>, tint: LinearRgba| sheets.add(Sheet3d { lay, light, tint, ..Sheet3d::new(image.clone()) });
     let mut scene = Scene {
         origin: ((run.van.pos * METRE) / ORIGIN).round() * ORIGIN,
+        road: run.road.clone(),
         yard: (depths.add(Depth3d::new(leaves.0.clone())), sheet(Lay::Whole, &leaves.0, LinearRgba::WHITE), sheet(Lay::Edge, &leaves.0, LinearRgba::WHITE)),
         ground: sheet(Lay::Solid, &leaves.0, LinearRgba::WHITE),
         way: sheet(Lay::Solid, &leaves.1, LinearRgba::WHITE),
@@ -395,6 +409,15 @@ pub(super) fn build(
         }
     }
 
+    // ---- игровые автоматы
+    let handle = meshes.add(land::lever().mesh());
+    for k in 0..run.slots.len() as u8 {
+        let e = commands.spawn((Mesh2d(handle.clone()), MeshMaterial2d(scene.bare.clone()), NoFrustumCulling, Transform::default(), Visibility::Hidden, scope.clone())).id();
+        scene.parts.push((Part::Lever(k), e));
+    }
+    scene.kit.coins = (1..=8).map(|n| meshes.add(land::coins(n).mesh())).collect();
+    scene.kit.faces = pics.faces.clone();
+
     // ---- спрайты
     let soft = &art.soft_shadow;
     let mut flat = |part: Part, image: &Handle<Image>, size: Vec2, color: Color| {
@@ -408,6 +431,9 @@ pub(super) fn build(
         flat(Part::Splat(k), soft, Vec2::splat(0.36) * METRE, Color::NONE);
         flat(Part::Lamp(k), &glare, Vec2::splat(1.1) * METRE, Color::NONE);
         flat(Part::Tail(k), &glare, Vec2::splat(0.55) * METRE, Color::NONE);
+    }
+    for k in 0..run.slots.len() as u8 {
+        (0..3).for_each(|j| flat(Part::Reel(k, j), &pics.faces[0], Vec2::splat(0.15) * METRE, Color::NONE));
     }
     flat(Part::Bulb, &glare, Vec2::splat(0.5) * METRE, Color::NONE);
     for (k, image) in pics.signs.iter().take(manual::LAMPS).enumerate() {
@@ -595,9 +621,9 @@ pub(super) fn watch(time: Res<Time>, run: Res<Run>, mut scene: ResMut<Scene>, ri
         scene.origin = origin;
     }
     let (v, s) = (&run.van, &mut scene.van);
-    let place = (rig.translation.truncate() - scene.origin).extend(0.);
+    let at = rig.translation.truncate();
     let yaw = (rig.rotation * Vec3::X).truncate().to_angle();
-    let fresh = s.base.scale != Vec3::ONE || s.base.translation.distance(place) > 200. || time.elapsed_secs() == 0. || s.yaw == 0. && s.speed == 0. && s.helm == 0.;
+    let fresh = s.base.scale != Vec3::ONE || s.base.translation.truncate().distance(at - scene.origin) > 200. || time.elapsed_secs() == 0. || s.yaw == 0. && s.speed == 0. && s.helm == 0.;
     s.yaw = if fresh { yaw } else { wrap(s.yaw + wrap(yaw - s.yaw) * ease(35.)) };
     let nose = Vec2::from_angle(s.yaw);
     (s.speed, s.along) = (v.speed(), v.vel.dot(nose));
@@ -634,9 +660,11 @@ pub(super) fn watch(time: Res<Time>, run: Res<Run>, mut scene: ResMut<Scene>, ri
     // холостой мотор раскачивает кузов вбок, на ходу он дрожит чаще
     let idle = v.on as u8 as f32 * (1. - (s.speed / 6.).min(1.)) * 0.0045 * (t * 24.).sin();
     let shake = Vec2::new((t * 41.).sin() + (t * 67.).sin(), (t * 37.).sin() + (t * 59.).cos()) * 0.0014 * s.buzz;
-    let turn = Quat::from_rotation_z(s.yaw);
-    s.base = Transform::from_translation(place).with_rotation(turn);
-    s.tf = Transform::from_translation(place + Vec3::Z * (height + s.heave + s.hop.x) * METRE)
+    // машина лежит на склоне, а качается на рессорах уже от этого
+    let (lift, slope) = super::van::lie(&run.road, at / METRE, s.yaw);
+    let turn = Quat::from_mat3(&super::van::axes(s.yaw, slope));
+    s.base = Transform::from_translation((at - scene.origin).extend(lift * METRE)).with_rotation(turn);
+    s.tf = Transform::from_translation(s.base.translation + turn * Vec3::Z * (height + s.heave + s.hop.x) * METRE)
         .with_rotation(turn * Quat::from_rotation_y(-(pitch + s.lean.y) + shake.x) * Quat::from_rotation_x(roll - s.lean.x + shake.y + idle));
     s.key += (if v.on { KEY_ON } else { v.key * KEY_ON } - s.key) * ease(18.);
     s.lever.step(v.hand, dt);
@@ -683,7 +711,7 @@ pub(super) fn shine(
     let flash = scene.bolt.x * (0.6 + 0.4 * (t * 61.).sin().abs());
     let l = &mut scene.light;
     let tired = if v.on { 1. } else { 0.42 };
-    l.fog = Vec4::new(900., 5200f32.lerp(4300., night), scene.clock, 0.);
+    l.fog = Vec4::new(900., 9000f32.lerp(6500., night), scene.clock, 0.);
     l.day = Vec4::new(1. + night, 640. * tired, v.lamps[0], v.lamps[1]);
     let nose = s.at(Vec3::new(2.05, 0., 0.78));
     let way = Vec2::from_angle(s.yaw);
@@ -708,6 +736,13 @@ pub(super) fn shine(
     let room = if sight.within { 2.2 * smooth((0.97 - k) / 0.4) } else { 0. };
     l.sand = if k > 0. { Vec4::new(smooth(k / 0.12) / (murk(k) * METRE), room * METRE, scene.blown, (k * 6.).min(1.)) } else { Vec4::ZERO };
     look.murk = l.sand.xy();
+    look.road = s.base.translation.extend(1.);
+    // лампочки в ближних домах
+    let eye = sight.cam.translation;
+    let mut near: Vec<Vec4> = scene.road.sites.iter().map(land::bulb).map(|(at, z)| (at.extend(scene.road.up(at) + z) * METRE - scene.origin.extend(0.)).extend(0.95)).filter(|p| p.truncate().distance(eye) < 260. * METRE).collect();
+    near.sort_by(|a, b| a.truncate().distance(eye).total_cmp(&b.truncate().distance(eye)));
+    near.truncate(5);
+    l.rooms(&near);
     let light = *l;
     let list = [&scene.ground, &scene.way, &scene.yard.1, &scene.yard.2, &scene.paint, &scene.bare, &scene.rust, &scene.pages].map(|h| h.clone());
     relight(light, &list, &troupe, &mut sheets, &mut clays);
@@ -769,7 +804,7 @@ pub(super) fn place(
     for &(e, at, yaw) in &scene.wrecks {
         if let Ok(mut t) = still.get_mut(e) {
             // без колёс, на кирпичах, чуть набок
-            *t = Transform::from_translation(scene.world(at.extend(0.02))).with_rotation(Quat::from_rotation_z(yaw) * Quat::from_rotation_x(0.05) * Quat::from_rotation_y(0.03)).with_scale(Vec3::splat(METRE / U));
+            *t = Transform::from_translation(scene.on(at.extend(0.02))).with_rotation(Quat::from_rotation_z(yaw) * Quat::from_rotation_x(0.05) * Quat::from_rotation_y(0.03)).with_scale(Vec3::splat(METRE / U));
         }
     }
     debug_assert_eq!(was, scene.origin);
@@ -808,7 +843,7 @@ pub(super) fn place(
         }
     }
     // свои фары на лобовое не светят: ночью грязь тёмная, её только чуть подсвечивает отблеск дороги
-    let dirt_tone = scene.lit(v.world(Vec2::new(1.4, 0.)).extend(1.2)) + Vec3::new(0.05, 0.044, 0.035) * run.night();
+    let dirt_tone = scene.lit(v.out(Vec3::new(1.4, 0., 1.2))) + Vec3::new(0.05, 0.044, 0.035) * run.night();
     let vis = |on: bool| if on { Visibility::Visible } else { Visibility::Hidden };
     let sand = scene.light.sand;
     let through = |p: Vec3| through(sand, cam.translation, p);
@@ -892,7 +927,7 @@ pub(super) fn place(
             }
             Part::Shadow => {
                 color(Vec3::ZERO, 0.85 * through(s.base.translation), art);
-                (Transform::from_translation(s.base.translation.with_z(0.5)).with_rotation(s.base.rotation), true)
+                (s.base * Transform::from_xyz(0., 0., 0.5), true)
             }
             Part::Dirt => {
                 // чуть внутри стекла, лицом к водителю
@@ -943,15 +978,38 @@ pub(super) fn place(
                 if b.broken {
                     // снесли: лежит на обочине
                     let p = at + c.t * 4.5 + c.t.perp() * c.side * 1.2;
-                    (Transform::from_translation(scene.world(p.extend(0.09))).with_rotation(Quat::from_rotation_z(yaw + 1.2)), true)
+                    (Transform::from_translation(scene.on(p.extend(0.09))).with_rotation(Quat::from_rotation_z(yaw + 1.2)), true)
                 } else {
-                    (Transform::from_translation(scene.world(at.extend(0.84))).with_rotation(Quat::from_rotation_z(yaw) * Quat::from_rotation_x(-b.up * 1.35)), true)
+                    (Transform::from_translation(scene.on(at.extend(0.84))).with_rotation(Quat::from_rotation_z(yaw) * Quat::from_rotation_x(-b.up * 1.35)), true)
                 }
             }
             Part::Spikes(k) => {
                 let c = &run.road.posts[k as usize];
                 let at = c.spikes.unwrap_or_default();
-                (Transform::from_translation(scene.world(at.extend(0.))).with_rotation(Quat::from_rotation_z(c.t.to_angle())), !run.bars[k as usize].used)
+                (Transform::from_translation(scene.on(at.extend(0.))).with_rotation(Quat::from_rotation_z(c.t.to_angle())), !run.bars[k as usize].used)
+            }
+            Part::Lever(k) | Part::Reel(k, _) => {
+                let ((at, face), slot) = (run.road.slots[k as usize], run.slots[k as usize]);
+                let base = Transform::from_translation(scene.on(at.extend(0.))).with_rotation(Quat::from_rotation_z(face.to_angle()));
+                let near = base.translation.distance(cam.translation) < 60. * METRE;
+                // сколько прошло с рывка
+                let u = if slot.t > 0. { slots::SPIN - slot.t } else { 9. };
+                if let Part::Reel(_, j) = part {
+                    let stop = 1.2 + 0.6 * j as f32;
+                    let roll = u * 15. + j as f32 * 2.3;
+                    let (n, slide) = if u < stop { ((roll as usize * 5 + j as usize) % slots::FACES as usize, roll.fract() - 0.5) } else { (slot.reels[j as usize] as usize, 0.) };
+                    if let Some(mut a) = art {
+                        a.image = scene.kit.faces[n].clone();
+                        let c = [Vec3::new(0.75, 0.02, 0.01), Vec3::new(0.80, 0.40, 0.02), Vec3::new(0.03, 0.24, 0.06), Vec3::new(0.45, 0.20, 0.03), Vec3::splat(0.03), Vec3::new(0.03, 0.05, 0.10)][n];
+                        a.color = Color::linear_rgba(c.x, c.y, c.z, through(base.translation) * if u < stop { 0.7 } else { 1. });
+                    }
+                    let turn = Quat::from_mat3(&Mat3::from_cols(Vec3::Y, Vec3::Z, Vec3::X));
+                    let p = land::reel(j as usize) - Vec3::Z * slide * 0.06;
+                    (base * Transform::from_translation(p * METRE).with_rotation(turn).with_scale(Vec3::new(1., 1. - 0.5 * slide.abs(), 1.)), near)
+                } else {
+                    let pull = if u < 0.25 { u / 0.25 } else { (1. - (u - 0.25) / 0.45).max(0.) };
+                    (base * Transform::from_translation(land::LEVER * METRE).with_rotation(Quat::from_rotation_y(1.5 * smooth(pull))), near)
+                }
             }
             Part::Sky => (Transform::from_translation(cam.translation), true),
         };
@@ -993,6 +1051,7 @@ pub(super) fn things(
             Ware::Can(_) => vec![spawn(&kit.can, &scene.bare)],
             Ware::Water(_) => vec![spawn(&kit.water, &scene.bare)],
             Ware::Jack => vec![spawn(&kit.jack, &scene.bare)],
+            Ware::Coins(n) => vec![spawn(&kit.coins[(n.clamp(1, 8) - 1) as usize], &scene.bare)],
             Ware::Ammo => vec![spawn(&kit.ammo, &scene.bare)],
             Ware::Book => vec![spawn(&kit.book, &scene.bare), spawn(&kit.open, &scene.pages)],
             // на снятом гаек нет, а у донора они с обеих сторон: подойти можно с любой
@@ -1031,11 +1090,12 @@ pub(super) fn things(
                 let mid = scene.kit.guns.iter().find(|g| g.0 == gun).map_or(Vec3::ZERO, |g| g.2);
                 Transform::from_xyz(0., 0., 1.).with_rotation(Quat::from_rotation_y(FRAC_PI_2)).with_scale(Vec3::splat(0.62)) * Transform::from_translation(-mid)
             }
+            Ware::Coins(_) => Transform::IDENTITY,
             _ => Transform::from_scale(size),
         };
         let yaw = if matches!(t.ware, Ware::Wheel(_)) && t.vel.length() > 0.7 { t.vel.to_angle() } else { t.yaw };
         let place = match t.at {
-            At::World => Some(Transform::from_translation(scene.world(t.pos.extend(t.z))).with_rotation(Quat::from_rotation_z(yaw)) * rest),
+            At::World => Some(Transform::from_translation(scene.on(t.pos.extend(t.z))).with_rotation(Quat::from_rotation_z(yaw)) * rest),
             At::Cargo => Some(scene.van.tf * Transform::from_translation(t.pos.extend(super::van::FLOOR + 0.015 + t.z) * METRE).with_rotation(Quat::from_rotation_z(t.yaw)) * rest),
             At::Rack(super::crew::POCKET) => Some(scene.van.tf * Transform::from_translation((super::crew::POCKET_AT - Vec3::Z * 0.11) * METRE) * rest),
             // запаска ходит вместе со створкой
@@ -1090,14 +1150,14 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
     let nose = Vec2::from_angle(s.yaw);
     let fast = (s.speed / 9.).min(1.3);
     for w in 0..4 {
-        let hub = v.world(Van::hub(w));
-        let ground = run.road.find(hub).ground;
+        let hub = v.out(Van::hub(w).extend(0.));
+        let ground = run.road.find(hub.truncate()).ground;
         let slip = v.wheels[w].spin;
         let back = (-nose * (0.15 * s.speed + slip * 3.)).extend(0.5 + slip);
         match ground {
             Soil::Mud(deep) => {
                 for _ in 0..due(w, (18. * fast + 45. * slip) * (0.3 + deep)) {
-                    let at = hub.extend(0.12) - (nose * 0.25).extend(0.);
+                    let at = hub + Vec3::Z * 0.12 - (nose * 0.25).extend(0.);
                     let up = 1.2 + 2.6 * (fast + slip);
                     scene.drops(at, back * 1.4 + Vec3::Z * up + (nose * s.along * 0.5).extend(0.), 1, Vec3::new(0.115, 0.068, 0.036));
                 }
@@ -1105,25 +1165,25 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
             Soil::Water(deep) => {
                 for _ in 0..due(w, 40. * fast * (0.4 + deep)) {
                     let side = nose.perp() * Van::hub(w).y.signum();
-                    scene.drops(hub.extend(0.4), (side * 2.4 * fast + nose * s.along * 0.6).extend(2.6 * fast), 1, Vec3::new(0.33, 0.36, 0.38));
+                    scene.drops(hub + Vec3::Z * 0.4, (side * 2.4 * fast + nose * s.along * 0.6).extend(2.6 * fast), 1, Vec3::new(0.33, 0.36, 0.38));
                 }
             }
             Soil::Asphalt => {
                 if v.wheels[w].tyre == Some(Tyre::Rim) && s.speed > 0.6 {
                     let n = due(w, 60. * fast);
-                    scene.sparks(hub.extend(0.02) - (nose * 0.1).extend(0.), (-nose * 1.5).extend(1.2), n);
+                    scene.sparks(hub + Vec3::Z * 0.02 - (nose * 0.1).extend(0.), (-nose * 1.5).extend(1.2), n);
                 }
             }
             _ => {
                 let n = due(w, 15. * fast * fast);
-                scene.dust(hub.extend(0.12), back, n, 0.7, Vec3::new(0.36, 0.27, 0.18));
+                scene.dust(hub + Vec3::Z * 0.12, back, n, 0.7, Vec3::new(0.36, 0.27, 0.18));
             }
         }
     }
     // мотор: выхлоп, пар, дым
     if v.on {
         for _ in 0..due(4, 7. + 9. * v.gas.abs()) {
-            let at = v.world(Vec2::new(-2.1, -0.55)).extend(0.32);
+            let at = v.out(Vec3::new(-2.1, -0.55, 0.32));
             let vel = (v.vel * 0.7 - nose * 0.9).extend(0.25);
             scene.throw(Mote::Puff, at, vel, 0.9, Vec2::new(0.12, 0.6), Vec3::splat(0.30), 0.16);
         }
@@ -1133,7 +1193,7 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
         let k = hot.max((v.lock / 30.).min(1.));
         for _ in 0..due(5, 26. * k) {
             let p = if v.hood > 0.15 { RADIATOR } else { Vec3::new(1.95, (scene.roll() - 0.5) * 1.1, 1.02) };
-            let at = v.world(p.truncate()).extend(p.z);
+            let at = v.out(p);
             let up = 1.1 + 1.4 * scene.roll();
             scene.throw(Mote::Puff, at, (v.vel * 0.45).extend(up), 1.5, Vec2::new(0.22, 1.5), Vec3::splat(0.85), 0.36 * k.min(1.));
         }
@@ -1142,13 +1202,13 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
         let k = 1. - v.health / 45.;
         for _ in 0..due(6, 6. + 22. * k) {
             let y = (scene.roll() - 0.5) * 1.2;
-            let at = v.world(Vec2::new(1.7, y)).extend(1.05);
+            let at = v.out(Vec3::new(1.7, y, 1.05));
             scene.throw(Mote::Puff, at, (v.vel * 0.5).extend(1.4), 1.8, Vec2::new(0.25, 1.9), Vec3::splat(0.05), 0.3 + 0.4 * k);
         }
         if v.health < 20. {
             for _ in 0..due(7, 26.) {
                 let y = (scene.roll() - 0.5) * 1.1;
-                let at = v.world(Vec2::new(1.75, y)).extend(1.0);
+                let at = v.out(Vec3::new(1.75, y, 1.0));
                 scene.throw(Mote::Spark, at, (v.vel * 0.9).extend(1.6), 0.35, Vec2::new(0.16, 0.03), Vec3::new(5., 1.7, 0.3), 0.9);
             }
         }
@@ -1159,6 +1219,7 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
         for _ in 0..due(8, 70. * near * near) {
             let (x, y, z) = (scene.any(-16., 10.), scene.any(-13., 13.), scene.any(0.1, 4.5));
             let at = v.pos + nose * x + nose.perp() * y;
+            let z = z + scene.road.up(at);
             let vel = Vec3::new(19. + 8. * scene.roll(), scene.any(-2.5, 2.5), scene.any(-0.6, 1.4));
             if scene.roll() > 0.45 {
                 scene.throw(Mote::Puff, at.extend(z), vel, 0.8, Vec2::new(0.5, 1.8), Vec3::new(0.30, 0.19, 0.11), 0.15 + 0.2 * near);
@@ -1180,7 +1241,7 @@ pub(super) fn trail(time: Res<Time>, prefs: Res<crate::settings::Settings>, run:
             let miss = if run.stream.1 { Vec3::ZERO } else { Vec3::new(-0.05, 0.1 * goal.y.signum(), -0.35) };
             let spout = if goal == NECK { props::SPOUT } else { props::BOTTLE_NECK };
             let from = (h.transform_point(spout * METRE) + scene.origin.extend(0.)) / METRE;
-            let to = v.world((goal + miss).truncate()).extend(goal.z + miss.z);
+            let to = v.out(goal + miss);
             let water = m.grip == Some(Hold::Radiator);
             let c = if water { Vec3::new(0.45, 0.52, 0.56) } else { Vec3::new(0.52, 0.40, 0.16) };
             for k in 0..3 {
@@ -1197,6 +1258,7 @@ pub(super) fn specks(time: Res<Time>, sight: Res<Sight>, run: Res<Run>, mut scen
     let dt = time.delta_secs().min(0.05);
     let scene = &mut *scene;
     let wind = Vec3::X * if scene.sand > 0. { 16. } else if run.gap() < 260. { 5. } else { 0.8 };
+    let road = scene.road.clone();
     scene.motes.retain_mut(|m| {
         m.age += dt;
         m.at += m.vel * dt;
@@ -1209,8 +1271,8 @@ pub(super) fn specks(time: Res<Time>, sight: Res<Sight>, run: Res<Run>, mut scen
             }
             Mote::Spark => m.vel.z -= if m.vel.length_squared() > 1e4 { 0. } else { 7. * dt },
         }
-        if m.at.z < 0.02 && m.kind != Mote::Puff {
-            m.at.z = 0.02;
+        if m.kind != Mote::Puff && m.at.z < road.up(m.at.truncate()) + 0.02 {
+            m.at.z = road.up(m.at.truncate()) + 0.02;
             m.vel = m.vel * Vec3::new(0.5, 0.5, -0.3);
             if m.kind == Mote::Drop {
                 m.life = m.life.min(m.age + 0.05);

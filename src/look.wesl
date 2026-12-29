@@ -16,6 +16,8 @@ struct Film {
     knob: vec4<f32>,
     // мгла у глаз: густота, откуда начинается; что ближе — едет вместе с камерой
     murk: vec4<f32>,
+    // открытая дорога: где фургон; w = 1 — лужи на любой высоте, 0 — обычный двор
+    road: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -171,8 +173,11 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dim = mix(1.0, open, 0.9 * smoothstep(1.6, 0.5, bright(c)) * clear);
 
     // мокрый асфальт: в лужах — зеркало, вокруг — размытый отсвет
-    if p.z > -0.5 && p.z < 0.7 && n.z > 0.93 && away > 4.0 {
-        let grass = smoothstep(0.0, 0.25, (c.g - max(c.r, c.b)) / max(bright(c), 0.001));
+    let hull = p - film.road.xyz;
+    let low = select(p.z > -0.5 && p.z < 0.7, hull.z < 4.0 || dot(hull.xy, hull.xy) > 2300.0, film.road.w > 0.5);
+    if low && n.z > mix(0.93, 0.82, film.road.w) && away > 4.0 {
+        // в степи трава и в тени остаётся травой, а не мокрым асфальтом
+        let grass = smoothstep(0.0, mix(0.25, 0.04, film.road.w), (c.g - max(c.r, c.b)) / max(bright(c), 0.001));
         if grass == 1.0 {
             return vec4<f32>(0.0, 0.0, 0.0, dim);
         }
@@ -185,7 +190,7 @@ fn yard(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         dir.z = abs(dir.z) + 0.002;
         let seen = mirror(p + vec3<f32>(0.0, 0.0, 0.05), dir, 0.4 + away * 0.01 * (0.6 + 0.8 * dot_noise));
         let slant = 0.03 + 0.97 * pow(1.0 - max(dot(-look, m), 0.0), 5.0);
-        let k = clamp(slant * mix(0.45, 1.0, wet), 0.0, 0.95) * seen.a * (1.0 - grass) * clear;
+        let k = clamp(slant * mix(0.45, 1.0, wet), 0.0, 0.95) * seen.a * (1.0 - grass) * clear * mix(1.0, smoothstep(0.82, 0.92, n.z), film.road.w);
         return vec4<f32>(min(seen.rgb, vec3<f32>(3.0)) * k, dim * (1.0 - k));
     }
     return vec4<f32>(0.0, 0.0, 0.0, dim);

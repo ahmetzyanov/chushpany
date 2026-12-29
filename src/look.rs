@@ -50,6 +50,8 @@ pub struct Look {
     pub twin: f32,
     /// Мгла у глаз: густота на единицу и откуда она начинается. Углы и лужи за ней не темнеют и не блестят.
     pub murk: Vec2,
+    /// Открытая дорога («Не глуши»): лужи на любой высоте, кроме крыши фургона. Где он, и `w` = 1; ноль — обычный двор.
+    pub road: Vec4,
     /// Что ближе — едет вместе с камерой и на повороте не смазывается: лапы со стволом, в машине — и зеркала за окном.
     pub mine: f32,
 }
@@ -61,7 +63,7 @@ impl Default for Look {
             Ok("bodycam") => Kind::Bodycam,
             _ => Kind::Real,
         };
-        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0., murk: Vec2::ZERO, mine: 9. }
+        Look { kind, torch: true, lens: 0.35, stops: 0., grain: 1., dim: 0., twin: 0., murk: Vec2::ZERO, road: Vec4::ZERO, mine: 9. }
     }
 }
 
@@ -162,6 +164,7 @@ struct Knobs {
     part: Vec4,
     knob: Vec4,
     murk: Vec4,
+    road: Vec4,
 }
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -251,6 +254,7 @@ fn aim(mut film: ResMut<Film>, mut views: Query<&mut ExtractedView, (With<Extrac
             part: Vec4::new(part, part, view.clip_from_view.w_axis.z, bodycam as u8 as f32),
             knob: Vec4::new(look.wide() - 1., look.stops - look.dim, if bodycam { look.grain } else { 0. }, look.twin),
             murk: look.murk.extend(look.mine).extend(0.),
+            road: look.road,
         });
     }
 }

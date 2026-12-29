@@ -237,10 +237,29 @@ pub(super) struct Van {
     /// Насколько сейчас подбросило, м/с² — общее для всех, по нему и плещет бензин.
     pub jolt: f32,
     pub storm: bool,
+    /// Высота земли под машиной и её уклон в осях машины: вперёд и влево, метров на метр.
+    pub lift: f32,
+    pub slope: Vec2,
 }
+
+/// Уклон, на котором машина ещё стоит сама и держит домкрат.
+pub(super) const LEVEL: f32 = 0.025;
 
 pub(super) fn turn(p: Vec2, yaw: f32) -> Vec2 {
     dir(yaw).rotate(p)
+}
+
+/// Как машина лежит на земле в этом месте: средняя высота под колёсами и уклон в её осях.
+pub(super) fn lie(road: &Road, pos: Vec2, yaw: f32) -> (f32, Vec2) {
+    let z: [f32; 4] = std::array::from_fn(|i| road.up(pos + turn(Van::hub(i), yaw)));
+    let slope = Vec2::new(z[0] + z[1] - z[2] - z[3], z[0] + z[2] - z[1] - z[3]) / (4. * AXLE);
+    (z.iter().sum::<f32>() * 0.25, slope.clamp_length_max(0.6))
+}
+pub(super) fn axes(yaw: f32, slope: Vec2) -> Mat3 {
+    let n = dir(yaw);
+    let x = n.extend(slope.x).normalize();
+    let z = x.cross(n.perp().extend(slope.y)).normalize();
+    Mat3::from_cols(x, z.cross(x), z)
 }
 
 /// Боковая сила шины: пик на ~12°, дальше срыв.
@@ -259,7 +278,9 @@ fn to(x: &mut f32, goal: f32, step: f32) {
 impl Van {
     pub fn new(road: &Road, d: f32, hinges: [f32; 4]) -> Van {
         let (pos, way) = road.pose(0, d, 0.);
-        Van {
+        let mut van = Van {
+            lift: 0.,
+            slope: Vec2::ZERO,
             pos,
             yaw: way.y.atan2_x(way.x),
             vel: Vec2::ZERO,
@@ -292,7 +313,26 @@ impl Van {
             bob: Vec2::ZERO,
             jolt: 0.,
             storm: false,
-        }
+        };
+        van.settle(road);
+        van
+    }
+
+    /// Встать на землю всеми колёсами: средняя высота и уклон.
+    pub fn settle(&mut self, road: &Road) {
+        (self.lift, self.slope) = lie(road, self.pos, self.yaw);
+    }
+
+    /// Оси машины в мире: вперёд, влево и вверх — с уклоном дороги, но без крена на рессорах.
+    pub fn axes(&self) -> Mat3 {
+        axes(self.yaw, self.slope)
+    }
+    /// Точка из осей машины (вверх — от земли под ней) в мир с высотой и обратно.
+    pub fn out(&self, p: Vec3) -> Vec3 {
+        self.pos.extend(self.lift) + self.axes() * p
+    }
+    pub fn inside(&self, q: Vec3) -> Vec3 {
+        self.axes().transpose() * (q - self.pos.extend(self.lift))
     }
 
     /// Из осей машины в мир и обратно.
@@ -480,28 +520,35 @@ impl Van {
             }
         }
         force += shove * SHOVE;
-        // задранный домкратом кузов не катится
-        if self.jack.is_some_and(|j| j.lift > 0.05) {
+        let weight = -self.slope * G9;
+        // задранный домкратом кузов не катится, но на склоне без ручника он с домкрата съедет
+        let jacked = self.jack.is_some_and(|j| j.lift > 0.05) && (self.hand || self.slope.length() < LEVEL);
+        let held = self.hand && v < 0.25 && self.slope.length() < 0.3;
+        // что чувствуют груз, двери и рессоры: всё, кроме тяжести; стоя на склоне — ровно она и тянет вниз
+        let felt = if held || jacked { -weight } else { force };
+        force += weight;
+        if jacked {
             force = Vec2::ZERO;
             moment = 0.;
             self.vel *= 1. - (h * 8.).min(1.);
             self.spin *= 1. - (h * 8.).min(1.);
         }
-        self.acc = self.acc.lerp(force, (h * 9.).min(1.));
+        self.acc = self.acc.lerp(felt, (h * 9.).min(1.));
         self.vel += turn(force, self.yaw) * h;
         self.spin += moment * MASS / INERTIA * h;
         self.spin *= 1. - (if v < 1. { 5. } else { 0.5 } * h).min(1.);
-        if v < 0.14 && u.y == 0. && shove == Vec2::ZERO {
+        if v < 0.14 && u.y == 0. && shove == Vec2::ZERO && self.slope.length() < LEVEL {
             self.vel *= 0.8;
             self.spin *= 0.8;
         }
         // на ручнике не толкнуть и не скатиться
-        if self.hand && self.vel.length() < 0.25 {
+        if held && self.vel.length() < 0.25 {
             (self.vel, self.spin) = (Vec2::ZERO, 0.);
         }
         self.pos += self.vel * h;
         self.yaw = wrap(self.yaw + self.spin * h);
         self.spot = road.find(self.pos);
+        self.settle(road);
         // кузов на мягких рессорах: кренится поздно и качается дальше сам
         // под каждым колесом своя высота: бугор слева валит вправо, передним — задирает нос
         let g = self.wheels.map(|w| w.rise);
@@ -713,7 +760,7 @@ mod tests {
     /// Прямая километровая дорога из одного куска.
     fn straight() -> Road {
         let line = (0..800).map(|i| super::super::road::Sample { p: Vec2::X * (i as f32 * 2.), t: Vec2::X, half: 3.5, d: i as f32 * 2., piece: 0 }).collect();
-        let piece = super::super::road::Piece { kind: Kind::Straight, from: 0., to: 1600., trouble: None, wood: 0. };
+        let piece = super::super::road::Piece { kind: Kind::Straight, from: 0., to: 1600., trouble: None, wood: 0., scape: super::super::road::Scape::Steppe };
         Road { paths: vec![line], pieces: vec![piece], len: 1600., ..default() }
     }
     fn van(road: &Road) -> Van {

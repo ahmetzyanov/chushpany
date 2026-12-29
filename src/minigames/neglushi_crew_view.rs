@@ -82,7 +82,7 @@ impl Stage for Run {
             let f = &van::FRAMES[k as usize];
             return Some(turn(-f.swing(self.van.doors[k as usize].angle), self.van.yaw).extend(0.));
         }
-        m.on.then(|| look_dir(m.look))
+        m.on.then(|| self.ray(i, m.look).1)
     }
     fn vel(&self, i: usize) -> Vec2 {
         self.crew.get(i).map_or(Vec2::ZERO, |m| m.pace * METRE)
@@ -147,7 +147,7 @@ pub(super) fn stand(
             (at[i], anim)
         } else {
             match run.guard(i - n) {
-                Some(f) => (Transform::from_translation(scene.world(f.at.extend(0.))), Anim::Idle),
+                Some(f) => (Transform::from_translation(scene.on(f.at.extend(0.))), Anim::Idle),
                 None => (Transform::default(), Anim::Hidden),
             }
         };

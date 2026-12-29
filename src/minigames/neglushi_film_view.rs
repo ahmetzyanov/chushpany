@@ -156,12 +156,13 @@ fn gust(scene: &mut Scene, van: &Van, dt: f32) {
             continue;
         }
         let at = van.world(Vec2::new(-13. + 14. * scene.roll(), (scene.roll() - 0.5) * 11.));
+        let low = scene.high(at);
         let vel = (dir(van.yaw) * (5. + 5. * scene.roll())).extend(0.);
         if chip {
             let up = 0.4 + scene.roll();
-            scene.chips(at.extend(up), vel, 1, Vec3::new(0.21, 0.13, 0.05));
+            scene.chips(at.extend(low + up), vel, 1, Vec3::new(0.21, 0.13, 0.05));
         } else {
-            scene.dust(at.extend(0.15), vel, 1, 0.8, Vec3::new(0.36, 0.23, 0.13));
+            scene.dust(at.extend(low + 0.15), vel, 1, 0.8, Vec3::new(0.36, 0.23, 0.13));
         }
     }
 }
@@ -268,7 +269,7 @@ pub(super) fn lens((time, prefs): (Res<Time>, Res<crate::settings::Settings>), r
     let (eye, to, fov) = if shot == Shot::Home {
         // от гирлянды вниз, к окнам
         let len = run.road.len;
-        let at = |d: f32, lane: f32, z: f32| scene.world(run.road.pose(0, len + d, lane).0.extend(z));
+        let at = |d: f32, lane: f32, z: f32| scene.on(run.road.pose(0, len + d, lane).0.extend(z));
         let k = smooth(u / 3.4);
         (at(-27. + 6. * k, 0.9, 2. - 0.6 * k), at(12., 0.9, 5.4 - 2.4 * k), 0.62)
     } else {

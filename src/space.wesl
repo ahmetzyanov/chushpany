@@ -77,6 +77,20 @@ const SUNSET = vec3<f32>(0.956, 0.238, 0.170);
 const MOON = vec3<f32>(0.350, -0.600, 0.720);
 const LAMP = vec3<f32>(1.0, 0.86, 0.64);
 
+// Лампочки в домах у дороги: светят только на то, что к ним повёрнуто.
+fn bulbs(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var e = vec3<f32>(0.0);
+    for (var i = 0; i < 6; i++) {
+        if light.x[i].w <= 0.0 {
+            break;
+        }
+        let d = light.x[i].xyz - p;
+        let far = dot(d, d);
+        e += vec3<f32>(1.0, 0.70, 0.40) * light.x[i].w * 1500.0 / (far + 1500.0) * (max(dot(n, d) * inverseSqrt(max(far, 0.01)), 0.0) + 0.06) * smoothstep(17000.0, 7000.0, far);
+    }
+    return e;
+}
+
 fn open_road() -> bool {
     return light.day.x > 0.0;
 }
@@ -230,8 +244,10 @@ fn open_air(c: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let gap = view.world_position.x - light.storm.x;
     // чем ближе фронт, тем больше пыли летит впереди него
     let near = smoothstep(1900.0, -150.0, gap) * step(0.0000001, light.storm.y);
-    let haze = evening(normalize(vec3<f32>(dir.xy, 0.07))) * 0.85;
-    var o = mix(c, haze, 1.0 - exp(-far / mix(light.fog.y, light.fog.y * 0.3, near)));
+    // даль тает в то, что за ней: в сторону бури — в саму бурю, иначе холмы висят поверх неё светлой полосой
+    let haze = wall(evening(normalize(vec3<f32>(dir.xy, 0.07))) * 0.85, dir, 1e6);
+    let back = step(0.0000001, light.storm.y) * smoothstep(0.04, -0.12, dir.x) * smoothstep(1500.0, 3300.0, far);
+    var o = mix(c, haze, max(1.0 - exp(-max(far - 1200.0, 0.0) / mix(light.fog.y, light.fog.y * 0.3, near)), back));
     o = wall(o, dir, far);
     if far > 60.0 && dot(light.beam[0].zw, light.beam[0].zw) > 0.5 {
         let reach = min(far, 1500.0);
@@ -286,6 +302,7 @@ fn outdoors(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     e += LAMP * headlights(p, n) * 2.7;
     e += vec3<f32>(1.0, 0.055, 0.02) * bead(p, n, light.beam[1], 240.0);
     e += vec3<f32>(1.0, 0.66, 0.34) * bead(p, n, light.beam[2], 260.0);
+    e += bulbs(p, n);
     let bolt = fract(light.storm.z);
     return e + vec3<f32>(0.24, 0.28, 0.42) * bolt * bolt * (0.3 + 0.7 * max(-n.x, 0.0));
 }
@@ -489,7 +506,8 @@ fn solid(base: vec3<f32>, normal: vec3<f32>, at: vec2<f32>, p: vec3<f32>, away: 
     let v = -normalize(away);
     let sun = vec3<f32>(-0.5, 0.05, 0.865);
     let jag = noise(at * vec2<f32>(1.1, 2.6)) - 0.5;
-    let d = dot(n, sun) + jag * 0.16;
+    // у больших ровных стен мазок рассыпался бы в крап
+    let d = dot(n, sun) + jag * select(0.16, 0.02, open_road());
     let lit = smoothstep(-0.03, 0.05, d - 0.06);
     let warm = pools(vec3<f32>(p.xy, 0.0));
     let dark = mix(vec3<f32>(0.36, 0.32, 0.42), vec3<f32>(0.36, 0.45, 0.62), smoothstep(-0.7, 0.7, n.z));
@@ -499,6 +517,9 @@ fn solid(base: vec3<f32>, normal: vec3<f32>, at: vec2<f32>, p: vec3<f32>, away: 
     let rim = smoothstep(0.5, 0.62, side * side * (0.72 + 0.4 * n.z)) * smoothstep(-0.35, 0.15, n.z);
     c += rim * mix(vec3<f32>(0.10, 0.16, 0.19), vec3<f32>(0.6, 0.3, 0.08), warm) * (0.25 + 0.9 * dot(c, vec3<f32>(0.4)));
     c += base * vec3<f32>(0.95, 0.86, 0.6) * beams(p) * 0.7;
+    if open_road() {
+        c += base * bulbs(p, n) * 1.6;
+    }
     let shine = max(dot(n, normalize(sun + v)), 0.0);
     return c + gloss * smoothstep(0.955, 0.97, shine) * vec3<f32>(0.95, 0.9, 0.8);
 }
@@ -547,7 +568,7 @@ fn vertex(vertex: Vertex) -> Placed {
 fn whole(uv: vec2<f32>, mark: f32) -> bool {
     let a = textureSampleBias(sheet, sheet_sampler, uv, 0.3).a;
     let edge = max(fwidth(a), 0.002);
-    let plain = (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974);
+    let plain = (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974) || (mark > 0.988 && mark < 0.99);
     // у настоящей кроны край рваный: сквозь дырки должно быть видно
     var least = 0.9;
     @if(REAL) {
@@ -627,7 +648,7 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
     }
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
-    if clay || (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974) {
+    if clay || (mark > 0.93 && mark < 0.94) || (mark > 0.97 && mark < 0.974) || (mark > 0.988 && mark < 0.99) {
         t = vec4<f32>(1.0);
     }
     // край вырезки режем в пределах одной точки экрана: сколько закрыто, столько точек сглаживания и займёт
@@ -657,7 +678,7 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
     if car {
         c = coat(t, c, in.world_normal, p, in.own, normalize(away));
     } else if clay {
-        c = solid(c, normal, in.uv, p, away, (mark - 0.992) / 0.006);
+        c = solid(c, normal, in.uv, p, away, min((mark - 0.992) / 0.006, 1.0));
     } else if mark < 0.93 {
         // крона: три тона пятнами
         let sun = dot(normalize(normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
@@ -1253,7 +1274,9 @@ fn surface(base: vec3<f32>, n: vec3<f32>, p: vec3<f32>, away: vec3<f32>, rough: 
     let v = -normalize(away);
     if open_road() {
         let r = reflect(-v, n);
-        let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        // матовое (хвоя, трава, глина) неба не отражает: иначе против солнца лес рыжий, а не зелёный
+        let matte = mix(1.0, 0.2, smoothstep(0.5, 0.72, rough));
+        let fres = (f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0)) * matte;
         // у горизонта вместо неба — тёмный лес
         let around = mix(evening(vec3<f32>(r.xy, 0.0)) * 0.18, evening(r), smoothstep(0.02, 0.26, r.z));
         // фара в глянце: блик тянется к лампе
@@ -1410,7 +1433,7 @@ fn pane_coverage(green: f32, glass: f32) -> f32 {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let mark = in.color.a;
     let car = mark > 0.96 && mark < 0.97;
-    let plain = (mark > 0.99 && mark < 0.9995) || (mark > 0.93 && mark < 0.94);
+    let plain = (mark > 0.988 && mark < 0.9995) || (mark > 0.93 && mark < 0.94);
     let t = paint(in.uv);
     let cover = coverage(t.a, fwidth(t.a), car, plain);
     if mark < 0.9 || cover < 0.1 {
@@ -1442,7 +1465,7 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
     let car = mark > 0.96 && mark < 0.97;
     let clay = mark > 0.99 && mark < 0.9995;
     let moulded = mark > 0.97 && mark < 0.974;
-    let plain = clay || moulded || (mark > 0.93 && mark < 0.94);
+    let plain = clay || moulded || (mark > 0.93 && mark < 0.94) || (mark > 0.988 && mark < 0.99);
     // у коробок нормали нет — берём у самой грани
     let face = cross(dpdx(p), dpdy(p));
     let near = face * -sign(dot(face, away));
@@ -1454,7 +1477,8 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
     let cover = coverage(t.a, edge, car, plain);
 
     // тушь на рисунке — то, что намного темнее своего окружения: закрашиваем окружением
-    let ground = n.z > 0.9 && abs(p.z) < 0.7 && mark > 0.9995;
+    // на открытой дороге земля любой высоты и уклона; у неё, в отличие от коробок, есть своя нормаль
+    let ground = mark > 0.9995 && select(n.z > 0.9 && abs(p.z) < 0.7, dot(in.world_normal, in.world_normal) > 0.5, open_road());
     @if(RALLY) let room = false;
     @if(!RALLY) let room = mark > 0.97 && mark < 0.978;
     // трещины в асфальте и швы кирпича — тоже тушь, но они к месту
@@ -1501,14 +1525,27 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
         let painted = smoothstep(0.35, 0.9, t.a);
         base *= mix(vec3<f32>(1.0), tint.rgb, painted);
         // лак, под ним пыль по низу
-        let dust = smoothstep(9.0, 1.0, p.z) * (0.4 + 0.6 * grit(q, width, 0.8));
+        let dust = smoothstep(9.0, 1.0, p.z - select(0.0, light.decks.x, open_road())) * (0.4 + 0.6 * grit(q, width, 0.8));
         base = mix(base * 0.8, vec3<f32>(0.10, 0.085, 0.07), dust * 0.5);
         rough = mix(0.16, 0.6, dust);
         f0 = 0.06;
     } else if clay {
-        rough = mix(0.72, 0.18, (mark - 0.992) / 0.006);
+        rough = mix(0.72, 0.18, min((mark - 0.992) / 0.006, 1.0));
         height = fine * 0.05;
         bump = true;
+        if open_road() && mark > 0.9985 {
+            // вода: рябь бежит двумя слоями, у берега — рваная пена
+            let clock = light.fog.z;
+            let w = vec2<f32>(fbm(p.xy * 0.16 + vec2<f32>(clock * 0.5, clock * 0.22)), fbm(p.yx * 0.13 + vec2<f32>(9.0 - clock * 0.36, clock * 0.41)));
+            let calm = smoothstep(2600.0, 200.0, length(away));
+            n = normalize(n + vec3<f32>(w - 0.5, 0.0) * 0.42 * calm);
+            let shoal = in.uv.x;
+            let foam = smoothstep(0.62, 0.95, shoal + (w.x - 0.5) * 0.9) * smoothstep(0.42, 0.58, fbm(p.xy * 0.45 + vec2<f32>(-clock * 0.3, clock * 0.2)));
+            base = mix(mix(base, base * 2.6 + vec3<f32>(0.030, 0.034, 0.022), smoothstep(0.15, 0.9, shoal)), vec3<f32>(0.42, 0.42, 0.38), foam * 0.8);
+            rough = mix(0.05, 0.8, foam);
+            f0 = 0.05;
+            bump = false;
+        }
     } else if mark >= 0.9 && mark < 0.93 {
         // крона: листья пятнами, край рваный, внутри темно
         let one = leafage(q * 0.62);
@@ -1537,7 +1574,7 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
         if ground {
             let grass = smoothstep(0.0, 0.02, base.g - max(base.r, base.b) * 1.08);
             // асфальт: щебень, а в низинах стоит вода (та же формула — в `look.wesl`)
-            let wet = smoothstep(0.50, 0.60, fbm(p.xy * 0.022)) * (1.0 - grass);
+            let wet = smoothstep(0.50, 0.60, fbm(p.xy * 0.022)) * (1.0 - grass) * smoothstep(0.82, 0.92, n.z);
             let tar = mix(vec3<f32>(bright(base)), base, 0.45) * (0.55 + 0.9 * fine) * mix(0.8, 0.3, wet);
             let turf = grit(q, width, 1.7) * 0.5 + fine * 0.5;
             base = mix(tar, base * (0.2 + 1.3 * turf), grass);

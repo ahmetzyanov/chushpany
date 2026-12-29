@@ -97,6 +97,7 @@ struct Sight {
     used: [u8; 2],
     /// Что лежало в слотах в прошлом кадре и как подпрыгнул каждый.
     slots: [(Option<u16>, f32); 3],
+    purse: (u16, f32),
     /// Колесо мыши: какой слот заказан, сколько ещё ждём ответа и недокрученный шаг.
     wheel: (usize, f32, f32),
     pics: Pics,
@@ -119,6 +120,8 @@ struct Pics {
     wheel: Handle<Image>,
     /// По порядку `manual::SIGNS`.
     signs: Vec<Handle<Image>>,
+    /// Картинки барабанов автомата, по порядку `slots::SEVEN`…
+    faces: Vec<Handle<Image>>,
 }
 
 /// После скольких дел клавиша у прицела пропадает: остаётся одно кольцо.
@@ -150,6 +153,10 @@ enum Hud {
     Level(u8),
     Count(u8),
     Blade,
+    /// Кошелёк и сколько в нём; монета у прицела — столько стоит дёрнуть рычаг.
+    Purse,
+    Coins,
+    Price,
     /// Заставка: полосы сверху и снизу и темнота.
     Edge,
     Black,
@@ -203,7 +210,7 @@ fn cleanup(mut commands: Commands, mut clear: ResMut<ClearColor>, mut cursors: Q
     for mut c in &mut cursors {
         crate::cursor::release(&mut c);
     }
-    (look.dim, look.murk) = (0., Vec2::ZERO);
+    (look.dim, look.murk, look.road) = (0., Vec2::ZERO, Vec4::ZERO);
     clear.0 = crate::palette::BACKDROP;
     *sound = default();
     commands.remove_resource::<Scene>();
@@ -243,7 +250,7 @@ pub(super) fn setup(
     let scene = scene::build(&mut commands, &run, &art, &leaves, &pics_, &mut ld, &mut images, &mut meshes, (&mut sheets, &mut depths));
     commands.insert_resource(scene);
     folk::enlist(&mut commands, &art, &roster, &people);
-    panel(&mut commands, &art, &roster, &mut images);
+    panel(&mut commands, &art, &roster, &pics_, &mut images);
 }
 
 /// Кирпичики значков: насколько точка внутри прямоугольника со скруглением и внутри палки. Ноль — край, `y` вниз.
@@ -259,7 +266,7 @@ fn stick(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
 impl Pics {
     fn draw(images: &mut Assets<Image>, art: &Art) -> Pics {
         let v = Vec2::new;
-        Pics {
+        let mut pics = Pics {
             guns: art.guns.clone(),
             can: stamp(images, 64, 64, 255, |p| {
                 let shell = block(p, v(-0.05, 0.22), v(0.6, 0.66), 0.14).max(block(p, v(-0.2, -0.58), v(0.34, 0.2), 0.1)).max(stick(p, v(0.38, -0.4), v(0.72, -0.82), 0.11));
@@ -282,7 +289,19 @@ impl Pics {
                 tyre.max((0.4 - p.length()).min(-nuts)) * 26.
             }),
             signs: manual::Sign::draw(images),
-        }
+            faces: vec![],
+        };
+        let seven = stamp(images, 64, 64, 255, |p| stick(p, v(-0.5, -0.62), v(0.52, -0.62), 0.2).max(stick(p, v(0.52, -0.62), v(-0.1, 0.78), 0.2)) * 26.);
+        let coin = stamp(images, 64, 64, 255, |p| {
+            let r = p.length();
+            // ободок, поле и звезда
+            let star = 0.42 * (0.72 + 0.28 * (5. * p.x.atan2(-p.y)).cos()) - r;
+            (0.92 - r).min(-(0.05 - (r - 0.7).abs()).max(star)) * 26.
+        });
+        let ammo = stamp(images, 64, 64, 255, |p| [-0.52f32, 0., 0.52].map(|x| block(p, v(x, 0.25), v(0.19, 0.55), 0.04).max(block(p, v(x, -0.45), v(0.16, 0.42), 0.16)).min(-block(p, v(x, -0.27), v(0.3, 0.035), 0.01))).into_iter().fold(-9f32, f32::max) * 26.);
+        let gun = stamp(images, 64, 64, 255, |p| block(p, v(-0.05, -0.32), v(0.85, 0.2), 0.05).max(stick(p, v(0.5, -0.1), v(0.68, 0.62), 0.17)).max(stick(p, v(-0.05, 0.), v(-0.2, 0.55), 0.13)) * 26.);
+        pics.faces = vec![seven, coin, pics.can.clone(), ammo, pics.wheel.clone(), gun];
+        pics
     }
     /// Картинка вещи, вырез из листа стволов и насколько она шире своей высоты.
     fn of(&self, w: Ware) -> (Handle<Image>, Option<Rect>, f32) {
@@ -297,7 +316,7 @@ impl Pics {
     }
 }
 
-fn panel(commands: &mut Commands, art: &Art, roster: &Roster, images: &mut Assets<Image>) {
+fn panel(commands: &mut Commands, art: &Art, roster: &Roster, pics: &Pics, images: &mut Assets<Image>) {
     let scope = DespawnOnExit(G);
     let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
     let free = |w: f32, h: f32| Node { position_type: PositionType::Absolute, width: Val::Px(w), height: Val::Px(h), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
@@ -338,6 +357,7 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, images: &mut Asset
             c.spawn((Hud::Cue(k), Node { margin: UiRect::top(Val::Px(82.)), ..default() }, Visibility::Hidden)).with_child(cue_big(Press::Do(ctl), 0.85));
         });
     }
+    commands.spawn((full(), ZIndex(-1), scope.clone())).with_child((Hud::Price, ImageNode::new(pics.faces[slots::COIN as usize].clone()), Node { width: Val::Px(30.), height: Val::Px(30.), margin: UiRect::bottom(Val::Px(84.)), ..default() }, UiTransform::default(), Visibility::Hidden));
     // ---- E стоит там, куда она приведёт
     let post = Node { position_type: PositionType::Absolute, width: Val::Px(120.), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.), ..default() };
     commands.spawn((Hud::Hop, post, UiTransform::default(), Visibility::Hidden, ZIndex(-1), scope.clone())).with_children(|c| {
@@ -372,6 +392,10 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, images: &mut Asset
             BackgroundColor(ui::T_INK.with_alpha(0.5)), BorderColor::all(ui::PAPER.with_alpha(0.55)), UiTransform::default(), Visibility::Hidden,
         );
         let tag = || Node { position_type: PositionType::Absolute, left: Val::Px(-9.), top: Val::Px(-15.), ..default() };
+        c.spawn((Hud::Purse, cell(84., 44.))).with_children(|c| {
+            c.spawn((ImageNode::new(pics.faces[slots::COIN as usize].clone()).with_color(ui::T_GOLD), Node { width: Val::Px(28.), height: Val::Px(28.), margin: UiRect::right(Val::Px(7.)), ..default() }));
+            c.spawn((Hud::Coins, ui::hud_title("", 24., ui::PAPER)));
+        });
         for (k, ctl) in [(0, Ctl::Main), (1, Ctl::Side), (2, Ctl::Third)] {
             c.spawn((Hud::Slot(k), cell(86., 58.))).with_children(|c| {
                 c.spawn((Hud::Pic(k), ImageNode::default(), Node::default(), Visibility::Hidden));
@@ -596,7 +620,7 @@ fn camera(
         _ => body.translation / METRE + Vec3::Z * (TALL - sink / METRE),
     };
     let back = van.tf.compute_affine().inverse();
-    let point = |p: Vec3| if rides { van.at(p) } else { scene.world(p) };
+    let point = |p: Vec3| if rides { van.at(p) } else { scene.on(p) };
     let now = back.transform_point3(point(here)) / METRE;
     if sight.stand != Some(m.stand) {
         // пересел или запрыгнул: глаз переезжает, а не прыгает
@@ -634,8 +658,10 @@ fn camera(
     goal.rotation *= Quat::from_rotation_z(-sight.roll + (sight.shake * 0.02 * (t * 61.).sin() + gust * 0.07 * (t * 1.3).sin()) * calm);
     if rides {
         // шея гасит половину качки кузова
-        let lean = van.tf.rotation * Quat::from_rotation_z(-van.yaw);
-        goal.rotation = Quat::IDENTITY.slerp(lean, 0.55 * calm.min(1.)) * goal.rotation;
+        // а уклон дороги — целиком: по нему же летят пули (`Run::ray`)
+        let slope = van.base.rotation * Quat::from_rotation_z(-van.yaw);
+        let lean = slope.inverse() * van.tf.rotation * Quat::from_rotation_z(-van.yaw);
+        goal.rotation = slope * Quat::IDENTITY.slerp(lean, 0.55 * calm.min(1.)) * goal.rotation;
     }
 
     // ---- снаружи
@@ -649,6 +675,9 @@ fn camera(
         let far = fixed.next().flatten().unwrap_or(6.4);
         let mid = van.base.translation + Vec3::Z * 1.1 * METRE;
         let from = mid + (Vec2::from_angle(a) * far).extend(1.15) * METRE;
+        // не под землёй
+        let low = scene.on(((from + scene.origin.extend(0.)) / METRE).with_z(0.45)).z;
+        let from = from.with_z(from.z.max(low));
         let round = Transform::from_translation(from).looking_at(mid, Vec3::Z);
         goal = Transform::from_translation(goal.translation.lerp(round.translation, k)).with_rotation(goal.rotation.slerp(round.rotation, k));
     }
@@ -692,9 +721,13 @@ fn news(
         out.write(SfxAt { s, gain: gain / (1. + (far / 9.).powi(2)), pan: (cam.right().dot(to) / METRE / far.max(1.2)).clamp(-1., 1.) * 0.85 });
     };
     let v = &run.van;
-    let door = |k: u8| v.world(van::FRAMES[k as usize].at(v.doors[k as usize].angle, 0.6, 0.)).extend(1.2);
-    let wheel = |w: u8| v.world(Van::hub(w as usize)).extend(0.3);
-    let place = |i: u8| run.spot(i as usize).extend(run.crew[i as usize].feet() + 0.7);
+    let door = |k: u8| v.out(van::FRAMES[k as usize].at(v.doors[k as usize].angle, 0.6, 0.).extend(1.2));
+    let wheel = |w: u8| v.out(Van::hub(w as usize).extend(0.3));
+    let ground = |p: Vec2, z: f32| p.extend(run.road.up(p) + z);
+    let place = |i: u8| {
+        let m = &run.crew[i as usize];
+        if m.rides() { v.out(m.pos.extend(m.feet() + 0.7)) } else { ground(m.pos, m.feet() + 0.7) }
+    };
     let ride = sight.within || run.crew[me].rides();
     let seen = std::mem::replace(&mut sight.seen, run.fx.back().map_or(0, |f| f.0));
     for (_, f) in run.fx.iter().filter(|f| f.0 > seen) {
@@ -721,7 +754,7 @@ fn news(
                     sight.deaf = if ride { 1. } else { sight.deaf };
                 }
                 Clank::Bump(hard, at) => {
-                    let p = at.extend(0.7);
+                    let p = ground(at, 0.7);
                     say(if hard > 0.45 { Sfx::Boom } else { Sfx::Thud }, p, 0.5 + hard);
                     scene.dust(p, van * 0.3, (4. + hard * 14.) as usize, 0.9, Vec3::new(0.34, 0.27, 0.2));
                     if hard > 0.2 {
@@ -760,42 +793,42 @@ fn news(
                     scene.sparks(wheel(w), van * 0.6, 20);
                     hit(1.);
                 }
-                Clank::Hand => say(Sfx::Van(VanSfx::Latch), v.world(Vec2::new(0.6, 0.08)).extend(0.9), 0.8),
+                Clank::Hand => say(Sfx::Van(VanSfx::Latch), v.out(Vec3::new(0.6, 0.08, 0.9)), 0.8),
                 Clank::Stall => {
-                    say(Sfx::Van(VanSfx::Stall), v.world(Vec2::new(1.6, 0.)).extend(0.9), 1.2);
+                    say(Sfx::Van(VanSfx::Stall), v.out(Vec3::new(1.6, 0., 0.9)), 1.2);
                     hit(0.35);
                     scene.van.hop.y += 0.25;
                 }
-                Clank::Steam => say(Sfx::Van(VanSfx::Steam), v.world(Vec2::new(1.9, 0.)).extend(1.), 1.2),
+                Clank::Steam => say(Sfx::Van(VanSfx::Steam), v.out(Vec3::new(1.9, 0., 1.)), 1.2),
                 Clank::Start => {
                     if run.starting() && !film {
                         sight.name.get_or_insert(0.);
                     }
-                    say(Sfx::Van(VanSfx::Catch), v.world(Vec2::new(1.6, 0.)).extend(0.9), 1.3);
+                    say(Sfx::Van(VanSfx::Catch), v.out(Vec3::new(1.6, 0., 0.9)), 1.3);
                     hit(0.3);
                     scene.van.hop.y += 0.3;
-                    let at = v.world(Vec2::new(-2.1, -0.55)).extend(0.3);
+                    let at = v.out(Vec3::new(-2.1, -0.55, 0.3));
                     scene.dust(at, (-dir(v.yaw) * 1.5).extend(0.4), 8, 0.6, Vec3::splat(0.12));
                 }
                 Clank::Off => {
-                    say(Sfx::Van(VanSfx::Stall), v.world(Vec2::new(1.6, 0.)).extend(0.9), 0.6);
+                    say(Sfx::Van(VanSfx::Stall), v.out(Vec3::new(1.6, 0., 0.9)), 0.6);
                     scene.van.hop.y += 0.1;
                 }
-                Clank::Dry => say(Sfx::Van(VanSfx::Stall), v.world(Vec2::new(1.6, 0.)).extend(0.9), 1.1),
+                Clank::Dry => say(Sfx::Van(VanSfx::Stall), v.out(Vec3::new(1.6, 0., 0.9)), 1.1),
                 Clank::HoodUp => {
-                    say(Sfx::Van(VanSfx::HoodPop), v.world(Vec2::new(1.7, 0.)).extend(1.2), 1.3);
+                    say(Sfx::Van(VanSfx::HoodPop), v.out(Vec3::new(1.7, 0., 1.2)), 1.3);
                     hit(0.35);
                 }
                 Clank::Mud => {
-                    say(Sfx::Van(VanSfx::Mud), v.world(Vec2::new(1.3, 0.)).extend(1.5), 1.4);
-                    scene.drops(v.world(Vec2::new(1.9, 0.)).extend(1.2), van * 0.8, 26, Vec3::new(0.115, 0.068, 0.036));
+                    say(Sfx::Van(VanSfx::Mud), v.out(Vec3::new(1.3, 0., 1.5)), 1.4);
+                    scene.drops(v.out(Vec3::new(1.9, 0., 1.2)), van * 0.8, 26, Vec3::new(0.115, 0.068, 0.036));
                     hit(0.3);
                 }
             },
             Fx::Shot { from, to, gun, who, hit: what } => {
                 let mine = who.is_some_and(own);
                 if !mine {
-                    let near = from.distance(run.spot(me).extend(1.)) < 45.;
+                    let near = from.distance(place(me as u8)) < 45.;
                     say(if near { Sfx::Shot(gun) } else { Sfx::FarShot(gun) }, from, if near { 1.6 } else { 5. });
                 }
                 // след идёт от дула, а не из глаз
@@ -896,20 +929,39 @@ fn news(
                 let at = place(i) + dir(run.crew[i as usize].look.x).extend(0.2) * 0.6;
                 scene.sparks(at, Vec3::Z, 4);
             }
-            Fx::Clunk(p) => say(Sfx::Van(VanSfx::Clank), p.extend(0.3), 1.),
+            Fx::Clunk(p) => say(Sfx::Van(VanSfx::Clank), ground(p, 0.3), 1.),
             Fx::Choke => {
-                say(Sfx::Van(VanSfx::Crank), v.world(Vec2::new(1.5, 0.)).extend(0.9), 1.2);
+                say(Sfx::Van(VanSfx::Crank), v.out(Vec3::new(1.5, 0., 0.9)), 1.2);
                 scene.van.hop.y += 0.12;
             }
             Fx::HoodShut => {
-                say(Sfx::Van(VanSfx::HoodSlam), v.world(Vec2::new(1.7, 0.)).extend(1.1), 1.2);
+                say(Sfx::Van(VanSfx::HoodSlam), v.out(Vec3::new(1.7, 0., 1.1)), 1.2);
                 scene.van.hop.y -= 0.2;
             }
-            Fx::Lost(_) => say(Sfx::Van(VanSfx::SlideOut), v.world(Vec2::new(-2., 0.)).extend(0.7), 1.3),
+            Fx::Lost(_) => say(Sfx::Van(VanSfx::SlideOut), v.out(Vec3::new(-2., 0., 0.7)), 1.3),
+            Fx::Coin(i) => say(Sfx::Coin, place(i), 1.),
+            Fx::Spin(k) => {
+                let at = ground(run.road.slots[k as usize].0, 0.8);
+                say(Sfx::Coin, at, 0.8);
+                say(Sfx::Van(VanSfx::Latch), at, 1.);
+            }
+            Fx::Pay(k, n) => {
+                let (at, face) = run.road.slots[k as usize];
+                let p = ground(at + face * 0.4, 0.5);
+                if n == 0 {
+                    say(Sfx::Van(VanSfx::Clank), p, 0.5);
+                } else {
+                    say(Sfx::Bell, p, 1.);
+                    say(if n >= 10 { Sfx::Win } else { Sfx::Coin }, p, 1.);
+                    // монеты сыплются в лоток
+                    let many = if n == 255 { 10 } else { n as usize * 2 };
+                    scene.chips(p, (face * 0.8).extend(1.4), many, Vec3::new(1.5, 0.85, 0.12));
+                }
+            }
             Fx::Break(k) => {
                 let c = &run.road.posts[k as usize];
-                say(Sfx::Van(VanSfx::Barrier), c.at.extend(0.9), 1.6);
-                scene.chips(c.at.extend(0.9), van * 0.6, 20, Vec3::new(0.5, 0.2, 0.15));
+                say(Sfx::Van(VanSfx::Barrier), ground(c.at, 0.9), 1.6);
+                scene.chips(ground(c.at, 0.9), van * 0.6, 20, Vec3::new(0.5, 0.2, 0.15));
                 hit(0.5);
             }
             _ => {}
@@ -1011,7 +1063,7 @@ fn chat(state: Res<State<AppState>>, run: Res<Run>, scene: Res<Scene>, roster: R
     for (i, m) in run.crew.iter().enumerate() {
         let Some(slot) = roster.players.get(i).and_then(|p| p.slot) else { continue };
         let inside = matches!(m.stand, Stand::Aboard | Stand::Seat(_));
-        let head = if m.rides() { s.at(m.pos.extend(m.feet() + m.tall())) } else { scene.world(m.pos.extend(m.feet() + m.tall())) };
+        let head = if m.rides() { s.at(m.pos.extend(m.feet() + m.tall())) } else { scene.on(m.pos.extend(m.feet() + m.tall())) };
         let to = (head - sight.cam.translation) / METRE;
         let (gain, muffle) = if !live || m.away || run.crew[sight.who].away { (1., 0.) } else { heard(to.length(), if inside == sight.within { 0. } else { 1. - open }, din) };
         let pan = if live { (sight.cam.right().dot(to) / to.length().max(1.5)).clamp(-1., 1.) * 0.7 } else { 0. };
@@ -1097,6 +1149,7 @@ fn screen(
         s.1 = if s.0 != m.bag[k] { 1. } else { (s.1 - dt * 3.5).max(0.) };
         s.0 = m.bag[k];
     }
+    sight.purse = (m.coins, if sight.purse.0 != m.coins { 1. } else { (sight.purse.1 - dt * 2.5).max(0.) });
     // за рулём с пустыми карманами слоты только заслоняют приборы
     let slots = play && mine && sight.eyes && (m.stand != Stand::Seat(0) || m.knife || m.bag.iter().any(|s| s.is_some()));
     if play {
@@ -1255,6 +1308,28 @@ fn screen(
                 if let (Some(tf), Some(b)) = (&mut turn, &mut back) {
                     tf.translation = Val2::px(0., if m.knife { -8. } else { 0. });
                     b.0 = if m.knife { ui::T_GOLD.with_alpha(0.42) } else { ui::T_INK.with_alpha(0.5) };
+                }
+            }
+            Hud::Purse => {
+                show.set_if_neq(vis(slots));
+                if let (Some(tf), Some(b)) = (&mut turn, &mut back) {
+                    let k = smooth(sight.purse.1);
+                    tf.scale = Vec2::splat(1. + 0.25 * k);
+                    b.0 = ui::T_INK.mix(&ui::T_GOLD, k * 0.6).with_alpha(0.5);
+                }
+            }
+            Hud::Coins => {
+                if let Some(mut x) = text && x.0 != m.coins.to_string() {
+                    x.0 = m.coins.to_string();
+                }
+            }
+            Hud::Price => {
+                show.set_if_neq(vis(matches!(target, Some(Hold::Slot(_)))));
+                if let (Some(tf), Some(a)) = (&mut turn, &mut art) {
+                    // нечем платить — монета красная и мотает головой
+                    let poor = m.coins == 0;
+                    a.color = if poor { ui::T_RED } else { ui::T_GOLD };
+                    tf.translation = if poor { Val2::px((t * 11.).sin() * 5., 0.) } else { Val2::px(0., (t * 5.).sin() * 4.) };
                 }
             }
             Hud::Edge => node.height = Val::Percent(9.5 * smooth(sight.bars)),
