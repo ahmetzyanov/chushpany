@@ -108,6 +108,9 @@ impl Stage for Arena {
     fn armed(&self, i: usize) -> bool {
         self.players[i].out.is_none() && !self.end.over()
     }
+    fn inventory(&self, i: usize) -> [Option<Weapon>; 3] {
+        self.players[i].arms.inventory(7)
+    }
     fn weapon(&self, i: usize) -> Option<Weapon> {
         // у выбывшего ствол падает рядом
         (self.armed(i) || self.players[i].out.is_some()).then(|| self.players[i].arms.gun())

@@ -121,8 +121,15 @@ impl Arms {
         let load = if load { Some(Load { t: r.f32()?, dry: r.bool()?, n: r.u32()? }) } else { None };
         Some(Self { main, hand, want, last, cut, ammo, cd, load, loads, swap, ads, heat, shots, shows })
     }
+    fn slots(&self) -> [Weapon; 3] {
+        [self.main, Weapon::Pistol, Weapon::Knife]
+    }
+    pub fn inventory(&self, own: u8) -> [Option<Weapon>; 3] {
+        let slots = self.slots();
+        std::array::from_fn(|i| (own & (1 << i) != 0).then_some(slots[i]))
+    }
     pub fn gun(&self) -> Weapon {
-        [self.main, Weapon::Pistol, Weapon::Knife][self.hand as usize]
+        self.slots()[self.hand as usize]
     }
     pub fn side(&self) -> bool {
         self.hand == 1

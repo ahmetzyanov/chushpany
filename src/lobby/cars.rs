@@ -439,7 +439,8 @@ pub(super) fn seat(
         let mut arm = Armed { gun: s.arms[e.seat as usize].gun.and(gun), kick: g.kick, ..s.arms[e.seat as usize] };
         if own && crate::mirrors::real(&prefs) {
             let (hat, scale) = fit(&mut fleet.fit, worn);
-            let (base, pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, false, &arm);
+            let (base, mut pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, false, &arm);
+            model.stow(CHARACTERS[who].key, &mut pose, g.inventory, arm.gun);
             mirrors.me = Some((s.tf * base, pose));
         }
         if own {
@@ -448,6 +449,9 @@ pub(super) fn seat(
             (arm.lean, arm.look) = (smooth(sight.ads), Vec2::new(way.y.atan2(way.x), way.z.clamp(-1., 1.).asin()));
         }
         let (base, mut pose) = e.pose(model, hat, sim.players[i].look.x - c.car.yaw, sim.clock, scale, s.helm, own, &arm);
+        if !own {
+            model.stow(CHARACTERS[who].key, &mut pose, g.inventory, arm.gun);
+        }
         pose.slide = 0.92 * ((g.kick - 0.32) / 0.68).max(0.);
         g.nose = arm.gun.map(|gun| (s.tf * base).transform_point(model.nose(&pose, gun)));
         // глаз в трубе драгуновки: ни ствола, ни лап не видно

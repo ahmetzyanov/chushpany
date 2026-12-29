@@ -787,6 +787,7 @@ struct Pose {
     mag: vec4<f32>,
     view_scale: vec2<f32>,
     peek: f32,
+    stowed: u32,
 }
 @if(CLAY)
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> pose: Pose;
@@ -856,7 +857,14 @@ fn vertex(in: Skin) -> Shown {
     var facing = in.normal.xyz;
     if armed >= 0 {
         let motion = (armed % 27) / 9;
-        if motion == 1 {
+        let weapon = u32(armed / 27);
+        if (pose.stowed & (1u << weapon)) != 0u {
+            // Крепления в конце палитры. Затвор и магазин движутся только в лапах.
+            let slot = (60u + weapon) * 2u;
+            q = pose.bones[slot];
+            u = pose.bones[slot + 1u];
+            local *= 0.68;
+        } else if motion == 1 {
             local.y -= pose.slide;
         } else if motion == 2 {
             // магазин качается вокруг передней губы, пистолетный — вокруг середины

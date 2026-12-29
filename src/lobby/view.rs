@@ -121,9 +121,13 @@ impl Stage for LobbySim {
     fn armed(&self, i: usize) -> bool {
         self.players.get(i).is_some_and(|p| p.up && p.own > 0)
     }
+    fn inventory(&self, i: usize) -> [Option<Weapon>; 3] {
+        self.players.get(i).map_or([None; 3], |p| p.arms.inventory(p.own))
+    }
     fn weapon(&self, i: usize) -> Option<Weapon> {
         // у убитого ствол падает рядом
-        self.armed(i).then(|| self.players[i].arms.gun()).filter(|g| *g != Weapon::Knife || self.ride(self.players[i].slot).is_none())
+        let p = self.players.get(i).filter(|p| p.up)?;
+        self.inventory(i)[p.arms.hand as usize].filter(|g| *g != Weapon::Knife || self.ride(p.slot).is_none())
     }
     fn aim(&self, i: usize) -> Option<Vec3> {
         self.players.get(i).filter(|p| !p.lying()).map(|p| look_dir(p.look))

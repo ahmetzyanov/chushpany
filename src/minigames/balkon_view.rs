@@ -103,6 +103,10 @@ pub(crate) trait Stage: Resource {
     fn weapon(&self, i: usize) -> Option<Weapon> {
         self.armed(i).then_some(Weapon::Rifle)
     }
+    /// Всё, что при нём, включая оружие в лапах.
+    fn inventory(&self, i: usize) -> [Option<Weapon>; 3] {
+        [self.weapon(i), None, None]
+    }
     fn flight(&self, _i: usize) -> Option<Flight> {
         None
     }
@@ -347,6 +351,7 @@ pub(crate) struct Gait {
     pub trick: Trick,
     pub shows: u32,
     pub look: Option<Look>,
+    pub inventory: [Option<Weapon>; 3],
     /// Сам и его контур.
     pub skins: [Handle<Clay>; 2],
     /// Вблизи, издали и дальний ворс.
@@ -401,7 +406,7 @@ impl Gait {
 pub(crate) struct Cast {
     wait: HashMap<&'static str, Handle<Image>>,
     pub models: HashMap<&'static str, Arc<Model>>,
-    meshes: HashMap<Look, [Handle<Mesh>; 3]>,
+    meshes: HashMap<(usize, usize, [Option<Weapon>; 3]), [Handle<Mesh>; 3]>,
     pub paws: HashMap<(usize, Option<Weapon>), Handle<Mesh>>,
     /// Туловище без лап, когда их рисует `paws`. Одно для всех видов оружия.
     trunks: HashMap<usize, Handle<Mesh>>,
@@ -1524,9 +1529,13 @@ pub(crate) fn dress<A: Stage>(
         let weapon = arena.weapon(i).filter(|_| arena.held(i, &effects).play.is_none() || arena.fallen(i).is_some());
         (who, if pail[i] { 0 } else { hat }, weapon)
     };
-    let keys = |(who, hat, gun): Look| std::iter::once(CHARACTERS[who].key).chain((hat > 0).then(|| HATS[hat].key)).chain(gun.map(|_| "guns"));
+    let keys = |i| {
+        let (who, hat, _) = look(i);
+        std::iter::once(CHARACTERS[who].key).chain((hat > 0).then(|| HATS[hat].key))
+            .chain(arena.inventory(i).iter().any(Option::is_some).then_some("guns"))
+    };
     // больше четырёх разом не ждём: каждая картинка — до пяти мегабайт памяти, пока не разобрана
-    for key in (0..troupe.gait.len()).map(look).flat_map(keys) {
+    for key in (0..troupe.gait.len()).flat_map(keys) {
         if cast.wait.len() < 4 {
             cast.want(key, &mut ld);
         }
@@ -1570,22 +1579,31 @@ pub(crate) fn dress<A: Stage>(
     // Одинаковые маски уже делят одну сетку. Не растягиваем появление толпы на сотню кадров,
     // но оставляем не больше одной новой сетки за кадр.
     let mut batch = None;
+    let cast = &mut *cast;
     let mut dressed = 0;
     for (i, g) in troupe.gait.iter_mut().enumerate() {
         let look = look(i);
-        if g.look == Some(look) || !keys(look).all(|k| cast.models.contains_key(k)) {
+        let inventory = arena.inventory(i);
+        // При смене хвата сетка та же: оружие переезжает с одной кости на другую.
+        if g.inventory == inventory && g.look.is_some_and(|l| (l.0, l.1) == (look.0, look.1)) {
+            g.look = Some(look);
             continue;
         }
-        if batch.is_some_and(|first| first != look) {
+        if !keys(i).all(|k| cast.models.contains_key(k)) {
+            continue;
+        }
+        let key = (look.0, look.1, inventory);
+        if batch.is_some_and(|first| first != key) {
             return;
         }
         let hat = look.1;
         let keys = [CHARACTERS[look.0].key, HATS[hat].key];
         let body = cast.models[keys[0]].clone();
         let worn = (hat > 0).then(|| cast.models[keys[1]].clone());
-        let guns = look.2.map(|g| (g, cast.models["guns"].clone()));
-        g.meshes = cast.meshes.entry(look).or_insert_with(|| {
-            let ([near, far], coat) = body.layers(worn.as_ref().map(|w| (hat, &**w)), guns.as_ref().map(|(g, m)| (*g, &**m)), true);
+        g.inventory = inventory;
+        g.meshes = cast.meshes.entry(key).or_insert_with(|| {
+            let guns = inventory.into_iter().flatten().map(|gun| (gun, &*cast.models["guns"]));
+            let ([near, far], coat) = body.layers(worn.as_ref().map(|w| (hat, &**w)), guns, true);
             let far = meshes.add(far);
             let coat = coat.map(|m| meshes.add(m)).unwrap_or_else(|| far.clone());
             [meshes.add(near), far, coat]
@@ -1608,7 +1626,7 @@ pub(crate) fn dress<A: Stage>(
         if dressed >= 8 {
             return;
         }
-        batch = Some(look);
+        batch = Some(key);
     }
 }
 
@@ -1837,6 +1855,7 @@ pub(crate) fn act<A: Stage>(
                     pose.lid = lids(doll.age(), left);
                 }
                 g.sway.step(m.head(&pose), 0., 0., dt);
+                m.stow(who, &mut pose, g.inventory, look.2);
                 if let Some(play) = fake.filter(|_| hide == Some(i)) {
                     let (arms, hands, _) = first_person(play);
                     g.show(&mut clays, &arms, arena.tint(i), true);
@@ -1964,6 +1983,7 @@ pub(crate) fn act<A: Stage>(
         if let Some(play) = gesture.filter(|p| p.what != Gesture::PlayDead || p.t < 0.21) {
             g.prop = m.gesture(who, &mut pose, base, play, false).filter(|_| visible);
         }
+        m.stow(who, &mut pose, g.inventory, look.2);
         g.last = Some((pose.clone(), base));
         places[i] = if let Some(play) = gesture.filter(|_| hide == Some(i)) {
             let hands;

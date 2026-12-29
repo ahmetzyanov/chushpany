@@ -178,6 +178,8 @@ struct Hold {
 }
 /// Костей не больше стольких: столько места в шейдере.
 const BONES: usize = 64;
+/// Индекс первого крепления в space.wesl.
+const STOW: usize = BONES - Weapon::ALL.len();
 /// Точек на единицу мира в готовой сетке: так влезает и самая высокая шапка.
 const GRAIN: f32 = 1000.;
 
@@ -257,6 +259,8 @@ pub struct Pose {
     pub view_scale: Vec2,
     /// Насколько приоткрыт один глаз при закрытых веках. Знак выбирает сторону.
     pub peek: f32,
+    /// Биты по Weapon. Последние четыре кости — крепления оружия на теле.
+    stowed: u32,
 }
 
 /// Рамка, из которой чушпан не вылезает ни в одной позе и шапке: по ней Bevy не рисует тех, кто за кадром
@@ -451,14 +455,15 @@ impl Model {
 
     /// Дальний ворс делят все фигуры в одной маске. Крупная сетка и лапы в кадре
     /// обходятся без дополнительной копии.
-    pub(crate) fn layers(&self, hat: Option<(usize, &Model)>, weapon: Option<(Weapon, &Model)>, fur: bool) -> ([Mesh; 2], Option<Mesh>) {
+    pub(crate) fn layers<'a>(&self, hat: Option<(usize, &Model)>, weapons: impl IntoIterator<Item = (Weapon, &'a Model)>, fur: bool) -> ([Mesh; 2], Option<Mesh>) {
         let head = self.bones[self.head].rest;
         let seat = hat.map(|(h, _)| &self.seats[h - 1]);
         let (mut pos, mut nor, mut color, mut extra, mut lid) = (vec![], self.nor.clone(), self.color.clone(), self.extra.clone(), self.lid.clone());
         let (mut bone, mut weight, mut far) = (self.bone.clone(), self.weight.clone(), self.far.clone());
         // Вспомогательные кости перьев не идут подряд с пальцами. Отмечаем всю ветку от локтя,
         // чтобы в шейдере и рукав, и маховые перья огибали магазин. Плечо выше ствола: его расплющило бы.
-        if weapon.is_some() {
+        let mut weapons = weapons.into_iter().peekable();
+        if weapons.peek().is_some() {
             let mut side = [0; BONES];
             for (b, mark) in side.iter_mut().enumerate().take(self.bones.len()) {
                 if self.under(b, ARMS[0] + 1) {
@@ -556,7 +561,7 @@ impl Model {
         } else {
             index.extend(&self.index[1]);
         }
-        if let Some((gun, guns)) = weapon {
+        for (gun, guns) in weapons {
             // стволы у всех одни; берём вершины только своего
             let base = pos.len() as u32;
             let mut own = vec![u32::MAX; guns.pos.len()];
@@ -908,6 +913,47 @@ impl Model {
             }
         }
         m
+    }
+
+    /// Ствол за плечом следует за грудью, пистолет за тазом, нож за левым бедром.
+    /// Ставим после всех поправок позы, в том числе жестов и падения.
+    pub(crate) fn stow(&self, who: &str, pose: &mut Pose, inventory: [Option<Weapon>; 3], held: Option<Weapon>) {
+        pose.stowed = 0;
+        if inventory == [None; 3] {
+            return;
+        }
+        let hip = self.bones[0].rest;
+        // У коротконогих поднимаем пояс над землёй. У моли он шире из-за пуха.
+        let belt = hip.with_z(hip.z.max(6.2));
+        let shoulder = self.bones[ARMS[0]].rest.x;
+        let side = match who {
+            "mol" => 4.25,
+            "zhaba" => 5.65,
+            _ => (shoulder + 1.05).max(self.bones[ARMS[0] + 12].rest.x + 1.45),
+        };
+        for gun in inventory.into_iter().flatten().filter(|&gun| Some(gun) != held) {
+            let (bone, at, turn) = match gun {
+                Weapon::Ak | Weapon::Rifle => {
+                    // Поперёк спины, а у кого пышный хвост или кожура — вдоль левого плеча.
+                    let (x, depth, tilt) = match who {
+                        "enot" | "lisa" | "blokha" | "opossum" => (-shoulder - 0.15, shoulder + 1.15, 0.49),
+                        "zhaba" | "mol" => (0.8, 5.85, 0.68),
+                        "golub" | "vorona" | "chayka" => (0.65, 5.1, 0.72),
+                        "krot" | "mysh" => (0.65, 4.65, 0.68),
+                        _ => (0.65, shoulder + 1., 0.68),
+                    };
+                    let turn = Quat::from_rotation_y(-tilt) * Quat::from_rotation_x(1.68) * Quat::from_rotation_y(-FRAC_PI_2);
+                    (2, Vec3::new(x, -depth, belt.z + 1.55), turn)
+                }
+                Weapon::Pistol => (0, belt + Vec3::new(side, -1.6, 0.2), Quat::from_rotation_x(-1.25)),
+                // У жабы колени разведены почти горизонтально, поэтому нож тоже на поясе.
+                Weapon::Knife if who == "zhaba" => (0, belt + Vec3::new(-side, -1.1, 0.95), Quat::from_rotation_x(3.55)),
+                Weapon::Knife => (ARMS[1] + 11, belt + Vec3::new(-side, 0.45, 0.25), Quat::from_rotation_x(3.55)),
+            };
+            let q = Quat::from_vec4(pose.bones[bone * 2]);
+            pose.set(STOW + gun as usize, q * turn, pose.spot(bone, at));
+            pose.stowed |= 1 << gun as u32;
+        }
     }
 
     pub fn gun_index(&self) -> i32 {
@@ -1685,7 +1731,7 @@ fn toss(gun: Weapon, spin: Vec3, air: Vec3) -> (Quat, Vec3) {
 
 /// Повороты и места костей → то, что понимает шейдер.
 fn pack(q: &[Quat], p: &[Vec3], rest: impl IntoIterator<Item = Vec3>, squash: Vec4) -> Pose {
-    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0. };
+    let mut pose = Pose { bones: [Vec4::ZERO; BONES * 2], squash, lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0., stowed: 0 };
     for (b, rest) in rest.into_iter().enumerate() {
         pose.set(b, q[b], p[b] - q[b] * rest);
     }
@@ -1701,7 +1747,7 @@ fn speck() -> Model {
 pub fn blank() -> (Mesh, Pose) {
     let mut bones = [Vec4::ZERO; BONES * 2];
     bones[0] = Vec4::W;
-    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0. })
+    (speck().mesh(None, None)[0].clone(), Pose { bones, squash: Vec4::new(1., 1., 1., 0.), lid: 0., slide: 0., gun: 0, free: 0., mag: Vec4::ZERO, view_scale: Vec2::ONE, peek: 0., stowed: 0 })
 }
 
 /// Ствол сам по себе, без лап: висит на стенде. Поза — из `blank`; с ним — углы его коробки в осях ствола (вперёд — y).
@@ -2114,6 +2160,43 @@ mod tests {
 
     fn cast() -> impl Iterator<Item = (&'static str, Model)> {
         CHARACTERS.iter().map(|c| (c.key, Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)))))
+    }
+
+    #[test]
+    fn stowed_weapons_follow_their_bones_and_leave_the_hand_free() {
+        use crate::minigames::weapons::Arms;
+        let mut arms = Arms::new(Weapon::Rifle);
+        arms.take(Weapon::Pistol);
+        let all = arms.inventory(7);
+        assert_eq!(all, [Some(Weapon::Rifle), Some(Weapon::Pistol), Some(Weapon::Knife)]);
+        assert_eq!(arms.inventory(2), [None, Some(Weapon::Pistol), None]);
+        for (who, m) in cast() {
+            let mut pose = m.pose(None, |_| Quat::IDENTITY, &[(IDLE, 0., 1.)], None);
+            let hand = pose.spot(m.gun, Vec3::Y);
+            m.stow(who, &mut pose, all, None);
+            assert_eq!(pose.spot(m.gun, Vec3::Y), hand);
+            assert_eq!(pose.stowed, 0b1110);
+            // Оба конца оружия неподвижны относительно своей кости на всём шаге.
+            let knife = if who == "zhaba" { 0 } else { ARMS[1] + 11 };
+            let local = |pose: &Pose| {
+                [(Weapon::Rifle, 2), (Weapon::Pistol, 0), (Weapon::Knife, knife)].map(|(gun, bone)| {
+                    let back = Quat::from_vec4(pose.bones[bone * 2]).inverse();
+                    [Vec3::ZERO, Vec3::Y * 8.].map(|point| back * (pose.spot(STOW + gun as usize, point) - pose.spot(bone, Vec3::ZERO)))
+                })
+            };
+            let rest = local(&pose);
+            for frame in 0..24 {
+                pose = m.pose(None, |_| Quat::IDENTITY, &[(RUN, m.len(RUN) * frame as f32 / 24., 1.)], None);
+                m.stow(who, &mut pose, all, None);
+                for (a, b) in rest.iter().flatten().zip(local(&pose).iter().flatten()) {
+                    assert!(a.distance(*b) < 0.001, "{who} {frame}: {a} → {b}");
+                }
+            }
+            m.stow(who, &mut pose, all, Some(arms.gun()));
+            assert_eq!(pose.stowed, 0b1100);
+            m.stow(who, &mut pose, arms.inventory(2), Some(arms.gun()));
+            assert_eq!(pose.stowed, 0);
+        }
     }
 
     /// Поперёк клинка луч проходит сквозь окно, но не сквозь металл по краям.
@@ -2529,7 +2612,7 @@ mod tests {
         let hats: Vec<Model> = HATS[1..].iter().map(|h| Model::new(&crate::art::raw(&format!("clay/{}.png", h.key)))).collect();
         for c in CHARACTERS {
             let m = Model::new(&crate::art::raw(&format!("clay/{}.png", c.key)));
-            assert!(m.bones.len() + 2 <= BONES && m.clips.len() == 7 && m.seats.len() == hats.len(), "{}", c.key);
+            assert!(m.bones.len() + 2 <= STOW && m.clips.len() == 7 && m.seats.len() == hats.len(), "{}", c.key);
             // высота макушки и самой низкой точки
             let span = |mesh: &Mesh, pose: &Pose| {
                 let Some(VertexAttributeValues::Snorm16x4(pos)) = mesh.attribute(POS) else { panic!() };
