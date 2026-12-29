@@ -400,6 +400,9 @@ pub fn slap(time: Res<Time<Real>>, mut ticks: Query<(&Node, &mut Slap, &mut UiTr
     }
 }
 
+/// Где на экране подсказка «нажми клавишу»: нижняя треть, чтобы не лезть в середину кадра. Одна на подвал и мини-игры.
+pub const PROMPT_TOP: Val = Val::Percent(75.0);
+
 /// Обрывок бумаги под содержимым узла: картинку ставит `dress_brushes`.
 #[derive(Component, Clone)]
 pub struct Scrap;
@@ -549,6 +552,9 @@ pub enum Press {
     /// В меню.
     Ok,
     Back,
+    /// Соседняя вкладка.
+    Prev,
+    Next,
     /// Стрелки меню, каждая на своей клавише («↑↓»); на геймпаде — стороны крестовины.
     Nav(&'static str),
 }
@@ -660,6 +666,9 @@ fn draw_keys(p: &mut ChildSpawnerCommands, it: &Cue, s: &Settings, mouse: &Mouse
         Press::Pause => vec![s.name(Bind::Pause)],
         Press::Ok => vec!["Enter".into()],
         Press::Back => vec!["Esc".into()],
+        Press::Prev => vec!["Q".into()],
+        // вкладок две: на клавиатуре хватает одной клавиши
+        Press::Next => vec![],
         Press::Nav(arrows) => arrows.chars().map(String::from).collect(),
     };
     for n in names {
@@ -676,6 +685,8 @@ fn draw_pad(p: &mut ChildSpawnerCommands, it: &Cue) {
     let grey = round(c(0xd9, 0xd6, 0xc8), c(0x7d, 0x80, 0x79));
     let (cap, letter) = match it.press {
         Press::Ok => (round(c(0x6c, 0xc2, 0x4a), c(0x3f, 0x7d, 0x28)), "A"),
+        Press::Prev => (Cap { radius: 9.0, ..grey }, "LB"),
+        Press::Next => (Cap { radius: 9.0, ..grey }, "RB"),
         Press::Back => (round(c(0xff, 0x7a, 0x63), c(0xa9, 0x3a, 0x26)), "B"),
         Press::Pause => (grey, ""),
         Press::Do(ctl) => match ctl.pad()[0] {

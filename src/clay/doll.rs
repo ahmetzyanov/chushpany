@@ -296,6 +296,10 @@ impl Doll {
     pub fn mid(&self) -> Vec3 {
         self.parts[1].x + self.shift
     }
+    /// Куда смотрит правый бок: лёжа это уже не вбок от `place`.
+    pub fn side(&self) -> Vec3 {
+        self.parts[1].q * Vec3::X
+    }
     /// Где стоит фигура: ноль — на земле под тазом.
     pub fn place(&self) -> Transform {
         Transform::from_translation(self.parts[0].x.with_z(-9. * ss(LIE - 1., LIE, self.t)) + self.shift)

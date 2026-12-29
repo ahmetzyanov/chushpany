@@ -310,9 +310,13 @@ impl Troupe {
         let near = self.follow.filter(|&(me, _)| me != i).map_or(9.5, |(_, d)| d);
         eye.distance(feet + Vec3::Z * 13.) > near
     }
-    /// Знаки эффектов тех, кого видно со стороны.
-    pub fn signs(&self) -> impl Iterator<Item = (&Hook, &Glows)> {
-        self.gait.iter().filter_map(|g| Some((g.hook.as_ref()?, &g.glows)))
+    /// Знаки эффектов тех, кого видно со стороны, и всех, кто отражается в зеркале.
+    pub fn signs(&self) -> impl Iterator<Item = (Hook, &Glows)> {
+        self.gait.iter().flat_map(|g| [g.hook, g.twin.and_then(|t| Some(g.outside.1?.moved(t)))].into_iter().flatten().map(|h| (h, &g.glows)))
+    }
+    /// То же с предметами жестов.
+    pub fn props(&self) -> impl Iterator<Item = crate::emote::props::Prop> {
+        self.gait.iter().flat_map(|g| [g.prop, g.twin.and_then(|t| Some(g.outside.0?.moved(t)))]).flatten()
     }
     pub fn nose(&self, i: usize) -> Option<Vec3> {
         self.gait.get(i)?.nose
@@ -379,9 +383,15 @@ pub(crate) struct Gait {
     /// Обмяк, но не убит; встаёт — как и где лежал и сколько уже встаёт.
     dazed: bool,
     rise: Option<(Pose, Transform, f32)>,
+    /// Точка посередине тела и куда смотрит правый бок: слева направо он одинаковый, так его и отражает зеркало.
+    pub half: (Vec3, Vec3),
     /// Что на нём висит и где у него голова, если его видно со стороны.
     glows: Glows,
     hook: Option<Hook>,
+    /// Предмет жеста и место знаков, какими их видно со стороны, даже если смотрим его глазами.
+    outside: (Option<crate::emote::props::Prop>, Option<Hook>),
+    /// Как перенести фигуру за зеркало, если она в нём видна.
+    pub twin: Option<Transform>,
 }
 impl Gait {
     pub(crate) fn shape(&self, fur: bool) -> &Handle<Mesh> {
@@ -1681,7 +1691,7 @@ pub(crate) fn act<A: Stage>(
             arcs.iter_mut().filter(|a| a.0.parent() == e).for_each(|mut a| a.1.color = Color::NONE);
         }
         let Some(g) = troupe.gait.get_mut(i) else { continue };
-        g.prop = None;
+        (g.prop, g.outside, g.twin) = default();
         let held = arena.held(i, &effects);
         let out = effects_view::out(c, held);
         let (thing, masked) = (arena.thing(i), arena.masked(i));
@@ -1805,7 +1815,8 @@ pub(crate) fn act<A: Stage>(
         // своими глазами себя не видно: вместо фигуры падает камера
         if hide == Some(i) {
             hit = ((stun || pretend.is_some()) && dead.is_none()).then_some((went, floor));
-            stun = false;
+            // в подвале есть зеркало: там он падает, как все
+            stun &= A::GAME == Game::None;
         }
         let fake = pretend.filter(|_| !stun && dead.is_none());
         let blow = dead.or_else(|| stun.then(|| Blow { push: (went / dt.max(0.001)).clamp_length_max(130.).extend(30.), head: false }));
@@ -1836,8 +1847,9 @@ pub(crate) fn act<A: Stage>(
             let calm = doll.calm();
             doll.step(arena.boxes().map(|b| b.map(|v| v - Vec3::Z * floor)), dt);
             let base = doll.place();
+            g.half = (doll.mid(), doll.side());
             // камера в самом теле — не рисуем, иначе экран чёрный
-            places[i] = (!doll.gone() && cam.translation.distance(doll.mid()) > 6.).then_some(base);
+            places[i] = (!doll.gone() && (hide != Some(i) || dead.is_some()) && cam.translation.distance(doll.mid()) > 6.).then_some(base);
             // улёгся — видеокарта позу уже знает
             if !calm || dazed {
                 let mut pose = doll.pose(m, worn, |side| g.sway.swing(cap, who, side));
@@ -1867,8 +1879,9 @@ pub(crate) fn act<A: Stage>(
                 g.last = Some((pose, base));
             }
             g.size(tall(base.translation));
-            if let Some((pose, _)) = g.last.as_ref().filter(|_| dazed && hide != Some(i) && places[i].is_some()) {
-                g.hook = Some(hook(m, pose, base, (0., g.step), knock));
+            if let Some((pose, _)) = g.last.as_ref().filter(|_| dazed) {
+                g.outside.1 = Some(hook(m, pose, base, (0., g.step), knock));
+                g.hook = g.outside.1.filter(|_| hide != Some(i) && places[i].is_some());
             }
             continue;
         }
@@ -1974,16 +1987,27 @@ pub(crate) fn act<A: Stage>(
             at + up
         });
         g.rise = g.rise.take().map(|(from, lay, t)| (from, lay, t + dt)).filter(|r| r.2 < RISE);
+        // своя лапа толкает из-под глаз, а не с пола
+        let upright = (hide == Some(i) && g.rise.is_some()).then(|| pose.clone());
+        let half = (base.translation, base.rotation * Vec3::X);
         if let Some((from, lay, t)) = &g.rise {
-            pose = m.rise(from, lay, &pose, &base, smooth(t / RISE));
+            let k = smooth(t / RISE);
+            pose = m.rise(from, lay, &pose, &base, k);
+            let side = half.1 * if half.1.dot(g.half.1) < 0. { -1. } else { 1. };
+            // ponytail: догоняет от прошлого кадра, а не от начала: за 0,3 с разницы не видно
+            g.half = (g.half.0.lerp(half.0, k), g.half.1.lerp(side, k).normalize_or(side));
+        } else {
+            g.half = half;
         }
         if let Some((_, was)) = g.last.as_ref().filter(|_| dt > 0.) {
             g.speed = g.speed.lerp((base.translation - was.translation) / dt, 0.5).clamp_length_max(200.);
         }
         if let Some(play) = gesture.filter(|p| p.what != Gesture::PlayDead || p.t < 0.21) {
-            g.prop = m.gesture(who, &mut pose, base, play, false).filter(|_| visible);
+            g.outside.0 = m.gesture(who, &mut pose, base, play, false);
+            g.prop = g.outside.0.filter(|_| visible);
         }
         m.stow(who, &mut pose, g.inventory, look.2);
+        g.outside.1 = Some(hook(m, &pose, base, (g.go, g.step), knock));
         g.last = Some((pose.clone(), base));
         places[i] = if let Some(play) = gesture.filter(|_| hide == Some(i)) {
             let hands;
@@ -2031,6 +2055,9 @@ pub(crate) fn act<A: Stage>(
             // Плечи под глазом и за ним, поэтому лапа вытянута, а режется вплотную: иначе видно чёрную изнанку контура
             .or_else(|| (push > 0. && hit.is_none()).then(|| {
                 lens.near = 0.25;
+                if let Some(up) = upright {
+                    pose = up;
+                }
                 let arm = Transform::from_xyz(0., -2.2 - 7. * (1. - push), 0.3).with_rotation(Quat::from_rotation_x(0.22 - FRAC_PI_2)).with_scale(Vec3::new(1., 1.35, 1.));
                 cam * arm * Transform::from_translation(-m.lunge())
             }))
@@ -2039,7 +2066,7 @@ pub(crate) fn act<A: Stage>(
             (c.anim != Anim::Hidden && visible).then_some(base)
         };
         if hide != Some(i) && places[i].is_some() {
-            g.hook = Some(hook(m, &pose, base, (g.go, g.step), knock));
+            g.hook = g.outside.1;
         }
         if hide == Some(i) {
             // Дым и вспышка рисуются камерой мира. Совмещаем их со стволом на экране.

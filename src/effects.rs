@@ -69,7 +69,9 @@ impl Effect {
 
 pub const SLOW: f32 = 0.7;
 const FAST: f32 = 1.25;
+/// Затяжка и глоток: столько ускоряют, а голова кружится ещё `HANGOVER`.
 const BUZZ: f32 = 6.;
+const HANGOVER: f32 = 1.;
 const TIMERS: usize = Effect::ALL.len() * 2;
 pub const PACKED: usize = TIMERS + 7;
 /// Передышка после стана: новый не берёт, иначе из толкучки не встать.
@@ -113,6 +115,7 @@ pub(crate) enum Control {
 pub struct Held {
     timers: [Timer; Effect::ALL.len()],
     pub play: Option<Play>,
+    /// Сколько ещё кружит; ускорение кончается на `HANGOVER` раньше.
     cigar: f32,
     beer: f32,
     beers: u8,
@@ -210,7 +213,7 @@ impl Held {
         if matches!(self.control, Control::Pull | Control::Shooter | Control::Arrows | Control::Turn) {
             return self.secs(Effect::Fast);
         }
-        self.secs(Effect::Fast).max(self.cigar).max(self.beer)
+        self.secs(Effect::Fast).max(self.cigar.max(self.beer) - HANGOVER)
     }
 
     /// Самый сильный источник целиком, остальные по убыванию — половина, четверть…
@@ -218,8 +221,8 @@ impl Held {
     pub fn pace_with(&self, extra: f32) -> f32 {
         let mut bonus = [
             if self.has(Effect::Fast) { FAST - 1. } else { 0. },
-            if self.beer > 0. { 0.15 } else { 0. },
-            if self.cigar > 0. { 0.10 } else { 0. },
+            if self.beer > HANGOVER { 0.15 } else { 0. },
+            if self.cigar > HANGOVER { 0.10 } else { 0. },
             extra,
         ];
         bonus.sort_unstable_by(|a, b| b.total_cmp(a));
@@ -259,13 +262,13 @@ impl Held {
             let sip = play.beer_time().is_some_and(|t| crossed(t, SIP));
             if puff || sip {
                 if puff {
-                    self.cigar = BUZZ;
+                    self.cigar = BUZZ + HANGOVER;
                 } else {
-                    self.beer = BUZZ;
+                    self.beer = BUZZ + HANGOVER;
                     self.beers = self.beers.saturating_add(1);
                 }
                 // Домик и семечки защищают от чужих подлянок, а это сделал сам.
-                self.timers[Effect::Dizzy as usize] = Timer { left: BUZZ, full: BUZZ };
+                self.timers[Effect::Dizzy as usize] = Timer { left: BUZZ + HANGOVER, full: BUZZ + HANGOVER };
             }
             self.play = play.advance(dt);
         }
@@ -458,7 +461,10 @@ mod tests {
         assert_eq!((h.pace(), h.dizziness()), (1.15, 2));
         finish(&mut h, Gesture::Beer);
         assert_eq!((h.pace(), h.dizziness()), (1.15, 3));
-        h.tick(BUZZ);
+        // ускорение кончилось, а голова кружится ещё секунду
+        h.tick(h.speed_secs());
+        assert_eq!((h.pace(), h.speed_secs(), h.dizziness()), (1., 0., 3));
+        h.tick(HANGOVER);
         assert_eq!((h.pace(), h.dizziness()), (1., 0));
     }
 

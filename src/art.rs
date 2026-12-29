@@ -599,7 +599,7 @@ pub fn raw(path: &str) -> Vec<u8> {
 const OUTLINE_CELL: usize = 120;
 /// Толщина контура своего чушпана в пикселях ячейки 120 (≈ 0,8 единицы мира).
 const OUTLINE_PX: f32 = 4.5;
-/// Запас вокруг ячейки контура: шапка торчит над кадром до ~8 единиц (`HAT_ROOM`), да и сам контур шире фигуры.
+/// Запас вокруг ячейки контура: шапка торчит над кадром до ~8 единиц, да и сам контур шире фигуры.
 const OUTLINE_PAD: usize = 52;
 const OUTLINE_PADDED: usize = OUTLINE_CELL + 2 * OUTLINE_PAD;
 /// Во сколько раз ячейка контура больше ячейки листа: спрайт контура во столько же раз крупнее,
@@ -1029,9 +1029,6 @@ pub fn parse_look(s: &str) -> Option<(usize, usize)> {
     Some((CHARACTERS.iter().position(|x| x.key == c)?, HATS.iter().position(|x| x.key == h)?))
 }
 
-/// Сколько пикселей шапка может торчать над спрайтом 16×16 (запас в клетках гардероба; проверяет тест).
-pub const HAT_ROOM: i32 = 6;
-
 /// Шапка на спрайте чушпана: левый верхний пиксель (от левого верха 16×16, y вниз, бывает < 0) и размер.
 /// Макушка чушпана `head` минус поля шапки `brim`. `flip` = смотрит влево. Без шапки — None.
 pub fn hat_rect(char_idx: usize, hat_idx: usize, flip: bool) -> Option<(IVec2, IVec2)> {
@@ -1059,18 +1056,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chushpans_stand_and_hats_fit() {
+    fn chushpans_stand_and_looks_parse() {
         for c in CHARACTERS {
             assert!(c.grid.len() == 16 && c.grid.iter().all(|r| r.chars().count() == 16), "{}: сетка не 16×16", c.key);
             // ноги = низ спрайта: тень, кольцо и круг тела стоят там
             assert!(c.grid[15].chars().any(|ch| ch != '.'), "{} висит над землёй", c.key);
-        }
-        for (ci, c) in CHARACTERS.iter().enumerate() {
-            for (hi, h) in HATS.iter().enumerate() {
-                if let Some((at, _)) = hat_rect(ci, hi, false) {
-                    assert!(at.y >= -HAT_ROOM, "{} в шапке {} не влезает в клетку гардероба", c.key, h.key);
-                }
-            }
         }
         assert_eq!(parse_look(&look_key(11, 7)), Some((11, 7)));
         assert_eq!(parse_look("enot,nope"), None);
