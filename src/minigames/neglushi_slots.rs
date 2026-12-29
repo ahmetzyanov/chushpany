@@ -7,6 +7,7 @@ pub(super) const SPIN: f32 = 2.4;
 /// Картинки на барабане.
 pub(super) const SEVEN: u8 = 0;
 pub(super) const COIN: u8 = 1;
+pub(super) const AMMO: u8 = 3;
 pub(super) const FACES: u8 = 6;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -84,9 +85,11 @@ impl Run {
             let (coins, ware) = prize(s.reels);
             self.crew[s.who as usize].coins += coins as u16;
             if let Some(w) = ware {
-                // вываливается из лотка к ногам
+                // вываливается из лотка вбок, где свободно: не под ноги и не между глазом и автоматом
                 let (at, face) = self.road.slots[k];
-                self.things.push(Thing { vel: face * 1.1, z: 0.35, ..Thing::new(w, At::World, at + face * 0.55) });
+                let free = |s: f32| self.road.near(at, 2.).all(|o| o.push(at + face * 0.5 + face.perp() * s * 0.9, 0.3).is_none());
+                let side = face.perp() * if free(1.) { 1. } else { -1. };
+                self.things.push(Thing { vel: side * 0.4, z: 0.35, ..Thing::new(w, At::World, at + face * 0.5 + side * 0.65) });
             }
             self.say(Fx::Pay(k as u8, if ware.is_some() { 255 } else { coins }));
         }

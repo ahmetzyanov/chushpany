@@ -71,6 +71,13 @@ impl Play {
         self.grab(i, h);
         self.work(i, s, |_| Vec2::ZERO);
     }
+    /// Кладёт вещь ему в карман.
+    fn give(&mut self, i: usize, w: Ware) -> u16 {
+        self.run.things.push(Thing::new(w, At::World, Vec2::ZERO));
+        let k = self.run.things.len() as u16 - 1;
+        self.run.pick(i, k);
+        k
+    }
     fn slot(&mut self, i: usize, n: usize) {
         (self.its[i].main, self.its[i].side) = (n != 1, n != 0);
         self.tick();
@@ -565,6 +572,7 @@ fn second_helper_lets_go() {
     p.put(2, Vec2::new(-14.8, 0.));
     p.put(3, Vec2::new(-14., 0.8));
     p.run.fall(1, Vec2::ZERO);
+    let [used, spare] = [2, 3].map(|i| p.give(i, Ware::Medkit));
     p.grab(2, Hold::Mate(1));
     p.wait(0.2);
     p.grab(3, Hold::Mate(1));
@@ -572,6 +580,7 @@ fn second_helper_lets_go() {
     p.wait(4.);
     assert_eq!((p.run.crew[1].down, p.run.crew[1].stand), (0., Stand::Ground));
     assert!(p.run.crew[3].grip.is_none());
+    assert_eq!((p.run.things[used as usize].at, p.run.medkit(2), p.run.medkit(3)), (At::Gone, None, Some(spare)), "аптечка тратится одна");
     // тянул висящего из кузова, а тот залез сам — отпускает
     p.run.van.doors[2] = Door { angle: 1.5, latched: false, ..Door::new(100.) };
     p.run.climb(0, Vec2::new(-1.6, 0.2));
@@ -780,7 +789,7 @@ fn small_jobs() {
     assert!(p.run.van.glass < 0.1, "{}", p.run.van.glass);
 }
 
-/// Упал — поднимают рывками вверх; висящего втаскивают на себя.
+/// Упал — поднимают аптечкой, одной на раз; без неё только тащат. Всё — удержанием, мышь ни при чём.
 #[test]
 fn mates_lift_and_pull_in() {
     let mut p = Play::new(3);
@@ -788,16 +797,89 @@ fn mates_lift_and_pull_in() {
     p.put(2, Vec2::new(-4.8, 0.));
     p.run.fall(1, Vec2::ZERO);
     assert!(p.run.crew[1].down > 0.);
+    // голыми руками не поднять, как ни води
     p.grab(2, Hold::Mate(1));
     p.work(2, 3., updown);
-    assert_eq!(p.run.crew[1].down, 0.);
+    assert!(p.run.crew[1].down > 0. && p.run.crew[2].work == 0.);
+    // а оттащить можно
+    let from = p.run.crew[1].pos;
+    p.its[2].action_held = true;
+    p.aim[2].x = wrap(p.run.van.yaw + 3.1);
+    p.its[2].mv = Vec2::Y;
+    p.wait(2.);
+    (p.its[2].mv, p.its[2].action_held) = (Vec2::ZERO, false);
+    assert!(p.run.crew[1].pos.distance(from) > 1., "не тащится");
+    p.tick();
+    // с аптечкой — просто держит; отпустил раньше — всё сначала
+    p.give(2, Ware::Medkit);
+    p.hold(2, Hold::Mate(1), 1.5);
+    p.tick();
+    assert!(p.run.crew[1].down > 0. && p.run.medkit(2).is_some() && p.run.crew[2].work == 0.);
+    p.hold(2, Hold::Mate(1), 2.2);
+    assert!(p.run.crew[1].down == 0. && p.run.medkit(2).is_none() && p.run.crew[2].item.is_none());
     p.run.van.doors[2] = Door { angle: 1.5, latched: false, ..Door::new(100.) };
     p.run.crew[1].stand = Stand::Hang(2);
     p.run.climb(2, Vec2::new(-1.6, 0.2));
     p.tick();
     p.grab(2, Hold::Mate(1));
-    p.work(2, 2., |t| Vec2::new(0., if (t * 3.).rem_euclid(2.) < 1. { -4. } else { 4. }));
+    p.work(2, 1.4, |_| Vec2::ZERO);
     assert_eq!(p.run.crew[1].stand, Stand::Aboard);
+}
+
+/// Левая кнопка мимо дела кладёт то, что в лапах, — и на землю, и в кузов; ствол при этом стреляет, а не падает.
+#[test]
+fn click_puts_things_down() {
+    let mut p = Play::new(1);
+    p.put(0, Vec2::new(-12., 0.));
+    let click = |p: &mut Play| {
+        assert_eq!(p.run.target(0), None);
+        (p.its[0].action, p.its[0].action_held) = (true, true);
+        p.tick();
+        p.its[0].action_held = false;
+        p.tick();
+    };
+    for w in [Ware::Can(1.), Ware::Water(0.5), Ware::Jack, Ware::Medkit, Ware::Wheel(Tyre::Whole)] {
+        p.put(0, Vec2::new(-12., 0.));
+        p.aim[0] = Vec2::new(p.run.van.yaw + 3.1, 0.3);
+        let k = p.give(0, w);
+        p.tick();
+        click(&mut p);
+        assert_eq!((p.run.crew[0].item, p.run.crew[0].bag, p.run.things[k as usize].at), (None, [None; 3], At::World), "{w:?}");
+    }
+    let k = p.give(0, Ware::Gun(Weapon::Pistol, 5));
+    p.wait(0.8);
+    click(&mut p);
+    assert_eq!((p.run.crew[0].item, p.run.crew[0].arms.left()), (Some(k), 4));
+    // стоя в кузове — в кузов
+    p.run.wield(0, None);
+    p.run.climb(0, Vec2::new(-1.4, 0.));
+    p.aim[0] = Vec2::new(p.run.van.yaw - 1.57, 0.6);
+    let k = p.give(0, Ware::Can(1.));
+    p.tick();
+    click(&mut p);
+    assert_eq!(p.run.things[k as usize].at, At::Cargo);
+    // водителю пистолет щелчком не выронить
+    p.run.crew[0] = Mate::new(true, Stand::Seat(0), crew::seat(0), p.run.van.yaw);
+    let k = p.give(0, Ware::Gun(Weapon::Pistol, 5));
+    p.aim[0] = Vec2::new(p.run.van.yaw, 0.6);
+    p.tick();
+    click(&mut p);
+    assert_eq!(p.run.crew[0].item, Some(k));
+}
+
+/// Одна аптечка — в кузове с самого начала, ещё несколько — по домам.
+#[test]
+fn medkits_are_around() {
+    let mut all = 0;
+    for seed in 0..12 {
+        let p = Play::on(1, seed);
+        let count = |f: fn(&At) -> bool| p.run.things.iter().filter(|t| t.ware == Ware::Medkit && f(&t.at)).count();
+        assert_eq!(count(|a| *a == At::Cargo), 1);
+        let n = count(|a| *a == At::World);
+        println!("дорога {seed}: {n}");
+        all += n;
+    }
+    assert!((18..=54).contains(&all), "{all}");
 }
 
 /// Незащёлкнутая задняя дверь в крутом повороте отпускает и груз, и людей.
@@ -876,7 +958,8 @@ fn barrier_blocks_or_breaks() {
         let way = dir(p.run.van.yaw);
         p.run.van.vel = way * v;
         for _ in 0..500 {
-            if !broken || p.run.van.speed() > 4. { p.run.van.vel = p.run.van.vel.normalize_or_zero() * p.run.van.speed().max(if broken { 0. } else { v }); }
+            // упёртого не сносит вдоль палки в деревья
+            if !broken { p.run.van.vel = way * v; }
             if up > 0. { p.run.bars[0].up = 1.; }
             p.tick();
         }
@@ -1060,20 +1143,30 @@ fn storm_buries_the_van_with_its_health() {
     assert_eq!(p.run.sand(0), 0.);
 }
 
-/// Забирает только то, что было видно: и когда машина ушла, а стена далеко, и когда спрыгнул уже внутри; у самых ворот — один раз.
+/// Машина ушла — пешего это не губит, пока не дошла буря. Забирает только то, что было видно: и того, мимо кого проехали,
+/// и когда спрыгнул уже внутри; у самых ворот — один раз.
 #[test]
 fn storm_never_takes_from_clear_air() {
     let mut p = Play::new(2);
     p.run.van = Van::new(&p.run.road, 900., [100.; 4]);
     p.put(1, Vec2::new(-200., 0.));
     p.run.storm = 300.;
-    let mut was = 0.;
-    while !p.run.crew[1].away {
+    let from = p.run.crew[1].pos;
+    for _ in 0..(40. / DT) as usize {
+        p.tick();
+        assert!(!p.run.crew[1].away && p.run.sand(1) == 0.);
+    }
+    assert!(p.run.crew[1].pos.distance(from) < 0.1 && p.run.astray(1) && !p.run.astray(0));
+    // голосует, а мимо проехали — темнеет, и он уже дальше по дороге
+    p.run.crew[1].away = true;
+    let (mut was, mut n) = (0., 0);
+    while p.run.crew[1].pos.distance(from) < 1. {
         was = p.run.sand(1);
         p.tick();
-        assert!(p.run.crew[1].away || (0. ..0.02).contains(&(p.run.sand(1) - was)));
+        n += 1;
+        assert!(n < 200, "так и стоит");
     }
-    assert!(was > 0.98, "{was}");
+    assert!(was > 0.98 && p.run.crew[1].away && !p.run.verdict().is_some_and(|w| !w), "{was}");
     // в кузове в глубине бури — и на землю
     let mut p = Play::new(2);
     p.run.storm = p.run.van.spot.d + 35.;
@@ -1407,6 +1500,13 @@ fn coins_go_to_the_machine() {
     assert!(p.run.crew[0].coins == 1 && p.run.slots[0].t > 0.);
     p.wait(slots::SPIN + 0.1);
     assert!(p.run.slots[0].t == 0. && p.run.crew[0].coins >= 1);
+    // и ещё, и ещё: крутить можно, пока есть монеты
+    for _ in 0..8 {
+        p.run.crew[0].coins = 3;
+        p.click(0, Hold::Slot(0));
+        assert!(p.run.crew[0].coins == 2 && p.run.slots[0].t > 0., "второй раз не крутится");
+        p.wait(slots::SPIN + 0.1);
+    }
     p.run.crew[0].coins = 0;
     p.click(0, Hold::Slot(0));
     assert_eq!((p.run.slots[0].t, p.run.crew[0].coins), (0., 0));
@@ -1417,4 +1517,25 @@ fn coins_go_to_the_machine() {
 fn purses_differ() {
     let all: Vec<u16> = (0..20).flat_map(|s| Play::on(8, s).run.crew.iter().map(|m| m.coins).collect::<Vec<_>>()).collect();
     assert!(all.iter().all(|&c| c <= 10) && all.contains(&0) && all.contains(&10));
+}
+
+/// Выигрыш падает сбоку: автомат крутится дальше, а патроны берутся и с пустыми лапами, и с полными карманами.
+#[test]
+fn prize_does_not_block_the_machine() {
+    for k in 0..Play::on(1, 7).run.slots.len() {
+        let mut p = Play::on(1, 7);
+        let (at, face) = p.run.road.slots[k];
+        p.run.crew[0] = Mate::new(true, Stand::Ground, at + face * 0.9, 0.);
+        p.run.crew[0].coins = 2;
+        (p.run.slots[k].t, p.run.slots[k].reels) = (0.01, [3; 3]);
+        let n = p.run.things.len();
+        p.wait(1.5);
+        assert!(p.run.things[n].pos.distance(p.run.crew[0].pos) > 0.45, "{k}: упало под ноги");
+        p.click(0, Hold::Slot(k as u8));
+        assert_eq!(p.run.crew[0].coins, 1);
+        let mags = p.run.mags;
+        assert!(p.run.ware(0).is_none());
+        p.click(0, Hold::Take(n as u16));
+        assert_eq!((p.run.mags, p.run.things[n].at), (mags + 1, At::Gone), "{k}: патроны не взялись");
+    }
 }

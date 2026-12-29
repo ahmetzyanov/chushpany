@@ -35,6 +35,11 @@ const CATCH_UP: f32 = 4.2;
 const TUMBLE: f32 = 4.6;
 /// Лежит, пока не поднимут; один в поле встаёт сам.
 pub(super) const DOWN: f32 = 15.;
+/// Сколько держать кнопку, с: поднять лежачего аптечкой, втащить в машину.
+const HEAL: f32 = 2.;
+const PULL: f32 = 1.2;
+/// Дальше стольких метров позади фургона пеший уже отстал.
+const ASTRAY: f32 = 170.;
 /// Сколько в кузове держат ноги и сколько — рука, м/с².
 const FEET: f32 = 3.3;
 const HOLD: f32 = 8.;
@@ -209,6 +214,7 @@ pub(super) struct Mate {
     pub blow: Blow,
     /// Отстал и голосует впереди.
     pub away: bool,
+    /// Проехали мимо голосующего: сколько секунд назад.
     lost: f32,
     /// Занесло песком, 0..1: на единице буря забирает.
     pub sand: f32,
@@ -261,9 +267,9 @@ impl Mate {
     pub fn paid(self, coins: u16) -> Self {
         Mate { coins, ..self }
     }
-    /// Машина ушла без него: сколько из отпущенного срока вышло. Голосующему ждать нечего, остальным — четырнадцать секунд.
+    /// Голосовал, а проехали мимо: сколько из двух секунд вышло, прежде чем встанет дальше по дороге.
     pub fn late(&self) -> f32 {
-        self.lost / if self.away { 2. } else { 14. }
+        self.lost / 2.
     }
     /// На машине или в ней: место — в её осях.
     pub fn rides(&self) -> bool {
@@ -344,6 +350,15 @@ impl Run {
     }
     pub fn racked(&self, n: u8) -> Option<usize> {
         self.things.iter().position(|t| t.at == At::Rack(n))
+    }
+    /// Аптечка при нём, в лапах или в слоте.
+    pub fn medkit(&self, i: usize) -> Option<u16> {
+        self.crew[i].bag.iter().flatten().copied().find(|&k| self.things[k as usize].ware == Ware::Medkit)
+    }
+    /// Отстал: голосует впереди или пешком далеко позади.
+    pub fn astray(&self, i: usize) -> bool {
+        let m = &self.crew[i];
+        m.away || !m.rides() && self.road.find(m.pos).d < self.van.spot.d - ASTRAY
     }
     /// Читает пособие: оно в лапах, и они ничем не заняты. ЛКМ тогда листает (это дело экрана), E — убирает.
     pub fn reads(&self, i: usize) -> bool {
@@ -733,6 +748,11 @@ impl Run {
         m.down <= 0. && m.grip.is_some() && (held || m.firm)
     }
 
+    /// Ведёт ли мышь руку, а не голову. Поднимают и втаскивают просто удержанием: смотреть можно куда угодно.
+    pub fn steers(&self, i: usize, held: bool) -> bool {
+        self.handles(i, held) && !matches!(self.crew[i].grip, Some(Hold::Mate(_)))
+    }
+
     /// Взгляд и ход руки. Пока рука работает, голова почти стоит, а мышь двигает руку.
     pub(super) fn hands(&mut self, its: &[Intent], dt: f32) {
         let ease = 1. - (-24. * dt).exp_x();
@@ -744,9 +764,9 @@ impl Run {
             }
             // кнопка, зажатая за делом, потом не выстрелит
             self.crew[i].spent |= self.crew[i].grip.is_some() && it.action_held;
-            let works = self.handles(i, it.action_held);
+            let (works, steers) = (self.handles(i, it.action_held), self.steers(i, it.action_held));
             // мышь стоит — рука работает сама
-            let own = self.crew[i].grip.filter(|_| works).map_or(Vec2::ZERO, |h| self.knack(i, h));
+            let own = self.crew[i].grip.filter(|_| steers).map_or(Vec2::ZERO, |h| self.knack(i, h));
             let m = &mut self.crew[i];
             let now = unpack(it.aim);
             let d = match (m.raw, now) {
@@ -756,7 +776,7 @@ impl Run {
             };
             m.raw = now;
             m.works = works;
-            if works {
+            if steers {
                 m.look = Vec2::new(wrap(m.look.x + d.x * LAZY + if m.rides() { spin } else { 0. }), (m.look.y + d.y * LAZY).clamp(-1.4, 0.7));
                 m.idle = if d.length() > 0.35 * dt { 0. } else { m.idle + dt };
                 // водит медленнее, чем рука сама, — работа не встаёт; канистру же наклоняют и чуть-чуть
@@ -783,7 +803,6 @@ impl Run {
             Hold::Glove => Vec2::NEG_Y * 2.4,
             Hold::Hood => Vec2::NEG_Y * 3.4,
             Hold::Bar(_) => Vec2::Y * 1.5,
-            Hold::Mate(j) => Vec2::Y * if self.crew[j as usize].down > 0. { 1.1 } else { -1.3 },
             // канистру держит ровно под тем углом, под каким льётся в горловину
             Hold::Filler | Hold::Radiator => {
                 let (Some(Ware::Can(left)) | Some(Ware::Water(left))) = self.ware(i) else { return Vec2::ZERO };
@@ -800,7 +819,7 @@ impl Run {
         (ahead.perp() * m.hand.x + ahead * m.hand.y) * ARM
     }
 
-    /// Нажали ЛКМ с пустыми руками или E, когда садиться и слезать некуда. `firm` — E: дело держится само, пока не нажмут снова.
+    /// Нажали ЛКМ (ствол и нож не наготове) или E, когда садиться и слезать некуда. Дела под точкой нет — кладёт то, что в лапах. `firm` — E: дело держится само, пока не нажмут снова.
     pub(super) fn press(&mut self, i: usize, firm: bool) {
         let m = &self.crew[i];
         if m.down > 0. || m.busy > 0. {
@@ -827,7 +846,7 @@ impl Run {
         let own = if let Stand::Hang(k) = m.stand { Some(Hold::Handle(k)) } else { None };
         if let Some(h) = self.target(i).or(own) {
             self.hold(i, h, firm);
-        } else if m.item.is_some() && (firm || self.ware(i).is_some_and(Ware::big)) {
+        } else if m.item.is_some() && (firm || !matches!(self.ware(i), Some(Ware::Gun(..)))) {
             self.drop_item(i);
         }
     }
@@ -1235,15 +1254,27 @@ impl Run {
                     self.crew[i].work = b.up;
                 }
                 Hold::Mate(j) => {
-                    let lying = self.crew[j as usize].down > 0.;
-                    // лежачего — рывками вверх, висящего или бегущего — на себя
-                    let pull = if lying { d.y.max(0.) * 0.5 } else { (-d.y).max(0.) * 0.6 };
-                    self.crew[i].work += pull;
+                    // лежачего поднимает аптечка, без неё — только тащить; висящего или бегущего втягивают в кузов
+                    let (lying, kit) = (self.crew[j as usize].down > 0., self.medkit(i));
+                    if if lying { kit.is_none() } else { self.crew[i].stand != Stand::Aboard } {
+                        continue;
+                    }
+                    self.crew[i].work += dt / if lying { HEAL } else { PULL };
                     if self.crew[i].work >= 1. {
-                        self.release(i);
-                        if lying {
+                        if let Some(k) = kit.filter(|_| lying) {
                             self.crew[j as usize].down = 0.;
+                            self.things[k as usize].at = At::Gone;
+                            let m = &mut self.crew[i];
+                            m.item = m.item.filter(|&x| x != k);
+                            m.bag.iter_mut().filter(|s| **s == Some(k)).for_each(|s| *s = None);
+                            // кто помогал, тоже отпускает, и его аптечка цела
+                            for n in 0..self.crew.len() {
+                                if self.crew[n].grip == Some(grip) {
+                                    self.release(n);
+                                }
+                            }
                         } else {
+                            self.release(i);
                             self.climb(j as usize, self.crew[i].pos + Vec2::X * 0.1);
                         }
                         self.say(Fx::Grab(j));
@@ -1972,7 +2003,7 @@ impl Run {
 
     // ------------------------------------------------------------ отставшие
 
-    /// Буря накрыла пешего или машина ушла без него — через километр он стоит на обочине и голосует.
+    /// Буря накрыла пешего — через километр он стоит на обочине и голосует. Машина ушла без него — не беда, пока буря не догнала.
     pub(super) fn strays(&mut self, dt: f32) {
         let van = self.van.spot.d;
         for i in 0..self.crew.len() {
@@ -1986,9 +2017,8 @@ impl Run {
             // подъехали — снова со всеми; проехали мимо — встанет ещё дальше
             let away = m.away && near >= 7.;
             let missed = away && van > d + 45.;
-            let far = d < van - 170. || missed;
             let m = &mut self.crew[i];
-            (m.away, m.lost) = (away, if far { m.lost + dt } else { 0. });
+            (m.away, m.lost) = (away, if missed { m.lost + dt } else { 0. });
             // в буре не конец сразу: чем глубже, тем гуще песок, а выбрался к краю — отпускает
             let deep = ((self.storm - d) / super::DEEP).clamp(0., 1.);
             m.sand = if deep > m.sand { (m.sand + dt / super::CHOKE).min(deep) } else { (m.sand - dt).max(deep) };

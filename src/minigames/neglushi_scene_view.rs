@@ -139,6 +139,7 @@ struct Kit {
     water: Handle<Mesh>,
     jack: Handle<Mesh>,
     ammo: Handle<Mesh>,
+    medkit: Handle<Mesh>,
     book: Handle<Mesh>,
     /// Стопки монет: от одной до восьми. И картинки барабанов, по порядку `slots::SEVEN`…
     coins: Vec<Handle<Mesh>>,
@@ -381,7 +382,7 @@ pub(super) fn build(
     let kit = &mut scene.kit;
     (kit.whole, kit.flat, kit.rim) = (add(tune::wheel(&hull::kit())), add(props::flat()), add(props::rim()));
     kit.nuts = (0..=props::NUTS * props::TURNS).map(|n| add(props::nuts(n))).collect();
-    (kit.can, kit.water, kit.jack, kit.ammo, kit.book) = (add(props::jerrycan()), add(props::water()), add(props::jack(0.12)), add(props::cartridges()), add(props::manual()));
+    (kit.can, kit.water, kit.jack, kit.ammo, kit.book, kit.medkit) = (add(props::jerrycan()), add(props::water()), add(props::jack(0.12)), add(props::cartridges()), add(props::manual()), add(props::medkit()));
     (kit.open, kit.leafed) = (add(manual::book(0., -1.)), (0., -1.));
     solid.extend((0..4).flat_map(|w| [(Part::Tyre(w), kit.whole.clone()), (Part::Disc(w), kit.rim.clone()), (Part::Nuts(w), kit.nuts[0].clone())]));
     let cross = add(props::wrench());
@@ -1053,6 +1054,7 @@ pub(super) fn things(
             Ware::Jack => vec![spawn(&kit.jack, &scene.bare)],
             Ware::Coins(n) => vec![spawn(&kit.coins[(n.clamp(1, 8) - 1) as usize], &scene.bare)],
             Ware::Ammo => vec![spawn(&kit.ammo, &scene.bare)],
+            Ware::Medkit => vec![spawn(&kit.medkit, &scene.bare)],
             Ware::Book => vec![spawn(&kit.book, &scene.bare), spawn(&kit.open, &scene.pages)],
             // на снятом гаек нет, а у донора они с обеих сторон: подойти можно с любой
             Ware::Wheel(Tyre::Whole) if t.bolts > 0. => vec![spawn(&kit.whole, &scene.bare), spawn(&kit.nuts[0], &scene.bare), spawn(&kit.nuts[0], &scene.bare)],

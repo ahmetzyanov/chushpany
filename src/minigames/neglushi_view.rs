@@ -98,6 +98,7 @@ struct Sight {
     /// Что лежало в слотах в прошлом кадре и как подпрыгнул каждый.
     slots: [(Option<u16>, f32); 3],
     purse: (u16, f32),
+    stock: (u8, f32),
     /// Колесо мыши: какой слот заказан, сколько ещё ждём ответа и недокрученный шаг.
     wheel: (usize, f32, f32),
     pics: Pics,
@@ -118,6 +119,7 @@ struct Pics {
     water: Handle<Image>,
     jack: Handle<Image>,
     wheel: Handle<Image>,
+    medkit: Handle<Image>,
     /// По порядку `manual::SIGNS`.
     signs: Vec<Handle<Image>>,
     /// Картинки барабанов автомата, по порядку `slots::SEVEN`…
@@ -156,6 +158,9 @@ enum Hud {
     /// Кошелёк и сколько в нём; монета у прицела — столько стоит дёрнуть рычаг.
     Purse,
     Coins,
+    /// Запас патронов — общий, виден и без ствола: иначе подобранное пропадает неизвестно куда.
+    Stock,
+    Mags,
     Price,
     /// Заставка: полосы сверху и снизу и темнота.
     Edge,
@@ -288,6 +293,11 @@ impl Pics {
                 let nuts = (0..5).map(|k| 0.07 - (p - Vec2::from_angle(k as f32 * TAU / 5.) * 0.24).length()).fold(-9f32, f32::max);
                 tyre.max((0.4 - p.length()).min(-nuts)) * 26.
             }),
+            medkit: stamp(images, 64, 64, 255, |p| {
+                let grip = block(p, v(0., -0.56), v(0.36, 0.26), 0.12).min(-block(p, v(0., -0.5), v(0.21, 0.2), 0.06));
+                let cross = block(p, v(0., 0.2), v(0.36, 0.12), 0.02).max(block(p, v(0., 0.2), v(0.12, 0.36), 0.02));
+                block(p, v(0., 0.2), v(0.86, 0.6), 0.16).max(grip).min(-cross) * 26.
+            }),
             signs: manual::Sign::draw(images),
             faces: vec![],
         };
@@ -310,6 +320,7 @@ impl Pics {
             Ware::Water(_) => (self.water.clone(), None, 1.),
             Ware::Jack => (self.jack.clone(), None, 1.),
             Ware::Wheel(_) => (self.wheel.clone(), None, 1.),
+            Ware::Medkit => (self.medkit.clone(), None, 1.),
             Ware::Book => (self.signs[manual::Sign::Book as usize].clone(), None, 1.),
             _ => (self.can.clone(), None, 1.),
         }
@@ -395,6 +406,10 @@ fn panel(commands: &mut Commands, art: &Art, roster: &Roster, pics: &Pics, image
         c.spawn((Hud::Purse, cell(84., 44.))).with_children(|c| {
             c.spawn((ImageNode::new(pics.faces[slots::COIN as usize].clone()).with_color(ui::T_GOLD), Node { width: Val::Px(28.), height: Val::Px(28.), margin: UiRect::right(Val::Px(7.)), ..default() }));
             c.spawn((Hud::Coins, ui::hud_title("", 24., ui::PAPER)));
+        });
+        c.spawn((Hud::Stock, cell(74., 44.))).with_children(|c| {
+            c.spawn((ImageNode::new(pics.faces[slots::AMMO as usize].clone()).with_color(ui::T_GOLD), Node { width: Val::Px(26.), height: Val::Px(26.), margin: UiRect::right(Val::Px(7.)), ..default() }));
+            c.spawn((Hud::Mags, ui::hud_title("", 24., ui::PAPER)));
         });
         for (k, ctl) in [(0, Ctl::Main), (1, Ctl::Side), (2, Ctl::Third)] {
             c.spawn((Hud::Slot(k), cell(86., 58.))).with_children(|c| {
@@ -549,7 +564,7 @@ fn take_aim(
         sight.pages.close();
         turn
     };
-    let works = run.handles(me, it.action_held);
+    let works = run.steers(me, it.action_held);
     let tilt = |y: f32| y.clamp(-1.4, 0.7);
     let shown = Vec2::new(wrap(sight.base + sight.look.x), sight.look.y);
     if works {
@@ -1150,18 +1165,23 @@ fn screen(
         s.0 = m.bag[k];
     }
     sight.purse = (m.coins, if sight.purse.0 != m.coins { 1. } else { (sight.purse.1 - dt * 2.5).max(0.) });
+    sight.stock = (run.mags, if sight.stock.0 != run.mags { 1. } else { (sight.stock.1 - dt * 2.5).max(0.) });
     // за рулём с пустыми карманами слоты только заслоняют приборы
     let slots = play && mine && sight.eyes && (m.stand != Stand::Seat(0) || m.knife || m.bag.iter().any(|s| s.is_some()));
     if play {
         sight.bars = (sight.bars - dt * 1.6).max(0.);
         sight.black = (sight.black - dt * 2.2).max(0.);
     }
-    // дверь на весу просто держат, пальцы забивает другой; дверь на петлях и так видно
-    let holds = matches!(m.grip, Some(Hold::Fit(_))) && run.foot() > 1 || matches!(m.grip, Some(Hold::Handle(_)));
+    // дверь на весу и товарища просто держат, пальцы забивает другой; дверь на петлях и так видно
+    let holds = matches!(m.grip, Some(Hold::Fit(_))) && run.foot() > 1 || matches!(m.grip, Some(Hold::Handle(_) | Hold::Mate(_)));
+    // над лежачим — аптечка: есть чем поднять или нет
+    let heals = matches!(target.or(m.grip.filter(|_| live && mine)), Some(Hold::Mate(j)) if run.crew[j as usize].down > 0.);
+    let poor = if heals { run.medkit(me).is_none() } else { m.coins == 0 };
     let way = m.grip.map(|h| run.way_of(h)).filter(|_| live && mine && !holds);
     let work = match m.grip {
         _ if m.down > 0. => Some(1. - m.down / crew::DOWN),
-        Some(Hold::Jack(_) | Hold::Bar(_) | Hold::Mate(_)) => Some(m.work),
+        Some(Hold::Jack(_) | Hold::Bar(_)) => Some(m.work),
+        Some(Hold::Mate(_)) => Some(m.work).filter(|_| !heals || !poor),
         Some(Hold::Fit(_) | Hold::Pins(_)) => Some(run.pins),
         // откручивают или закручивают — полоска всегда растёт
         Some(Hold::Nuts(w)) => run.van.wheels.get(w as usize).map(|w| if w.tyre == Some(Tyre::Whole) { w.nuts } else { 1. - w.nuts }),
@@ -1310,10 +1330,12 @@ fn screen(
                     b.0 = if m.knife { ui::T_GOLD.with_alpha(0.42) } else { ui::T_INK.with_alpha(0.5) };
                 }
             }
-            Hud::Purse => {
-                show.set_if_neq(vis(slots));
+            Hud::Purse | Hud::Stock => {
+                let (on, hop) = if matches!(h, Hud::Purse) { (slots, sight.purse.1) } else { (slots && run.mags > 0, sight.stock.1) };
+                show.set_if_neq(vis(on));
+                node.display = if on { Display::Flex } else { Display::None };
                 if let (Some(tf), Some(b)) = (&mut turn, &mut back) {
-                    let k = smooth(sight.purse.1);
+                    let k = smooth(hop);
                     tf.scale = Vec2::splat(1. + 0.25 * k);
                     b.0 = ui::T_INK.mix(&ui::T_GOLD, k * 0.6).with_alpha(0.5);
                 }
@@ -1323,11 +1345,19 @@ fn screen(
                     x.0 = m.coins.to_string();
                 }
             }
+            Hud::Mags => {
+                if let Some(mut x) = text && x.0 != run.mags.to_string() {
+                    x.0 = run.mags.to_string();
+                }
+            }
             Hud::Price => {
-                show.set_if_neq(vis(matches!(target, Some(Hold::Slot(_)))));
+                show.set_if_neq(vis(heals || matches!(target, Some(Hold::Slot(_)))));
                 if let (Some(tf), Some(a)) = (&mut turn, &mut art) {
-                    // нечем платить — монета красная и мотает головой
-                    let poor = m.coins == 0;
+                    let image = if heals { &sight.pics.medkit } else { &sight.pics.faces[slots::COIN as usize] };
+                    if a.image != *image {
+                        a.image = image.clone();
+                    }
+                    // нечем платить или поднимать — картинка красная и мотает головой
                     a.color = if poor { ui::T_RED } else { ui::T_GOLD };
                     tf.translation = if poor { Val2::px((t * 11.).sin() * 5., 0.) } else { Val2::px(0., (t * 5.).sin() * 4.) };
                 }
@@ -1361,7 +1391,7 @@ fn screen(
             }
             Hud::Done => node.width = Val::Percent(work.unwrap_or(0.).clamp(0., 1.) * 100.),
             Hud::Face(i) => {
-                let need = run.crew.get(*i).is_some_and(|c| c.on && (c.down > 0. || c.away)) && *i != me && live;
+                let need = run.crew.get(*i).is_some_and(|c| c.on && (c.down > 0. || run.astray(*i))) && *i != me && live;
                 // рядом и так видно, кто лежит
                 let at = puppets.iter().find(|p| p.0.player == run.crew.len() + i).filter(|p| need && p.1.translation.distance(sight.cam.translation) > 3. * METRE);
                 show.set_if_neq(vis(at.is_some()));

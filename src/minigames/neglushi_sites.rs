@@ -203,6 +203,10 @@ impl Road {
         if rng.chance(0.35) {
             high.push(rng.pick(&[Ware::Gun(Weapon::Ak, 30), Ware::Gun(Weapon::Rifle, 10)]).unwrap());
         }
+        // аптечка — удача: за заезд их попадается две-четыре
+        if rng.chance(0.4) {
+            high.push(Ware::Medkit);
+        }
         for _ in 0..3 {
             high.push(Ware::Coins(rng.int(1, 5) as u8));
         }

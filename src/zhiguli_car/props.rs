@@ -200,6 +200,29 @@ pub(crate) fn cartridges() -> Shape {
     s
 }
 
+/// Аптечка: белый чемоданчик с ручкой и зелёным крестом с обеих сторон.
+pub(crate) fn medkit() -> Shape {
+    let mut s = new();
+    let (case, trim, cross) = (shiny(0.78, 0.77, 0.72), shiny(0.05, 0.2, 0.1), matte(0.01, 0.34, 0.1));
+    let (x, z, h) = (0.15, 0.055, 0.21);
+    brick(&mut s, [-x, x], [0., h], [-z, z], case);
+    // разъём половинок, уголки и защёлки
+    brick(&mut s, [-x - 0.003, x + 0.003], [0.004, h + 0.003], [-0.005, 0.005], trim);
+    for k in [-0.1, 0.1] {
+        brick(&mut s, [k - 0.014, k + 0.014], [h - 0.004, h + 0.008], [-0.018, 0.018], STEEL);
+    }
+    for (p, q) in [([-0.05, h, 0.], [-0.045, h + 0.045, 0.]), ([-0.045, h + 0.045, 0.], [0.045, h + 0.045, 0.]), ([0.045, h + 0.045, 0.], [0.05, h, 0.])] {
+        rod(&mut s, p, q, 0.009, trim);
+    }
+    for k in [1., -1.] {
+        let side = if k > 0. { [z, z + 0.003] } else { [-z - 0.003, -z] };
+        brick(&mut s, [-0.066, 0.066], [0.083, 0.127], side, cross);
+        brick(&mut s, [-0.022, 0.022], [0.039, 0.083], side, cross);
+        brick(&mut s, [-0.022, 0.022], [0.127, 0.171], side, cross);
+    }
+    s
+}
+
 /// Пособие: жёлтая книжка с красным ромбом, стоит корешком вниз, обложкой вбок.
 pub(crate) fn manual() -> Shape {
     let mut s = new();
@@ -249,6 +272,7 @@ pub(super) fn show(lift: f32) -> Vec<(Shape, Vec3)> {
         (rim(), at(-0.55, 0.1, FLAT)),
         (jack(lift), at(-1.1, 0.1, 0.)),
         (cartridges(), at(-1.55, 0.1, 0.)),
+        (medkit(), at(-1.95, 0.1, 0.)),
         (wrench(), at(-0.1, 0.7, 0.)),
     ]
 }
@@ -261,7 +285,7 @@ mod tests {
     fn van_props_stand_on_the_ground() {
         let low = |s: &Shape| s.faces().flatten().map(|p| p.z / U).fold(f32::MAX, f32::min);
         let high = |s: &Shape| s.faces().flatten().map(|p| p.z / U).fold(f32::MIN, f32::max);
-        for (name, s) in [("канистра", jerrycan()), ("вода", water()), ("домкрат", jack(0.)), ("поднят", jack(1.)), ("патроны", cartridges()), ("ключ", wrench())] {
+        for (name, s) in [("канистра", jerrycan()), ("вода", water()), ("домкрат", jack(0.)), ("поднят", jack(1.)), ("патроны", cartridges()), ("аптечка", medkit()), ("ключ", wrench())] {
             println!("{name}: {} вершин", s.len());
             assert!(low(&s).abs() < 0.02 && s.len() < 6000, "{name}: низ {}", low(&s));
         }

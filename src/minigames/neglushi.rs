@@ -73,6 +73,8 @@ enum Ware {
     Coins(u8),
     /// Пособие: какая лампа что значит и чем это чинят.
     Book,
+    /// Аптечка: одна — один поднятый.
+    Medkit,
 }
 
 /// Что случилось: экран добавит звук, пыль и толчок камеры. На игру не влияет.
@@ -167,7 +169,7 @@ impl Run {
                 Mate::new(on, stand, pos, van.yaw).paid(rng.int(0, 11) as u16)
             })
             .collect();
-        let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), At::Rack(crew::SPARE), Vec2::ZERO), (Ware::Can(1.), At::Cargo, Vec2::new(-1.65, -0.45)), (Ware::Jack, At::Cargo, Vec2::new(-1.2, -0.52)), (Ware::Book, At::Rack(crew::POCKET), Vec2::ZERO)]
+        let mut things: Vec<Thing> = [(Ware::Wheel(Tyre::Whole), At::Rack(crew::SPARE), Vec2::ZERO), (Ware::Can(1.), At::Cargo, Vec2::new(-1.65, -0.45)), (Ware::Jack, At::Cargo, Vec2::new(-1.2, -0.52)), (Ware::Book, At::Rack(crew::POCKET), Vec2::ZERO), (Ware::Medkit, At::Cargo, Vec2::new(-1.6, 0.5))]
             .into_iter()
             .map(|(w, at, p)| Thing::new(w, at, p))
             .collect();
@@ -455,7 +457,7 @@ impl Run {
     }
 
     /// Насколько занесло песком: ноль — на краю бури, единица — конец. Пешему — по глубине: назад к краю светлеет.
-    /// Уехали без него — заметает к сроку, хоть стена ещё и далеко: забирает всегда то, что видно.
+    /// Мимо голосующего проехали — его заметает и ставит дальше: забирает всегда то, что видно.
     /// Кто на машине, тому по ней: глубже — гуще, а под конец её здоровья не видно совсем ничего.
     pub fn sand(&self, i: usize) -> f32 {
         let (m, deep) = (&self.crew[i], -self.gap());
@@ -671,7 +673,7 @@ impl Run {
                 still(v);
                 near(v, Vec2::new(0.4, -1.8), 0);
                 near(v, Vec2::new(0.4, -2.9), 1);
-                (self.crew[1].down, grip) = (crew::DOWN, Some(Hold::Mate(1)));
+                (self.crew[1].down, item, grip) = (crew::DOWN, Some(Ware::Medkit), Some(Hold::Mate(1)));
             }
             "key" => (v.on, v.vel, grip) = (false, Vec2::ZERO, Some(Hold::Key)),
             "glove" => {
@@ -802,7 +804,7 @@ fn logic(
     let run = &mut *run;
     if run.end.due(&clock) {
         let won = run.won == Some(true);
-        let lost = run.crew.iter().filter(|m| m.on && m.away).count();
+        let lost = (0..run.crew.len()).filter(|&i| run.crew[i].on && run.astray(i)).count();
         let note = match (won, lost) {
             (true, 0) => "Доехали все!",
             (true, _) => "Доехали, но не все",
@@ -813,7 +815,7 @@ fn logic(
         let here = run.van.spot;
         state.way = if won { 1. } else { (if here.path == 0 { here.d } else { run.road.pieces[run.met].from }) / run.road.len };
         // место 0 — доехал, 1 — нет
-        out.write(RoundOver { places: run.crew.iter().map(|m| !(won && !m.away) as u32).collect(), note: Some(note.into()) });
+        out.write(RoundOver { places: (0..run.crew.len()).map(|i| !(won && !run.astray(i)) as u32).collect(), note: Some(note.into()) });
     }
     if run.end.over() {
         return;

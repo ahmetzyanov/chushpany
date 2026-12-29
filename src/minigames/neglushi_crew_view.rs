@@ -231,7 +231,6 @@ impl Run {
             Hold::Glove | Hold::Filler | Hold::Radiator => Way::Stroke(Vec2::NEG_Y),
             Hold::Hood => Way::Stroke(if self.van.hood > 0.7 { Vec2::NEG_Y } else { Vec2::Y }),
             Hold::Bar(_) => Way::Stroke(Vec2::Y),
-            Hold::Mate(j) => Way::Stroke(if self.crew[j as usize].down > 0. { Vec2::Y } else { Vec2::NEG_Y }),
             _ => Way::Shuttle(Vec2::Y),
         }
     }
