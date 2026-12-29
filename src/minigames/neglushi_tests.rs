@@ -152,7 +152,7 @@ fn door_opens_by_click_and_lets_in() {
     p.its[0].action_held = false;
     p.wait(1.);
     let d = p.run.van.doors[0];
-    assert!(d.open() && p.run.crew[0].down == 0., "щелчок не открыл: {d:?}");
+    assert!(d.open() && !p.run.crew[0].down, "щелчок не открыл: {d:?}");
     // входит сам, просто шагая в проём
     p.put(0, Vec2::new(0.75, 1.5));
     p.its[0].mv = Vec2::Y;
@@ -499,7 +499,7 @@ fn hang_on_the_run() {
     p.its[1].alt = true;
     p.tick();
     assert_eq!(p.run.crew[1].stand, Stand::Ground);
-    assert_eq!(p.run.crew[1].down, 0.);
+    assert!(!p.run.crew[1].down);
 }
 
 /// К стоящей машине подбегают со всех ног и не отпуская «вперёд»: E вешает, а внутрь — когда нажмут заново.
@@ -578,7 +578,7 @@ fn second_helper_lets_go() {
     p.grab(3, Hold::Mate(1));
     p.its[2].action_held = true;
     p.wait(4.);
-    assert_eq!((p.run.crew[1].down, p.run.crew[1].stand), (0., Stand::Ground));
+    assert_eq!((p.run.crew[1].down, p.run.crew[1].stand), (false, Stand::Ground));
     assert!(p.run.crew[3].grip.is_none());
     assert_eq!((p.run.things[used as usize].at, p.run.medkit(2), p.run.medkit(3)), (At::Gone, None, Some(spare)), "аптечка тратится одна");
     // тянул висящего из кузова, а тот залез сам — отпускает
@@ -796,11 +796,11 @@ fn mates_lift_and_pull_in() {
     p.put(1, Vec2::new(-4., 0.));
     p.put(2, Vec2::new(-4.8, 0.));
     p.run.fall(1, Vec2::ZERO);
-    assert!(p.run.crew[1].down > 0.);
+    assert!(p.run.crew[1].down);
     // голыми руками не поднять, как ни води
     p.grab(2, Hold::Mate(1));
     p.work(2, 3., updown);
-    assert!(p.run.crew[1].down > 0. && p.run.crew[2].work == 0.);
+    assert!(p.run.crew[1].down && p.run.crew[2].work == 0.);
     // а оттащить можно
     let from = p.run.crew[1].pos;
     p.its[2].action_held = true;
@@ -814,9 +814,9 @@ fn mates_lift_and_pull_in() {
     p.give(2, Ware::Medkit);
     p.hold(2, Hold::Mate(1), 1.5);
     p.tick();
-    assert!(p.run.crew[1].down > 0. && p.run.medkit(2).is_some() && p.run.crew[2].work == 0.);
+    assert!(p.run.crew[1].down && p.run.medkit(2).is_some() && p.run.crew[2].work == 0.);
     p.hold(2, Hold::Mate(1), 2.2);
-    assert!(p.run.crew[1].down == 0. && p.run.medkit(2).is_none() && p.run.crew[2].item.is_none());
+    assert!(!p.run.crew[1].down && p.run.medkit(2).is_none() && p.run.crew[2].item.is_none());
     p.run.van.doors[2] = Door { angle: 1.5, latched: false, ..Door::new(100.) };
     p.run.crew[1].stand = Stand::Hang(2);
     p.run.climb(2, Vec2::new(-1.6, 0.2));
@@ -824,6 +824,23 @@ fn mates_lift_and_pull_in() {
     p.grab(2, Hold::Mate(1));
     p.work(2, 1.4, |_| Vec2::ZERO);
     assert_eq!(p.run.crew[1].stand, Stand::Aboard);
+}
+
+/// Сам не встаёт. Пока кто-то на ногах — едут дальше, легли все — конец; в одиночку хватает одного падения.
+#[test]
+fn nobody_stands_up_alone() {
+    let mut p = Play::new(2);
+    p.run.foes.clear();
+    p.put(1, Vec2::new(-4., 0.));
+    p.run.fall(1, Vec2::ZERO);
+    p.wait(30.);
+    assert!(p.run.crew[1].down && p.run.verdict().is_none());
+    p.run.fall(0, Vec2::ZERO);
+    assert_eq!(p.run.verdict(), Some(false));
+    let mut p = Play::new(1);
+    assert!(p.run.verdict().is_none());
+    p.run.fall(0, Vec2::ZERO);
+    assert_eq!(p.run.verdict(), Some(false));
 }
 
 /// Левая кнопка мимо дела кладёт то, что в лапах, — и на землю, и в кузов; ствол при этом стреляет, а не падает.
@@ -980,7 +997,7 @@ fn guards_shoot_at_people() {
     for k in 0..1800 {
         p.its[1].mv = Vec2::ZERO;
         p.tick();
-        if hurt.is_none() && p.run.crew[1].down > 0. {
+        if hurt.is_none() && p.run.crew[1].down {
             hurt = Some(k as f32 * DT);
         }
     }
@@ -1203,7 +1220,7 @@ fn road_can_be_driven_to_the_end() {
             v.wheels.iter_mut().for_each(|w| w.tyre = Some(Tyre::Whole));
             p.run.bars.iter_mut().for_each(|b| b.broken = true);
             p.run.foes.clear();
-            p.run.crew[0].down = 0.;
+            p.run.crew[0].down = false;
             if p.run.crew[0].stand != Stand::Seat(0) {
                 p.run.crew[0].stand = Stand::Seat(0);
             }
@@ -1438,7 +1455,7 @@ fn ladder_leads_to_the_roof() {
     assert_eq!(p.run.crew[0].stand, Stand::Ladder);
     p.its[0].mv = Vec2::NEG_Y;
     p.wait(1.6);
-    assert_eq!((p.run.crew[0].stand, p.run.crew[0].down), (Stand::Ground, 0.));
+    assert_eq!((p.run.crew[0].stand, p.run.crew[0].down), (Stand::Ground, false));
 }
 
 /// Ручник: нажал — затянут, нажал — отпущен. С ним не уехать и не столкать, и держится он без водителя.

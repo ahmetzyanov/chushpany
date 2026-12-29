@@ -56,7 +56,7 @@ impl Stage for Run {
     }
     fn armed(&self, i: usize) -> bool {
         self.weapon(i).is_some() && match self.crew.get(i) {
-            Some(m) => m.down <= 0. && m.grip.is_none() && !matches!(m.stand, Stand::Seat(_)),
+            Some(m) => !m.down && m.grip.is_none() && !matches!(m.stand, Stand::Seat(_)),
             None => true,
         }
     }
@@ -139,7 +139,7 @@ pub(super) fn stand(
             let glad = run.won == Some(true) && !m.rides();
             let anim = match () {
                 _ if !m.on => Anim::Hidden,
-                _ if m.down > 0. => Anim::Fail,
+                _ if m.down => Anim::Fail,
                 // отставший голосует у дороги
                 _ if m.away || glad => Anim::Win,
                 _ => Anim::Idle,
@@ -282,7 +282,7 @@ pub(super) fn paws(
     let m = &run.crew[i];
     troupe.hide = sight.eyes.then_some(i);
     troupe.grip = None;
-    if !sight.eyes || matches!(m.stand, Stand::Seat(_)) && m.down <= 0. || !prefs.on(crate::settings::Opt::Model) {
+    if !sight.eyes || matches!(m.stand, Stand::Seat(_)) && !m.down || !prefs.on(crate::settings::Opt::Model) {
         sight.reach = 0.;
         return;
     }
@@ -384,7 +384,7 @@ pub(super) fn ride(
         let (spin, back) = if at < 2 { (Quat::IDENTITY, 0.) } else { (Quat::from_rotation_z(PI), PI) };
         let shift = Transform::from_translation((super::crew::seat(at).extend(0.) - spin * super::crew::seat(k).extend(0.)) * METRE).with_rotation(spin);
         let g = &mut troupe.gait[i];
-        let Some((who, cap, gun)) = g.look.filter(|_| m.on && m.down <= 0.) else { continue };
+        let Some((who, cap, gun)) = g.look.filter(|_| m.on && !m.down) else { continue };
         let own = hide == Some(i);
         let mesh = if own {
             let Some(body) = cast.bodies.get(&(who, gun)).or_else(|| cast.bodies.get(&(who, None))) else { continue };

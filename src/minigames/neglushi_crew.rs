@@ -33,8 +33,6 @@ pub(super) const GRAB: (f32, f32) = (0.83, 1.1);
 const CATCH_UP: f32 = 4.2;
 /// С такой скорости падают, а не спрыгивают.
 const TUMBLE: f32 = 4.6;
-/// Лежит, пока не поднимут; один в поле встаёт сам.
-pub(super) const DOWN: f32 = 15.;
 /// Сколько держать кнопку, с: поднять лежачего аптечкой, втащить в машину.
 const HEAL: f32 = 2.;
 const PULL: f32 = 1.2;
@@ -209,8 +207,8 @@ pub(super) struct Mate {
     pub knife: bool,
     pub arms: Arms,
     pub shot: Option<f32>,
-    /// Лежит: сколько ещё, если никто не поднимет.
-    pub down: f32,
+    /// Лежит, пока не поднимут аптечкой.
+    pub down: bool,
     pub blow: Blow,
     /// Отстал и голосует впереди.
     pub away: bool,
@@ -253,7 +251,7 @@ impl Mate {
             knife: false,
             arms: Arms::new(Weapon::Knife),
             shot: None,
-            down: 0.,
+            down: false,
             blow: default(),
             away: false,
             lost: 0.,
@@ -289,7 +287,7 @@ impl Mate {
     }
     pub fn tall(&self) -> f32 {
         match self.stand {
-            _ if self.down > 0. => 0.24,
+            _ if self.down => 0.24,
             Stand::Seat(_) => 1.515 - FLOOR,
             _ => EYE - self.m.sink / METRE,
         }
@@ -362,7 +360,7 @@ impl Run {
     }
     /// Читает пособие: оно в лапах, и они ничем не заняты. ЛКМ тогда листает (это дело экрана), E — убирает.
     pub fn reads(&self, i: usize) -> bool {
-        self.crew[i].grip.is_none() && self.crew[i].stand != Stand::Seat(0) && self.crew[i].down <= 0. && self.ware(i) == Some(Ware::Book)
+        self.crew[i].grip.is_none() && self.crew[i].stand != Stand::Seat(0) && !self.crew[i].down && self.ware(i) == Some(Ware::Book)
     }
     /// Где чушпан, в мире.
     pub fn spot(&self, i: usize) -> Vec2 {
@@ -587,7 +585,7 @@ impl Run {
                 continue;
             }
             let outside = matches!(m.stand, Stand::Ground | Stand::Hang(_) | Stand::Ladder);
-            if m.down > 0. || me.stand == Stand::Aboard && outside {
+            if m.down || me.stand == Stand::Aboard && outside {
                 if free {
                     add(Hold::Mate(j as u8), p, z, 0.32);
                 }
@@ -664,7 +662,7 @@ impl Run {
     pub fn hop(&self, i: usize) -> Option<(Hop, Vec3)> {
         let (m, v) = (&self.crew[i], &self.van);
         // с книгой в лапах E — убрать её
-        if !m.on || m.down > 0. || m.busy > 0. || m.firm || self.reads(i) {
+        if !m.on || m.down || m.busy > 0. || m.firm || self.reads(i) {
             return None;
         }
         let aimed = if self.shoots(i) { self.target(i) } else { None };
@@ -745,7 +743,7 @@ impl Run {
     /// Работает ли рука, если левая кнопка зажата или нет: это же спрашивает экран, чтобы придержать голову.
     pub fn handles(&self, i: usize, held: bool) -> bool {
         let m = &self.crew[i];
-        m.down <= 0. && m.grip.is_some() && (held || m.firm)
+        !m.down && m.grip.is_some() && (held || m.firm)
     }
 
     /// Ведёт ли мышь руку, а не голову. Поднимают и втаскивают просто удержанием: смотреть можно куда угодно.
@@ -822,7 +820,7 @@ impl Run {
     /// Нажали ЛКМ (ствол и нож не наготове) или E, когда садиться и слезать некуда. Дела под точкой нет — кладёт то, что в лапах. `firm` — E: дело держится само, пока не нажмут снова.
     pub(super) fn press(&mut self, i: usize, firm: bool) {
         let m = &self.crew[i];
-        if m.down > 0. || m.busy > 0. {
+        if m.down || m.busy > 0. {
             return;
         }
         if m.grip.is_some() {
@@ -993,7 +991,7 @@ impl Run {
     /// Нажали 1, 2 или 3: достать; то же ещё раз или пустой слот — убрать. Большое при этом кладут.
     pub(super) fn draw(&mut self, i: usize, slot: usize) {
         let m = &self.crew[i];
-        if m.down > 0. || m.busy > 0. || m.grip.is_some() {
+        if m.down || m.busy > 0. || m.grip.is_some() {
             return;
         }
         let want = m.bag[slot].filter(|&k| m.item != Some(k));
@@ -1010,7 +1008,7 @@ impl Run {
     /// Нож с пояса и обратно: слота не занимает.
     pub(super) fn blade(&mut self, i: usize) {
         let m = &self.crew[i];
-        if m.down > 0. || m.grip.is_some() || self.ware(i).is_some_and(Ware::big) {
+        if m.down || m.grip.is_some() || self.ware(i).is_some_and(Ware::big) {
             return;
         }
         let out = !m.knife;
@@ -1255,14 +1253,14 @@ impl Run {
                 }
                 Hold::Mate(j) => {
                     // лежачего поднимает аптечка, без неё — только тащить; висящего или бегущего втягивают в кузов
-                    let (lying, kit) = (self.crew[j as usize].down > 0., self.medkit(i));
+                    let (lying, kit) = (self.crew[j as usize].down, self.medkit(i));
                     if if lying { kit.is_none() } else { self.crew[i].stand != Stand::Aboard } {
                         continue;
                     }
                     self.crew[i].work += dt / if lying { HEAL } else { PULL };
                     if self.crew[i].work >= 1. {
                         if let Some(k) = kit.filter(|_| lying) {
-                            self.crew[j as usize].down = 0.;
+                            self.crew[j as usize].down = false;
                             self.things[k as usize].at = At::Gone;
                             let m = &mut self.crew[i];
                             m.item = m.item.filter(|&x| x != k);
@@ -1390,7 +1388,7 @@ impl Run {
     /// По крыше ходят, как по кузову, только стен нет: поручень по краю держит шаг, но не того, кого сорвало или кто прыгнул.
     /// Присел — держится.
     fn roam(&mut self, i: usize, way: Vec2, it: &Intent, dt: f32) {
-        let (throw, lying) = (-self.van.acc, self.crew[i].down > 0.);
+        let (throw, lying) = (-self.van.acc, self.crew[i].down);
         let m = &mut self.crew[i];
         let hold = if lying { 1.6 } else if it.duck || m.grip.is_some() { HOLD } else { FEET };
         let want = turn(way, -self.van.yaw) * WALK * 0.72 * if it.duck { 0.45 } else { 1. };
@@ -1486,13 +1484,12 @@ impl Run {
 
     /// Свалился: лежит, пока не поднимут.
     pub(super) fn fall(&mut self, i: usize, vel: Vec2) {
-        if self.crew[i].down > 0. {
-            self.crew[i].down = DOWN;
+        if self.crew[i].down {
             return;
         }
         if matches!(self.crew[i].stand, Stand::Hang(_) | Stand::Ladder) {
             self.leave(i, Vec2::ZERO);
-            if self.crew[i].down > 0. {
+            if self.crew[i].down {
                 return;
             }
         }
@@ -1504,7 +1501,7 @@ impl Run {
             self.climb(i, Vec2::new(WALL, y));
         }
         let m = &mut self.crew[i];
-        (m.down, m.vel, m.knife, m.busy) = (DOWN, vel, false, 0.);
+        (m.down, m.vel, m.knife, m.busy) = (true, vel, false, 0.);
         m.blow = Blow { push: (vel * METRE).clamp_length_max(120.).extend(30.), head: false };
         m.m = Moves { z: m.m.z, ground: m.m.ground, ..default() };
         self.say(Fx::Fall(i as u8));
@@ -1541,7 +1538,7 @@ impl Run {
     pub(super) fn shove(&self, its: &[Intent]) -> Vec2 {
         let mut sum = Vec2::ZERO;
         for (i, m) in self.crew.iter().enumerate() {
-            if !m.on || m.stand != Stand::Ground || m.down > 0. || self.ware(i).is_some_and(Ware::big) {
+            if !m.on || m.stand != Stand::Ground || m.down || self.ware(i).is_some_and(Ware::big) {
                 continue;
             }
             let p = self.van.local(m.pos);
@@ -1575,8 +1572,7 @@ impl Run {
             let mut it = its[i];
             let m = &mut self.crew[i];
             m.busy = (m.busy - dt).max(0.);
-            if m.down > 0. {
-                m.down = (m.down - dt).max(0.);
+            if m.down {
                 it = Intent { aim: it.aim, ..default() };
             }
             // руки заняты делом у машины — не бегают и не катаются
@@ -1596,9 +1592,9 @@ impl Run {
                     let speed = WALK * (1. + (SPRINT - 1.) * m.m.run / moves::RAISE) * m.m.pace() * load;
                     let ahead = dir(m.look.x);
                     let (step, beat) = m.m.step(&self.on, Vec2::ZERO, way * speed * dt * METRE, ahead, &on_foot, SPEED, dt);
-                    let slow = (-if m.down > 0. { 1.3 } else { 5. } * dt).exp_x();
+                    let slow = (-if m.down { 1.3 } else { 5. } * dt).exp_x();
                     // лёжа скользит по дороге и останавливается
-                    let step = if m.down > 0. { Vec2::ZERO } else { step / METRE };
+                    let step = if m.down { Vec2::ZERO } else { step / METRE };
                     let from = m.pos;
                     m.pos += step + m.vel * dt;
                     // на отвесное не залезть, а вниз — пожалуйста
@@ -1687,12 +1683,12 @@ impl Run {
             let m = &self.crew[j as usize];
             // уже на ногах: тянуть его дальше есть куда только из кузова и пока он сам ещё снаружи
             let pulls = self.crew[i].stand == Stand::Aboard && matches!(m.stand, Stand::Ground | Stand::Hang(_));
-            if far > 1.9 || !m.on || m.down <= 0. && !pulls {
+            if far > 1.9 || !m.on || !m.down && !pulls {
                 return self.release(i);
             }
-            if m.down > 0. && far > 0.5 {
+            if m.down && far > 0.5 {
                 self.haul(i, j as usize, far - 0.5);
-            } else if m.down <= 0. && m.stand == Stand::Ground && self.crew[i].rides() {
+            } else if !m.down && m.stand == Stand::Ground && self.crew[i].rides() {
                 // за руку бежит вровень с машиной
                 let own = self.van.flow(self.crew[i].pos);
                 let m = &mut self.crew[j as usize];
@@ -1735,7 +1731,7 @@ impl Run {
         let own = self.crew[i].pace.clamp_length_max(6.);
         if l.x.abs() < far.x && l.y.abs() < far.y {
             let want = turn(way, -self.van.yaw);
-            let calm = self.van.flow(l).distance(own + self.crew[i].vel) < 3.6 && self.crew[i].down <= 0. && self.crew[i].grip.is_none();
+            let calm = self.van.flow(l).distance(own + self.crew[i].vel) < 3.6 && !self.crew[i].down && self.crew[i].grip.is_none();
             let k = leaf(l.y);
             if calm && l.x < -1.8 && l.y.abs() < 0.78 && want.x > 0.3 && self.van.doors[k].open() {
                 return self.enter(i, k as u8);
@@ -1787,7 +1783,7 @@ impl Run {
 
     /// Стоит в кузове: ноги держат, пока не качнуло сильнее. Дальше едет по полу — и в открытую дверь.
     fn sway(&mut self, i: usize, way: Vec2, it: &Intent, dt: f32) {
-        let (acc, lying) = (self.van.acc, self.crew[i].down > 0.);
+        let (acc, lying) = (self.van.acc, self.crew[i].down);
         let hold = if lying { 1.6 } else if self.crew[i].grip.is_some() { HOLD } else { FEET };
         let load = self.ware(i).map_or(1., Ware::load);
         let m = &mut self.crew[i];
@@ -1850,7 +1846,7 @@ impl Run {
             for j in 0..i {
                 let (a, b) = (&self.crew[i], &self.crew[j]);
                 let walks = |s: Stand| matches!(s, Stand::Ground | Stand::Aboard | Stand::Roof);
-                if !a.on || !b.on || a.stand != b.stand || !walks(a.stand) || a.down > 0. || b.down > 0. {
+                if !a.on || !b.on || a.stand != b.stand || !walks(a.stand) || a.down || b.down {
                     continue;
                 }
                 let gap = a.pos - b.pos;

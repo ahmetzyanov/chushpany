@@ -310,7 +310,7 @@ mod tests {
                         let its = shot.play(&mut film, me, k as f32 * dt);
                         film.run.tick(&its, &mut film.rng, dt);
                     }
-                    assert!(film.run.crew.iter().all(|m| m.on && m.down <= 0. && !m.away), "{shot:?} на {n}: кто-то упал");
+                    assert!(film.run.crew.iter().all(|m| m.on && !m.down && !m.away), "{shot:?} на {n}: кто-то упал");
                     let back = |m: &Mate| wrap(m.look.x - film.run.van.yaw).abs();
                     match shot {
                         Shot::Home => assert!(film.run.night() > 0.95 && film.run.gap() > 1000.),

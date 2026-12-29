@@ -474,7 +474,8 @@ impl Run {
         if self.van.spot.path == 0 && self.van.spot.d >= self.road.len {
             return Some(true);
         }
-        let left = self.crew.iter().any(|m| m.on && !m.away);
+        // лежат все — поднять некому
+        let left = self.crew.iter().any(|m| m.on && !m.away && !m.down);
         (self.van.health <= 0. || !left).then_some(false)
     }
 }
@@ -673,7 +674,7 @@ impl Run {
                 still(v);
                 near(v, Vec2::new(0.4, -1.8), 0);
                 near(v, Vec2::new(0.4, -2.9), 1);
-                (self.crew[1].down, item, grip) = (crew::DOWN, Some(Ware::Medkit), Some(Hold::Mate(1)));
+                (self.crew[1].down, item, grip) = (true, Some(Ware::Medkit), Some(Hold::Mate(1)));
             }
             "key" => (v.on, v.vel, grip) = (false, Vec2::ZERO, Some(Hold::Key)),
             "glove" => {
@@ -814,6 +815,7 @@ fn logic(
             (true, 0) => "Доехали все!",
             (true, _) => "Доехали, но не все",
             _ if run.van.health <= 0. => "Фургон развалился",
+            _ if run.crew.iter().any(|m| m.on && m.down) => "Поднять некому",
             _ => "В фургоне никого не осталось",
         };
         // на объезде метры свои: считаем от последнего куска большака
@@ -853,7 +855,7 @@ fn logic(
         let m = &run.crew[b.i];
         **t = place(run, b.i);
         b.out = !m.on;
-        c.anim = if !m.on { Anim::Hidden } else if m.down > 0. { Anim::Fail } else { Anim::Idle };
+        c.anim = if !m.on { Anim::Hidden } else if m.down { Anim::Fail } else { Anim::Idle };
     }
     if run.won.is_none() {
         run.won = run.verdict().or(clock.time_up().then_some(false));

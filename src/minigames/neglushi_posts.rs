@@ -139,7 +139,7 @@ impl Run {
             }
         }
         // люди пешком и на дверях, щиты
-        let mate = |m: &crew::Mate, at: Vec3| if m.down > 0. { body(at, 0.3, 0.14) } else { body(at, m.tall() + 0.14, 0.2) };
+        let mate = |m: &crew::Mate, at: Vec3| if m.down { body(at, 0.3, 0.14) } else { body(at, m.tall() + 0.14, 0.2) };
         for (j, m) in self.crew.iter().enumerate().filter(|(j, m)| m.on && who != Who::Mate(*j)) {
             if matches!(m.stand, Stand::Aboard | Stand::Seat(_)) {
                 continue;
@@ -249,7 +249,7 @@ impl Run {
             };
             let draws = self.shoots(i);
             let m = &mut self.crew[i];
-            if !m.on || m.down > 0. {
+            if !m.on || m.down {
                 continue;
             }
             if !m.knife && gun.is_none() {
@@ -359,7 +359,7 @@ impl Run {
     /// Кого выбрал бандит: по людям снаружи охотнее, по колёсам и дверям — раз уж они едут мимо.
     fn pick_target(&self, k: usize, eye: Vec3, rng: &mut GameRng) -> Option<Vec3> {
         let mut list: Vec<(Vec3, f32)> = vec![];
-        for m in self.crew.iter().filter(|m| m.on && m.down <= 0. && !m.away) {
+        for m in self.crew.iter().filter(|m| m.on && !m.down && !m.away) {
             let weight = match m.stand {
                 Stand::Ground | Stand::Roof => 1.,
                 Stand::Hang(_) | Stand::Ladder => 0.9,
@@ -438,7 +438,7 @@ impl Run {
         let far = HULL + Vec2::splat(R);
         for i in 0..self.crew.len() {
             let m = &self.crew[i];
-            if m.on && m.stand == Stand::Ground && m.down > 0. {
+            if m.on && m.stand == Stand::Ground && m.down {
                 let l = self.van.local(m.pos);
                 if l.abs().cmplt(far).all() {
                     let y = if l.y < 0. { -far.y } else { far.y };

@@ -651,7 +651,7 @@ fn camera(
     sight.within = rides && !matches!(m.stand, Stand::Hang(_) | Stand::Ladder | Stand::Roof);
 
     // ---- что его качает
-    let walk = if m.m.ground && m.down <= 0. && !matches!(m.stand, Stand::Seat(_)) { m.pace.length() * METRE } else { 0. };
+    let walk = if m.m.ground && !m.down && !matches!(m.stand, Stand::Seat(_)) { m.pace.length() * METRE } else { 0. };
     sight.stride.walk(walk, dt);
     let bob = sight.stride.eyes(m.m.run, 0.);
     let calm = settings.shake();
@@ -1130,7 +1130,7 @@ fn screen(
     // последний кадр заставки — уже своими глазами: точка на месте, а подсказок ещё нет
     let play = *state.get() == AppState::MiniGame;
     let (live, mine) = ((play && !run.end.over() || sight.film == Some(true)) && sight.eyes, mine || sight.film.is_some());
-    let idle = live && mine && m.grip.is_none() && m.down <= 0. && m.busy <= 0.;
+    let idle = live && mine && m.grip.is_none() && !m.down && m.busy <= 0.;
     let film = sight.film.is_some();
     let reads = run.reads(me);
     let target = (idle && !film && !reads).then(|| run.target(me)).flatten();
@@ -1175,11 +1175,12 @@ fn screen(
     // дверь на весу и товарища просто держат, пальцы забивает другой; дверь на петлях и так видно
     let holds = matches!(m.grip, Some(Hold::Fit(_))) && run.foot() > 1 || matches!(m.grip, Some(Hold::Handle(_) | Hold::Mate(_)));
     // над лежачим — аптечка: есть чем поднять или нет
-    let heals = matches!(target.or(m.grip.filter(|_| live && mine)), Some(Hold::Mate(j)) if run.crew[j as usize].down > 0.);
+    let heals = matches!(target.or(m.grip.filter(|_| live && mine)), Some(Hold::Mate(j)) if run.crew[j as usize].down);
     let poor = if heals { run.medkit(me).is_none() } else { m.coins == 0 };
     let way = m.grip.map(|h| run.way_of(h)).filter(|_| live && mine && !holds);
     let work = match m.grip {
-        _ if m.down > 0. => Some(1. - m.down / crew::DOWN),
+        // лежачий видит, как его поднимают
+        _ if m.down => run.crew.iter().filter(|c| c.on && c.grip == Some(Hold::Mate(me as u8)) && c.work > 0.).map(|c| c.work).reduce(f32::max),
         Some(Hold::Jack(_) | Hold::Bar(_)) => Some(m.work),
         Some(Hold::Mate(_)) => Some(m.work).filter(|_| !heals || !poor),
         Some(Hold::Fit(_) | Hold::Pins(_)) => Some(run.pins),
@@ -1391,7 +1392,7 @@ fn screen(
             }
             Hud::Done => node.width = Val::Percent(work.unwrap_or(0.).clamp(0., 1.) * 100.),
             Hud::Face(i) => {
-                let need = run.crew.get(*i).is_some_and(|c| c.on && (c.down > 0. || run.astray(*i))) && *i != me && live;
+                let need = run.crew.get(*i).is_some_and(|c| c.on && (c.down || run.astray(*i))) && *i != me && live;
                 // рядом и так видно, кто лежит
                 let at = puppets.iter().find(|p| p.0.player == run.crew.len() + i).filter(|p| need && p.1.translation.distance(sight.cam.translation) > 3. * METRE);
                 show.set_if_neq(vis(at.is_some()));
@@ -1417,7 +1418,7 @@ fn screen(
             }
             Hud::Hurt => {
                 if let Some(a) = &mut art {
-                    a.color = Color::srgba(0.85, 0.08, 0.04, (sight.hurt * 0.75).min(1.) * if m.down > 0. { 1. } else { 0.9 });
+                    a.color = Color::srgba(0.85, 0.08, 0.04, (sight.hurt * 0.75).min(1.) * if m.down { 1. } else { 0.9 });
                 }
             }
             Hud::Ammo => {
