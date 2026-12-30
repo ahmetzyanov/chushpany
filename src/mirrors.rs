@@ -75,15 +75,19 @@ impl Mirrors {
 }
 
 impl Pane {
-    /// Где стоит глаз зеркала и угол обзора по высоте. Зеркало само повёрнуто к тому, кто смотрит, и показывает ровно назад:
-    /// камера отодвинута за стекло на то же расстояние, с какого на него смотрят. Всё до стекла срезает ближняя граница.
+    /// Положение камеры за стеклом, ближняя граница и угол обзора по высоте.
     fn lens(&self, k: usize, eye: Vec3) -> (Transform, f32, f32) {
-        let far = eye.distance(self.at.translation).max(0.1);
+        let distance = eye.distance(self.at.translation).max(0.1);
         // боковые отвёрнуты чуть наружу, все — чуть вниз
         let out = [0., 0.1, -0.1][k];
-        let back = self.at.rotation * Vec3::new(-1., out, -0.03).normalize();
-        let tf = Transform::from_translation(self.at.translation - back * far).looking_to(back, self.at.rotation * Vec3::Z);
-        (tf, far, 2. * (self.size.y * 0.5 * WIDE[k] / far).atan())
+        let local = Vec3::new(-1., out, -0.03).normalize();
+        let back = self.at.rotation * local;
+        let tf = Transform::from_translation(self.at.translation - back * distance).looking_to(back, self.at.rotation * Vec3::Z);
+        // Срез перпендикулярен взгляду, а стекло наклонено к нему. Отступаем от дальнего
+        // угла стекла с запасом на ободок, иначе камера видит угол собственной рамки.
+        let corner = local.yz().abs().dot(self.size) * 0.5;
+        let near = distance + corner + 0.02 * self.size.x;
+        (tf, near, 2. * (self.size.y * 0.5 * WIDE[k] / distance).atan())
     }
 
     /// Попадает ли стекло в кадр: нет — камере за ним работать незачем.
@@ -245,7 +249,7 @@ fn reflect(
         let (at, near, fov) = p.lens(k, eye.translation);
         *tf = at;
         if let (Projection::Perspective(to), Projection::Perspective(from)) = (&mut *see, lens) {
-            (to.fov, to.near, to.far) = (fov, near + 0.02 * p.size.x, from.far);
+            (to.fov, to.near, to.far) = (fov, near, from.far);
         }
     }
     if quality == 1 && panes.iter().any(Option::is_some) {
@@ -358,7 +362,9 @@ mod tests {
         let (tf, near, fov) = pane.lens(0, eye);
         assert!(tf.forward().dot(Vec3::NEG_X) > 0.99);
         // камера за стеклом, и всё до него срезано
-        assert!(tf.translation.x > pane.at.translation.x && (near - eye.distance(pane.at.translation)).abs() < 1e-5);
+        let distance = eye.distance(pane.at.translation);
+        assert!((tf.translation.distance(pane.at.translation) - distance).abs() < 1e-5);
+        assert!(tf.translation.x > pane.at.translation.x && near > distance);
         let clip = Mat4::perspective_infinite_reverse_rh(fov, pane.size.x / pane.size.y, near) * tf.to_matrix().inverse();
         let on = |p: Vec3| {
             let c = clip * p.extend(1.);
@@ -371,6 +377,26 @@ mod tests {
         assert!(on(Vec3::new(20., 0., 1.)).is_none(), "впереди не видно");
         // дорога под горизонтом
         assert!(on(Vec3::new(-30., 0., 0.)).unwrap().y < on(Vec3::new(-30., 0., 2.)).unwrap().y);
+    }
+
+    #[test]
+    fn gazelle_side_cameras_clip_their_own_housing() {
+        use crate::zhiguli_car::{Body, U, van};
+
+        let housing = van::mirror();
+        for (k, (mid, size)) in Body::Gazelle.mirrors().into_iter().enumerate().skip(1) {
+            for rotation in [Quat::IDENTITY, Quat::from_rotation_z(0.31) * Quat::from_rotation_y(-0.18)] {
+                let at = Transform::from_translation(mid).with_rotation(rotation);
+                let pane = Pane { at, size, clear: 1. };
+                let (camera, near, _) = pane.lens(k, Vec3::new(0.37, 0.36, 1.515));
+                let depth = |p: Vec3| (p - camera.translation).dot(*camera.forward());
+                for p in housing.faces().flatten() {
+                    assert!(depth(at.transform_point(p / U)) < near, "зеркало {k}: видна рамка у {p}");
+                }
+                // В двух сантиметрах за стеклом уже должны быть видны предметы.
+                assert!(depth(at.transform_point(Vec3::NEG_X * 0.02)) > near);
+            }
+        }
     }
 
     #[test]
