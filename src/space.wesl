@@ -1,7 +1,7 @@
 // Предметы двора в объёме: рисунок с листа, дырки вырезаны, даль тает в цвет неба за ней.
 // Что за поверхность, говорит прозрачность вершины (`space::mark`): 0 — небо, 0.7 — контур тушью (видна только
 // изнанка оболочки), 0.92 — крона, 0.935 — краска без рисунка, 0.95 — дом, 0.965 — машина (0.9675 — её стёкла), 0.98 — вещь в руках,
-// от 0.992 до 0.998 — лепное без рисунка, 1 — вещь во дворе.
+// 0.991 — гладкая матовая поверхность, от 0.992 до 0.998 — лепное без рисунка, 1 — вещь во дворе.
 // Чушпан (`clay.rs`) и вода «Лужи» (`minigames::luzha`) — в конце, под `@if(CLAY)` и `@if(WATER)`.
 // Картинка «как с нагрудной камеры» (`look.rs`) — в самом конце, под `@if(REAL)`.
 import bevy_sprite_render::mesh2d::{functions::get_world_from_local, vertex_output::VertexOutput, view_bindings::view};
@@ -682,7 +682,7 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
     if car {
         c = coat(t, c, in.world_normal, p, in.own, normalize(away));
     } else if clay {
-        c = solid(c, normal, in.uv, p, away, min((mark - 0.992) / 0.006, 1.0));
+        c = solid(c, normal, in.uv, p, away, clamp((mark - 0.992) / 0.006, 0.0, 1.0));
     } else if mark < 0.93 {
         // крона: три тона пятнами
         let sun = dot(normalize(normal), vec3<f32>(-0.4, -0.25, 0.86)) + (t.r - 0.35) * 1.1;
@@ -1533,6 +1533,9 @@ fn fragment(in: Placed, @builtin(front_facing) front: bool) -> @location(0) vec4
         base = mix(base * 0.8, vec3<f32>(0.10, 0.085, 0.07), dust * 0.5);
         rough = mix(0.16, 0.6, dust);
         f0 = 0.06;
+    } else if clay && mark < 0.9915 {
+        // На гладкой обшивке мелкое зерно в нормалях давало бегущие блики при движении камеры.
+        base *= 0.96 + 0.08 * fine;
     } else if clay {
         rough = mix(0.72, 0.18, min((mark - 0.992) / 0.006, 1.0));
         height = fine * 0.05;

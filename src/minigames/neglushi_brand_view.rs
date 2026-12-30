@@ -212,8 +212,12 @@ fn cashbox(s: &mut Shape, n: u8) {
     let shadow = CHERRY * 0.38;
     // Кофр из двух половин. Вдоль стыка идёт латунная отбортовка.
     block3(s, v(0., 0., 0.121), v(0.314, 0.312, 0.222), CHERRY);
-    for (h, thickness, c) in [(0.019, 0.025, shadow), (0.199, 0.012, brass), (0.211, 0.012, DARK), (0.232, 0.034, CHERRY)] {
-        block3(s, v(0., 0., h), v(0.318, 0.316, thickness), c);
+    block3(s, v(0., 0., 0.019), v(0.318, 0.316, 0.025), shadow);
+    // У канта, прокладки и крышки общие границы: боковины лежат в одной плоскости.
+    let mut bottom = 0.193;
+    for (top, color) in [(0.205, brass), (0.217, DARK), (0.249, CHERRY)] {
+        block3(s, v(0., 0., (bottom + top) * 0.5), v(0.318, 0.316, top - bottom), color);
+        bottom = top;
     }
     let label = format!("{n:02}");
     for k in [-1., 1.] {
@@ -435,6 +439,22 @@ pub(super) fn icon(images: &mut Assets<Image>, w: Ware) -> Handle<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_lid_meets_the_gasket_without_overlap() {
+        let model = prop(Ware::Case(1, 1));
+        // Снаружи по всему периметру прокладка и крышка должны делить только кромку.
+        for (axis, radius) in [(0, 0.159), (1, 0.158)] {
+            for side in [-1., 1.] {
+                let heights = |color: Vec3| model.faces().zip(model.tints())
+                    .filter(move |(face, tint)| Vec3::from(*tint) == color && face.iter().all(|p| (p[axis] / U - side * radius).abs() < 1e-5))
+                    .flat_map(|(face, _)| face.map(|p| p.z / U));
+                let gasket = heights(DARK).reduce(f32::max).unwrap();
+                let lid = heights(CHERRY).reduce(f32::min).unwrap();
+                assert!((gasket - lid).abs() < 1e-5, "ось {axis}, сторона {side}: {gasket} и {lid}");
+            }
+        }
+    }
 
     #[test]
     fn load_fits_between_walls_without_touching_handles() {

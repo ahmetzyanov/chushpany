@@ -605,6 +605,8 @@ pub mod mark {
     pub const ROOM: f32 = 0.975;
     /// То же без рисунка; в `uv.x` — насколько светла сама вещь, без ламп.
     pub const CAST: f32 = 0.972;
+    /// Гладкая матовая поверхность: зерно меняет оттенок, нормаль остаётся у самой грани.
+    pub const SMOOTH: f32 = 0.991;
     /// Лепное без рисунка: цвет — у вершины, свет и тень — как на самих чушпанах. От матового до лакового.
     pub const SOLID: f32 = 0.992;
     pub const GLOSS: f32 = 0.998;
@@ -768,6 +770,15 @@ impl Shape {
     /// Метка для шейдера у всего, что начиная с `from`, кроме контура.
     pub fn mark(&mut self, from: usize, mark: f32) {
         self.color[from..].iter_mut().filter(|c| c[3] == 1.0).for_each(|c| c[3] = mark);
+    }
+
+    /// Убрать микрорельеф только с матовых деталей, сохранив лак, стёкла, подсветку и контуры.
+    pub fn smooth_matte(&mut self) {
+        for c in &mut self.color {
+            if c[3] == mark::SOLID {
+                c[3] = mark::SMOOTH;
+            }
+        }
     }
 
     /// Крона: рваный шар из `m` поясов (чётное); `leaf` — кусок листвы, свет считает шейдер.
@@ -1018,6 +1029,19 @@ impl Shape {
 mod tests {
     use super::*;
     use crate::common::PlayerInfo;
+
+    #[test]
+    fn smooth_matte_preserves_other_finishes() {
+        let mut s = Shape::new(Vec2::ONE);
+        let other = [mark::GLOSS, mark::CAR, mark::PANE, mark::SIGN, mark::LAMP, INK[3]];
+        for m in [mark::SOLID].into_iter().chain(other) {
+            s.skin([Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y], [Vec2::ZERO; 4], Vec3::Z, Vec3::ONE, m);
+        }
+        s.smooth_matte();
+        for (quad, m) in s.color.chunks_exact(4).zip([mark::SMOOTH].into_iter().chain(other)) {
+            assert!(quad.iter().all(|c| *c == [1., 1., 1., m]));
+        }
+    }
 
     /// V — в глаза, ещё раз — обратно; пока держат, вид один. Выбрали первое лицо или я стрелок на балконе — V молчит.
     #[test]

@@ -381,7 +381,10 @@ pub(super) fn build(
     // ---- фургон
     let mut van = hull::van();
     brand_view::livery(&mut van);
-    let mut add = |s: Shape| meshes.add(s.mesh());
+    let mut add = |mut s: Shape| {
+        s.smooth_matte();
+        meshes.add(s.mesh())
+    };
     let mut solid = vec![(Part::Body, add(van.body)), (Part::Glass, add(van.glass)), (Part::Cabin, add(van.cabin)), (Part::Hood, add(van.hood)), (Part::Glove, add(van.glove)), (Part::Key, add(van.key)), (Part::Flap, add(van.flap)), (Part::Helm, add(car::helm(Model::Gazelle))), (Part::Brake, add(car::brake()))];
     scene.kit.mirror = super::cabin_view::build(&mut solid, &mut add);
     let needle = add(van.needle);
